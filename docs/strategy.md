@@ -116,6 +116,28 @@ somebody who has never run kiln.
   verifier hits first.
 
 **4. The chain, demonstrated.** One public example repository and one script.
+
+The chain has a manual step between kiln and RollOps today. Since RollOps v1, a
+`DesiredRelease` watch proposes a new image only once its artifact is
+registered in the RollOps catalog (immutable digest, `app` role, same OCI
+repository) and a release for it exists in the project. A newer tag on its own
+reports `awaiting-release` (rollops `docs/image-automation.md`, "v1
+DesiredRelease watches", on `main`). Observed on 2026-12-06 with vorhut
+v2.2.69: kiln built and signed the image, and nothing moved until someone
+registered the artifact and created the release by hand, with admin
+credentials. So after every kiln build, a person with admin rights has to
+step in. That contradicts the README's diagram, which shows the registry
+feeding `rollopsd` directly. Kiln has no RollOps client today.
+
+The candidate fix: right after signing, kiln registers the signed artifact
+(digest, provenance) and creates the release in RollOps, using a scoped
+credential that can only register, never plan, apply or promote. The README's
+line "Kiln never applies" still holds, since registering is not deploying, but
+the boundary moves, so this is an owner decision. Not implemented. Until it
+is, no measured setup time for this priority is honest without counting the
+manual step.
+- Exit: a kiln build reaches a RollOps proposal (`releaseId` advanced in Git)
+  with **0** manual registration steps and no admin credential on the box.
 - Exit: on a clean machine the script takes a warden-gated commit through a
   kiln build to a RollOps deploy pinned by digest, in **≤ 30 min** of measured
   setup, **3** consecutive clean runs.
