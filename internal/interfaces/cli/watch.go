@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"go.klarlabs.de/kiln/internal/application/engine"
 	"go.klarlabs.de/kiln/internal/application/poll"
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/application/watch"
@@ -332,6 +333,14 @@ func printTick(io IO, res watch.Result, dryRun bool) {
 
 	for _, job := range res.Skipped {
 		io.printf("skip    %-24s %s (already built)\n", job.Label, run.ShortSHA(job.SHA))
+	}
+	for _, wait := range res.Waiting {
+		why := "failed recently"
+		if wait.Settled {
+			why = "failed on this commit, waiting for a change"
+		}
+		io.printf("wait    %-24s %s (%s; %s)\n", wait.Job.Label, run.ShortSHA(wait.Job.SHA),
+			why, engine.DescribeBackoff(wait.Retry))
 	}
 	for _, outcome := range res.Executed {
 		job := outcome.Job

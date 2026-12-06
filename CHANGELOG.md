@@ -6,6 +6,21 @@ All notable changes to kiln are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **A passing gate whose note never reached the remote no longer stalls the
+  pull request** ([#79](https://github.com/klarlabs-studio/kiln/issues/79)).
+  warden exits 0 when its notes push fails and then never posts `warden/gate`;
+  kiln recorded the run as built, and every later tick skipped the commit as
+  "already built". Kiln now confirms the note is on the remote before a trusted
+  run counts. If it is not, `Kiln / Prove` fails with the reason and what
+  happens next, nothing is published, and the box retries on its backoff — and
+  the retry re-runs the gate instead of trusting the box-only note, so warden
+  publishes it and posts its status. See "Provenance not published" in
+  `docs/operating.md`.
+- **`kiln watch` says `wait`, not `skip … (already built)`, for a commit held
+  back by a failure**, with the retry time. The backoff line is logged at info.
+
 ## [0.10.0] - 2026-10-31
 
 ### Added

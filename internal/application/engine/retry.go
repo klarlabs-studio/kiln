@@ -141,6 +141,8 @@ func failureHistory(s ports.Ledger, sha, ref string) (int, time.Time, *run.Run) 
 // kiln cannot place, is the box's problem and keeps the hourly retry.
 func causeOf(err error) run.Cause {
 	switch {
+	case errors.Is(err, ports.ErrProvenanceUnpublished):
+		return run.CauseProvenance
 	case errors.Is(err, ErrPhaseTimeout),
 		errors.Is(err, ports.ErrToolMissing),
 		errors.Is(err, ports.ErrGateUnavailable):

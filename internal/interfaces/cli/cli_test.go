@@ -52,7 +52,7 @@ func repoWith(t *testing.T, pipeline string) *gittest.Repo {
 	// whether the developer happens to have warden installed, and passes on a
 	// laptop while failing on a runner. Tests that need a *missing* gate
 	// override KILN_WARDEN after calling this.
-	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-stub", "exit 0"))
+	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-stub", passingWarden))
 	return repo
 }
 
@@ -434,7 +434,7 @@ func TestRunWithoutWardenIsAConfigFailure(t *testing.T) {
 
 func TestRunGatePassing(t *testing.T) {
 	repoWith(t, "")
-	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-pass", "exit 0"))
+	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-pass", passingWarden))
 
 	out, _, code := capture(t, "run", "--sha", "HEAD", "--event", "push", "--quiet")
 
@@ -466,7 +466,7 @@ func TestRunGateFailingUsesADistinctExitCode(t *testing.T) {
 
 func TestRunResolvesHEAD(t *testing.T) {
 	repo := repoWith(t, "")
-	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-pass", "exit 0"))
+	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-pass", passingWarden))
 
 	out, _, _ := capture(t, "run", "--sha", "HEAD", "--event", "push", "--quiet")
 
@@ -479,7 +479,7 @@ func TestRunResolvesHEAD(t *testing.T) {
 
 func TestRunOnAPullRequestWithoutATokenIsTreatedAsAFork(t *testing.T) {
 	repoWith(t, publishingPipeline)
-	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-pass", "exit 0"))
+	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-pass", passingWarden))
 
 	out, _, code := capture(t, "run", "--sha", "HEAD", "--event", "pull_request", "--quiet")
 
@@ -497,7 +497,7 @@ func TestRunOnAPullRequestWithoutATokenIsTreatedAsAFork(t *testing.T) {
 
 func TestRunDryPlansWithoutDocker(t *testing.T) {
 	repoWith(t, publishingPipeline)
-	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-pass", "exit 0"))
+	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-pass", passingWarden))
 	t.Setenv("KILN_DRY", "1")
 
 	out, _, code := capture(t, "run", "--sha", "HEAD", "--event", "push", "--quiet")
@@ -526,7 +526,7 @@ func TestStatusOnAnEmptyLedger(t *testing.T) {
 
 func TestStatusAfterARun(t *testing.T) {
 	repo := repoWith(t, "")
-	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-pass", "exit 0"))
+	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-pass", passingWarden))
 	if _, _, code := capture(t, "run", "--sha", "HEAD", "--event", "push", "--quiet"); code != ExitOK {
 		t.Fatalf("run failed with %d", code)
 	}
@@ -543,7 +543,7 @@ func TestStatusAfterARun(t *testing.T) {
 
 func TestStatusJSON(t *testing.T) {
 	repoWith(t, "")
-	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-pass", "exit 0"))
+	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-pass", passingWarden))
 	_, _, _ = capture(t, "run", "--sha", "HEAD", "--event", "push", "--quiet")
 
 	out, _, code := capture(t, "status", "--json")
@@ -568,7 +568,7 @@ func TestStatusUnknownRunID(t *testing.T) {
 
 func TestLedgerLandsInsideTheRepository(t *testing.T) {
 	repo := repoWith(t, "")
-	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-pass", "exit 0"))
+	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-pass", passingWarden))
 	// A cron entry whose working directory differs from the checkout must not
 	// keep a second, always-empty ledger.
 	t.Chdir(t.TempDir())
@@ -591,7 +591,7 @@ func TestWatchOnceOnAFreshClone(t *testing.T) {
 		t.Setenv(k, "")
 	}
 	t.Setenv("KILN_LOG_LEVEL", "fatal")
-	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-pass", "exit 0"))
+	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-pass", passingWarden))
 
 	out, _, code := capture(t, "watch", "--once")
 
@@ -609,6 +609,39 @@ func TestWatchOnceOnAFreshClone(t *testing.T) {
 	}
 	if !strings.Contains(out, "skip") {
 		t.Errorf("second tick rebuilt an unchanged head:\n%s", out)
+	}
+}
+
+// #79 through the real stack: warden passes and writes its note, its notes
+// push fails, and it exits 0. The tick must fail the job and say why — not
+// print "built" and then "already built" forever.
+func TestWatchOnceFailsAPassingGateWhoseNoteStayedOnTheBox(t *testing.T) {
+	upstream := gittest.New(t)
+	upstream.Commit("first", "app.txt", "one\n")
+	local := upstream.Clone(t)
+	t.Chdir(local.Dir)
+	for _, k := range []string{"GITHUB_TOKEN", "GH_TOKEN", "KILN_DB", "KILN_DIR"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("KILN_LOG_LEVEL", "fatal")
+	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-nopush", `if [ "$1" = run ]; then
+  git -c user.name=warden -c user.email=warden@test.local notes --ref=warden add -f -m 'gate passed' HEAD >/dev/null 2>&1
+  echo "provenance note written locally but NOT published: exit status 128" >&2
+fi
+exit 0`))
+
+	out, _, code := capture(t, "watch", "--once")
+
+	if code != ExitFailed {
+		t.Fatalf("code = %d, want ExitFailed\n%s", code, out)
+	}
+	if !strings.Contains(out, "provenance note is not on the remote") {
+		t.Errorf("the tick must say what is wrong:\n%s", out)
+	}
+
+	out, _, _ = capture(t, "watch", "--once")
+	if strings.Contains(out, "already built") || !strings.Contains(out, "wait") {
+		t.Errorf("second tick must report a wait, not a build:\n%s", out)
 	}
 }
 
@@ -674,6 +707,18 @@ func stubTool(t *testing.T, name string) {
 // fakeBin writes an executable shell script and returns its name, adding its
 // directory to PATH. It stands in for warden so the CLI tests can exercise
 // both verdicts without installing anything.
+// passingWarden is what a passing `warden run pre-push --attest-only` does on a
+// box: it writes a note on the commit it gated and pushes refs/notes/warden to
+// origin. Kiln counts a passing gate once that note is on the remote (#79), so
+// a stub that only exited 0 would be a warden whose notes push always failed.
+// Without an origin the push fails, as warden's does, and the run still
+// stands: a checkout with no remote has nowhere to publish to.
+const passingWarden = `if [ "$1" = run ]; then
+  git -c user.name=warden -c user.email=warden@test.local notes --ref=warden add -f -m 'gate passed' HEAD >/dev/null 2>&1
+  git push -q origin refs/notes/warden:refs/notes/warden >/dev/null 2>&1
+fi
+exit 0`
+
 func fakeBin(t *testing.T, name, body string) string {
 	t.Helper()
 	binDir := filepath.Join(t.TempDir(), "bin")
@@ -731,7 +776,7 @@ func TestQuietDoesNotBreakACommandThatPrints(t *testing.T) {
 	// A gate that writes to stderr is the common case, and it is what exposes
 	// a typed-nil writer: a nil *os.File inside an io.Writer reads as "output
 	// configured" and then fails on the first byte with "invalid argument".
-	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-chatty", "echo running checks >&2; echo done; exit 0"))
+	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-chatty", "echo running checks >&2; echo done; "+passingWarden))
 
 	out, _, code := capture(t, "run", "--sha", "HEAD", "--event", "push", "--quiet")
 
@@ -745,7 +790,7 @@ func TestQuietDoesNotBreakACommandThatPrints(t *testing.T) {
 
 func TestNonQuietRunAlsoWorksWithAChattyGate(t *testing.T) {
 	repoWith(t, "")
-	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-chatty", "echo running checks >&2; echo done; exit 0"))
+	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-chatty", "echo running checks >&2; echo done; "+passingWarden))
 
 	out, _, code := capture(t, "run", "--sha", "HEAD", "--event", "push")
 
@@ -763,7 +808,7 @@ func TestQuietWatchDoesNotBreakACommandThatPrints(t *testing.T) {
 		t.Setenv(k, "")
 	}
 	t.Setenv("KILN_LOG_LEVEL", "fatal")
-	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-chatty", "echo running checks >&2; exit 0"))
+	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-chatty", "echo running checks >&2; "+passingWarden))
 
 	out, _, code := capture(t, "watch", "--once", "--quiet")
 
@@ -893,7 +938,7 @@ func TestABusyRepositoryIsNotAWatchFailure(t *testing.T) {
 		t.Setenv(k, "")
 	}
 	t.Setenv("KILN_LOG_LEVEL", "fatal")
-	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-pass", "exit 0"))
+	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-pass", passingWarden))
 	holdRepoLock(t, local.Dir)
 
 	out, _, code := capture(t, "watch", "--once")
@@ -914,7 +959,7 @@ func TestADryRunIgnoresTheLock(t *testing.T) {
 	local := upstream.Clone(t)
 	t.Chdir(local.Dir)
 	t.Setenv("KILN_LOG_LEVEL", "fatal")
-	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-pass", "exit 0"))
+	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-pass", passingWarden))
 	holdRepoLock(t, local.Dir)
 
 	out, _, code := capture(t, "watch", "--once", "--dry-run")
@@ -961,7 +1006,7 @@ func fleet(t *testing.T, n int) (root string, dirs []string) {
 		t.Setenv(k, "")
 	}
 	t.Setenv("KILN_LOG_LEVEL", "fatal")
-	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-pass", "exit 0"))
+	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-pass", passingWarden))
 	return root, dirs
 }
 

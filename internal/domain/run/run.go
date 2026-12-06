@@ -48,6 +48,12 @@ const (
 	// CauseEnvironment means the box could not judge the change: a missing
 	// toolchain, a held lock, a timeout, a registry or network failure.
 	CauseEnvironment Cause = "environment"
+	// CauseProvenance means the gate passed but its note did not reach the
+	// remote, so nobody else can verify the commit and the gate's status was
+	// never posted. Retried like an environment failure; the retry re-runs the
+	// gate rather than trusting the note, because only a run in which warden
+	// publishes the note posts its status.
+	CauseProvenance Cause = "provenance"
 )
 
 // Run is one execution of the engine.

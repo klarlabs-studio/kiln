@@ -690,6 +690,45 @@ kiln mcp serve
 Three tools: `kiln_doctor`, `kiln_status`, `kiln_run`. Push and tag runs are
 refused unless `KILN_MCP_ALLOW_RUN=1`.
 
+## Provenance not published
+
+**`Kiln / Prove` fails with "gate passed, provenance not published"** — the
+gate passed and warden wrote its note, but the note did not reach the remote.
+warden treats a failed notes push as degraded success: it exits 0 and does not
+post its `warden/gate` status, so an earlier kiln box recorded the commit
+as built and the pull request waited forever on a status nobody would post
+([#79](https://github.com/klarlabs-studio/kiln/issues/79)).
+
+Kiln now confirms the note is on the remote before a trusted run counts —
+branch pushes, tags and same-repository pull requests; forks publish nothing.
+When it is not, the run fails with the reason, `kiln watch` prints `wait` with
+the retry time, and the box retries on its usual backoff (15 minutes, doubling
+to hourly). The retry re-runs the gate rather than trusting the local note,
+because warden posts `warden/gate` only from a run in which it published the
+note itself. Nothing needs posting by hand.
+
+A transient failure (a network blip, an SSH host-key prompt) heals on the next
+retry. One that keeps failing with a non-fast-forward or "the remote holds a
+different note for a commit this run also attested" means the box and the
+remote hold two notes for the same commit — a developer's push and a box
+re-prove, say. warden deliberately refuses to pick one. Reconcile in the box's
+clone, keeping the remote's note for the commits both sides attested (it is the
+one every other verifier already reads):
+
+```sh
+git fetch origin refs/notes/warden:refs/notes/warden-incoming
+git notes --ref=warden merge warden-incoming          # a plain union first
+# only if that reports a conflict:
+git notes --ref=warden merge --abort
+git notes --ref=warden merge -s theirs warden-incoming
+git push origin refs/notes/warden
+git update-ref -d refs/notes/warden-incoming
+```
+
+The next retry completes; `kiln run --ref refs/pull/N/head` does it now. A
+`kiln run` in a checkout with no remote at all is not affected: there is
+nowhere to publish to, and kiln logs that the note stays local.
+
 ## Troubleshooting
 
 **"required tool missing: warden ..."** — the gate is not installed. This is a
