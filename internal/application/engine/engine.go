@@ -68,6 +68,10 @@ type Engine struct {
 	Publisher        ports.Publisher
 	ReleasePublisher ports.Publisher
 	Provenance       ports.ProvenanceVerifier
+	// Notes confirms that a passing gate's note reached the remote. Nil skips
+	// the confirmation, which is what a test that is not about it should get.
+	// See ports.NotePublication.
+	Notes ports.NotePublication
 	// SourceAttester carries warden's verification summary onto the artifact.
 	// Nil publishes build provenance alone.
 	SourceAttester SourceAttester
@@ -257,6 +261,14 @@ func (e *Engine) doProve(
 	e.report(ctx, func() error { return e.Checks.Start(ctx, ports.NameProve, req.SHA) }, log, ports.NameProve)
 
 	verdict := e.Provenance.Verify(ctx, req.Dir, req.SHA, policy)
+	// A note only this box holds is no reason to skip: nobody else can verify
+	// it, and skipping keeps warden from running again to publish it and post
+	// its status. Asked before the skip rather than after, so the run that
+	// can fix it is this one rather than the next retry.
+	confirmed := false
+	if verdict.Skip() && e.expectsPublishedNote(req, policy) {
+		verdict, confirmed = e.confirmSkip(ctx, req, verdict, log)
+	}
 	log.Info("provenance", "decision", string(verdict.Decision), "reason", verdict.Reason)
 
 	var err error
@@ -277,6 +289,10 @@ func (e *Engine) doProve(
 		})
 	}
 
+	if err == nil && !confirmed && e.expectsPublishedNote(req, policy) {
+		err = e.confirmPublished(ctx, req, log)
+	}
+
 	conclusion, title, summary := ports.ProveSummary(r.Skipped, verdict.Reason, err)
 	e.report(ctx, func() error {
 		return e.Checks.Complete(ctx, ports.NameProve, req.SHA, conclusion, title, summary)
@@ -287,6 +303,80 @@ func (e *Engine) doProve(
 		return verdict, err
 	}
 	return verdict, nil
+}
+
+// expectsPublishedNote says whether this run's gate is one whose note must
+// reach the remote before the run counts.
+//
+// The trusted runs — a branch, a tag, a same-repository pull request — are the
+// ones whose notes kiln itself would accept in place of the gate, and the ones
+// warden signs and publishes. A fork's gate runs with nothing to push with, so
+// no note of its is expected anywhere.
+func (e *Engine) expectsPublishedNote(req Request, policy isolation.Policy) bool {
+	return e.Notes != nil && policy.Skip && !req.Fork
+}
+
+// confirmSkip decides whether a trusted note may still stand in for the gate,
+// reporting whether the note is already confirmed on the remote.
+func (e *Engine) confirmSkip(
+	ctx context.Context, req Request, verdict ports.ProvenanceResult, log ports.Logger,
+) (ports.ProvenanceResult, bool) {
+	if e.lastFailedOnPublication(req) {
+		// The note may well be on the remote by now — #607's was, published as
+		// a side effect of a later run — but warden posts its status only from
+		// a run in which it published the note itself, so only a re-prove
+		// completes the recovery.
+		return ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: "the last run's note did not reach " +
+			remoteOf(req) + ": re-proving so warden publishes it and posts the gate's status"}, false
+	}
+	if err := e.confirmPublished(ctx, req, log); err != nil {
+		return ports.ProvenanceResult{Decision: ports.DecisionReprove,
+			Reason: verdict.Reason + ", but " + strings.TrimPrefix(err.Error(), ports.ErrProvenanceUnpublished.Error()+": ") +
+				": re-proving so warden publishes it"}, false
+	}
+	return verdict, true
+}
+
+// confirmPublished returns nil when the remote holds the commit's note, and
+// ErrProvenanceUnpublished saying why not otherwise.
+func (e *Engine) confirmPublished(ctx context.Context, req Request, log ports.Logger) error {
+	remote := remoteOf(req)
+	published, err := e.Notes.Published(ctx, req.Dir, remote, req.SHA)
+	switch {
+	case errors.Is(err, ports.ErrNoRemote):
+		// A local checkout with no remote: there was never anywhere to
+		// publish to, and nobody else to verify against. Said, not failed —
+		// the first `kiln run` on a new repository must not trip over it.
+		log.Warn("no remote to confirm the provenance note on; it stays local", "remote", remote)
+		return nil
+	case err != nil:
+		return fmt.Errorf("%w: could not confirm the note for %s is on %s: %w",
+			ports.ErrProvenanceUnpublished, run.ShortSHA(req.SHA), remote, err)
+	case !published:
+		return fmt.Errorf("%w: the note for %s is not on %s (warden could not push refs/notes/warden; its own warning is in the run's output)",
+			ports.ErrProvenanceUnpublished, run.ShortSHA(req.SHA), remote)
+	default:
+		return nil
+	}
+}
+
+// lastFailedOnPublication reports whether the latest failed run of this
+// commit on this ref passed its gate but could not publish the note.
+func (e *Engine) lastFailedOnPublication(req Request) bool {
+	if e.Store == nil {
+		return false
+	}
+	_, _, latest := failureHistory(e.Store, req.SHA, req.Ref)
+	return latest != nil && latest.Cause == run.CauseProvenance
+}
+
+// remoteOf is the remote the box fetches from, which is the one warden pushes
+// its notes to and everybody else verifies against.
+func remoteOf(req Request) string {
+	if req.Pipeline.Watch.Remote == "" {
+		return "origin"
+	}
+	return req.Pipeline.Watch.Remote
 }
 
 // doPublish produces every artifact the pipeline routes to this event — if,

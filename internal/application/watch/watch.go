@@ -136,6 +136,12 @@ type Result struct {
 	Discovered []Job
 	// Skipped are the jobs a successful run already covers.
 	Skipped []Job
+	// Waiting are the jobs whose last run failed and that are not due for
+	// another attempt yet. Kept apart from Skipped because "already built"
+	// and "failed, retrying later" call for different things from whoever
+	// reads the tick — and a box that printed the first for the second hid a
+	// stalled pull request for two days (#79).
+	Waiting []Wait
 	// Executed are the jobs that ran, with their outcomes.
 	Executed []Outcome
 	// Deferred are the jobs left for the next tick because the box could not
@@ -143,6 +149,16 @@ type Result struct {
 	// and the daemon is not answering. They are not failures and nothing is
 	// recorded against them, so a later tick builds them.
 	Deferred []Job
+}
+
+// Wait is a job held back by the retry backoff.
+type Wait struct {
+	Job Job
+	// Retry is how long until the job is due again.
+	Retry time.Duration
+	// Settled means the commit failed on its own merits and waits for its
+	// inputs to change; otherwise it is the ordinary backoff.
+	Settled bool
 }
 
 // Outcome pairs a job with what happened to it.
@@ -216,9 +232,13 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 	full := false
 	docker := w.dockerProbe(ctx)
 	for _, job := range jobs {
+		verdict, wait := w.coverage(job)
 		switch {
-		case w.alreadyCovered(job):
+		case verdict == engine.Built:
 			result.Skipped = append(result.Skipped, job)
+			continue
+		case verdict == engine.Backoff || verdict == engine.Settled:
+			result.Waiting = append(result.Waiting, Wait{Job: job, Retry: wait, Settled: verdict == engine.Settled})
 			continue
 		case dryRun:
 			result.Executed = append(result.Executed, Outcome{Job: job})
@@ -261,29 +281,29 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 	return result, nil
 }
 
-// alreadyCovered reports whether the ledger says this job needs no run now.
-func (w *Watcher) alreadyCovered(job Job) bool {
+// coverage asks the ledger whether this job needs a run now.
+func (w *Watcher) coverage(job Job) (engine.Verdict, time.Duration) {
 	log := w.logger()
-	switch verdict, wait := engine.Decide(w.Store, job.SHA, job.Ref, w.now(), w.Engine.Inputs(w.Pipeline)); verdict {
+	verdict, wait := engine.Decide(w.Store, job.SHA, job.Ref, w.now(), w.Engine.Inputs(w.Pipeline))
+	switch verdict {
 	case engine.Built:
 		log.Debug("already built", "ref", job.Ref, "sha", run.ShortSHA(job.SHA))
-		return true
 	case engine.Backoff:
 		// A failing commit is not retried every tick. Without this a pull
 		// request whose gate fails is re-gated forever, which on a real
 		// box meant 205 failed runs in an afternoon.
-		log.Debug("failed recently", "ref", job.Ref, "sha", run.ShortSHA(job.SHA),
+		//
+		// Info, not debug: a commit held back by a failure is something an
+		// operator reading the box log has to be able to see, every tick.
+		log.Info("failed recently", "ref", job.Ref, "sha", run.ShortSHA(job.SHA),
 			"wait", engine.DescribeBackoff(wait))
-		return true
 	case engine.Settled:
 		// The commit failed on its own merits. Running it again with the
 		// same kiln, tools and pipeline would only repeat the verdict.
 		log.Debug("failed on this commit, waiting for a change", "ref", job.Ref,
 			"sha", run.ShortSHA(job.SHA), "wait", engine.DescribeBackoff(wait))
-		return true
-	default:
-		return false
 	}
+	return verdict, wait
 }
 
 // acquireSlot claims one of the machine's build slots for job.
@@ -364,7 +384,7 @@ func (w *Watcher) Every(ctx context.Context, interval time.Duration, dryRun bool
 			log.Error("tick failed", "err", err)
 		default:
 			log.Debug("tick complete",
-				"discovered", len(res.Discovered), "skipped", len(res.Skipped),
+				"discovered", len(res.Discovered), "skipped", len(res.Skipped), "waiting", len(res.Waiting),
 				"executed", len(res.Executed), "failed", res.Failures(),
 				"deferred", len(res.Deferred))
 		}

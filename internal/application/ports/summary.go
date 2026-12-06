@@ -63,9 +63,28 @@ func notApplicableSummary(err error, output string) (Conclusion, string, string)
 	return ConclusionFailure, title, body
 }
 
+// unpublishedRecovery is what a reader of a provenance-unpublished check needs
+// to know: that nothing is required of the author, when it resolves itself,
+// and the one case that needs a human.
+const unpublishedRecovery = "The change passed the gate. Its warden note was written on the build box but " +
+	"did not reach the remote, so nobody else can verify it and the gate's own status was not posted.\n\n" +
+	"Kiln retries on its own, on its usual backoff (15 minutes, doubling to hourly): the retry re-runs " +
+	"the gate, warden publishes the note and posts its status, and this check turns green.\n\n" +
+	"If the retries keep failing with a non-fast-forward or a notes merge conflict, the box and the remote " +
+	"hold different notes for the same commit. Reconcile refs/notes/warden in the box's clone " +
+	"(see docs/operating.md, \"Provenance not published\"); the next retry completes."
+
 // ProveSummary renders the body of the prove check.
 func ProveSummary(skipped bool, reason string, err error) (Conclusion, string, string) {
 	switch {
+	case errors.Is(err, ErrProvenanceUnpublished):
+		// A failure, not a success with a footnote. The change passed, but a
+		// green check here would repeat #79: the commit reads as ungated
+		// everywhere but this box, and branch protection waits on a gate
+		// status nobody is going to post. The title says the change is fine;
+		// the body says what is wrong and what happens next.
+		return ConclusionFailure, "gate passed, provenance not published",
+			"```\n" + strings.TrimSpace(err.Error()) + "\n```\n\n" + unpublishedRecovery
 	case errors.Is(err, ErrToolMissing), errors.Is(err, ErrGateUnavailable):
 		// Still a failure conclusion, and deliberately: a commit whose gate
 		// never ran has not been gated, and ConclusionNeutral posts as a

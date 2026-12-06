@@ -200,8 +200,10 @@ func TestAFailedRunBacksOffAndIsRetriedLater(t *testing.T) {
 	if len(res.Executed) != 0 {
 		t.Errorf("a commit that just failed was retried immediately: %+v", res)
 	}
-	if len(res.Skipped) != 1 {
-		t.Errorf("skipped = %+v", res.Skipped)
+	// Waiting, not skipped: "already built" is what this used to be called,
+	// and it hid a stalled pull request for two days (#79).
+	if len(res.Waiting) != 1 || len(res.Skipped) != 0 {
+		t.Errorf("waiting = %+v, skipped = %+v", res.Waiting, res.Skipped)
 	}
 
 	// But it is retried. A failure is not always about the commit — a registry

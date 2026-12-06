@@ -175,14 +175,17 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		PhaseTimeout:     env.PhaseTimeout,
 		Provenance:       wardenProvenance,
 		SourceAttester:   wardenProvenance,
-		Tasks:            buildTasks(env, runner),
-		Worktrees:        worktree.NewTrees(runner),
-		Proposer:         github.NewProposer(deps.GitHub),
-		KeepRoot:         filepath.Dir(deps.Store.Path()),
-		Services:         service.New(runner, log),
-		Checks:           deps.Checks,
-		Store:            deps.Store,
-		Log:              log,
+		// A passing gate counts once its note is on the remote: warden exits 0
+		// when its notes push fails, and never posts its status then (#79).
+		Notes:     provenance.NewNotes(runner),
+		Tasks:     buildTasks(env, runner),
+		Worktrees: worktree.NewTrees(runner),
+		Proposer:  github.NewProposer(deps.GitHub),
+		KeepRoot:  filepath.Dir(deps.Store.Path()),
+		Services:  service.New(runner, log),
+		Checks:    deps.Checks,
+		Store:     deps.Store,
+		Log:       log,
 	})
 	// The engine does not know about Options.Output; surfaces attach it per
 	// request. Recording it here keeps the plumbing in one place.

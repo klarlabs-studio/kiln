@@ -53,7 +53,7 @@ func TestAFullMachineDefersAWatchTickWithoutFailingIt(t *testing.T) {
 		t.Setenv(k, "")
 	}
 	t.Setenv("KILN_LOG_LEVEL", "fatal")
-	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-pass", "exit 0"))
+	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-pass", passingWarden))
 	fullMachine(t)
 
 	out, _, code := capture(t, "watch", "--once")

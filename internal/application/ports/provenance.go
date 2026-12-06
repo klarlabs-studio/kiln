@@ -2,6 +2,7 @@ package ports
 
 import (
 	"context"
+	"errors"
 
 	"go.klarlabs.de/kiln/internal/domain/isolation"
 )
@@ -48,3 +49,34 @@ func (a AlwaysProvenance) Verify(context.Context, string, string, isolation.Poli
 	}
 	return ProvenanceResult{DecisionReprove, reason}
 }
+
+// NotePublication answers whether a commit's warden note has reached the
+// remote everybody else verifies against.
+//
+// A passing gate produces two things kiln cannot see from warden's exit code:
+// the note on the remote, and — only when warden itself published that note —
+// the gate's commit status. warden treats a failed note push as degraded
+// success and exits 0, so kiln has to look for the note itself. Without this a
+// passing gate whose note stayed on the box was recorded as built, and the
+// pull request waited forever on a status nobody was going to post (#79).
+type NotePublication interface {
+	// Published reports whether remote holds a warden note for sha. An error
+	// means the remote could not be asked, which is not an answer either way.
+	Published(ctx context.Context, repoDir, remote, sha string) (bool, error)
+}
+
+// ErrProvenanceUnpublished reports a gate that passed but whose note is not on
+// the remote, or could not be confirmed there.
+//
+// Neither the commit's fault nor proof of anything: the change passed, but
+// nobody except this box can verify that it did, and the gate's status was
+// never posted. The run fails so the ledger keeps retrying it, and the retry
+// re-runs the gate, because warden posts its status only from a run in which
+// it published the note.
+var ErrProvenanceUnpublished = errors.New("gate passed, but its provenance note is not on the remote")
+
+// ErrNoRemote reports that the repository has no such remote at all: a local
+// checkout run by hand, with nowhere to publish to and nobody else to verify
+// against. Not a publication failure — there was never anywhere for the note
+// to go — so the engine says so and lets the run stand.
+var ErrNoRemote = errors.New("no such remote")
