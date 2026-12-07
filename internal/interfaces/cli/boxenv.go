@@ -1,0 +1,100 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/xml"
+	"fmt"
+	"maps"
+	"os"
+	"slices"
+	"strings"
+)
+
+// carried are the variables `kiln box install` copies from the installing
+// shell into the schedule.
+//
+// A launchd agent or a systemd user unit starts with almost no environment.
+// Without these the box signs keyless — on a machine with no OIDC identity
+// that is a browser device flow nobody answers — never skips a re-prove, and
+// posts as nobody. Every box on the first operator's machine had them written
+// into its plist by hand.
+//
+// An allowlist rather than "everything KILN_": each entry is a setting or a
+// reference to a credential, never the credential itself, because the unit is
+// a plain-text file. Tokens come from `kiln login` or a GitHub App key file.
+// KILN_DRY is left out on purpose: a rehearsal flag in the installing shell
+// would make a schedule that plans forever and publishes nothing.
+var carried = []string{
+	"KILN_COSIGN_KEY",
+	"KILN_COSIGN_SIGNING_CONFIG",
+	"KILN_COSIGN_TRUSTED_ROOT",
+	"KILN_TRUSTED_KEYS",
+	"KILN_GITHUB_APP_ID",
+	"KILN_GITHUB_APP_INSTALLATION_ID",
+	"KILN_GITHUB_APP_KEY_FILE",
+	"KILN_WARDEN",
+	"KILN_NOX",
+	"KILN_GORELEASER",
+	"KILN_PHASE_TIMEOUT",
+	"KILN_BUILD_CACHE_MAX_AGE",
+	"KILN_GOCACHE",
+	"KILN_GOCACHE_MAX_SIZE",
+	"KILN_MAX_PARALLEL",
+	"KILN_SLOT_DIR",
+	"KILN_MIN_FREE_GB",
+	"KILN_LOG_LEVEL",
+	// Where docker is, when it is not at the default socket — Docker Desktop
+	// on a fresh macOS account, colima, a remote builder.
+	"DOCKER_HOST",
+	"DOCKER_CONTEXT",
+}
+
+// carriedEnv reads the carried variables from this process's environment.
+//
+// COSIGN_PASSWORD is the one secret-shaped variable with a non-secret value:
+// an unencrypted key is used by setting it to the empty string, and unset it
+// makes cosign prompt. Only that empty value is carried.
+func carriedEnv() map[string]string {
+	out := map[string]string{}
+	for _, k := range carried {
+		if v, ok := os.LookupEnv(k); ok && v != "" {
+			out[k] = v
+		}
+	}
+	if v, ok := os.LookupEnv("COSIGN_PASSWORD"); ok && v == "" {
+		out["COSIGN_PASSWORD"] = ""
+	}
+	return out
+}
+
+// withheldPassword reports a non-empty COSIGN_PASSWORD that install will not
+// write into a plain-text unit.
+func withheldPassword() bool {
+	v, ok := os.LookupEnv("COSIGN_PASSWORD")
+	return ok && v != ""
+}
+
+// plistEnv renders the EnvironmentVariables entries after PATH.
+func (a *agent) plistEnv() string {
+	var b strings.Builder
+	for _, k := range slices.Sorted(maps.Keys(a.env)) {
+		fmt.Fprintf(&b, "<key>%s</key><string>%s</string>", xmlText(k), xmlText(a.env[k]))
+	}
+	return b.String()
+}
+
+// serviceEnv renders one quoted Environment= line per carried variable.
+func (a *agent) serviceEnv() string {
+	var b strings.Builder
+	for _, k := range slices.Sorted(maps.Keys(a.env)) {
+		v := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(a.env[k])
+		fmt.Fprintf(&b, "Environment=\"%s=%s\"\n", k, v)
+	}
+	return b.String()
+}
+
+func xmlText(s string) string {
+	var b bytes.Buffer
+	_ = xml.EscapeText(&b, []byte(s))
+	return b.String()
+}

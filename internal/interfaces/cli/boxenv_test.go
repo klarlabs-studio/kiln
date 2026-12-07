@@ -1,0 +1,81 @@
+package cli
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+// A box installed from the README used to get PATH and nothing else, so it
+// signed keyless — a device-flow hang on a machine with no browser in front
+// of it — and never skipped a re-prove. Every box on the first operator's
+// machine had KILN_COSIGN_KEY and the GitHub App written into its plist by
+// hand, which is an undocumented step by definition.
+func TestBoxCarriesKilnsOperatorSettingsIntoTheUnit(t *testing.T) {
+	t.Setenv("KILN_COSIGN_KEY", "k8s://signing/cosign-key")
+	t.Setenv("KILN_COSIGN_SIGNING_CONFIG", "/etc/kiln/signing_config.json")
+	t.Setenv("KILN_COSIGN_TRUSTED_ROOT", "/etc/kiln/trusted_root.json")
+	t.Setenv("KILN_TRUSTED_KEYS", "E/ke5rX9+WmV4nRgD87kAwwfKDAiCx3mnRMfjHxFq0k=")
+	t.Setenv("KILN_GITHUB_APP_ID", "5365857")
+	t.Setenv("KILN_GITHUB_APP_KEY_FILE", "/etc/kiln/app.pem")
+	t.Setenv("DOCKER_HOST", "unix:///Users/me/.docker/run/docker.sock")
+
+	a := &agent{repo: "/srv/app", every: 5 * time.Minute, exe: "/bin/kiln", env: carriedEnv()}
+	for goos, unit := range map[string]string{"darwin": a.plist(), "linux": a.service()} {
+		for _, want := range []string{
+			"KILN_COSIGN_KEY", "k8s://signing/cosign-key",
+			"KILN_COSIGN_SIGNING_CONFIG", "KILN_COSIGN_TRUSTED_ROOT",
+			"KILN_TRUSTED_KEYS", "KILN_GITHUB_APP_ID", "KILN_GITHUB_APP_KEY_FILE",
+			"DOCKER_HOST",
+		} {
+			if !strings.Contains(unit, want) {
+				t.Errorf("%s unit lacks %s:\n%s", goos, want, unit)
+			}
+		}
+	}
+}
+
+// The unit is a plain-text file in the home directory. A credential goes in
+// through `kiln login` or a key file, never into the schedule.
+func TestBoxNeverWritesASecretIntoTheUnit(t *testing.T) {
+	for _, k := range []string{"GITHUB_TOKEN", "GH_TOKEN", "KILN_TOKEN", "KILN_WEBHOOK_SECRET"} {
+		t.Setenv(k, "secret-"+k)
+	}
+	t.Setenv("COSIGN_PASSWORD", "hunter2")
+
+	a := &agent{repo: "/srv/app", every: 5 * time.Minute, exe: "/bin/kiln", env: carriedEnv()}
+	for _, unit := range []string{a.plist(), a.service()} {
+		if strings.Contains(unit, "secret-") || strings.Contains(unit, "hunter2") {
+			t.Errorf("a secret reached the unit:\n%s", unit)
+		}
+	}
+}
+
+// An unencrypted key is used with COSIGN_PASSWORD set and empty; unset, cosign
+// prompts. The empty value is not a secret and has to survive the install.
+func TestBoxKeepsAnEmptyCosignPassword(t *testing.T) {
+	t.Setenv("KILN_COSIGN_KEY", "/etc/kiln/cosign.key")
+	t.Setenv("COSIGN_PASSWORD", "")
+
+	env := carriedEnv()
+	if v, ok := env["COSIGN_PASSWORD"]; !ok || v != "" {
+		t.Errorf("COSIGN_PASSWORD = %q, %v; want carried and empty", v, ok)
+	}
+}
+
+// KILN_DRY in the installing shell is a rehearsal flag. A schedule that
+// inherited it would plan forever and publish nothing, silently.
+func TestBoxDoesNotCarryADryRun(t *testing.T) {
+	t.Setenv("KILN_DRY", "1")
+	if _, ok := carriedEnv()["KILN_DRY"]; ok {
+		t.Error("KILN_DRY carried into the schedule")
+	}
+}
+
+func TestPlistValuesAreEscaped(t *testing.T) {
+	a := &agent{repo: "/srv/app", every: 5 * time.Minute, exe: "/bin/kiln",
+		env: map[string]string{"KILN_COSIGN_KEY": "hashivault://a&b<c>"}}
+	if !strings.Contains(a.plist(), "hashivault://a&amp;b&lt;c&gt;") {
+		t.Errorf("value not escaped:\n%s", a.plist())
+	}
+}

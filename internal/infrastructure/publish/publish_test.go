@@ -820,6 +820,46 @@ func TestKeyedSigningUsesTheConfiguredKey(t *testing.T) {
 	}
 }
 
+// TestAPrivateSigstoreIsUsedForEverySignature covers a box that signs against
+// its own transparency log instead of the public one. cosign checks the log
+// entry it just wrote before it pushes anything, so the signing config alone is
+// not enough: without the matching trusted root it refuses its own signature
+// with "not enough verified log entries". Both go to every signing call, or a
+// signature and its provenance end up in two different logs.
+func TestAPrivateSigstoreIsUsedForEverySignature(t *testing.T) {
+	repo := gittest.New(t)
+	head := repo.Commit("first", "Dockerfile", "FROM scratch\n")
+	fake := dockerFake(t)
+
+	d := newPublisher(fake)
+	d.SigningKey = "cosign.key"
+	d.SigningConfig = "/etc/kiln/signing_config.json"
+	d.TrustedRoot = "/etc/kiln/trusted_root.json"
+
+	if _, err := d.Publish(t.Context(), ports.PublishRequest{
+		RepoDir: repo.Dir, SHA: head,
+		Ref: "refs/heads/main", Artifact: cfg(config.TagSHA, config.TagLatest),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, sub := range []string{"cosign sign", "cosign attest"} {
+		call := fake.Find(sub)
+		if call == nil {
+			t.Fatalf("no %s: %s", sub, fake.Transcript())
+		}
+		for _, want := range []string{
+			"--key cosign.key",
+			"--signing-config /etc/kiln/signing_config.json",
+			"--trusted-root /etc/kiln/trusted_root.json",
+		} {
+			if !strings.Contains(call.String(), want) {
+				t.Errorf("%s = %q, want %q", sub, call.String(), want)
+			}
+		}
+	}
+}
+
 // TestKeylessSigningStaysTheDefault pins the no-key path, so configuring keyed
 // signing for one box cannot quietly change what every other box does.
 func TestKeylessSigningStaysTheDefault(t *testing.T) {
@@ -836,6 +876,11 @@ func TestKeylessSigningStaysTheDefault(t *testing.T) {
 
 	if sign := fake.Find("cosign sign"); sign == nil || strings.Contains(sign.String(), "--key") {
 		t.Errorf("cosign sign = %v, want no key", sign)
+	}
+	// Nor a private log: cosign's own default, the public Sigstore instance.
+	if sign := fake.Find("cosign sign"); sign == nil ||
+		strings.Contains(sign.String(), "--signing-config") || strings.Contains(sign.String(), "--trusted-root") {
+		t.Errorf("cosign sign = %v, want cosign's default log", sign)
 	}
 }
 

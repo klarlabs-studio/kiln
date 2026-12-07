@@ -66,6 +66,10 @@ type Goreleaser struct {
 	// artifacts themselves from `.goreleaser.yaml`, so this covers only the
 	// attestation kiln attaches.
 	SigningKey string
+	// SigningConfig and TrustedRoot select a private Sigstore instance, as
+	// on the image path.
+	SigningConfig string
+	TrustedRoot   string
 }
 
 // AssetUploader attaches a file to an existing release. It is an interface so
@@ -78,10 +82,7 @@ type AssetUploader interface {
 // signingArgs prefixes a cosign signing invocation with the configured key,
 // exactly as the image publisher does.
 func (g *Goreleaser) signingArgs(args ...string) []string {
-	if g.SigningKey == "" {
-		return args
-	}
-	return append([]string{args[0], "--key", g.SigningKey}, args[1:]...)
+	return cosignSigning(g.SigningKey, g.SigningConfig, g.TrustedRoot, args...)
 }
 
 // ProvenanceAsset is the file name the release provenance is attached under.
