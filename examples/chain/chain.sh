@@ -11,7 +11,7 @@
 #   2. a RollOps CLI built from a pinned commit, in-process against a SQLite
 #      file — no daemon, no cluster, no shared state;
 #   3. warden gates a commit, kiln builds, signs and attests it;
-#   4. the REGISTRAR — the step ADR 0002 proposes to replace the manual admin
+#   4. the REGISTRAR — the step ADR 0002 decided should replace the manual admin
 #      registration — verifies the image with `kiln verify --policy` first, and
 #      only then registers the artifact and creates the release in RollOps, with
 #      the source read from the provenance that verified;
@@ -88,8 +88,9 @@ done_phase "rollops project"
 
 # --- 3. warden gates, kiln builds and signs --------------------------------
 phase "warden + kiln: gate, build, sign, attest"
-# The remote here is a local bare repository, which names no repository kiln
-# can record; RollOps refuses a release without one. GITHUB_REPOSITORY is
+# The remote here is a local bare repository. kiln records any http(s) or ssh
+# remote as the source, but a local path names nothing a reader could resolve,
+# and RollOps refuses a release without a repository. GITHUB_REPOSITORY is
 # kiln's documented override for exactly that.
 export GITHUB_REPOSITORY=example/chain-example
 (cd "$OUT" && COSIGN_PASSWORD='' cosign generate-key-pair >/dev/null 2>&1)

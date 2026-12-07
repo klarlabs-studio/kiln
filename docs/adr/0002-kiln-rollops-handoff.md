@@ -1,7 +1,8 @@
 # ADR 0002: RollOps registers what it can verify; kiln holds no RollOps credential
 
-- Status: proposed (2026-12-07, priority 4). The owner decides, because the
-  boundary between kiln and RollOps is the question.
+- Status: accepted (2026-12-07): option B. Proposed the same day under
+  priority 4; the owner decided, because the boundary between kiln and RollOps
+  is the question.
 - Deciders: owner
 
 ## Context
@@ -77,7 +78,7 @@ bodies and an admin runs `rollops artifact register` and `release create`.
 Rejected: it is still a person with admin rights after every build, which is
 the problem.
 
-## Decision (proposed)
+## Decision
 
 B. `examples/chain/chain.sh` demonstrates it end to end against a local RollOps
 with a script standing in for the watch: it verifies with `kiln verify --policy
@@ -93,7 +94,7 @@ What each side has to change:
 | RollOps | verify-then-register in the image watch (B itself) | 0 manual steps |
 | RollOps | `ROLLOPS_COSIGN_TRUSTED_ROOT` (private log) and a key list | finding 1; ADR 0001 |
 | RollOps | validation errors that name the field | finding 3 |
-| kiln | record the source repository for any remote, not only GitHub | finding 2 |
+| kiln | record the source repository for any remote, not only GitHub (done with the acceptance: `gitcli.SourceURI`, credentials stripped; a local path still records none) | finding 2 |
 | kiln | `kiln verify --json` reports `sourceRepository` and `sourceRef` (done in this change) | the registrar's input |
 
 If the owner prefers A, the RollOps prerequisite is the scoped `catalog.publish`
