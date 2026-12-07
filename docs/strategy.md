@@ -102,6 +102,10 @@ only Homebrew; follow the README and nothing else.
   encountered names its fix (counted, target 100%).
 - Exit: a box left running for **7 days** on each target needs **0** manual
   interventions, and any failure shows a reason on the pull request.
+- Status 2026-12-07: [`evidence/2026-12-07-onboarding.md`](evidence/2026-12-07-onboarding.md).
+  Machine time 32 s (Go, real PR) and 13 s (container), median of 3; ten
+  frictions found, eight fixed in kiln; the 7-day box and a clean macOS account
+  not done.
 
 **3. `kiln verify` as the acquisition path.** Verification must work for
 somebody who has never run kiln.

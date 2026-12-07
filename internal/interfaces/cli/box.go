@@ -3,9 +3,11 @@ package cli
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -92,6 +94,9 @@ type agent struct {
 	// branchesOnly runs `poll` rather than `watch`: the tracked branch, no
 	// pull requests, no tags, and no GitHub token needed for any of it.
 	branchesOnly bool
+	// env is kiln's operator configuration, captured from the installing
+	// shell. See carried.
+	env map[string]string
 }
 
 // command is what the schedule runs.
@@ -120,7 +125,10 @@ func newAgent(repo string, every time.Duration, branchesOnly bool) (*agent, erro
 	}
 	exe = scheduledPath(exe)
 
-	a := &agent{repo: repo, every: every, exe: exe, goos: runtime.GOOS, branchesOnly: branchesOnly}
+	a := &agent{
+		repo: repo, every: every, exe: exe, goos: runtime.GOOS, branchesOnly: branchesOnly,
+		env: carriedEnv(),
+	}
 	a.label = "de.klarlabs.kiln." + sanitise(filepath.Base(repo))
 
 	home, err := os.UserHomeDir()
@@ -168,7 +176,16 @@ func (a *agent) install(ctx context.Context, io IO) error {
 	}
 	io.print(fmt.Sprintf("watching %s (%s) every %s\n", a.repo, scope, a.every))
 	io.print("  unit  " + a.unit + "\n")
-	io.print("  logs  " + a.logPath() + "\n\n")
+	io.print("  logs  " + a.logPath() + "\n")
+	if len(a.env) > 0 {
+		io.print("  env   " + strings.Join(slices.Sorted(maps.Keys(a.env)), ", ") + "\n")
+	}
+	if withheldPassword() {
+		io.print("\nCOSIGN_PASSWORD is set but was not written into the unit: it is a secret and the\n" +
+			"unit is a plain-text file. The box will wait on cosign's prompt. Use a KMS or k8s://\n" +
+			"key, or an unencrypted key file with COSIGN_PASSWORD set and empty.\n")
+	}
+	io.print("\n")
 	io.print("It ticks as you, with your toolchain, and reads the token from `kiln login`.\n")
 	io.print("Stop it with: kiln box uninstall\n")
 	return nil
@@ -324,7 +341,7 @@ func (a *agent) plist() string {
   </array>
   <key>WorkingDirectory</key><string>%s</string>
   <key>EnvironmentVariables</key>
-  <dict><key>PATH</key><string>%s</string></dict>
+  <dict><key>PATH</key><string>%s</string>%s</dict>
   <key>StartInterval</key><integer>%d</integer>
   <key>RunAtLoad</key><true/>
   <key>StandardOutPath</key><string>%s</string>
@@ -332,7 +349,8 @@ func (a *agent) plist() string {
   <key>ProcessType</key><string>Background</string>
 </dict>
 </plist>
-`, a.label, a.exe, a.command(), a.repo, a.path(), int(a.every.Seconds()), a.logPath(), a.logPath())
+`, a.label, a.exe, a.command(), a.repo, xmlText(a.path()), a.plistEnv(),
+		int(a.every.Seconds()), a.logPath(), a.logPath())
 }
 
 func (a *agent) service() string {
@@ -343,10 +361,10 @@ Description=kiln tick for %s
 Type=oneshot
 WorkingDirectory=%s
 Environment=PATH=%s
-ExecStart=%s %s --once
+%sExecStart=%s %s --once
 StandardOutput=append:%s
 StandardError=append:%s
-`, a.repo, a.repo, a.path(), a.exe, a.command(), a.logPath(), a.logPath())
+`, a.repo, a.repo, a.path(), a.serviceEnv(), a.exe, a.command(), a.logPath(), a.logPath())
 }
 
 func (a *agent) timer() string {

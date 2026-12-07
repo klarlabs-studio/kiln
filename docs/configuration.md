@@ -362,7 +362,7 @@ services:
     image: postgres:16
     port: 5432                    # the port *inside* the container
     env:
-      POSTGRES_PASSWORD: test
+      POSTGRES_HOST_AUTH_METHOD: trust   # loopback-only and thrown away after the gate
     ready: pg_isready -U postgres
     ready_timeout: 60s
 ```
@@ -373,6 +373,11 @@ The gate and every task get the address:
 KILN_SERVICE_POSTGRES_HOST=127.0.0.1
 KILN_SERVICE_POSTGRES_PORT=54190
 ```
+
+**No password in the file.** The database is bound to loopback and destroyed
+after the gate, so `trust` costs nothing, and a literal `POSTGRES_PASSWORD`
+here is exactly what a secret scanner in the gate flags: `warden init`'s
+default `security-scan` step failed the first onboarding run on it.
 
 **The host port is docker's choice, not yours.** A kiln box runs many
 repositories; two pipelines that both bound 5432 would collide, and the symptom

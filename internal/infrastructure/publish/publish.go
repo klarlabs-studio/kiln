@@ -51,6 +51,11 @@ type Docker struct {
 	// See envconfig.Env.CosignKey for what the value may be and why a
 	// self-hosted builder needs one.
 	SigningKey string
+	// SigningConfig and TrustedRoot point cosign at a private Sigstore
+	// instance (KILN_COSIGN_SIGNING_CONFIG, KILN_COSIGN_TRUSTED_ROOT). Empty
+	// keeps cosign's default, the public one.
+	SigningConfig string
+	TrustedRoot   string
 	// Nox is the scanner used to build an SBOM when an artifact asks for one
 	// (KILN_NOX). Only read when artifact.sbom is set.
 	Nox string
@@ -64,20 +69,15 @@ func NewDocker(r execx.Runner, log ports.Logger) *Docker {
 	return &Docker{Runner: r, Log: log, Docker: "docker", Cosign: "cosign", PushRetries: 3}
 }
 
-// signingArgs prefixes a cosign signing invocation with the configured key.
+// signingArgs prefixes a cosign signing invocation with the configured key
+// and, when set, the private Sigstore instance to log to. See cosignSigning.
 //
 // Keyed and keyless are the same command with one flag between them, so the
 // two paths share every retry, every error and every test — a keyed signature
 // cannot silently take a different route through this package than the keyless
 // one it replaced.
 func (d *Docker) signingArgs(args ...string) []string {
-	if d.SigningKey == "" {
-		return args
-	}
-	// After the subcommand, before the reference: cosign accepts flags in any
-	// position, but keeping them adjacent to the subcommand keeps the logged
-	// command readable.
-	return append([]string{args[0], "--key", d.SigningKey}, args[1:]...)
+	return cosignSigning(d.SigningKey, d.SigningConfig, d.TrustedRoot, args...)
 }
 
 // Publish builds the image from a fresh checkout, pushes every tag, resolves

@@ -6,14 +6,21 @@ All notable changes to kiln are documented here. The format follows
 
 ## [Unreleased]
 
-### Security
+### Added
 
-- **Dependency advisories fixed.** `golang.org/x/net` v0.58.0 → v0.63.0
-  (GO-2026-6603, -6610, -6611, -6612, -6617, -6860, -6866),
-  `go.opentelemetry.io/otel` v1.45.0 → v1.48.0 (GO-2026-6974, -6975,
-  GHSA-q7gw-24fr-5p69), `github.com/gorilla/websocket` v1.5.3 → the fixed
-  upstream commit (GO-2026-6278; no tagged release carries the fix yet).
-  `govulncheck` now reports none.
+- **A private transparency log.** `KILN_COSIGN_SIGNING_CONFIG` and
+  `KILN_COSIGN_TRUSTED_ROOT` point every signature and attestation at your own
+  Sigstore instance instead of the public log. Both or neither, refused at boot
+  otherwise; `kiln doctor` says which log a signature goes to, which it did not
+  before even for keyed signing.
+- **`kiln box install` carries kiln's settings into the schedule**: the signing
+  key reference, the private log, `KILN_TRUSTED_KEYS`, the GitHub App, the
+  limits, `DOCKER_HOST`. A box installed from the README used to get `PATH` and
+  nothing else, and signed keyless: a browser prompt nobody answers. Tokens and
+  a non-empty `COSIGN_PASSWORD` are never written into the unit.
+- **`kiln init` writes `prove.setup` from the lockfile** it finds (npm, pnpm,
+  yarn, uv), adds `/.kiln/` to `.gitignore`, and names `warden init` as the
+  next step when there is no gate.
 
 ### Changed
 
@@ -21,6 +28,22 @@ All notable changes to kiln are documented here. The format follows
   otel releases declare `go 1.26.0`, so the floor could not stay at 1.25.
 
 ### Fixed
+
+- **warden's exit 4 is no longer read as "the gate failed".** warden 0.33.1+
+  exits 4 when the gate passed but its note could not be published, including
+  in a repository with no remote at all, so the README's first `kiln run` on a
+  fresh repository went red, a same-repo pull request whose note push failed
+  was charged to the commit and retried daily, and a fork's gate could never
+  pass. Kiln now treats 4 as a passed gate and applies the #79 check: no
+  remote or a fork passes, a remote without the note fails as "provenance not
+  published" on the box's backoff.
+- **`kiln doctor` warns about a repository with no `.warden.yaml`**: the gate
+  then runs only warden's credential scan and `Kiln / Prove` goes green with
+  no tests run.
+- **A gate that could not run names `prove.setup`** when none is configured.
+- **The `services` example no longer trips the gate's secret scan**: it used
+  `POSTGRES_PASSWORD: test`, which `warden init`'s nox step fails as a
+  hardcoded password.
 
 - **A passing gate whose note never reached the remote no longer stalls the
   pull request** ([#79](https://github.com/klarlabs-studio/kiln/issues/79)).
@@ -34,6 +57,15 @@ All notable changes to kiln are documented here. The format follows
   `docs/operating.md`.
 - **`kiln watch` says `wait`, not `skip … (already built)`, for a commit held
   back by a failure**, with the retry time. The backoff line is logged at info.
+
+### Security
+
+- **Dependency advisories fixed.** `golang.org/x/net` v0.58.0 → v0.63.0
+  (GO-2026-6603, -6610, -6611, -6612, -6617, -6860, -6866),
+  `go.opentelemetry.io/otel` v1.45.0 → v1.48.0 (GO-2026-6974, -6975,
+  GHSA-q7gw-24fr-5p69), `github.com/gorilla/websocket` v1.5.3 → the fixed
+  upstream commit (GO-2026-6278; no tagged release carries the fix yet).
+  `govulncheck` now reports none.
 
 ## [0.10.0] - 2026-10-31
 

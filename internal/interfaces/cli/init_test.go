@@ -2,6 +2,7 @@ package cli
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -99,6 +100,51 @@ func TestAMissingGateIsSaidOutLoud(t *testing.T) {
 	if !strings.Contains(out, "no .warden.yaml") {
 		t.Errorf("output = %q, want the missing gate named", out)
 	}
+	// And the next step has to be a command, not a file format to go and
+	// learn: the first onboarding run stalled here, on "write .warden.yaml".
+	if !strings.Contains(out, "warden init") {
+		t.Errorf("output = %q, want the command that writes the gate", out)
+	}
+}
+
+// The ledger, the lock and the box log live in .kiln/. In a repository that
+// does not ignore it, the first `git add -A` after a run commits the ledger —
+// which is what the first onboarding run did.
+func TestInitIgnoresKilnsOwnStateDirectory(t *testing.T) {
+	repo := gittest.New(t)
+	repo.Commit("first", "main.go", "package main\n")
+
+	out, _ := initIn(t, repo.Dir)
+
+	if exec.Command("git", "-C", repo.Dir, "check-ignore", "-q", ".kiln/state.json").Run() != nil {
+		t.Errorf(".kiln/ is not ignored after init; output:\n%s", out)
+	}
+	if !strings.Contains(out, ".gitignore") {
+		t.Errorf("init changed .gitignore without saying so:\n%s", out)
+	}
+}
+
+// An existing .gitignore is appended to, never replaced, and a repository
+// that already ignores .kiln/ is left alone.
+func TestInitKeepsAnExistingGitignore(t *testing.T) {
+	repo := gittest.New(t)
+	repo.Commit("first", ".gitignore", "/bin/\n")
+
+	initIn(t, repo.Dir)
+	body, err := os.ReadFile(filepath.Join(repo.Dir, ".gitignore"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(body), "/bin/\n") || !strings.Contains(string(body), "/.kiln/") {
+		t.Errorf(".gitignore = %q", body)
+	}
+
+	// Already ignored: a second init must not add a second line.
+	initIn(t, repo.Dir, "--force")
+	again, _ := os.ReadFile(filepath.Join(repo.Dir, ".gitignore"))
+	if strings.Count(string(again), ".kiln") != 1 {
+		t.Errorf(".gitignore after a second init = %q", again)
+	}
 }
 
 func TestAnExistingPipelineIsNotClobbered(t *testing.T) {
@@ -178,5 +224,44 @@ func TestSlugsAreReadFromBothRemoteForms(t *testing.T) {
 		if got := repoSlug(url); got != want {
 			t.Errorf("repoSlug(%q) = %q, want %q", url, got, want)
 		}
+	}
+}
+
+// kiln gates a fresh worktree, so a Node repository's gate has no
+// node_modules unless something installs them. The first containerized
+// onboarding run failed its first build on exactly that.
+func TestALockfileBecomesAProveSetup(t *testing.T) {
+	for lockfile, want := range map[string]string{
+		"package-lock.json": "npm ci",
+		"pnpm-lock.yaml":    "pnpm install --frozen-lockfile",
+		"yarn.lock":         "yarn install --frozen-lockfile",
+		"uv.lock":           "uv sync --frozen",
+	} {
+		t.Run(lockfile, func(t *testing.T) {
+			repo := gittest.New(t)
+			repo.Commit("first", lockfile, "{}\n")
+
+			out, body := initIn(t, repo.Dir)
+			if !strings.Contains(body, "setup: "+want) {
+				t.Errorf("pipeline does not install with %q:\n%s", want, body)
+			}
+			if !strings.Contains(out, lockfile) {
+				t.Errorf("init did not say why it added a setup:\n%s", out)
+			}
+			if _, err := config.Parse(strings.NewReader(body)); err != nil {
+				t.Errorf("generated pipeline does not load: %v", err)
+			}
+		})
+	}
+}
+
+// A Go module needs no install step: the gate downloads modules itself.
+func TestNoLockfileMeansNoSetup(t *testing.T) {
+	repo := gittest.New(t)
+	repo.Commit("first", "go.mod", "module example.com/x\n")
+
+	_, body := initIn(t, repo.Dir)
+	if strings.Contains(body, "setup:") {
+		t.Errorf("pipeline has a setup nothing asked for:\n%s", body)
 	}
 }

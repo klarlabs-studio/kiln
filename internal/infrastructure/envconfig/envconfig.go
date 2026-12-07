@@ -90,6 +90,13 @@ type Env struct {
 	// filename, fail, and the failing argument would reach the logs and the
 	// git-tracked run ledger.
 	CosignKey string
+	// CosignSigningConfig and CosignTrustedRoot point cosign at a private
+	// Sigstore instance (KILN_COSIGN_SIGNING_CONFIG, KILN_COSIGN_TRUSTED_ROOT):
+	// a box on your own hardware that logs to your own transparency log rather
+	// than the public one. Both or neither; see validateSigstore. Empty keeps
+	// cosign's default, the public Sigstore instance.
+	CosignSigningConfig string
+	CosignTrustedRoot   string
 	// Token authorizes GitHub Checks and the PR fork lookup. Without it, Kiln
 	// posts no Checks and treats every pull request as a fork.
 	Token string
@@ -163,8 +170,12 @@ func Load() Env {
 		Goreleaser:  firstNonEmpty(os.Getenv("KILN_GORELEASER"), DefaultGoreleaser),
 		TrustedKeys: splitList(os.Getenv("KILN_TRUSTED_KEYS")),
 		CosignKey:   strings.TrimSpace(os.Getenv("KILN_COSIGN_KEY")),
-		Token:       firstNonEmpty(os.Getenv("GITHUB_TOKEN"), os.Getenv("GH_TOKEN")),
-		Repository:  os.Getenv("GITHUB_REPOSITORY"),
+
+		CosignSigningConfig: strings.TrimSpace(os.Getenv("KILN_COSIGN_SIGNING_CONFIG")),
+		CosignTrustedRoot:   strings.TrimSpace(os.Getenv("KILN_COSIGN_TRUSTED_ROOT")),
+
+		Token:      firstNonEmpty(os.Getenv("GITHUB_TOKEN"), os.Getenv("GH_TOKEN")),
+		Repository: os.Getenv("GITHUB_REPOSITORY"),
 
 		GitHubAppID:             strings.TrimSpace(os.Getenv("KILN_GITHUB_APP_ID")),
 		GitHubAppInstallationID: strings.TrimSpace(os.Getenv("KILN_GITHUB_APP_INSTALLATION_ID")),
