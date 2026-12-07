@@ -17,11 +17,13 @@ This folder is the kit:
 
 ## Before the first session
 
-- [ ] **Release first.** Participants install with Homebrew, so they get the
-      last tagged release. The onboarding fixes of priority 2 and 3 (#104,
-      #105) are only on `main` until a release is cut; a trial on 0.10.0 would
-      re-measure friction already fixed, including a red first `kiln run` on a
-      fresh repository.
+- [ ] **Release first: 0.11.0.** Participants install with Homebrew, so they
+      get the last tagged release. The owner agreed to cut 0.11.0 once #105
+      merges (its changelog section is prepared there, untagged). It carries
+      the onboarding fixes of priority 2 and 3 (#104, #105); a trial on 0.10.0
+      would re-measure friction already fixed, including a red first
+      `kiln run` on a fresh repository. Check `kiln version` says 0.11.0 or
+      later before the first session.
 - [ ] Run `scripts/onboarding-measure.sh go` and `… container` against the
       released binary (`KILN=$(which kiln)`), so a failure on the day is the
       participant's finding and not a broken release.
