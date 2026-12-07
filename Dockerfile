@@ -6,7 +6,10 @@
 # Running kiln inside this container is for the HTTP surface (kilnd) and for
 # operators who mount a socket and a toolchain in deliberately.
 
-FROM golang:1.26-bookworm AS build
+# Both base images are pinned by digest, with the tag beside it for the reader
+# and for Dependabot, which bumps the pair together (.github/dependabot.yml).
+# A tag can be moved under a build; a digest cannot.
+FROM golang:1.26-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 AS build
 
 WORKDIR /src
 
@@ -39,12 +42,14 @@ RUN go build -trimpath \
 
 # nonroot: kiln has no reason to be root, and an image that builds other
 # people's code is exactly the wrong place to make an exception.
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 
 LABEL org.opencontainers.image.title="kiln" \
       org.opencontainers.image.description="Signed-artifact factory: prove a commit through warden, build it, sign the digest with cosign." \
       org.opencontainers.image.source="https://github.com/klarlabs-studio/kiln" \
-      org.opencontainers.image.licenses="MIT"
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.vendor="Klarlabs"
+LABEL maintainer="Klarlabs <https://github.com/klarlabs-studio/kiln/issues>"
 
 COPY --from=build /out/kiln  /usr/local/bin/kiln
 COPY --from=build /out/kilnd /usr/local/bin/kilnd
@@ -53,6 +58,15 @@ USER nonroot:nonroot
 WORKDIR /workspace
 
 EXPOSE 8088
+
+# No probe in the image, on purpose. The default process is `kiln version`,
+# which exits at once, so a probe would only ever see a stopped container; and
+# distroless has no shell or curl to run one with. kilnd answers GET /healthz
+# on 8088: whoever runs it as a service probes that from the orchestrator
+# (an HTTP liveness probe), which needs nothing inside the image. A probe baked
+# in here would mark every `kiln watch` or one-shot container unhealthy.
+# nox:ignore IAC-341 -- one-shot default process and no shell; kilnd's /healthz is probed by the orchestrator
+HEALTHCHECK NONE
 
 ENTRYPOINT ["/usr/local/bin/kiln"]
 CMD ["version"]
