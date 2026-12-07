@@ -8,6 +8,12 @@ All notable changes to kiln are documented here. The format follows
 
 ### Added
 
+- **`examples/chain/`**: Warden → Kiln → RollOps on one machine, against a local
+  RollOps, with a registrar that verifies before it registers (ADR 0002,
+  proposed) and a third-party transcript.
+- `kiln verify --json` reports `sourceRepository` and `sourceRef` beside
+  `sourceCommit`.
+
 - **`kiln verify` works against a private transparency log**: `--trusted-root`,
   or `signature.trustedRoot` in a policy. Without it, an artifact signed into
   your own Rekor failed with "0 < 1"; the refusal now names the fix.
@@ -35,6 +41,8 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **An attestation with no builder id is refused as having none**, not as
+  "built by an unrecorded ref".
 - **A GitHub Actions provenance reads right in `kiln verify`**: its ref is
   reported, and the source-gate line says what would check the commit.
 - **warden's exit 4 is no longer read as "the gate failed".** warden 0.33.1+

@@ -1,0 +1,20 @@
+# 2026-12-07T12:11:20Z — verified with: cosign.pub, trusted_root.json, the gate's public key
+$ kiln verify --policy policy.yaml localhost:5577/chain-example@sha256:494c871e977f6ade7a1903a77c39d045502d90a924aaf173c7a1886c36f8c7bc
+policy requires:
+  - signature by the pinned key $OUT/public/cosign.pub
+  - transparency log entries checked against $OUT/public/trusted_root.json
+  - built by https://github.com/klarlabs-studio/kiln@
+  - source verdict signed by a pinned gate key
+
+localhost:5577/chain-example@sha256:494c871e977f6ade7a1903a77c39d045502d90a924aaf173c7a1886c36f8c7bc
+
+  ok       signature    cosign accepted the pinned key
+  ok       provenance   built from caeb129 on refs/heads/main
+  ok       builder      https://github.com/klarlabs-studio/kiln@dev
+  ok       source gate  https://warden.klarlabs.de at caeb129, signed by 47064e574addfb07 (no allowed-gate policy set)
+
+chain verified end to end
+
+# the ungated commit, refused by the registrar
+REFUSED localhost:5577/chain-example@sha256:0419d67d89dfa60525ea81c8379f07efa9a02c5ffc52f1cae17f4686b434f0fd
+  FAIL  source gate: this artifact carries no source summary

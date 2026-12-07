@@ -150,8 +150,13 @@ type jsonReport struct {
 	Complete  bool       `json:"complete"`
 	Links     []jsonLink `json:"links"`
 	Commit    string     `json:"sourceCommit,omitempty"`
-	Builder   string     `json:"builder,omitempty"`
-	Error     string     `json:"error,omitempty"`
+	// Repository and Ref are the rest of the verified source: what a
+	// registrar records as the release's source, read from the provenance
+	// that just verified rather than from whoever asked.
+	Repository string `json:"sourceRepository,omitempty"`
+	Ref        string `json:"sourceRef,omitempty"`
+	Builder    string `json:"builder,omitempty"`
+	Error      string `json:"error,omitempty"`
 }
 
 type jsonLink struct {
@@ -176,6 +181,11 @@ func emitJSON(io IO, report verify.Report, verifyErr error) error {
 	}
 	if report.Statement != nil {
 		out.Commit = report.Statement.SourceCommit()
+		out.Repository = report.Statement.Predicate.BuildDefinition.ExternalParameters.Repository
+		out.Ref = report.Statement.Predicate.BuildDefinition.ExternalParameters.SourceRef()
+		if out.Repository == "" && report.Statement.Predicate.BuildDefinition.ExternalParameters.Workflow != nil {
+			out.Repository = report.Statement.Predicate.BuildDefinition.ExternalParameters.Workflow.Repository
+		}
 		out.Builder = report.Statement.Predicate.RunDetails.Builder.ID
 	}
 	if verifyErr != nil {

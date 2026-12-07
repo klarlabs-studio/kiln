@@ -272,7 +272,7 @@ func (v *Verifier) checkProvenance(ctx context.Context, opts Options) (*attest.S
 	return &stmt, Link{
 		"provenance", Pass,
 		fmt.Sprintf("built from %s on %s", short(stmt.SourceCommit()),
-			orNone(stmt.Predicate.BuildDefinition.ExternalParameters.SourceRef())),
+			orNoRef(stmt.Predicate.BuildDefinition.ExternalParameters.SourceRef())),
 	}
 }
 
@@ -384,9 +384,12 @@ func checkBuilder(stmt attest.Statement, allowed []string) Link {
 		return Link{"builder", Pass, id}
 	}
 
+	if id == "" {
+		return Link{"builder", Fail, "the provenance names no builder, so nothing says who made this claim"}
+	}
 	if !builderAllowed(id, allowed) {
 		return Link{"builder", Fail, fmt.Sprintf(
-			"built by %s, which the policy does not allow", orNone(id))}
+			"built by %s, which the policy does not allow", id)}
 	}
 	return Link{"builder", Pass, id}
 }
@@ -660,7 +663,18 @@ func short(sha string) string {
 	return sha[:7]
 }
 
+// orNone names a field the attestation left empty. Generic on purpose: it
+// used to say "an unrecorded ref" for every field, so a missing builder id
+// was refused as "built by an unrecorded ref".
 func orNone(s string) string {
+	if s == "" {
+		return "(not recorded)"
+	}
+	return s
+}
+
+// orNoRef is orNone for a ref, where the sentence reads "built from X on …".
+func orNoRef(s string) string {
 	if s == "" {
 		return "an unrecorded ref"
 	}

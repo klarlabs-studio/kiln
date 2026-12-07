@@ -48,3 +48,21 @@ func TestAGitHubActionsProvenanceReadsRight(t *testing.T) {
 		t.Errorf("source gate detail = %q, want it to say what would check the commit", src.Detail)
 	}
 }
+
+// An attestation with no builder id was refused as "built by an unrecorded
+// ref": the placeholder for a missing ref, reused for every missing field.
+// A refusal that names the wrong thing sends the reader looking for a ref.
+func TestAMissingBuilderIsCalledAMissingBuilder(t *testing.T) {
+	fake := healthy(t, statement(t, nil))
+	stmt := statement(t, nil)
+	stmt.Predicate.RunDetails.Builder.ID = ""
+	fake.On("cosign verify-attestation", execx.Response{Stdout: envelope(t, stmt)})
+
+	opts := keyed()
+	opts.AllowedBuilders = []string{"https://github.com/klarlabs-studio/kiln@"}
+	report, _ := New(fake).Verify(t.Context(), opts)
+	got := link(report, "builder")
+	if got.Status != Fail || strings.Contains(got.Detail, "ref") || !strings.Contains(got.Detail, "no builder") {
+		t.Errorf("builder = %s %q", got.Status, got.Detail)
+	}
+}

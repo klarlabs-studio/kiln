@@ -152,6 +152,12 @@ manual step.
   warden note using only published public keys (transcript committed).
 - Exit: a deliberately ungated commit is refused at deploy, and the refusal
   names the missing link.
+- Status 2026-12-07: handoff designed in [ADR 0002](adr/0002-kiln-rollops-handoff.md)
+  (proposed: RollOps registers what it verifies; no RollOps credential on the
+  box). [`evidence/2026-12-07-chain.md`](evidence/2026-12-07-chain.md): a
+  local chain to a RollOps release in 17–18 s, three clean runs, with a
+  third-party transcript and an ungated commit refused by name. No deploy (no
+  cluster), and RollOps cannot yet verify a private-log signature.
 
 **5. External validation.** Three developers outside klarlabs, each given the
 priority 2 or 3 path and no help.
