@@ -408,10 +408,7 @@ func (s *Server) repoLock(ctx context.Context) (*lock.Lock, error) {
 }
 
 func repoName(d *boot.Deps) string {
-	if d.RepoErr != nil {
-		return ""
-	}
-	return d.Repo.String()
+	return d.RepoName()
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, v any) error {
