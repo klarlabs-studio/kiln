@@ -6,6 +6,8 @@ All notable changes to kiln are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-07
+
 ### Added
 
 - **`examples/chain/`**: Warden → Kiln → RollOps on one machine, against a local
@@ -19,12 +21,12 @@ All notable changes to kiln are documented here. The format follows
   your own Rekor failed with "0 < 1"; the refusal now names the fix.
 - **Artifact-key rotation** (ADR 0001): a policy lists `signature.keys`, or
   `--key old.pub,new.pub`; any listed key may have signed and the report names
-  the one that did.
+  the one that did. The procedure is "Rotating the signing key" in
+  `docs/operating.md`.
 - **`scripts/e2e-verify-chain.sh`**, run in CI: real warden and kiln build and
   sign into a private Rekor, and a container with only kiln and cosign
   verifies it, and refuses unsigned, moved-tag and wrong-builder images, 10/10.
 - The README starts with a verification anyone can run without a build box.
-
 - **A private transparency log.** `KILN_COSIGN_SIGNING_CONFIG` and
   `KILN_COSIGN_TRUSTED_ROOT` point every signature and attestation at your own
   Sigstore instance instead of the public log. Both or neither, refused at boot
@@ -60,7 +62,6 @@ All notable changes to kiln are documented here. The format follows
 - **The `services` example no longer trips the gate's secret scan**: it used
   `POSTGRES_PASSWORD: test`, which `warden init`'s nox step fails as a
   hardcoded password.
-
 - **A passing gate whose note never reached the remote no longer stalls the
   pull request** ([#79](https://github.com/klarlabs-studio/kiln/issues/79)).
   warden exits 0 when its notes push fails and then never posts `warden/gate`;
@@ -1055,7 +1056,8 @@ Where it loses to the alternatives, and to whom, is written down in
 [`docs/competitive.md`](docs/competitive.md) rather than left for an operator
 to discover.
 
-[Unreleased]: https://github.com/klarlabs-studio/kiln/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/klarlabs-studio/kiln/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/klarlabs-studio/kiln/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/klarlabs-studio/kiln/compare/v0.9.2...v0.10.0
 [0.9.2]: https://github.com/klarlabs-studio/kiln/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/klarlabs-studio/kiln/compare/v0.9.0...v0.9.1

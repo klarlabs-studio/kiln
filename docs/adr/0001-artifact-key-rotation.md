@@ -1,6 +1,6 @@
 # ADR 0001: Artifact-key rotation is a key list on the verifier
 
-- Status: proposed (2026-12-07, priority 3)
+- Status: accepted (2026-12-07); proposed the same day under priority 3
 - Deciders: owner
 
 ## Context
@@ -29,7 +29,8 @@ Rotation is handled on the **verifying** side, with a list:
   nothing it signed is still deployed.
 
 The procedure: (1) add the new public key to every policy, (2) switch the
-boxes, (3) wait out the deploy window, (4) remove the old key.
+boxes, (3) wait out the deploy window, (4) remove the old key. The operator's
+version is "Rotating the signing key" in `docs/operating.md`.
 
 ## Alternatives considered
 
