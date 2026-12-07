@@ -114,6 +114,7 @@ func (r *doctorReport) collect(ctx context.Context, deps *boot.Deps, sha, ref st
 	r.ok("run ledger %s", deps.Store.Path())
 
 	r.section("pipeline")
+	r.checkGate(deps)
 	r.checkPipeline(deps)
 
 	if !r.configOnly {
@@ -152,6 +153,24 @@ func (r *doctorReport) collect(ctx context.Context, deps *boot.Deps, sha, ref st
 		r.section("tasks")
 		r.checkTasks(deps)
 	}
+}
+
+// checkGate warns about a repository with no warden configuration.
+//
+// Not a failure, because nothing breaks: warden runs its built-in credential
+// scan, the gate passes, and Kiln / Prove goes green. That is the problem. A
+// green check on a commit whose tests nothing ran is the false assurance the
+// whole chain exists to prevent, and the first onboarding run produced exactly
+// that.
+func (r *doctorReport) checkGate(deps *boot.Deps) {
+	for _, name := range []string{".warden.yaml", ".warden.yml"} {
+		if _, err := os.Stat(filepath.Join(deps.Dir, name)); err == nil {
+			r.ok("%s: the gate kiln runs", name)
+			return
+		}
+	}
+	r.warn("no .warden.yaml: the gate runs only warden's built-in credential scan, so a green " +
+		"Kiln / Prove means no tests ran — `warden init` writes one for this repository")
 }
 
 func (r *doctorReport) checkPipeline(deps *boot.Deps) {
@@ -257,6 +276,38 @@ func (r *doctorReport) checkPublishTools(deps *boot.Deps) {
 	}
 
 	r.checkSigningMode(deps)
+	r.checkTransparencyLog(deps)
+}
+
+// checkTransparencyLog says where a signature's log entry goes.
+//
+// Keyed signing does not mean private signing: cosign still writes every
+// signature and attestation to the public Sigstore log unless it is given a
+// signing config naming another one. The entry carries the digest, the public
+// key and a timestamp — not the image name or the source — but an operator of
+// a private service should decide that on purpose, which means doctor has to
+// say it.
+func (r *doctorReport) checkTransparencyLog(deps *boot.Deps) {
+	cfg, root := deps.Env.CosignSigningConfig, deps.Env.CosignTrustedRoot
+	if cfg == "" {
+		r.ok("signatures are logged in the public Sigstore transparency log (digest, public key, " +
+			"time); KILN_COSIGN_SIGNING_CONFIG and KILN_COSIGN_TRUSTED_ROOT select your own")
+		return
+	}
+	missing := false
+	for _, f := range []struct{ name, path string }{
+		{"KILN_COSIGN_SIGNING_CONFIG", cfg},
+		{"KILN_COSIGN_TRUSTED_ROOT", root},
+	} {
+		if _, err := os.Stat(f.path); err != nil {
+			r.fail("%s=%s cannot be read (%v): every publish would fail after the build and push",
+				f.name, f.path, err)
+			missing = true
+		}
+	}
+	if !missing {
+		r.ok("signatures are logged in a private transparency log: %s, checked against %s", cfg, root)
+	}
 }
 
 // checkSigningMode reports how publish will sign, and warns when the mode

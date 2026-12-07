@@ -60,18 +60,64 @@ func runInit(ctx context.Context, args []string, io IO) error {
 		return wrapExit(ExitError, err)
 	}
 
-	io.print("wrote " + config.FileName + "\n\n")
+	io.print("wrote " + config.FileName + "\n")
+	ignored, err := ignoreStateDir(ctx, runner, repo)
+	if err != nil {
+		return wrapExit(ExitError, err)
+	}
+	if ignored {
+		io.print("added /.kiln/ to .gitignore — kiln's ledger, lock and box log live there\n")
+	}
+	io.print("\n")
 	for _, line := range found.notes() {
 		io.print("  " + line + "\n")
 	}
 	io.print("\nNext:\n")
 	if !found.gate {
-		io.print("  1. write .warden.yaml — kiln runs no checks of its own, it runs that file\n")
+		io.print("  1. warden init — writes .warden.yaml with test and lint commands for this " +
+			"repository; kiln runs no checks of its own, it runs that file\n")
 		io.print("  2. kiln login\n  3. kiln box install\n")
 		return nil
 	}
 	io.print("  1. kiln login\n  2. kiln box install\n")
 	return nil
+}
+
+// stateDirIgnore is the line init adds. Anchored, so it matches the state
+// directory at the repository root and not a directory of that name somewhere
+// in the source.
+const stateDirIgnore = "/.kiln/"
+
+// ignoreStateDir makes sure git ignores kiln's state directory, and reports
+// whether it had to change .gitignore to do so.
+//
+// The ledger, the repository lock and the box log all live in .kiln/. In a
+// repository that does not ignore it, the first `git add -A` after a run
+// commits the ledger, which then conflicts on every branch the box builds.
+// git itself is asked rather than .gitignore parsed, because a global
+// excludes file or a broader pattern may already cover it.
+func ignoreStateDir(ctx context.Context, runner execx.Runner, repo string) (bool, error) {
+	if _, err := runner.Run(ctx, execx.Cmd{
+		Name: "git", Args: []string{"check-ignore", "-q", ".kiln/state.json"}, Dir: repo,
+	}); err == nil {
+		return false, nil
+	}
+
+	path := filepath.Join(repo, ".gitignore")
+	existing, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return false, fmt.Errorf("read .gitignore: %w", err)
+	}
+	var b strings.Builder
+	b.Write(existing)
+	if len(existing) > 0 && !strings.HasSuffix(string(existing), "\n") {
+		b.WriteString("\n")
+	}
+	b.WriteString("# kiln's ledger, lock and box log (kiln init)\n" + stateDirIgnore + "\n")
+	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil { //nolint:gosec // a .gitignore is meant to be world-readable
+		return false, fmt.Errorf("write .gitignore: %w", err)
+	}
+	return true, nil
 }
 
 // findings is what init could tell about a repository.
@@ -82,6 +128,21 @@ type findings struct {
 	dockerfile bool
 	goreleaser bool
 	image      string
+	// lockfile and setup are the dependency install the gate needs, read
+	// from the lockfile the repository commits. Empty when there is none.
+	lockfile string
+	setup    string
+}
+
+// installs maps a committed lockfile to the install that reproduces it
+// exactly. Frozen in every case: a gate that resolves its own versions is not
+// gating the commit. Ordered, so a repository with two lockfiles gets the
+// same answer every time.
+var installs = []struct{ lockfile, setup string }{
+	{"package-lock.json", "npm ci --no-audit --no-fund"},
+	{"pnpm-lock.yaml", "pnpm install --frozen-lockfile"},
+	{"yarn.lock", "yarn install --frozen-lockfile"},
+	{"uv.lock", "uv sync --frozen"},
 }
 
 func survey(ctx context.Context, runner execx.Runner, repo string) findings {
@@ -100,6 +161,15 @@ func survey(ctx context.Context, runner execx.Runner, repo string) findings {
 	f.gate = exists(".warden.yaml")
 	f.dockerfile = exists("Dockerfile")
 	f.goreleaser = exists(".goreleaser.yaml") || exists(".goreleaser.yml")
+	// kiln gates a fresh worktree with nothing installed in it, so a gate that
+	// imports its dependencies fails with "could not run" until prove.setup
+	// installs them. The lockfile says how.
+	for _, in := range installs {
+		if exists(in.lockfile) {
+			f.lockfile, f.setup = in.lockfile, in.setup
+			break
+		}
+	}
 
 	// The image name is guessed from the remote rather than invented, because
 	// a wrong one fails at the push — after the gate has run and the image has
@@ -158,6 +228,14 @@ on:
 		b.WriteString("  push: [prove]\n")
 	}
 
+	if f.setup != "" {
+		fmt.Fprintf(&b, `
+prove:
+  from: warden
+  setup: %s   # kiln gates a fresh worktree; this installs what the gate imports
+`, f.setup)
+	}
+
 	if f.dockerfile || f.goreleaser {
 		b.WriteString("\npublish:\n")
 	}
@@ -200,11 +278,15 @@ func (f findings) notes() []string {
 	if f.goreleaser {
 		out = append(out, "found .goreleaser.yaml → publishing binaries through it")
 	}
+	if f.setup != "" {
+		out = append(out, fmt.Sprintf("found %s → the gate installs with `%s` first", f.lockfile, f.setup))
+	}
 	if !f.dockerfile && !f.goreleaser {
 		out = append(out, "nothing to publish, so kiln will prove every event and publish nothing")
 	}
 	if !f.gate {
-		out = append(out, "no .warden.yaml: kiln has no checks to run until there is one")
+		out = append(out, "no .warden.yaml: until there is one, the gate runs only warden's built-in "+
+			"credential scan, and a green Kiln / Prove means no tests ran")
 	}
 	return out
 }

@@ -307,6 +307,8 @@ func buildPublisher(env envconfig.Env, runner execx.Runner, log ports.Logger) po
 	}
 	d := publish.NewDocker(runner, log)
 	d.SigningKey = env.CosignKey
+	d.SigningConfig = env.CosignSigningConfig
+	d.TrustedRoot = env.CosignTrustedRoot
 	// Only consulted when an artifact sets sbom: true, so a box without nox
 	// publishes exactly as it did before.
 	d.Nox = env.Nox
@@ -357,6 +359,8 @@ func buildReleasePublisher(
 		g.Tokens = gh.Tokens.Token
 	}
 	g.SigningKey = env.CosignKey
+	g.SigningConfig = env.CosignSigningConfig
+	g.TrustedRoot = env.CosignTrustedRoot
 	g.GoCache = env.GoCache
 	if env.Goreleaser != "" {
 		g.Binary = env.Goreleaser

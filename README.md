@@ -125,9 +125,11 @@ Kiln shells out to tools that must already be on the box:
 ## Quick start
 
 ```bash
-brew tap klarlabs-studio/tap && brew install --cask kiln
+brew tap klarlabs-studio/tap && brew install --cask kiln warden
 cd your-repo
-kiln init           # write .kiln.yaml from what is already in the repository
+warden init         # the gate: .warden.yaml with test and lint commands for this repository
+kiln init           # .kiln.yaml from what is already in the repository (and /.kiln/ in .gitignore)
+kiln doctor         # what is missing, before a build finds out
 kiln login          # a GitHub token, stored in the OS keychain
 kiln box install    # a schedule that ticks this repository every 5 minutes
 ```
@@ -137,6 +139,30 @@ occasionally gate a commit your editor or another agent just moved out from
 under it. Your machine is now the build box. It uses the toolchain you already have —
 no runner image, no token in a cron line, no cluster. `kiln box uninstall`
 removes it.
+
+**Publishing an image** needs three more things on the box, and `kiln doctor`
+checks each one:
+
+```bash
+cosign generate-key-pair                 # keep cosign.pub for whoever verifies
+export KILN_COSIGN_KEY=$PWD/cosign.key   # or a KMS / k8s:// reference, see Signing
+export COSIGN_PASSWORD=...               # empty for an unencrypted key; see Signing
+docker login ghcr.io                     # whatever registry .kiln.yaml names
+kiln doctor && kiln box install          # install from the same shell
+```
+
+`kiln box install` copies kiln's settings (`KILN_COSIGN_KEY`, the GitHub App,
+`KILN_TRUSTED_KEYS`, `DOCKER_HOST`, …) from that shell into the schedule, and
+lists them. It never copies a token or a non-empty `COSIGN_PASSWORD`: the unit
+is a plain-text file.
+
+Two things a first run commonly hits, and the fix each error names:
+
+- **"gate could not run … prove.setup"**: kiln gates a fresh worktree with
+  nothing installed. `kiln init` writes `prove.setup` when it finds a lockfile;
+  otherwise add one (`setup: npm ci`).
+- **"no .warden.yaml"** from `kiln doctor`: without one the gate runs only
+  warden's credential scan, and a green `Kiln / Prove` means no tests ran.
 
 ## In detail
 
@@ -210,6 +236,7 @@ See [`examples/pipeline.example.yaml`](examples/pipeline.example.yaml) for the G
 | `KILN_WARDEN` / `KILN_NOX` / `KILN_GORELEASER` | Binary names |
 | `KILN_TRUSTED_KEYS` | Comma-separated signer keys that permit a provenance skip. **Operator environment, never the PR head.** |
 | `KILN_COSIGN_KEY` | Signing key for publish. Empty means keyless, which needs an ambient OIDC identity. Takes any form cosign's `--key` does: a path, `env://VAR`, `k8s://ns/name`, or a KMS URI. **Required on a self-hosted builder** — see [Signing](#signing). |
+| `KILN_COSIGN_SIGNING_CONFIG`, `KILN_COSIGN_TRUSTED_ROOT` | Log signatures to your own Sigstore instance instead of the public one: the signing config names the log, the trusted root is what cosign checks the entry against (`cosign signing-config create`, `cosign trusted-root create`). Both or neither. See [Signing](#signing). |
 | `GITHUB_TOKEN` / `GH_TOKEN` | Checks and pull request fork lookup |
 | `KILN_GITHUB_APP_ID`, `KILN_GITHUB_APP_INSTALLATION_ID`, `KILN_GITHUB_APP_KEY_FILE` | A GitHub App instead of a token: short-lived installation tokens, minted as needed. The installation id is optional; without it kiln looks up the installation for each repository. Wins over `GITHUB_TOKEN`. See [operating](docs/operating.md#a-github-app-instead-of-a-token). |
 | `KILN_MCP_ALLOW_RUN=1` | Permit push/tag runs on the MCP surface |
@@ -253,6 +280,20 @@ an error: the publish sits there until the code expires several minutes later.
 On a tag that builds several images, the result is a tag where some images are
 signed and some are not, which has to be repaired by hand. `kiln doctor`
 reports the mode in effect and warns when it cannot work unattended.
+
+**Where the signature is logged.** Keyed is not private: cosign still writes
+each signature and attestation to the public Sigstore transparency log — the
+digest, the public key and a time, not the image name or the source. To keep
+entries in your own log, run a Rekor of your own and point kiln at it:
+
+```sh
+export KILN_COSIGN_SIGNING_CONFIG=/etc/kiln/signing_config.json  # which log to write
+export KILN_COSIGN_TRUSTED_ROOT=/etc/kiln/trusted_root.json      # which log to believe
+```
+
+Both, or neither: cosign checks the entry it has just written before it pushes
+anything, and against the public root an entry in your log does not count.
+`kiln doctor` says which log is in use. Verifiers need the same trusted root.
 
 Generate a key pair with `cosign generate-key-pair`; keep `cosign.pub` for
 verification (`kiln verify --key cosign.pub`, and RollOps' apply-time check).

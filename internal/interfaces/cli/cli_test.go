@@ -208,6 +208,29 @@ func TestDoctorWarnsAboutTheMissingToken(t *testing.T) {
 	}
 }
 
+// TestDoctorWarnsAboutARepositoryWithNoGate covers the false green the first
+// onboarding run produced: with no .warden.yaml, warden runs only its built-in
+// credential scan, the gate passes, and Kiln / Prove goes green on a commit
+// whose tests nothing ran.
+func TestDoctorWarnsAboutARepositoryWithNoGate(t *testing.T) {
+	repoWith(t, "")
+
+	out, _, _ := capture(t, "doctor")
+	if !strings.Contains(out, "no .warden.yaml") || !strings.Contains(out, "warden init") {
+		t.Errorf("doctor should name the missing gate and the command that writes it:\n%s", out)
+	}
+}
+
+func TestDoctorIsQuietAboutAGateThatExists(t *testing.T) {
+	repo := repoWith(t, "")
+	repo.Write(".warden.yaml", "commands:\n  test: go test ./...\n")
+
+	out, _, _ := capture(t, "doctor")
+	if strings.Contains(out, "no .warden.yaml") {
+		t.Errorf("doctor warned about a gate that exists:\n%s", out)
+	}
+}
+
 // noAmbientOIDC describes the box this warning is about: one with no identity
 // for keyless cosign to prove. Without it the test asserts nothing on a CI
 // runner, where ACTIONS_ID_TOKEN_REQUEST_URL is set and keyless is correct —
@@ -275,6 +298,60 @@ func TestDoctorReportsKeyedSigning(t *testing.T) {
 	}
 	if strings.Contains(out, "COSIGN_PASSWORD") {
 		t.Errorf("a KMS key needs no passphrase; doctor should not ask for one:\n%s", out)
+	}
+}
+
+// TestDoctorSaysWhichTransparencyLogASignatureGoesTo makes the default
+// visible: a keyed signature still writes an entry to the public Sigstore log
+// unless the box is pointed at its own. An operator of a private service
+// should learn that from doctor, not from a search of the public log.
+func TestDoctorSaysWhichTransparencyLogASignatureGoesTo(t *testing.T) {
+	repoWith(t, publishingPipeline)
+	t.Setenv("KILN_COSIGN_KEY", "awskms://alias/kiln")
+
+	out, _, _ := capture(t, "doctor")
+	if !strings.Contains(out, "public Sigstore transparency log") {
+		t.Errorf("doctor should say signatures are logged publicly by default:\n%s", out)
+	}
+	if !strings.Contains(out, "KILN_COSIGN_SIGNING_CONFIG") {
+		t.Errorf("doctor should name the setting for a private log:\n%s", out)
+	}
+}
+
+func TestDoctorReportsAPrivateTransparencyLog(t *testing.T) {
+	repoWith(t, publishingPipeline)
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "signing_config.json")
+	root := filepath.Join(dir, "trusted_root.json")
+	for _, p := range []string{cfg, root} {
+		if err := os.WriteFile(p, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("KILN_COSIGN_KEY", "awskms://alias/kiln")
+	t.Setenv("KILN_COSIGN_SIGNING_CONFIG", cfg)
+	t.Setenv("KILN_COSIGN_TRUSTED_ROOT", root)
+
+	out, _, _ := capture(t, "doctor")
+	if !strings.Contains(out, "private transparency log") || !strings.Contains(out, cfg) {
+		t.Errorf("doctor should report the private log in use:\n%s", out)
+	}
+}
+
+// A path that does not exist fails the publish after the build and the push,
+// with cosign's file error. doctor is where to hear it.
+func TestDoctorFailsAPrivateSigstoreFileThatIsNotThere(t *testing.T) {
+	repoWith(t, publishingPipeline)
+	t.Setenv("KILN_COSIGN_KEY", "awskms://alias/kiln")
+	t.Setenv("KILN_COSIGN_SIGNING_CONFIG", "/nonexistent/signing_config.json")
+	t.Setenv("KILN_COSIGN_TRUSTED_ROOT", "/nonexistent/trusted_root.json")
+
+	out, _, code := capture(t, "doctor")
+	if code == 0 {
+		t.Fatalf("doctor passed with missing sigstore files:\n%s", out)
+	}
+	if !strings.Contains(out, "KILN_COSIGN_SIGNING_CONFIG") || !strings.Contains(out, "/nonexistent/signing_config.json") {
+		t.Errorf("doctor should name the missing file and its variable:\n%s", out)
 	}
 }
 

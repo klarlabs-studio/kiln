@@ -320,6 +320,60 @@ func TestAnEnvironmentFailureIsNotAGateFailure(t *testing.T) {
 	}
 }
 
+// The first containerized onboarding run stopped here: warden said "fix: npm
+// ci" in its own terms, and nothing told the operator that in kiln the install
+// is prove.setup. A box has no developer to run npm ci by hand in a worktree
+// it throws away.
+func TestAGateThatCouldNotRunPointsAtProveSetup(t *testing.T) {
+	fake := fakeRepo().On("warden run pre-push", execx.Response{
+		ExitCode: 78,
+		Stderr:   "step test could not run: its toolchain or dependencies are not installed",
+	})
+
+	err := NewWarden(fake, "warden", "nox").Prove(t.Context(), ports.ProveRequest{
+		RepoDir: "/repo", SHA: "abc123", Policy: trusted,
+	})
+	if err == nil || !strings.Contains(err.Error(), "prove.setup") {
+		t.Errorf("err = %v, want it to name prove.setup", err)
+	}
+}
+
+// With a setup already configured, the hint would send the operator in a
+// circle: their install ran and the gate still lacked something.
+func TestAGateThatCouldNotRunDespiteSetupDoesNotRepeatTheHint(t *testing.T) {
+	fake := fakeRepo().On("warden run pre-push", execx.Response{ExitCode: 78})
+
+	err := NewWarden(fake, "warden", "nox").Prove(t.Context(), ports.ProveRequest{
+		RepoDir: "/repo", SHA: "abc123", Policy: trusted, Setup: "npm ci",
+	})
+	if !errors.Is(err, ports.ErrToolMissing) {
+		t.Fatalf("err = %v, want ports.ErrToolMissing", err)
+	}
+	if strings.Contains(err.Error(), "prove.setup") {
+		t.Errorf("err = %v, suggests a setup that is already configured", err)
+	}
+}
+
+// warden exits 4 when the gate passed and its note could not be published.
+// That is neither a verdict against the commit nor a broken box: kiln decides
+// what it means once it knows whether a note was expected anywhere.
+func TestAPassingGateWhoseNoteWasNotPublishedIsSaidSo(t *testing.T) {
+	fake := fakeRepo().On("warden run pre-push", execx.Response{
+		ExitCode: 4,
+		Stderr:   "warden: provenance=local push_performed=false",
+	})
+
+	err := NewWarden(fake, "warden", "nox").Prove(t.Context(), ports.ProveRequest{
+		RepoDir: "/repo", SHA: "abc123", Policy: trusted,
+	})
+	if !errors.Is(err, ports.ErrGatePassedUnpublished) {
+		t.Fatalf("err = %v, want ports.ErrGatePassedUnpublished", err)
+	}
+	if errors.Is(err, ports.ErrGateFailed) {
+		t.Error("exit 4 reported as a gate failure; warden said the gate passed")
+	}
+}
+
 // 75 is EX_TEMPFAIL: another process held a machine-global lock. Nothing is
 // wrong with the change and nothing is missing from the box.
 func TestContentionIsNotAGateFailure(t *testing.T) {

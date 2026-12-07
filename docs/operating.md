@@ -282,13 +282,22 @@ No token in the unit file — kiln reads the one `kiln login` stored. No
 container image to maintain, because the schedule runs as you, with your PATH,
 using the same `warden`, `go` and `golangci-lint` you use by hand.
 
-Two things the installer handles that are easy to get wrong on your own:
+Three things the installer handles that are easy to get wrong on your own:
 
 - **PATH.** A launchd agent inherits `/usr/bin:/bin:/usr/sbin:/sbin` and
   nothing else. The first box installed without pinning PATH found thirteen
   commits and failed all thirteen with "warden is the source gate and kiln
   cannot pass a commit without it". The unit carries the PATH you installed
   with, so a tool installed somewhere new later needs `kiln box install` again.
+- **kiln's settings.** A unit starts with almost no environment, so the
+  installer copies kiln's own settings from the installing shell —
+  `KILN_COSIGN_KEY`, `KILN_COSIGN_SIGNING_CONFIG`/`_TRUSTED_ROOT`,
+  `KILN_TRUSTED_KEYS`, the GitHub App id and key file, the limits, and
+  `DOCKER_HOST`/`DOCKER_CONTEXT` — and prints their names. Without them the box
+  signs keyless, which on a machine with no OIDC identity is a browser prompt
+  nobody answers. Tokens and a non-empty `COSIGN_PASSWORD` are never copied:
+  the unit is plain text. Change a setting by exporting it and installing
+  again.
 - **Keychain prompts.** A background job reading the login keychain pops a
   dialog unless the reading binary is on the item's access list. `kiln login`
   puts it there, so the tick does not hang behind a window nobody is looking

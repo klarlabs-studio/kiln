@@ -58,6 +58,15 @@ var ErrGateFailed = errors.New("warden gate failed")
 // this error must not go. A real box posted exactly that on a healthy main.
 var ErrToolMissing = errors.New("gate could not run: toolchain or dependencies missing")
 
+// ErrGatePassedUnpublished reports that the gate ran and passed, but warden
+// could not publish its note. Warden exits 4 for this (since 0.33.1).
+//
+// Not a verdict on its own. Where a note is expected on a remote it becomes
+// ErrProvenanceUnpublished, the #79 failure; where none is — a fork's gate,
+// which has nothing to push with, or a checkout with no remote at all — the
+// gate simply passed. The engine decides, because only it knows which.
+var ErrGatePassedUnpublished = errors.New("gate passed, but warden could not publish its note")
+
 // ErrGateUnavailable reports that another process held a machine-global lock
 // until the wait budget ran out. Warden exits 75 (EX_TEMPFAIL) for this.
 //
