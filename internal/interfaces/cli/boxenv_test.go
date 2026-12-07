@@ -15,7 +15,7 @@ func TestBoxCarriesKilnsOperatorSettingsIntoTheUnit(t *testing.T) {
 	t.Setenv("KILN_COSIGN_KEY", "k8s://signing/cosign-key")
 	t.Setenv("KILN_COSIGN_SIGNING_CONFIG", "/etc/kiln/signing_config.json")
 	t.Setenv("KILN_COSIGN_TRUSTED_ROOT", "/etc/kiln/trusted_root.json")
-	t.Setenv("KILN_TRUSTED_KEYS", "E/ke5rX9+WmV4nRgD87kAwwfKDAiCx3mnRMfjHxFq0k=")
+	t.Setenv("KILN_TRUSTED_KEYS", "test-warden-public-key")
 	t.Setenv("KILN_GITHUB_APP_ID", "5365857")
 	t.Setenv("KILN_GITHUB_APP_KEY_FILE", "/etc/kiln/app.pem")
 	t.Setenv("DOCKER_HOST", "unix:///Users/me/.docker/run/docker.sock")
