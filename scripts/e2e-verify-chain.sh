@@ -122,6 +122,12 @@ SOURCE_KEY=$(warden key show | sed -n 's/^public key: *//p')
 V=$WORK/verifier
 mkdir -p "$V"
 cp "$WORK/keys/cosign.pub" "$KILN_COSIGN_TRUSTED_ROOT" "$V/"
+# cosign writes the trusted root 0600 and cp keeps the mode. The verifier image
+# runs as a non-root user, so on Linux it could not read the file: every
+# signature check failed "permission denied". Docker Desktop's file sharing
+# ignores the mode, which is why this passed on a Mac. Everything here is
+# public material.
+chmod a+r "$V"/*
 cat >"$V/policy.yaml" <<EOF
 apiVersion: kiln.klarlabs.de/v1
 kind: VerificationPolicy
@@ -198,9 +204,12 @@ run_case() { # run_case <name> <want: pass|refuse> <must contain> <ref>
 echo
 echo "verifier: $(docker run --rm --entrypoint /ko-app/cosign "$VERIFIER" version 2>&1 | sed -n 's/^GitVersion: *//p') cosign, kiln only; no clone"
 run_case "kiln-built image verifies end to end" pass "chain verified end to end" "$GOOD"
-run_case "an unsigned image is refused" refuse "FAIL     signature" "$UNSIGNED"
-run_case "a tag moved to an unsigned image is refused" refuse "FAIL     signature" "$RETAGGED"
-run_case "a builder the policy does not name is refused" refuse "FAIL     builder" "$WRONG"
+# Each refusal must be for its own reason. Matching only "FAIL signature" let
+# an unreadable trust root count as a refused unsigned image: right exit code,
+# wrong reason, 10/10.
+run_case "an unsigned image is refused" refuse "no signatures found" "$UNSIGNED"
+run_case "a tag moved to an unsigned image is refused" refuse "no signatures found" "$RETAGGED"
+run_case "a builder the policy does not name is refused" refuse "which the policy does not allow" "$WRONG"
 
 # The same artifact, without the private trust root: refused, and saying why.
 cat >"$V/no-root.yaml" <<EOF

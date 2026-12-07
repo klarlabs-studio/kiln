@@ -130,6 +130,12 @@ jobs:
           go-version-file: go.mod
           cache: true
       - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        with:
+          # The same cosign as the verifier image in the script. The
+          # installer's default (v3.0.6) sends a keyed signature to a Rekor v2
+          # log as an entry type the log refuses ("invalid type, must be
+          # hashedrekord"), so the box side failed before anything was verified.
+          cosign-release: v3.1.4
       - name: Install warden, verified
         env:
           GH_TOKEN: ${{ github.token }}

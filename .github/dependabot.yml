@@ -27,3 +27,12 @@ updates:
       # so it gets read rather than waved through in a batch of nine.
       minor-and-patch:
         update-types: [minor, patch]
+
+  # The Dockerfile pins its base images by digest; without this they would
+  # never move, and a pinned base with an unpatched libc is no improvement.
+  - package-ecosystem: docker
+    directory: "/"
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "chore(docker)"

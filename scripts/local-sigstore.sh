@@ -59,7 +59,12 @@ start() {
   done
 
   if [ ! -x "$dir/bin/rekor-server-posix" ]; then
-    GOBIN="$dir/bin" go install "github.com/sigstore/rekor-tiles/v2/cmd/rekor-server/posix@$REKOR_VERSION"
+    # GOTOOLCHAIN=auto for this one install: rekor-tiles declares a newer Go
+    # than kiln builds with (v2.4.9 needs >= 1.27.3), and setup-go exports
+    # GOTOOLCHAIN=local, which refuses it. auto fetches the toolchain the
+    # module names, checksum-verified against sum.golang.org. It is a test
+    # fixture's toolchain; kiln's own build still uses go.mod's.
+    GOTOOLCHAIN=auto GOBIN="$dir/bin" go install "github.com/sigstore/rekor-tiles/v2/cmd/rekor-server/posix@$REKOR_VERSION"
     mv "$dir/bin/posix" "$dir/bin/rekor-server-posix"
   fi
 
