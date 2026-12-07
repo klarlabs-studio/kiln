@@ -25,6 +25,7 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/credstore"
 	"go.klarlabs.de/kiln/internal/infrastructure/envconfig"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
+	"go.klarlabs.de/kiln/internal/infrastructure/gitcli"
 	"go.klarlabs.de/kiln/internal/infrastructure/github"
 	"go.klarlabs.de/kiln/internal/infrastructure/gocache"
 	"go.klarlabs.de/kiln/internal/infrastructure/obs"
@@ -66,6 +67,10 @@ type Deps struct {
 	// RepoErr records why the repository could not be identified. Checks are
 	// simply off in that case.
 	RepoErr error
+	// Source is the remote as a provenance source URI (gitcli.SourceURI), for
+	// a repository that is not on GitHub. Empty where Repo is known, or where
+	// the remote is a local path.
+	Source string
 
 	Runner execx.Runner
 	Store  *store.File
@@ -159,6 +164,9 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 	}
 
 	deps.Repo, deps.RepoErr = github.DiscoverRepo(ctx, runner, dir, pipeline.Watch.Remote, env.Repository)
+	if deps.RepoErr != nil {
+		deps.Source = discoverSource(ctx, runner, dir, pipeline.Watch.Remote)
+	}
 	deps.GitHub = buildClient(env, deps.Repo, app, log)
 	deps.Checks = buildReporter(deps.GitHub, log)
 
@@ -474,4 +482,29 @@ func storedToken(ctx context.Context, src tokenSource, log ports.Logger) string 
 		log.Warn("the stored github token could not be read", "err", err)
 		return ""
 	}
+}
+
+// RepoName names the repository for a run record and its provenance: the
+// GitHub owner/name where known, otherwise the remote's source URI, otherwise
+// "". A box on GitLab or a self-hosted server used to record nothing here, so
+// its provenance named no repository and no release could be created from it.
+func (d *Deps) RepoName() string {
+	if d.RepoErr == nil {
+		return d.Repo.String()
+	}
+	return d.Source
+}
+
+// discoverSource reads the remote's URL and renders it as a source URI. A
+// missing remote is not an error: a repository with none has no source anyone
+// else can name.
+func discoverSource(ctx context.Context, r execx.Runner, dir, remote string) string {
+	if remote == "" {
+		remote = "origin"
+	}
+	res, err := r.Run(ctx, execx.Cmd{Name: "git", Args: []string{"remote", "get-url", remote}, Dir: dir})
+	if err != nil {
+		return ""
+	}
+	return gitcli.SourceURI(res.Output())
 }

@@ -170,10 +170,7 @@ func defaultRef(ref string, event isolation.Event, pr int) string {
 }
 
 func repoName(deps *boot.Deps) string {
-	if deps.RepoErr != nil {
-		return ""
-	}
-	return deps.Repo.String()
+	return deps.RepoName()
 }
 
 // quietOr returns the stream to forward subprocess output to, or nothing.

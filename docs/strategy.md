@@ -75,7 +75,7 @@ evidence covers the failure the issue describes. **Missing**: no capability.
 | Dagger dependency reproducibility (#14462) | `prove.setup` installs each commit's own lockfile dependencies; build args restricted so the image is a function of the commit | **Present-unverified** (no bit-for-bit or digest-stability test) | `config.go` (`Prove.Setup`, build-arg rules); CHANGELOG 0.10.0 |
 | GitHub cross-repository attestations (actions/attest-build-provenance#60) | Attestations live in the registry beside the image, so `kiln verify <ref>` works from anywhere, with no repository or forge account; a policy can accept builders other than kiln | **Present-unverified** (unit tests fake cosign; never run end to end from a clean machine) | `verify/verify_test.go`, `verify/policy_test.go` `TestTheSourceVerdictIsCheckedFromTheArtifactWithNoClone`, `TestAnArtifactKilnDidNotBuildVerifiesWhenThePolicyNamesItsBuilder` |
 | cosign verification docs (actions/attest-build-provenance#162) | `kiln verify` wraps cosign behind a policy file and reports every link; for release tags it prints the `verify-blob-attestation` recipe | **Proven** at unit level; docs in README | `TestReportRendersEveryLink`, `TestAReleaseTagGetsTheBlobRecipe` |
-| Tekton key rotation (tektoncd/chains#868) | Gate keys are lists (`KILN_TRUSTED_KEYS`, policy `source.keys`), so old and new keys can overlap. The artifact signing key is a single `KILN_COSIGN_KEY`, and verify takes one `--key` or identity | **Proven** for gate keys; **missing** for artifact-key rotation | `provenance_test.go` `TestMultipleTrustedKeysArePassedAsAList`; `policy.go` |
+| Tekton key rotation (tektoncd/chains#868) | Gate keys are lists (`KILN_TRUSTED_KEYS`, policy `source.keys`), so old and new keys can overlap. The artifact signing key is a single `KILN_COSIGN_KEY`, and verify takes one `--key` or identity | **Proven** for gate keys and, since [ADR 0001](adr/0001-artifact-key-rotation.md), for artifact keys: a verifier lists `signature.keys` | `provenance_test.go` `TestMultipleTrustedKeysArePassedAsAList`; `rotation_test.go` `TestAnyListedKeyMaySignDuringARotation`; `policy.go` |
 | Tekton multi-platform image signing (#1070) | `buildx --platform a,b` push, signed by digest | **Present-unverified** (no multi-arch end-to-end; unknown whether per-platform manifests verify) | `publish.go` buildx path |
 | Chainloop attestation progress (chainloop-dev/chainloop#3825) | One GitHub check per phase (`Kiln / Prove`, `Kiln / Publish`, one per task), each with a reason; `kiln status`; box log | **Proven** for checks; **gap** for deferred jobs (row 4) | engine check tests (`checks.Recording`) |
 | Chainloop PR-mode attestations (#3265) | Pull requests are gated (warden note, `Kiln / Prove`) but never publish or attest an artifact, by isolation policy | **Proven** (by design); PR artifact attestation **missing** | `TestSameRepoPullRequestDoesNotPublishEither`, fork isolation tests |
@@ -120,7 +120,7 @@ somebody who has never run kiln.
   verifier hits first.
 - Status 2026-12-07: [`evidence/2026-12-07-verify.md`](evidence/2026-12-07-verify.md).
   Clean-container verification 10/10 on every case, GitHub Actions image
-  included; rotation proposed in [ADR 0001](adr/0001-artifact-key-rotation.md).
+  included; rotation decided in [ADR 0001](adr/0001-artifact-key-rotation.md), accepted 2026-12-07.
 
 **4. The chain, demonstrated.** One public example repository and one script.
 
@@ -153,8 +153,8 @@ manual step.
 - Exit: a deliberately ungated commit is refused at deploy, and the refusal
   names the missing link.
 - Status 2026-12-07: handoff designed in [ADR 0002](adr/0002-kiln-rollops-handoff.md)
-  (proposed: RollOps registers what it verifies; no RollOps credential on the
-  box). [`evidence/2026-12-07-chain.md`](evidence/2026-12-07-chain.md): a
+  (accepted 2026-12-07: RollOps registers what it verifies; no RollOps
+  credential on the box). [`evidence/2026-12-07-chain.md`](evidence/2026-12-07-chain.md): a
   local chain to a RollOps release in 17–18 s, three clean runs, with a
   third-party transcript and an ungated commit refused by name. No deploy (no
   cluster), and RollOps cannot yet verify a private-log signature.

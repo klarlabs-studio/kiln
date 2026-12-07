@@ -82,6 +82,22 @@ func TestSourceCommitIsPinned(t *testing.T) {
 	}
 }
 
+// A repository that is not on GitHub arrives as a source URI already, and is
+// recorded as it is rather than grafted onto github.com.
+func TestANonGitHubSourceIsRecordedAsGiven(t *testing.T) {
+	in := input()
+	in.Repo = "git+https://gitlab.example.com/team/app"
+	s := build(t, in)
+
+	if got := s.Predicate.BuildDefinition.ExternalParameters.Repository; got != in.Repo {
+		t.Errorf("repository = %q, want %q", got, in.Repo)
+	}
+	dep := s.Predicate.BuildDefinition.ResolvedDependencies[0]
+	if want := in.Repo + "@refs/tags/v0.2.0"; dep.URI != want {
+		t.Errorf("uri = %q, want %q", dep.URI, want)
+	}
+}
+
 func TestSourceGateRecordsWhetherChecksActuallyRan(t *testing.T) {
 	reproved := build(t, input())
 	if !reproved.Predicate.BuildDefinition.InternalParameters.SourceGate.Reproved {

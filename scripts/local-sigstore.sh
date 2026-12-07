@@ -46,6 +46,12 @@ stop() {
   docker rm -f "$registry_name" >/dev/null 2>&1 || true
 }
 
+# spec joins its arguments with commas: the form cosign's --rekor takes.
+spec() {
+  local IFS=,
+  echo "$*"
+}
+
 start() {
   stop
   for tool in go docker cosign openssl curl; do
@@ -53,7 +59,12 @@ start() {
   done
 
   if [ ! -x "$dir/bin/rekor-server-posix" ]; then
-    GOBIN="$dir/bin" go install "github.com/sigstore/rekor-tiles/v2/cmd/rekor-server/posix@$REKOR_VERSION"
+    # GOTOOLCHAIN=auto for this one install: rekor-tiles declares a newer Go
+    # than kiln builds with (v2.4.9 needs >= 1.27.3), and setup-go exports
+    # GOTOOLCHAIN=local, which refuses it. auto fetches the toolchain the
+    # module names, checksum-verified against sum.golang.org. It is a test
+    # fixture's toolchain; kiln's own build still uses go.mod's.
+    GOTOOLCHAIN=auto GOBIN="$dir/bin" go install "github.com/sigstore/rekor-tiles/v2/cmd/rekor-server/posix@$REKOR_VERSION"
     mv "$dir/bin/posix" "$dir/bin/rekor-server-posix"
   fi
 
@@ -88,13 +99,21 @@ start() {
   docker run -d --name "$registry_name" -e "REGISTRY_HTTP_ADDR=0.0.0.0:$REGISTRY_PORT" \
     -p "127.0.0.1:$REGISTRY_PORT:$REGISTRY_PORT" registry:2 >/dev/null
 
-  # The validity start only has to precede every entry this log will hold.
+  # cosign takes each log as one comma-separated spec; the parts are named
+  # here so each is readable on its own. The validity start only has to
+  # precede every entry this log will hold.
+  local rekor_url="http://localhost:$REKOR_PORT"
+  local valid_from="2026-01-01T00:00:00Z"
+  local trusted_spec signing_spec
+  trusted_spec=$(spec "url=$rekor_url" "public-key=$dir/rekor.pub" "start-time=$valid_from")
+  signing_spec=$(spec "url=$rekor_url" "api-version=2" "start-time=$valid_from" "operator=local")
+
   cosign trusted-root create \
     --no-default-fulcio --no-default-ctfe --no-default-tsa --no-default-rekor \
-    --rekor="url=http://localhost:$REKOR_PORT,public-key=$dir/rekor.pub,start-time=2026-01-01T00:00:00Z" \
+    --rekor="$trusted_spec" \
     --out "$dir/trusted_root.json"
   cosign signing-config create \
-    --rekor="url=http://localhost:$REKOR_PORT,api-version=2,start-time=2026-01-01T00:00:00Z,operator=local" \
+    --rekor="$signing_spec" \
     --rekor-config=ANY \
     --out "$dir/signing_config.json"
 

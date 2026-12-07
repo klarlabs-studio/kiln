@@ -15,8 +15,8 @@ What it does, in order:
 2. a **registrar** verifies the image with `kiln verify --policy --json` and,
    only on a complete chain, registers the artifact and creates the release in
    RollOps, with the source taken from the provenance that verified. This is
-   the design [ADR 0002](../../docs/adr/0002-kiln-rollops-handoff.md) proposes
-   in place of the manual admin step, played by a script;
+   the design [ADR 0002](../../docs/adr/0002-kiln-rollops-handoff.md) decided
+   on in place of the manual admin step, played by a script;
 3. a third party verifies the digest back to the commit's warden verdict with
    public material only (`OUT/third-party-transcript.txt`);
 4. an image from a commit warden never gated, signed with the same key and

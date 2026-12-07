@@ -59,7 +59,7 @@ developer
 > step before you deploy, or at admission — and needs no kiln in the pipeline
 > that built the artifact.
 
-Status: OSS MVP, MIT, module `go.klarlabs.de/kiln`, Go 1.25.
+Status: OSS MVP, MIT, module `go.klarlabs.de/kiln`, Go 1.26.
 
 ---
 

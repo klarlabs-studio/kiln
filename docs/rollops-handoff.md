@@ -35,7 +35,7 @@ changing either.
 Since RollOps v1, a `DesiredRelease` watch proposes a new image only once it is
 registered in the RollOps catalog and a release exists for it. kiln does not
 register anything, so after every build somebody with admin rights does it by
-hand. [ADR 0002](adr/0002-kiln-rollops-handoff.md) proposes that RollOps
+hand. [ADR 0002](adr/0002-kiln-rollops-handoff.md), accepted 2026-12-07, has RollOps
 register what it can verify, so that the interface below stays a signed digest
 in a registry; `examples/chain/chain.sh` demonstrates it against a local
 RollOps.
