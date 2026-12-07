@@ -926,6 +926,20 @@ func TestVerifyRefusesAnUnpinnedKeylessCheck(t *testing.T) {
 	}
 }
 
+// A policy names whose signature counts and which log to believe; a flag that
+// says otherwise would make the check depend on what somebody typed again.
+func TestVerifyRefusesATrustedRootFlagBesideAPolicy(t *testing.T) {
+	repo := repoWith(t, "")
+	stubTool(t, "cosign")
+	repo.Write("policy.yaml", "apiVersion: kiln.klarlabs.de/v1\nkind: VerificationPolicy\nsignature:\n  key: cosign.pub\n")
+
+	_, errOut, code := capture(t, "verify", "--policy", "policy.yaml", "--trusted-root", "root.json",
+		"ghcr.io/x/y@sha256:aaa")
+	if code != ExitUsage || !strings.Contains(errOut, "--trusted-root") {
+		t.Errorf("code = %d, stderr = %q", code, errOut)
+	}
+}
+
 func TestVerifyWithoutCosignChecksNothing(t *testing.T) {
 	repoWith(t, "")
 	// An empty PATH, asserted rather than assumed: this is the "nothing could

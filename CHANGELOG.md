@@ -8,6 +8,17 @@ All notable changes to kiln are documented here. The format follows
 
 ### Added
 
+- **`kiln verify` works against a private transparency log**: `--trusted-root`,
+  or `signature.trustedRoot` in a policy. Without it, an artifact signed into
+  your own Rekor failed with "0 < 1"; the refusal now names the fix.
+- **Artifact-key rotation** (ADR 0001): a policy lists `signature.keys`, or
+  `--key old.pub,new.pub`; any listed key may have signed and the report names
+  the one that did.
+- **`scripts/e2e-verify-chain.sh`**, run in CI: real warden and kiln build and
+  sign into a private Rekor, and a container with only kiln and cosign
+  verifies it, and refuses unsigned, moved-tag and wrong-builder images, 10/10.
+- The README starts with a verification anyone can run without a build box.
+
 - **A private transparency log.** `KILN_COSIGN_SIGNING_CONFIG` and
   `KILN_COSIGN_TRUSTED_ROOT` point every signature and attestation at your own
   Sigstore instance instead of the public log. Both or neither, refused at boot
@@ -24,6 +35,8 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **A GitHub Actions provenance reads right in `kiln verify`**: its ref is
+  reported, and the source-gate line says what would check the commit.
 - **warden's exit 4 is no longer read as "the gate failed".** warden 0.33.1+
   exits 4 when the gate passed but its note could not be published, including
   in a repository with no remote at all, so the README's first `kiln run` on a

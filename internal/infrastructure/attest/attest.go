@@ -97,6 +97,30 @@ type ExternalParameters struct {
 	// this their attestations would be identical while their contents are not.
 	// Anyone reproducing the build needs them.
 	BuildArgs map[string]string `json:"buildArgs,omitempty"`
+	// Workflow is where GitHub's attest-build-provenance records the ref, the
+	// repository and the workflow file. kiln never writes it; it is read so a
+	// GitHub Actions artifact verified under a policy reports its ref like
+	// kiln's own do.
+	Workflow *WorkflowParameters `json:"workflow,omitempty"`
+}
+
+// WorkflowParameters is GitHub Actions' description of the triggering run.
+type WorkflowParameters struct {
+	Ref        string `json:"ref,omitempty"`
+	Repository string `json:"repository,omitempty"`
+	Path       string `json:"path,omitempty"`
+}
+
+// SourceRef is the ref the artifact was built from, wherever the builder
+// recorded it.
+func (e ExternalParameters) SourceRef() string {
+	if e.Ref != "" {
+		return e.Ref
+	}
+	if e.Workflow != nil {
+		return e.Workflow.Ref
+	}
+	return ""
 }
 
 // InternalParameters records what the platform decided, including the two

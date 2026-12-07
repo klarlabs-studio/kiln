@@ -118,6 +118,9 @@ somebody who has never run kiln.
   from the README alone.
 - Decide artifact-key rotation (multi-key verify) here; it is the gap a
   verifier hits first.
+- Status 2026-12-07: [`evidence/2026-12-07-verify.md`](evidence/2026-12-07-verify.md).
+  Clean-container verification 10/10 on every case, GitHub Actions image
+  included; rotation proposed in [ADR 0001](adr/0001-artifact-key-rotation.md).
 
 **4. The chain, demonstrated.** One public example repository and one script.
 

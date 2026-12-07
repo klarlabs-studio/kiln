@@ -29,7 +29,10 @@ func runVerify(ctx context.Context, args []string, io IO) error {
 	fs := newFlagSet("verify", io)
 	policyPath := fs.String("policy", "", "verification policy file; the rules live in your repo, not in flags")
 	dir := fs.String("dir", "", "local clone, so the warden note on the source commit can be read")
-	key := fs.String("key", "", "cosign public key; omit for keyless, which needs --identity and --issuer")
+	key := fs.String("key", "", "cosign public key, or several comma-separated while a key rotates; "+
+		"omit for keyless, which needs --identity and --issuer")
+	trustedRoot := fs.String("trusted-root", "", "Sigstore trusted root for a private transparency log "+
+		"(default: the public Sigstore instance)")
 	identity := fs.String("identity", "", "certificate identity to require, for keyless verification")
 	issuer := fs.String("issuer", "", "certificate OIDC issuer to require, for keyless verification")
 	trusted := fs.String("trusted-keys", "", "comma-separated warden signers the note must match")
@@ -47,10 +50,11 @@ func runVerify(ctx context.Context, args []string, io IO) error {
 	opts := verify.Options{
 		Reference:   reference,
 		RepoDir:     *dir,
-		CosignKey:   *key,
+		CosignKeys:  splitCommas(*key),
 		Identity:    *identity,
 		Issuer:      *issuer,
 		TrustedKeys: splitCommas(*trusted),
+		TrustedRoot: *trustedRoot,
 	}
 
 	var checks []string
@@ -59,10 +63,11 @@ func runVerify(ctx context.Context, args []string, io IO) error {
 		// into a pipeline step. Silently letting a flag override it would undo
 		// exactly that, so a conflict is a usage error rather than a
 		// precedence rule nobody remembers.
-		if *key != "" || *identity != "" || *issuer != "" || *trusted != "" {
+		if *key != "" || *identity != "" || *issuer != "" || *trusted != "" || *trustedRoot != "" {
 			return failWith(ExitUsage,
-				"--policy already says whose signature counts; remove the conflicting flags "+
-					"(--key/--identity/--issuer/--trusted-keys) or drop --policy")
+				"--policy already says whose signature counts and which log to trust; remove the "+
+					"conflicting flags (--key/--identity/--issuer/--trusted-keys/--trusted-root), "+
+					"or drop --policy (signature.trustedRoot sets the root in the file)")
 		}
 		p, err := policyfile.Load(*policyPath)
 		if err != nil {
@@ -124,7 +129,8 @@ func runVerify(ctx context.Context, args []string, io IO) error {
 
 // applyPolicy turns the policy into verifier options.
 func applyPolicy(opts *verify.Options, p policy.Policy) {
-	opts.CosignKey = p.Signature.Key
+	opts.CosignKeys = p.Signature.AllKeys()
+	opts.TrustedRoot = p.Signature.TrustedRoot
 	opts.Identity = p.Signature.Identity
 	opts.Issuer = p.Signature.Issuer
 	opts.AllowedBuilders = p.Provenance.Builders

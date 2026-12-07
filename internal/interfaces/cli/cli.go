@@ -105,9 +105,11 @@ Environment:
   KILN_LOG_LEVEL       debug, info, warn or error
 
 Verify flags:
-  --key K        cosign public key; omit for keyless
-  --identity I   certificate identity to require, with --issuer
-  --dir D        local clone, so the warden note on the source commit is read
+  --policy P        verification policy file (the rules in your repository)
+  --key K[,K2]      cosign public key(s); several while a key rotates; omit for keyless
+  --identity I      certificate identity to require, with --issuer
+  --trusted-root R  Sigstore trusted root for a private transparency log
+  --dir D           local clone, so the warden note on the source commit is read
 
 Kiln never deploys. Deployment belongs to RollOps.
 `

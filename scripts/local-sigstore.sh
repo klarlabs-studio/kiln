@@ -10,8 +10,9 @@
 #   scripts/local-sigstore.sh start DIR   # prints the environment to export
 #   scripts/local-sigstore.sh stop DIR
 #
-# start writes DIR/env with KILN_COSIGN_SIGNING_CONFIG, KILN_COSIGN_TRUSTED_ROOT
-# and KILN_E2E_REGISTRY. Requires go, docker, cosign >= 3, openssl, curl.
+# start writes DIR/env with KILN_COSIGN_SIGNING_CONFIG, KILN_COSIGN_TRUSTED_ROOT,
+# KILN_E2E_REGISTRY and KILN_E2E_REGISTRY_CONTAINER (the registry's container,
+# whose network namespace a verifier container can join). Requires go, docker, cosign >= 3, openssl, curl.
 #
 # Two details that cost an afternoon, recorded so they cost nobody else one:
 # - sigstore-go checks a Rekor v2 checkpoint against the trusted root's URL
@@ -80,7 +81,12 @@ start() {
     exit 1
   }
 
-  docker run -d --name "$registry_name" -p "127.0.0.1:$REGISTRY_PORT:5000" registry:2 >/dev/null
+  # Listening on the same port inside as outside, so a container started with
+  # --network container:$registry_name reaches it at the very reference the
+  # host pushed to. Signatures name the repository; a verifier that had to
+  # use another host name would be checking a different reference.
+  docker run -d --name "$registry_name" -e "REGISTRY_HTTP_ADDR=0.0.0.0:$REGISTRY_PORT" \
+    -p "127.0.0.1:$REGISTRY_PORT:$REGISTRY_PORT" registry:2 >/dev/null
 
   # The validity start only has to precede every entry this log will hold.
   cosign trusted-root create \
@@ -96,6 +102,7 @@ start() {
 export KILN_COSIGN_SIGNING_CONFIG=$dir/signing_config.json
 export KILN_COSIGN_TRUSTED_ROOT=$dir/trusted_root.json
 export KILN_E2E_REGISTRY=localhost:$REGISTRY_PORT
+export KILN_E2E_REGISTRY_CONTAINER=$registry_name
 EOF
   cat "$dir/env"
 }

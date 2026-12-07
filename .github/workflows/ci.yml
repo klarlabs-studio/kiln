@@ -109,3 +109,42 @@ jobs:
           # must not try to start a second registry.
           KILN_E2E_REGISTRY_RUNNING: "1"
         run: ./scripts/e2e-verify.sh
+
+  verify-chain-e2e:
+    name: Verify (clean machine, real chain)
+    runs-on: ubuntu-latest
+    # The positive path e2e-verify.sh cannot reach: real warden gates a
+    # commit, real kiln builds, signs and attests it into a private Rekor
+    # (never the public log), and a container holding only kiln and cosign
+    # verifies it ten times with --policy and no clone — and refuses an
+    # unsigned image, a moved tag and a wrong builder ten times each.
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+      - name: Install warden, verified
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WARDEN_VERSION: v0.47.1
+        run: |
+          mkdir -p "$RUNNER_TEMP/warden" && cd "$RUNNER_TEMP/warden"
+          gh release download "$WARDEN_VERSION" --repo klarlabs-studio/warden \
+            -p checksums.txt -p checksums.txt.bundle -p "warden_${WARDEN_VERSION#v}_linux_amd64.tar.gz"
+          cosign verify-blob --bundle checksums.txt.bundle \
+            --certificate-identity "https://github.com/klarlabs-studio/warden/.github/workflows/release.yml@refs/tags/$WARDEN_VERSION" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt
+          sha256sum --check --ignore-missing checksums.txt
+          tar -xzf "warden_${WARDEN_VERSION#v}_linux_amd64.tar.gz" warden
+          install -m 0755 warden /usr/local/bin/warden
+      - name: kiln verify from a clean machine
+        env:
+          KILN_E2E_REQUIRE: "1"
+        run: ./scripts/e2e-verify-chain.sh 10

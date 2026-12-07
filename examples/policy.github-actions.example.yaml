@@ -1,0 +1,18 @@
+# Verifying an image kiln did not build: one attested by GitHub Actions with
+# actions/attest-build-provenance. This is the README's first command, and it
+# works today against a public image with nothing but kiln and cosign:
+#
+#   kiln verify --policy examples/policy.github-actions.example.yaml \
+#     ghcr.io/actions/actions-runner@sha256:6d0b2d80d80f143f77dcb676e50920100bbb547e39e883454d57f45ab8c31300
+#
+# For your own image, put your workflow's identity in both places: the
+# certificate that signed the attestation names the workflow file and the ref
+# it ran on, and attest-build-provenance records the same as the builder.
+apiVersion: kiln.klarlabs.de/v1
+kind: VerificationPolicy
+signature:
+  identity: https://github.com/actions/runner/.github/workflows/docker-publish.yml@refs/heads/main
+  issuer: https://token.actions.githubusercontent.com
+provenance:
+  builders:
+    - https://github.com/actions/runner/.github/workflows/docker-publish.yml@refs/heads/main
