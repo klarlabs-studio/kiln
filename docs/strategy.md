@@ -165,6 +165,9 @@ priority 2 or 3 path and no help.
   every blocker is filed and triaged; each says whether they would keep it
   running (recorded verbatim).
 - Feature work beyond reliability and verification waits for this exit.
+- Status 2026-12-07: the kit is ready in [`trial/`](trial/README.md): owner
+  guide, participant guide, three tasks, a record sheet and a blocker issue
+  template. Not started; it needs a release carrying #104 and #105 first.
 
 **Priority 1 itself** closes when, over **30 days**, the boxes need **0**
 hand-posted statuses, every stalled state carries a definite check with a
