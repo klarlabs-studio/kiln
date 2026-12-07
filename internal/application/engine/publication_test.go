@@ -220,3 +220,68 @@ func TestALocalCheckoutWithNoRemoteIsNotAPublicationFailure(t *testing.T) {
 		t.Errorf("phase = %s", r.Phase)
 	}
 }
+
+// warden 0.33.1 and later say the same thing #79 was about with an exit code
+// instead of a zero: 4, "the gate passed, the note is not published". kiln
+// read 4 as the gate rejecting the change. The first onboarding run found it
+// three ways: a fresh repository with no remote (warden exits 4 there too) got
+// a red "gate failed" on its first `kiln run`; a same-repository pull request
+// whose push failed was charged to the commit and retried once a day; and a
+// fork's gate, which has nothing to push with, would fail every time.
+func TestAGatePassedButUnpublishedIsNotAGateFailure(t *testing.T) {
+	unpublished := fmt.Errorf("%w: warden run pre-push --attest-only: exit 4", ports.ErrGatePassedUnpublished)
+
+	t.Run("no remote at all", func(t *testing.T) {
+		h := withNotes(newHarness(t), &remoteNotes{err: fmt.Errorf("provenance: %w \"origin\"", ports.ErrNoRemote)})
+		h.proveErr = unpublished
+
+		r, err := h.engine.Execute(t.Context(), req(t, isolation.EventPush, false, "refs/heads/main"))
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if r.Phase != run.PhaseSucceeded {
+			t.Errorf("phase = %s", r.Phase)
+		}
+	})
+
+	t.Run("a fork, which publishes nothing", func(t *testing.T) {
+		h := withNotes(newHarness(t), &remoteNotes{published: false})
+		h.proveErr = unpublished
+
+		if _, err := h.engine.Execute(t.Context(), req(t, isolation.EventPullRequest, true, "refs/pull/7/head")); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if c, _ := h.checks.Conclusions(ports.NameProve); c != ports.ConclusionSuccess {
+			t.Errorf("prove check = %s, want success", c)
+		}
+	})
+
+	t.Run("a remote the note did not reach", func(t *testing.T) {
+		h := withNotes(newHarness(t), &remoteNotes{published: false})
+		h.proveErr = unpublished
+
+		r, err := h.engine.Execute(t.Context(), req(t, isolation.EventPullRequest, false, "refs/pull/1/head"))
+		if !errors.Is(err, ports.ErrProvenanceUnpublished) {
+			t.Fatalf("err = %v, want ErrProvenanceUnpublished", err)
+		}
+		if errors.Is(err, ports.ErrGateFailed) || r.Cause == run.CauseCommit {
+			t.Errorf("cause = %q: the commit passed its gate and must not be charged with failing it", r.Cause)
+		}
+		if r.Cause != run.CauseProvenance {
+			t.Errorf("cause = %q, want %q", r.Cause, run.CauseProvenance)
+		}
+	})
+
+	t.Run("a remote that has it after all", func(t *testing.T) {
+		h := withNotes(newHarness(t), &remoteNotes{published: true})
+		h.proveErr = unpublished
+
+		r, err := h.engine.Execute(t.Context(), req(t, isolation.EventPush, false, "refs/heads/main"))
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if r.Phase != run.PhaseSucceeded || h.published != 1 {
+			t.Errorf("phase = %s, published = %d", r.Phase, h.published)
+		}
+	})
+}

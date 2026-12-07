@@ -108,6 +108,11 @@ func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, dir string
 		Stderr: req.Output,
 	}); err != nil {
 		if code, isExit := execx.ExitCode(err); isExit {
+			if code == wardenEnvironment && strings.TrimSpace(req.Setup) == "" {
+				return fmt.Errorf("%w: %w (kiln gates a fresh worktree, so dependencies the gate "+
+					"needs are installed by prove.setup in .kiln.yaml, e.g. `setup: npm ci`)",
+					ports.ErrToolMissing, err)
+			}
 			return fmt.Errorf("%w: %w", wardenVerdict(code), err)
 		}
 		return fmt.Errorf("prove: %w", err)
@@ -199,6 +204,7 @@ func (w *Warden) env(req ports.ProveRequest) []string {
 // told an author their commit was bad when nothing had looked at it — a real
 // box posted exactly that on a healthy main.
 const (
+	wardenUnpublished = 4  // the gate passed; its note was not published (warden >= 0.33.1)
 	wardenContention  = 75 // EX_TEMPFAIL: a machine-global lock was held
 	wardenEnvironment = 78 // EX_CONFIG: a step's toolchain is not installed
 )
@@ -209,6 +215,8 @@ const (
 // exit code kiln has not been taught about must not excuse a commit.
 func wardenVerdict(code int) error {
 	switch code {
+	case wardenUnpublished:
+		return ports.ErrGatePassedUnpublished
 	case wardenContention:
 		return ports.ErrGateUnavailable
 	case wardenEnvironment:

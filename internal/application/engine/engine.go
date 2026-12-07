@@ -289,6 +289,13 @@ func (e *Engine) doProve(
 		})
 	}
 
+	if errors.Is(err, ports.ErrGatePassedUnpublished) {
+		// The gate passed; only the note's publication is in question, and
+		// whether that matters depends on whether a note was expected on a
+		// remote at all — which is exactly what the check below decides.
+		log.Warn("gate passed but warden could not publish its note", "err", err)
+		err = nil
+	}
 	if err == nil && !confirmed && e.expectsPublishedNote(req, policy) {
 		err = e.confirmPublished(ctx, req, log)
 	}
