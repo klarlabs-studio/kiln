@@ -6,7 +6,7 @@
 # Running kiln inside this container is for the HTTP surface (kilnd) and for
 # operators who mount a socket and a toolchain in deliberately.
 
-FROM golang:1.25-bookworm AS build
+FROM golang:1.26-bookworm AS build
 
 WORKDIR /src
 

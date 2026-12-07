@@ -12,7 +12,7 @@ go build ./...
 make all        # fmt-check, vet, test, build
 ```
 
-kiln requires **Go 1.25+**. It shells out to `git`, `warden`, `docker`,
+kiln requires **Go 1.26+**. It shells out to `git`, `warden`, `docker`,
 `cosign`, `goreleaser` and optionally `nox` — `kiln doctor` reports which of
 those a box is missing.
 

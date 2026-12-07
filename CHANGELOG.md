@@ -6,6 +6,20 @@ All notable changes to kiln are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- **Dependency advisories fixed.** `golang.org/x/net` v0.58.0 → v0.63.0
+  (GO-2026-6603, -6610, -6611, -6612, -6617, -6860, -6866),
+  `go.opentelemetry.io/otel` v1.45.0 → v1.48.0 (GO-2026-6974, -6975,
+  GHSA-q7gw-24fr-5p69), `github.com/gorilla/websocket` v1.5.3 → the fixed
+  upstream commit (GO-2026-6278; no tagged release carries the fix yet).
+  `govulncheck` now reports none.
+
+### Changed
+
+- **Go 1.26 is now the minimum**, built with go1.26.11. The fixed x/net and
+  otel releases declare `go 1.26.0`, so the floor could not stay at 1.25.
+
 ### Fixed
 
 - **A passing gate whose note never reached the remote no longer stalls the
