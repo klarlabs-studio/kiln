@@ -84,8 +84,13 @@ if [ -n "${GITHUB_REPO:-}" ]; then
   # is removed on exit, and the token is never printed or put in a URL.
   export GH_TOKEN=$gh_token
   git config --global credential.helper store
-  printf 'protocol=https\nhost=github.com\nusername=x-access-token\npassword=%s\n\n' "$gh_token" |
-    git credential approve
+  # git credential reads one key=value per line, ended by a blank line.
+  printf '%s\n' \
+    "protocol=https" \
+    "host=github.com" \
+    "username=x-access-token" \
+    "password=$gh_token" \
+    "" | git credential approve
   trap 'rm -f "$HOME/.git-credentials"' EXIT
   git init -q app
   git -C app remote add origin "https://github.com/${GITHUB_REPO}.git"

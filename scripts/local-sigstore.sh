@@ -45,6 +45,12 @@ stop() {
   docker rm -f "$registry_name" >/dev/null 2>&1 || true
 }
 
+# spec joins its arguments with commas: the form cosign's --rekor takes.
+spec() {
+  local IFS=,
+  echo "$*"
+}
+
 start() {
   stop
   for tool in go docker cosign openssl curl; do
@@ -82,13 +88,21 @@ start() {
 
   docker run -d --name "$registry_name" -p "127.0.0.1:$REGISTRY_PORT:5000" registry:2 >/dev/null
 
-  # The validity start only has to precede every entry this log will hold.
+  # cosign takes each log as one comma-separated spec; the parts are named
+  # here so each is readable on its own. The validity start only has to
+  # precede every entry this log will hold.
+  local rekor_url="http://localhost:$REKOR_PORT"
+  local valid_from="2026-01-01T00:00:00Z"
+  local trusted_spec signing_spec
+  trusted_spec=$(spec "url=$rekor_url" "public-key=$dir/rekor.pub" "start-time=$valid_from")
+  signing_spec=$(spec "url=$rekor_url" "api-version=2" "start-time=$valid_from" "operator=local")
+
   cosign trusted-root create \
     --no-default-fulcio --no-default-ctfe --no-default-tsa --no-default-rekor \
-    --rekor="url=http://localhost:$REKOR_PORT,public-key=$dir/rekor.pub,start-time=2026-01-01T00:00:00Z" \
+    --rekor="$trusted_spec" \
     --out "$dir/trusted_root.json"
   cosign signing-config create \
-    --rekor="url=http://localhost:$REKOR_PORT,api-version=2,start-time=2026-01-01T00:00:00Z,operator=local" \
+    --rekor="$signing_spec" \
     --rekor-config=ANY \
     --out "$dir/signing_config.json"
 
