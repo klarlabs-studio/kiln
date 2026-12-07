@@ -80,14 +80,13 @@ if [ -n "${GITHUB_REPO:-}" ]; then
   # A box needs a STORED git credential, not one in the environment: a
   # same-repository pull request's gate runs with GH_TOKEN and SSH_AUTH_SOCK
   # scrubbed, and warden still has to push its note. credential-store is the
-  # plainest stored form; the file is 0600 in the throwaway HOME and removed
-  # on exit, and the token is never printed.
+  # plainest stored form; git writes the file 0600 in the throwaway HOME, it
+  # is removed on exit, and the token is never printed or put in a URL.
   export GH_TOKEN=$gh_token
-  umask 077
-  printf 'https://x-access-token:%s@github.com\n' "$gh_token" >"$HOME/.git-credentials"
-  umask 022
-  trap 'rm -f "$HOME/.git-credentials"' EXIT
   git config --global credential.helper store
+  printf 'protocol=https\nhost=github.com\nusername=x-access-token\npassword=%s\n\n' "$gh_token" |
+    git credential approve
+  trap 'rm -f "$HOME/.git-credentials"' EXIT
   git init -q app
   git -C app remote add origin "https://github.com/${GITHUB_REPO}.git"
 else
