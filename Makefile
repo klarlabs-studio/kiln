@@ -48,11 +48,17 @@ tidy:
 	$(GO) mod tidy
 	@git diff --exit-code go.mod go.sum
 
-# examples-check keeps the shipped example honest: a pipeline in the README
-# that no longer parses is worse than no example at all.
+# examples-check keeps the shipped examples honest: a pipeline in the README
+# that no longer parses is worse than no example at all, and so is a
+# verification policy, which is the file a consumer copies. Two kinds of file,
+# two validators, the same split as CI's Examples job.
 examples-check: build
-	@set -e; for f in examples/*.yaml .kiln.yaml; do \
-		echo "checking $$f"; \
+	@set -e; for f in examples/*policy*.yaml; do \
+		echo "checking $$f (policy)"; \
+		./$(BINDIR)/kiln doctor --policy "$$f" >/dev/null || exit 1; \
+	done; \
+	for f in examples/pipeline*.yaml .kiln.yaml; do \
+		echo "checking $$f (pipeline)"; \
 		./$(BINDIR)/kiln doctor --config-only --pipeline "$$f" >/dev/null || exit 1; \
 	done
 

@@ -24,6 +24,9 @@ All notable changes to kiln are documented here. The format follows
   still records none. `kiln doctor` says which.
 - **An attestation with no builder id is refused as having none**, not as
   "built by an unrecorded ref".
+- **`make release-check` passes again.** `examples-check` parsed every
+  `examples/*.yaml` as a pipeline, so the verification policies failed it; it
+  now checks policies with `kiln doctor --policy`, as CI's Examples job does.
 
 ## [0.11.0] - 2026-12-07
 
