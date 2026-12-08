@@ -108,6 +108,12 @@ func (r *doctorReport) collect(ctx context.Context, deps *boot.Deps, sha, ref st
 	r.ok("directory %s", deps.Dir)
 	if deps.RepoErr != nil {
 		r.warn("github repository unknown (%v): checks are off and every PR is a fork", deps.RepoErr)
+		if deps.Source != "" {
+			r.ok("source repository %s: provenance names it", deps.Source)
+		} else {
+			r.warn("no source repository: the remote is missing or a local path, so provenance " +
+				"names no repository and a release cannot be created from it")
+		}
 	} else {
 		r.ok("github repository %s", deps.Repo)
 	}

@@ -57,9 +57,8 @@ func (f *facade) Doctor(ctx context.Context) (mcpsrv.DoctorOutput, error) {
 		ProvenanceSkip: len(d.Env.TrustedKeys) > 0,
 		Dry:            d.Dry(),
 	}
-	if d.RepoErr == nil {
-		out.Repository = d.Repo.String()
-	} else {
+	out.Repository = d.RepoName()
+	if d.RepoErr != nil {
 		out.Warnings = append(out.Warnings,
 			"github repository unknown: checks are off and every pull request is treated as a fork")
 	}

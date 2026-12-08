@@ -6,6 +6,25 @@ All notable changes to kiln are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **`examples/chain/`**: Warden → Kiln → RollOps on one machine, against a local
+  RollOps, with a registrar that verifies before it registers (ADR 0002,
+  accepted) and a third-party transcript.
+- `kiln verify --json` reports `sourceRepository` and `sourceRef` beside
+  `sourceCommit`.
+
+### Fixed
+
+- **Provenance names the source repository on any remote, not only GitHub**
+  (ADR 0002, finding 2). A box on GitLab or a self-hosted server recorded no
+  repository, so no release could be created from its artifacts. An http(s) or
+  ssh remote is now recorded as `git+https://host/path` or
+  `git+ssh://host/path`, with any credential in the URL dropped; a local path
+  still records none. `kiln doctor` says which.
+- **An attestation with no builder id is refused as having none**, not as
+  "built by an unrecorded ref".
+
 ## [0.11.0] - 2026-12-07
 
 ### Added

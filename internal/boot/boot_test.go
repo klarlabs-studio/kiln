@@ -228,3 +228,44 @@ func TestResolvePullForkWithoutATokenAssumesFork(t *testing.T) {
 		t.Error("a pull request that cannot be identified must be treated as a fork")
 	}
 }
+
+// A box on a non-GitHub remote still records where its source came from, so
+// the provenance can name the repository a release is created from (ADR 0002).
+func TestANonGitHubRemoteStillNamesTheSource(t *testing.T) {
+	repo := gittest.New(t)
+	repo.Commit("first", "app.txt", "one\n")
+	repo.Git("remote", "add", "origin", "https://oauth2:SECRETVALUE@gitlab.example.com/team/app.git")
+
+	deps := build(t, repo.Dir, env(t))
+
+	if deps.RepoErr == nil {
+		t.Fatal("RepoErr = nil: a GitLab remote is not a GitHub repository, and checks must stay off")
+	}
+	if got, want := deps.RepoName(), "git+https://gitlab.example.com/team/app"; got != want {
+		t.Errorf("RepoName() = %q, want %q", got, want)
+	}
+}
+
+func TestAGitHubRemoteIsNamedByItsSlug(t *testing.T) {
+	repo := gittest.New(t)
+	repo.Commit("first", "app.txt", "one\n")
+	repo.Git("remote", "add", "origin", "https://github.com/felixgeelhaar/glossa.git")
+
+	deps := build(t, repo.Dir, env(t))
+
+	if got, want := deps.RepoName(), "felixgeelhaar/glossa"; got != want {
+		t.Errorf("RepoName() = %q, want %q", got, want)
+	}
+}
+
+func TestALocalRemoteNamesNoSource(t *testing.T) {
+	repo := gittest.New(t)
+	repo.Commit("first", "app.txt", "one\n")
+	repo.Git("remote", "add", "origin", "/srv/git/app.git")
+
+	deps := build(t, repo.Dir, env(t))
+
+	if got := deps.RepoName(); got != "" {
+		t.Errorf("RepoName() = %q for a local path, want empty", got)
+	}
+}
