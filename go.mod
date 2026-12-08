@@ -16,7 +16,11 @@ go 1.26.0
 // `go version -m`. Raising the go directive instead would fix the artifact and
 // raise the floor for anything importing this module, which is a cost with no
 // matching benefit.
-toolchain go1.26.11
+//
+// The Dockerfile's build stage must use the same Go minor: the golang images
+// set GOTOOLCHAIN=local, so this line does not reach into them
+// (internal/arch/toolchain_test.go).
+toolchain go1.27.4
 
 require (
 	go.klarlabs.de/bolt v1.7.0

@@ -6,6 +6,14 @@ All notable changes to kiln are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Built with Go 1.27** (go1.27.4): the release binaries, CI and the image's
+  build stage, together. The image alone would have moved (Dependabot #109)
+  while every test still ran on 1.26; a test now fails when the two disagree.
+  The minimum stays Go 1.26. CI lints with golangci-lint v2.15.0; the
+  shared default, v2.12.2, refuses a go1.27 toolchain.
+
 ## [0.11.0] - 2026-12-08
 
 ### Added
