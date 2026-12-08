@@ -1,0 +1,44 @@
+name: Trial blocker
+description: Something that stopped a participant in the external trial (docs/trial)
+labels: [trial]
+body:
+  - type: dropdown
+    id: task
+    attributes:
+      label: Task
+      options: ["1: verify an image", "2: Go service", "3: container app"]
+    validations: { required: true }
+  - type: input
+    id: when
+    attributes:
+      label: Minutes into the session
+    validations: { required: true }
+  - type: textarea
+    id: what
+    attributes:
+      label: What the participant was trying to do, and what stopped them
+    validations: { required: true }
+  - type: textarea
+    id: message
+    attributes:
+      label: The exact message they saw
+      description: Copy it verbatim. Redact tokens and credentials.
+      render: text
+  - type: dropdown
+    id: named
+    attributes:
+      label: Did the message name the fix?
+      options: ["yes", "partly", "no", "there was no message"]
+    validations: { required: true }
+  - type: textarea
+    id: outcome
+    attributes:
+      label: How it ended
+      description: Worked around (how), given help (what was said), or gave up.
+    validations: { required: true }
+  - type: dropdown
+    id: triage
+    attributes:
+      label: Triage (owner)
+      options: ["untriaged", "fix", "docs", "won't fix"]
+    validations: { required: true }
