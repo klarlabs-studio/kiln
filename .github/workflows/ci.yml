@@ -35,6 +35,11 @@ jobs:
     with:
       # No .coverctl.yaml threshold yet.
       coverage: false
+      # The shared default (v2.12.2) is built with go1.26 and refuses a module
+      # whose toolchain is go1.27 ("the Go language version used to build
+      # golangci-lint is lower than the targeted Go version"). Raise it with
+      # go.mod's toolchain; drop this line once the shared default catches up.
+      golangci-version: v2.15.0
 
   examples:
     name: Examples
