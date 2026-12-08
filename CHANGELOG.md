@@ -99,6 +99,9 @@ All notable changes to kiln are documented here. The format follows
   GHSA-q7gw-24fr-5p69), `github.com/gorilla/websocket` v1.5.3 → the fixed
   upstream commit (GO-2026-6278; no tagged release carries the fix yet).
   `govulncheck` now reports none.
+- **`go.opentelemetry.io/otel/sdk` v1.45.0 → v1.48.0** (GO-2026-6974,
+  GHSA-q7gw-24fr-5p69). Not linked into kiln, so `govulncheck` never reported
+  it, but it is in the module graph and a scanner reading `go.sum` does.
 
 ## [0.10.0] - 2026-10-31
 

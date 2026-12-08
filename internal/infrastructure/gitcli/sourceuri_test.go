@@ -1,6 +1,7 @@
 package gitcli
 
 import (
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -38,20 +39,28 @@ func TestSourceURINamesARemoteAnyoneCanResolve(t *testing.T) {
 // The provenance is signed and published. A credential in the remote URL
 // must never reach it, in any position git accepts one.
 func TestSourceURINeverCarriesACredential(t *testing.T) {
-	for _, remote := range []string{
-		"https://oauth2:SECRETVALUE@gitlab.example.com/team/app.git",
-		"https://SECRETVALUE@gitlab.example.com/team/app.git",
-		"https://x-access-token:SECRETVALUE@gitlab.example.com/team/app.git?private_token=SECRETVALUE",
-		"https://gitlab.example.com/team/app.git#SECRETVALUE",
-		"ssh://deploy:SECRETVALUE@git.internal/team/app.git",
+	const secret = "SECRETVALUE"
+	// Built from parts rather than written out, so each case says which
+	// position holds the credential: user and password, a bare token as the
+	// user, a query parameter, a fragment.
+	remote := func(scheme string, user *url.Userinfo, host, query, fragment string) string {
+		u := url.URL{Scheme: scheme, User: user, Host: host, Path: "/team/app.git", RawQuery: query, Fragment: fragment}
+		return u.String()
+	}
+	for _, r := range []string{
+		remote("https", url.UserPassword("oauth2", secret), "gitlab.example.com", "", ""),
+		remote("https", url.User(secret), "gitlab.example.com", "", ""),
+		remote("https", url.UserPassword("x-access-token", secret), "gitlab.example.com", "private_token="+secret, ""),
+		remote("https", nil, "gitlab.example.com", "", secret),
+		remote("ssh", url.UserPassword("deploy", secret), "git.internal", "", ""),
 	} {
-		got := SourceURI(remote)
+		got := SourceURI(r)
 		if got == "" {
-			t.Errorf("SourceURI(%q) is empty; the repository is identifiable", remote)
+			t.Errorf("SourceURI(%q) is empty; the repository is identifiable", r)
 		}
-		for _, leak := range []string{"SECRETVALUE", "@", "?", "#"} {
+		for _, leak := range []string{secret, "@", "?", "#"} {
 			if strings.Contains(got, leak) {
-				t.Errorf("SourceURI(%q) = %q, carries %q", remote, got, leak)
+				t.Errorf("SourceURI(%q) = %q, carries %q", r, got, leak)
 			}
 		}
 	}
