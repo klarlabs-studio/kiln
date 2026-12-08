@@ -17,13 +17,14 @@ This folder is the kit:
 
 ## Before the first session
 
-- [ ] **Release first: 0.11.0.** Participants install with Homebrew, so they
-      get the last tagged release. The owner agreed to cut 0.11.0 once #105
-      merges (its changelog section is prepared there, untagged). It carries
+- [x] **Release first: 0.11.0.** Released 2026-12-08
+      ([v0.11.0](https://github.com/klarlabs-studio/kiln/releases/tag/v0.11.0),
+      tag on 002980d; the Homebrew cask is at 0.11.0). Participants install
+      with Homebrew, so they get the last tagged release, and 0.11.0 carries
       the onboarding fixes of priority 2 and 3 (#104, #105); a trial on 0.10.0
       would re-measure friction already fixed, including a red first
-      `kiln run` on a fresh repository. Check `kiln version` says 0.11.0 or
-      later before the first session.
+      `kiln run` on a fresh repository. Still check `kiln version` says 0.11.0
+      or later at the start of each session.
 - [ ] Run `scripts/onboarding-measure.sh go` and `… container` against the
       released binary (`KILN=$(which kiln)`), so a failure on the day is the
       participant's finding and not a broken release.
