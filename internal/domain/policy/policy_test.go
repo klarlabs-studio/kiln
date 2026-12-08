@@ -168,3 +168,65 @@ source:
 		t.Error("an optional source verdict must not read as a requirement")
 	}
 }
+
+func TestARotationListsSeveralKeys(t *testing.T) {
+	p, err := parse(t, `
+apiVersion: kiln.klarlabs.de/v1
+kind: VerificationPolicy
+signature:
+  keys: [cosign-2026.pub, cosign-2027.pub]
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p.Signature.AllKeys(); len(got) != 2 || got[1] != "cosign-2027.pub" {
+		t.Errorf("keys = %v", got)
+	}
+	if !strings.Contains(strings.Join(p.Checks(), "\n"), "cosign-2027.pub") {
+		t.Errorf("checks do not name the keys: %v", p.Checks())
+	}
+}
+
+func TestKeyAndKeysAreAlternatives(t *testing.T) {
+	_, err := parse(t, `
+apiVersion: kiln.klarlabs.de/v1
+kind: VerificationPolicy
+signature:
+  key: a.pub
+  keys: [b.pub]
+`)
+	if err == nil {
+		t.Error("key and keys together were accepted; one list says it")
+	}
+}
+
+func TestAnEmptyKeyInTheListIsRefused(t *testing.T) {
+	_, err := parse(t, `
+apiVersion: kiln.klarlabs.de/v1
+kind: VerificationPolicy
+signature:
+  keys: [a.pub, ""]
+`)
+	if err == nil {
+		t.Error("an empty key was accepted")
+	}
+}
+
+func TestATrustedRootIsPartOfThePolicy(t *testing.T) {
+	p, err := parse(t, `
+apiVersion: kiln.klarlabs.de/v1
+kind: VerificationPolicy
+signature:
+  key: cosign.pub
+  trustedRoot: trusted_root.json
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Signature.TrustedRoot != "trusted_root.json" {
+		t.Errorf("trustedRoot = %q", p.Signature.TrustedRoot)
+	}
+	if !strings.Contains(strings.Join(p.Checks(), "\n"), "trusted_root.json") {
+		t.Errorf("checks do not say which log is trusted: %v", p.Checks())
+	}
+}

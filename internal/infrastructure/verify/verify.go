@@ -132,6 +132,12 @@ type Options struct {
 	// CosignKey is a public key for keyed verification. Empty selects keyless,
 	// which additionally needs Identity and Issuer.
 	CosignKey string
+	// CosignKeys lists several public keys, any one of which may have signed:
+	// an artifact key mid-rotation. Takes precedence over CosignKey.
+	CosignKeys []string
+	// TrustedRoot is a Sigstore trusted root for a private transparency log.
+	// Empty trusts the public Sigstore instance.
+	TrustedRoot string
 	// Identity and Issuer pin who is allowed to have signed, for keyless
 	// verification. cosign refuses keyless verification without them, and so
 	// it should: a signature by *anyone* proves nothing.
@@ -241,29 +247,22 @@ func checkReferenceShape(ref string) error {
 
 // checkSignature asks cosign whether anyone vouched for these bytes.
 func (v *Verifier) checkSignature(ctx context.Context, opts Options) Link {
-	args, err := verifyArgs("verify", opts)
+	_, trust, err := v.cosignEach(ctx, opts, func(args []string) []string {
+		return append(args, opts.Reference)
+	}, "verify")
 	if err != nil {
-		return Link{"signature", Unknown, err.Error()}
+		return Link{"signature", statusOf(err), err.Error()}
 	}
-	args = append(args, opts.Reference)
-
-	if _, err := v.Runner.Run(ctx, execx.Cmd{Name: v.Cosign, Args: args, Dir: opts.RepoDir}); err != nil {
-		return Link{"signature", Fail, condense(err)}
-	}
-	return Link{"signature", Pass, "cosign accepted " + describeTrust(opts)}
+	return Link{"signature", Pass, "cosign accepted " + trust}
 }
 
 // checkProvenance fetches the attestation and parses the predicate out of it.
 func (v *Verifier) checkProvenance(ctx context.Context, opts Options) (*attest.Statement, Link) {
-	args, err := verifyArgs("verify-attestation", opts)
+	res, _, err := v.cosignEach(ctx, opts, func(args []string) []string {
+		return append(args, "--type", attest.CosignType, opts.Reference)
+	}, "verify-attestation")
 	if err != nil {
-		return nil, Link{"provenance", Unknown, err.Error()}
-	}
-	args = append(args, "--type", attest.CosignType, opts.Reference)
-
-	res, err := v.Runner.Run(ctx, execx.Cmd{Name: v.Cosign, Args: args, Dir: opts.RepoDir})
-	if err != nil {
-		return nil, Link{"provenance", Fail, condense(err)}
+		return nil, Link{"provenance", statusOf(err), err.Error()}
 	}
 
 	stmt, err := statementFromAttestations(res.Stdout)
@@ -273,8 +272,95 @@ func (v *Verifier) checkProvenance(ctx context.Context, opts Options) (*attest.S
 	return &stmt, Link{
 		"provenance", Pass,
 		fmt.Sprintf("built from %s on %s", short(stmt.SourceCommit()),
-			orNone(stmt.Predicate.BuildDefinition.ExternalParameters.Ref)),
+			orNone(stmt.Predicate.BuildDefinition.ExternalParameters.SourceRef())),
 	}
+}
+
+// unconfigured marks a verification that could not be attempted for want of
+// an identity to check against. It reports Unknown, not Fail.
+type unconfigured struct{ msg string }
+
+func (u unconfigured) Error() string { return u.msg }
+
+func statusOf(err error) Status {
+	if errors.As(err, new(unconfigured)) {
+		return Unknown
+	}
+	return Fail
+}
+
+// cosignEach runs one cosign verification against every acceptable signer in
+// turn and returns the first that holds, with a description of whose it was.
+//
+// One key, or a keyless identity, is one attempt. Several keys are an artifact
+// key mid-rotation: the old and the new are both legitimate for the overlap,
+// so either may hold, and the report names the one that did — the fact an
+// operator needs before retiring the other.
+func (v *Verifier) cosignEach(
+	ctx context.Context, opts Options, finish func([]string) []string, sub string,
+) (execx.Result, string, error) {
+	keys := opts.keys()
+	if len(keys) == 0 {
+		args, err := verifyArgs(sub, opts, "")
+		if err != nil {
+			return execx.Result{}, "", unconfigured{err.Error()}
+		}
+		res, err := v.Runner.Run(ctx, execx.Cmd{Name: v.Cosign, Args: finish(args), Dir: opts.RepoDir})
+		if err != nil {
+			return res, "", errors.New(explain(condense(err), opts))
+		}
+		return res, describeTrust(opts), nil
+	}
+
+	var last error
+	for _, key := range keys {
+		args, err := verifyArgs(sub, opts, key)
+		if err != nil {
+			return execx.Result{}, "", err
+		}
+		res, err := v.Runner.Run(ctx, execx.Cmd{Name: v.Cosign, Args: finish(args), Dir: opts.RepoDir})
+		if err == nil {
+			if len(keys) == 1 {
+				return res, "the pinned key", nil
+			}
+			return res, "the pinned key " + key, nil
+		}
+		last = err
+	}
+	detail := explain(condense(last), opts)
+	if len(keys) > 1 {
+		detail = fmt.Sprintf("none of the pinned keys (%s) verified it: %s", strings.Join(keys, ", "), detail)
+	}
+	return execx.Result{}, "", errors.New(detail)
+}
+
+// keys is the keyed roster: the rotation list, else the single key.
+func (o Options) keys() []string {
+	if len(o.CosignKeys) > 0 {
+		return o.CosignKeys
+	}
+	if o.CosignKey != "" {
+		return []string{o.CosignKey}
+	}
+	return nil
+}
+
+// explain adds the fix to a refusal whose cause is the trust root, not the
+// artifact.
+//
+// cosign refuses a signature whose transparency-log entry is in a log this
+// machine does not trust with "not enough verified log entries … 0 < 1". That
+// is what an artifact signed into a private log looks like to a verifier
+// holding only the public root, and on its own it reads like a forgery.
+func explain(detail string, opts Options) string {
+	if !strings.Contains(detail, "not enough verified log entries") {
+		return detail
+	}
+	if opts.TrustedRoot != "" {
+		return detail + " — its log entry is not in the log " + opts.TrustedRoot + " describes"
+	}
+	return detail + " — its log entry is not in a log this machine trusts; if it was signed into " +
+		"a private transparency log, pass that log's --trusted-root (signature.trustedRoot in a policy)"
 }
 
 // checkBuilder confirms kiln made the claim.
@@ -344,6 +430,15 @@ func (v *Verifier) checkSource(ctx context.Context, opts Options, stmt attest.St
 	}
 
 	gate := stmt.Predicate.BuildDefinition.InternalParameters.SourceGate
+	if opts.RepoDir == "" && !stmt.BuiltByKiln() {
+		// Somebody else's build carries no kiln gate claim to report, and the
+		// usual route for such an artifact is a policy, so say what in one
+		// would settle it rather than describe a claim that is not there.
+		return Link{"source gate", Unknown, fmt.Sprintf(
+			"not checked: %s carries no source verdict kiln can read; name the gate's keys in "+
+				"source.keys to require one, or pass --dir <clone> to read a warden note on %s",
+			orNone(stmt.Predicate.RunDetails.Builder.ID), short(commit))}
+	}
 	if opts.RepoDir == "" {
 		// The predicate's own claim is worth reporting, but it is kiln
 		// vouching for itself. Only the note settles it.
@@ -475,12 +570,17 @@ func hasLevel(levels []string, want string) bool {
 	return false
 }
 
-// verifyArgs builds the identity flags shared by both cosign verifications.
-func verifyArgs(sub string, opts Options) ([]string, error) {
+// verifyArgs builds the identity flags shared by both cosign verifications:
+// the key to check against, or the keyless identity, and the trust root for a
+// private transparency log.
+func verifyArgs(sub string, opts Options, key string) ([]string, error) {
 	args := []string{sub}
+	if opts.TrustedRoot != "" {
+		args = append(args, "--trusted-root", opts.TrustedRoot)
+	}
 	switch {
-	case opts.CosignKey != "":
-		return append(args, "--key", opts.CosignKey), nil
+	case key != "":
+		return append(args, "--key", key), nil
 	case opts.Identity != "" && opts.Issuer != "":
 		return append(args,
 			"--certificate-identity", opts.Identity,
@@ -494,7 +594,7 @@ func verifyArgs(sub string, opts Options) ([]string, error) {
 }
 
 func describeTrust(opts Options) string {
-	if opts.CosignKey != "" {
+	if len(opts.keys()) > 0 {
 		return "the pinned key"
 	}
 	return opts.Identity + " via " + opts.Issuer

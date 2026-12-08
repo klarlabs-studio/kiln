@@ -10,8 +10,9 @@
 #   scripts/local-sigstore.sh start DIR   # prints the environment to export
 #   scripts/local-sigstore.sh stop DIR
 #
-# start writes DIR/env with KILN_COSIGN_SIGNING_CONFIG, KILN_COSIGN_TRUSTED_ROOT
-# and KILN_E2E_REGISTRY. Requires go, docker, cosign >= 3, openssl, curl.
+# start writes DIR/env with KILN_COSIGN_SIGNING_CONFIG, KILN_COSIGN_TRUSTED_ROOT,
+# KILN_E2E_REGISTRY and KILN_E2E_REGISTRY_CONTAINER (the registry's container,
+# whose network namespace a verifier container can join). Requires go, docker, cosign >= 3, openssl, curl.
 #
 # Two details that cost an afternoon, recorded so they cost nobody else one:
 # - sigstore-go checks a Rekor v2 checkpoint against the trusted root's URL
@@ -58,7 +59,12 @@ start() {
   done
 
   if [ ! -x "$dir/bin/rekor-server-posix" ]; then
-    GOBIN="$dir/bin" go install "github.com/sigstore/rekor-tiles/v2/cmd/rekor-server/posix@$REKOR_VERSION"
+    # GOTOOLCHAIN=auto for this one install: rekor-tiles declares a newer Go
+    # than kiln builds with (v2.4.9 needs >= 1.27.3), and setup-go exports
+    # GOTOOLCHAIN=local, which refuses it. auto fetches the toolchain the
+    # module names, checksum-verified against sum.golang.org. It is a test
+    # fixture's toolchain; kiln's own build still uses go.mod's.
+    GOTOOLCHAIN=auto GOBIN="$dir/bin" go install "github.com/sigstore/rekor-tiles/v2/cmd/rekor-server/posix@$REKOR_VERSION"
     mv "$dir/bin/posix" "$dir/bin/rekor-server-posix"
   fi
 
@@ -86,7 +92,12 @@ start() {
     exit 1
   }
 
-  docker run -d --name "$registry_name" -p "127.0.0.1:$REGISTRY_PORT:5000" registry:2 >/dev/null
+  # Listening on the same port inside as outside, so a container started with
+  # --network container:$registry_name reaches it at the very reference the
+  # host pushed to. Signatures name the repository; a verifier that had to
+  # use another host name would be checking a different reference.
+  docker run -d --name "$registry_name" -e "REGISTRY_HTTP_ADDR=0.0.0.0:$REGISTRY_PORT" \
+    -p "127.0.0.1:$REGISTRY_PORT:$REGISTRY_PORT" registry:2 >/dev/null
 
   # cosign takes each log as one comma-separated spec; the parts are named
   # here so each is readable on its own. The validity start only has to
@@ -110,6 +121,7 @@ start() {
 export KILN_COSIGN_SIGNING_CONFIG=$dir/signing_config.json
 export KILN_COSIGN_TRUSTED_ROOT=$dir/trusted_root.json
 export KILN_E2E_REGISTRY=localhost:$REGISTRY_PORT
+export KILN_E2E_REGISTRY_CONTAINER=$registry_name
 EOF
   cat "$dir/env"
 }

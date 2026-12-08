@@ -462,6 +462,35 @@ once, logs one `github disabled for this repository` error saying what to
 grant, and posts nothing more for the rest of that tick. Pull requests are
 treated as forks, as they are without a token.
 
+## Rotating the signing key
+
+A box signs with one key, `KILN_COSIGN_KEY`. Verifiers accept a list
+([ADR 0001](adr/0001-artifact-key-rotation.md)), so a rotation is an overlap
+on the verifying side, never a moment when everything switches at once:
+
+1. **Add the new public key to every verifier** first: `signature.keys` in
+   each policy (`[old.pub, new.pub]`), or `--key old.pub,new.pub` where a job
+   passes flags. Nothing changes yet; every artifact is still signed by the
+   old key, and still verifies.
+2. **Switch the boxes.** Export the new `KILN_COSIGN_KEY` and run
+   `kiln box install` again, since the unit carries the value it was installed
+   with. Confirm it on the box's next artifact: `kiln verify --key new.pub`
+   alone passes.
+3. **Wait out the deploy window**: until nothing the old key signed is still
+   being deployed or rolled back to. `kiln verify` names the key that held, so
+   the last artifact verified by the old key is visible in its output and in
+   `--json`.
+4. **Remove the old key** from every policy. Then retire its private half.
+
+Doing it in the other order fails good artifacts: a box on the new key before a
+verifier lists it produces images that verifier refuses, and a verifier that
+refuses good artifacts gets switched off. Leaving the old key listed after its
+private half is retired keeps accepting anything that key signs, so step 4 is
+not optional.
+
+Gate keys rotate the same way, with `KILN_TRUSTED_KEYS` and a policy's
+`source.keys`, which have always been lists.
+
 ## Disk
 
 A tick refuses to build on a box with less than `KILN_MIN_FREE_GB` free

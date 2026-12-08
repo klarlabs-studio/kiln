@@ -63,6 +63,40 @@ Status: OSS MVP, MIT, module `go.klarlabs.de/kiln`, Go 1.26.
 
 ---
 
+## Start here: verify something
+
+Before kiln builds anything for you, it can check what somebody else built.
+This needs no build box, no repository and no account — kiln and cosign:
+
+```bash
+brew tap klarlabs-studio/tap && brew install --cask kiln && brew install cosign
+
+curl -fsSLO https://raw.githubusercontent.com/klarlabs-studio/kiln/main/examples/policy.github-actions.example.yaml
+kiln verify --policy policy.github-actions.example.yaml \
+  ghcr.io/actions/actions-runner@sha256:6d0b2d80d80f143f77dcb676e50920100bbb547e39e883454d57f45ab8c31300
+```
+
+```
+  ok       signature    cosign accepted https://github.com/actions/runner/.github/workflows/docker-publish.yml@refs/heads/main via https://token.actions.githubusercontent.com
+  ok       provenance   built from 8cfa104 on refs/heads/main
+  ok       builder      https://github.com/actions/runner/.github/workflows/docker-publish.yml@refs/heads/main
+  unknown  source gate  not checked: … carries no source verdict kiln can read; name the gate's keys in source.keys to require one …
+
+chain verified, with unchecked links above
+```
+
+That is GitHub's own runner image, attested by GitHub Actions. The policy says
+whose signature counts and which builder is acceptable; change both to your
+workflow and the same command gates your deploys. Exit code `0` verified, `2` a
+link broke. A kiln-built artifact adds the last line: the commit's gate
+verdict, signed by the gate and carried on the image — see
+[The provenance chain](#the-provenance-chain).
+
+`scripts/e2e-verify-chain.sh` is the proof that this holds from a clean
+machine: a container with only kiln and cosign verifies a kiln-built image ten
+times out of ten and refuses an unsigned image, a moved tag and a wrong
+builder, every time.
+
 ## Install
 
 ```bash
@@ -400,6 +434,21 @@ source:
   levels: [WARDEN_SOURCE_SIGNED]
   required: true
 ```
+
+Two more fields cover the cases a verifier hits first:
+
+```yaml
+signature:
+  keys: [cosign-2026.pub, cosign-2027.pub]   # a key rotation: either may have signed
+  trustedRoot: trusted_root.json             # signed into your own transparency log
+```
+
+**Rotation** lists the old and the new key for the overlap; the report names
+the one that verified, so you know when nothing signed by the old key is still
+being checked. On the command line, `--key old.pub,new.pub`. **`trustedRoot`**
+is for artifacts a box signed into its own Rekor (`KILN_COSIGN_SIGNING_CONFIG`):
+without it cosign refuses the log entry, and kiln says that this is the fix
+rather than reporting a forgery.
 
 Three things make this worth having over a shell script full of cosign flags:
 

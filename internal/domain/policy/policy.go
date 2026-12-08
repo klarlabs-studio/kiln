@@ -41,11 +41,28 @@ type Policy struct {
 type Signature struct {
 	// Key is a cosign public key path, for keyed verification.
 	Key string `yaml:"key,omitempty"`
+	// Keys lists several public keys, any one of which may have signed. It is
+	// how an artifact key is rotated: old and new are both listed for the
+	// overlap, and the old one is removed once nothing signed by it is still
+	// deployed. An alternative to Key, not an addition.
+	Keys []string `yaml:"keys,omitempty"`
+	// TrustedRoot is a Sigstore trusted root (JSON), for artifacts signed into
+	// a transparency log other than the public one — a box that runs its own
+	// Rekor. Empty trusts the public Sigstore instance.
+	TrustedRoot string `yaml:"trustedRoot,omitempty"`
 	// Identity and Issuer pin the certificate for keyless verification. Both
 	// are required together: cosign refuses keyless without an identity, and
 	// so does this — "signed by somebody" is not a security property.
 	Identity string `yaml:"identity,omitempty"`
 	Issuer   string `yaml:"issuer,omitempty"`
+}
+
+// AllKeys is the keyed roster, whichever of Key and Keys the file used.
+func (s Signature) AllKeys() []string {
+	if s.Key != "" {
+		return []string{s.Key}
+	}
+	return s.Keys
 }
 
 // Provenance says who is allowed to have built the artifact.
@@ -117,7 +134,16 @@ func (p Policy) validate() error {
 		return fmt.Errorf("policy: kind %q, want %q", p.Kind, Kind)
 	}
 
-	hasKey := strings.TrimSpace(p.Signature.Key) != ""
+	if strings.TrimSpace(p.Signature.Key) != "" && len(p.Signature.Keys) > 0 {
+		return errors.New("policy: signature.key and signature.keys are alternatives — " +
+			"list every acceptable key under keys")
+	}
+	for _, k := range p.Signature.Keys {
+		if strings.TrimSpace(k) == "" {
+			return errors.New("policy: signature.keys has an empty entry")
+		}
+	}
+	hasKey := strings.TrimSpace(p.Signature.Key) != "" || len(p.Signature.Keys) > 0
 	hasIdentity := strings.TrimSpace(p.Signature.Identity) != ""
 	hasIssuer := strings.TrimSpace(p.Signature.Issuer) != ""
 
@@ -157,10 +183,16 @@ func (p Policy) validate() error {
 // the run was actually asked to prove — not just whether it passed.
 func (p Policy) Checks() []string {
 	var out []string
-	if p.Signature.Key != "" {
-		out = append(out, "signature by the pinned key "+p.Signature.Key)
-	} else {
+	switch keys := p.Signature.AllKeys(); {
+	case len(keys) == 1:
+		out = append(out, "signature by the pinned key "+keys[0])
+	case len(keys) > 1:
+		out = append(out, "signature by any of the pinned keys "+strings.Join(keys, ", "))
+	default:
 		out = append(out, fmt.Sprintf("signature by %s via %s", p.Signature.Identity, p.Signature.Issuer))
+	}
+	if p.Signature.TrustedRoot != "" {
+		out = append(out, "transparency log entries checked against "+p.Signature.TrustedRoot)
 	}
 	if len(p.Provenance.Builders) > 0 {
 		out = append(out, "built by "+strings.Join(p.Provenance.Builders, " or "))
