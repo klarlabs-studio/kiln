@@ -168,6 +168,21 @@ kiln login          # a GitHub token, stored in the OS keychain
 kiln box install    # a schedule that ticks this repository every 5 minutes
 ```
 
+**For an organisation, use a GitHub App** instead of a person's token. kiln
+registers one in your organisation, with exactly the permissions it needs, from
+your browser:
+
+```bash
+kiln app create --org your-org --key-file ~/.config/kiln/github-app.pem
+```
+
+It saves the App's private key to that file (0600, never printed), and prints
+`KILN_GITHUB_APP_ID` and `KILN_GITHUB_APP_KEY_FILE` plus the link to install the
+App on your repositories. Export both and run `kiln box install`. Every
+organisation registers its own App; there is no shared one to install
+([ADR 0004](docs/adr/0004-each-org-registers-its-own-github-app.md),
+[operating](docs/operating.md#a-github-app-instead-of-a-token)).
+
 Point it at a clone nothing else touches — a box in the tree you work in will
 occasionally gate a commit your editor or another agent just moved out from
 under it. Your machine is now the build box. It uses the toolchain you already have —
@@ -272,7 +287,7 @@ See [`examples/pipeline.example.yaml`](examples/pipeline.example.yaml) for the G
 | `KILN_COSIGN_KEY` | Signing key for publish. Empty means keyless, which needs an ambient OIDC identity. Takes any form cosign's `--key` does: a path, `env://VAR`, `k8s://ns/name`, or a KMS URI. **Required on a self-hosted builder** — see [Signing](#signing). |
 | `KILN_COSIGN_SIGNING_CONFIG`, `KILN_COSIGN_TRUSTED_ROOT` | Log signatures to your own Sigstore instance instead of the public one: the signing config names the log, the trusted root is what cosign checks the entry against (`cosign signing-config create`, `cosign trusted-root create`). Both or neither. See [Signing](#signing). |
 | `GITHUB_TOKEN` / `GH_TOKEN` | Checks and pull request fork lookup |
-| `KILN_GITHUB_APP_ID`, `KILN_GITHUB_APP_INSTALLATION_ID`, `KILN_GITHUB_APP_KEY_FILE` | A GitHub App instead of a token: short-lived installation tokens, minted as needed. The installation id is optional; without it kiln looks up the installation for each repository. Wins over `GITHUB_TOKEN`. See [operating](docs/operating.md#a-github-app-instead-of-a-token). |
+| `KILN_GITHUB_APP_ID`, `KILN_GITHUB_APP_INSTALLATION_ID`, `KILN_GITHUB_APP_KEY_FILE` | A GitHub App instead of a token: short-lived installation tokens, minted as needed. `kiln app create` registers one and prints the app id and key file lines. The installation id is optional; without it kiln looks up the installation for each repository. Wins over `GITHUB_TOKEN`. See [operating](docs/operating.md#a-github-app-instead-of-a-token). |
 | `KILN_MCP_ALLOW_RUN=1` | Permit push/tag runs on the MCP surface |
 | `KILN_ADDR` | kilnd bind address (default `127.0.0.1:8088`) |
 | `KILN_TOKEN` | kilnd bearer token — **required to boot** |

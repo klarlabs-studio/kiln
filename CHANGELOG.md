@@ -6,6 +6,16 @@ All notable changes to kiln are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **`kiln app create [--org X] --key-file P`: register your own GitHub App**
+  (ADR 0004). GitHub's App manifest flow, from a one-shot page on 127.0.0.1:
+  a private App with exactly kiln's permissions (checks, statuses, contents,
+  pull requests write; metadata read) and no webhook. The redirect must carry
+  the random state kiln sent. The private key is written to a new 0600 file and
+  never printed. The command prints `KILN_GITHUB_APP_ID`,
+  `KILN_GITHUB_APP_KEY_FILE` and the install URL.
+
 ## [0.12.0] - 2026-12-10
 
 ### Added

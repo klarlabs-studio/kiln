@@ -461,9 +461,57 @@ GitHub App (below).
 
 ### A GitHub App instead of a token
 
-The recommended credential for a box. Register an app for your org with the
-permissions above, install it on the repositories kiln watches, download its
-private key, and point kiln at all three:
+The recommended credential for a box. Each organisation registers its own App
+([ADR 0004](adr/0004-each-org-registers-its-own-github-app.md)), and kiln
+registers it for you:
+
+```bash
+kiln app create --org your-org --key-file ~/.config/kiln/github-app.pem
+```
+
+This opens a page on `127.0.0.1` in your browser (`--no-browser` prints the URL
+instead). The page posts kiln's App manifest to GitHub, where you confirm the
+App under your organisation; leave out `--org` for your own account. The
+manifest asks for exactly these permissions:
+
+| Permission    | Access | Why                                             |
+| ------------- | ------ | ----------------------------------------------- |
+| Checks        | write  | `Kiln / Prove`, `Kiln / Publish`, `Kiln / <task>` as check runs |
+| Commit statuses | write | the same names where a check run cannot be posted |
+| Contents      | write  | the branches of remediation pull requests       |
+| Pull requests | write  | opening those pull requests, and reading fork status |
+| Metadata      | read   | every App has it                                |
+
+It subscribes to no events and its webhook is inactive, because kiln polls.
+The App is private, so only your organisation can install it. It is named
+`kiln-<org>`; App names are unique across GitHub, so edit it on GitHub's form,
+or pass `--name`, if it is taken.
+
+GitHub redirects back to the local page with a one-time code. kiln refuses a
+redirect that does not carry the random state it sent, and serves only
+`127.0.0.1` under its own address. It exchanges the code for the App and
+writes the private key to `--key-file`, which must not exist yet, as a 0600
+file. GitHub shows that key once. kiln never prints it, and the client secret
+from the same response is not kept, because kiln does not use it. If writing
+the key fails, generate a new one in the App's settings. The command prints
+what to set, and where to install the App:
+
+```bash
+KILN_GITHUB_APP_ID=123456
+KILN_GITHUB_APP_KEY_FILE=/Users/you/.config/kiln/github-app.pem
+# install: https://github.com/apps/kiln-your-org/installations/new
+```
+
+Install it on the repositories kiln watches, set both lines where the box reads
+its environment, and run `kiln box install` again: the unit carries the values
+it was installed with. For the App's icon, upload a PNG export of kiln's
+[`assets/logo.svg`](../assets/logo.svg) in the App's settings (GitHub takes
+PNG, JPG or GIF, not SVG); for example `rsvg-convert -w 512 assets/logo.svg >
+logo.png`.
+
+To register one by hand instead, give an App the permissions in the table,
+install it, download its private key, and point kiln at it the same way. An
+installation id is optional:
 
 ```bash
 KILN_GITHUB_APP_ID=123456
