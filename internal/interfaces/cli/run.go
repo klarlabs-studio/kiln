@@ -12,6 +12,7 @@ import (
 	"go.klarlabs.de/kiln/internal/application/engine"
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/boot"
+	"go.klarlabs.de/kiln/internal/domain/forge"
 	"go.klarlabs.de/kiln/internal/domain/isolation"
 	"go.klarlabs.de/kiln/internal/domain/run"
 	"go.klarlabs.de/kiln/internal/infrastructure/lock"
@@ -138,14 +139,7 @@ func resolveFork(ctx context.Context, deps *boot.Deps, event isolation.Event, fl
 // treat a same-repo pull request as a fork — which is what happened to every
 // hand re-run of a box's PR that passed only --ref.
 func prNumber(ref string, flag int) (int, error) {
-	fromRef := 0
-	if rest, ok := strings.CutPrefix(ref, "refs/pull/"); ok {
-		if num, ok := strings.CutSuffix(rest, "/head"); ok {
-			if n, err := strconv.Atoi(num); err == nil && n > 0 {
-				fromRef = n
-			}
-		}
-	}
+	fromRef := forge.PullFromRef(ref)
 	switch {
 	case fromRef == 0:
 		return flag, nil
