@@ -269,6 +269,9 @@ func (r *Run) Clone() *Run {
 	if r.Tags != nil {
 		cp.Tags = append([]string(nil), r.Tags...)
 	}
+	if r.Tasks != nil {
+		cp.Tasks = append([]Task(nil), r.Tasks...)
+	}
 	if r.Artifacts != nil {
 		cp.Artifacts = make([]Artifact, len(r.Artifacts))
 		for i, a := range r.Artifacts {

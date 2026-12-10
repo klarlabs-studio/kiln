@@ -35,6 +35,11 @@ All notable changes to kiln are documented here. The format follows
   `.kiln.yaml` naming `main` could rewrite it. The config now refuses to load,
   and `Propose` refuses again before any git command runs (audit H1, from #66).
 
+### Fixed
+
+- `Run.Clone` copies a run's task results. The in-memory ledger shared them
+  between the stored run and every copy it handed out (audit M2, from #66).
+
 ## [0.12.0] - 2026-12-10
 
 ### Added
