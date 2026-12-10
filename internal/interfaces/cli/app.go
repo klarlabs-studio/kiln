@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"go.klarlabs.de/kiln/internal/infrastructure/envconfig"
 	"go.klarlabs.de/kiln/internal/infrastructure/github"
 )
 
@@ -123,8 +124,8 @@ func (f appFlow) run(ctx context.Context, io IO) error {
 			return wrapExit(ExitError, res.err)
 		}
 		io.printf("\nCreated %s. Its private key is in %s (0600); GitHub will not show it again.\n\n", res.app.Slug, keyFile)
-		io.printf("KILN_GITHUB_APP_ID=%d\n", res.app.ID)
-		io.printf("KILN_GITHUB_APP_KEY_FILE=%s\n", keyFile)
+		io.printf("%s=%d\n", envconfig.VarGitHubAppID, res.app.ID)
+		io.printf("%s=%s\n", envconfig.VarGitHubAppKeyFile, keyFile)
 		io.printf("\nNow install it on the repositories kiln watches:\n  %s\n", res.app.InstallURL())
 		io.print("Then set the two lines above where the box reads its environment, and run kiln box install again.\n")
 		return nil

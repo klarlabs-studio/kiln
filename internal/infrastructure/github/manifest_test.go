@@ -3,6 +3,7 @@ package github
 import (
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -113,7 +114,12 @@ func TestManifestFormURL(t *testing.T) {
 	}
 }
 
-const fakePEM = "-----BEGIN RSA PRIVATE KEY-----\nMIIfake\n-----END RSA PRIVATE KEY-----\n"
+// fakePEM is a stand-in key, encoded at run time: its bytes are a marker the
+// leak checks look for, not a key.
+var fakePEM = string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: []byte("kiln-fake-app-key")}))
+
+// fakeKeyBody is the encoded body of fakePEM, which no output may carry.
+var fakeKeyBody = strings.Split(fakePEM, "\n")[1]
 
 // fakeConversions serves POST /app-manifests/{code}/conversions as GitHub
 // does: unauthenticated, 201 with the App and its one-time secrets.
@@ -161,7 +167,7 @@ func TestConvertManifest(t *testing.T) {
 	}
 	// The key must never reach a log line through %v or %+v.
 	for _, s := range []string{fmt.Sprint(app), fmt.Sprintf("%+v", app), fmt.Sprintf("%#v", app)} {
-		if strings.Contains(s, "PRIVATE KEY") || strings.Contains(s, "MIIfake") {
+		if strings.Contains(s, "PRIVATE KEY") || strings.Contains(s, fakeKeyBody) {
 			t.Errorf("formatted app carries the key: %s", s)
 		}
 	}
@@ -174,7 +180,7 @@ func TestConvertManifestRefusals(t *testing.T) {
 		if err == nil {
 			t.Fatal("a 404 was accepted")
 		}
-		if strings.Contains(err.Error(), "MIIfake") {
+		if strings.Contains(err.Error(), fakeKeyBody) {
 			t.Errorf("the error carries the response body: %v", err)
 		}
 		if !strings.Contains(err.Error(), "404") {

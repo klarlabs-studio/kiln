@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"html"
 	"io"
@@ -19,7 +20,9 @@ import (
 	"time"
 )
 
-const testAppPEM = "-----BEGIN RSA PRIVATE KEY-----\nMIIsecretAAA\n-----END RSA PRIVATE KEY-----\n"
+// testAppPEM is a stand-in key, encoded at run time: its bytes are a marker
+// the leak checks look for, not a key.
+var testAppPEM = string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: []byte("kiln-test-app-key")}))
 
 // fakeAppAPI is GitHub's conversion endpoint for one code.
 func fakeAppAPI(t *testing.T) (*httptest.Server, *atomic.Int32) {
@@ -167,7 +170,7 @@ func TestAppCreateRegistersAnAppAndKeepsItsKey(t *testing.T) {
 		}
 	}
 	for _, leaked := range []string{run.out.String(), run.err.String(), body} {
-		if strings.Contains(leaked, "MIIsecret") || strings.Contains(leaked, "PRIVATE KEY") || strings.Contains(leaked, "cs\"") {
+		if strings.Contains(leaked, strings.Split(testAppPEM, "\n")[1]) || strings.Contains(leaked, "PRIVATE KEY") || strings.Contains(leaked, "cs\"") {
 			t.Errorf("a secret reached the output:\n%s", leaked)
 		}
 	}
