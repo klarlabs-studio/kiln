@@ -18,12 +18,18 @@ All notable changes to kiln are documented here. The format follows
 
 ### Changed
 
+- Scheduled tasks see `KILN_EVENT=schedule`; it was empty before, although
+  the ledger already recorded the run as `schedule`.
 - An empty `pull_request.base` targets the watched branch (`watch.ref`), not
   the forge's default branch. Boxes that watch the default branch see no
   change.
 
 ### Security
 
+- **Scheduled tasks no longer all see the operator's credentials.** Only a
+  task with `pull_request:` does, and only for itself. A scan that fires in the
+  same tick as a remediator runs scrubbed. Scheduled tasks no longer carry the
+  provenance-skip bit either (audit M3, from #66).
 - **A task's `pull_request.branch` must be under `kiln/`**, and may not be the
   watched branch or the proposal's base. The branch is force-pushed, so a
   `.kiln.yaml` naming `main` could rewrite it. The config now refuses to load,
