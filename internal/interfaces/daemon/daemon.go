@@ -205,6 +205,12 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ref, err := s.checkClaim(r.Context(), event, req.Ref, req.SHA)
+	if err != nil {
+		writeClaimError(w, err)
+		return
+	}
+
 	pr := req.PR
 	if fromRef := forge.PullFromRef(req.Ref); fromRef > 0 {
 		if pr != 0 && pr != fromRef {
@@ -228,7 +234,7 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 	}
 
 	run, err := s.execute(r.Context(), github.Job{
-		SHA: req.SHA, Ref: req.Ref, Event: event, Fork: req.Fork,
+		SHA: req.SHA, Ref: ref, Event: event, Fork: req.Fork,
 	}, pr)
 	if err != nil && run.ID == "" {
 		// Nothing ran: a bad commit, an unreadable repository.

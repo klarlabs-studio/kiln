@@ -26,6 +26,13 @@ All notable changes to kiln are documented here. The format follows
 
 ### Security
 
+- **kilnd checks a `POST /v1/run` push or tag claim against its clone.** A
+  push's commit must be on the branch it names (the watched branch when no
+  ref is given); a tag must name the commit. Otherwise the request gets 403,
+  or 400 when the claim can't be checked (a tag run without a ref, or a push
+  whose ref is not a branch). Before, the caller chose the event, so a token
+  holder could publish any commit the clone held, including a fork's fetched
+  head (audit H3, from #66).
 - **kilnd treats a `POST /v1/run` pull request with no number as a fork**, as
   `kiln run` and MCP already did. Before, it ran as same-repo with the box's
   credentials unless the caller sent `fork: true`. The number is also read
