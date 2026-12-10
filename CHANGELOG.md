@@ -26,6 +26,11 @@ All notable changes to kiln are documented here. The format follows
 
 ### Security
 
+- **Service containers run with `--security-opt no-new-privileges`,
+  `--init` and `--pids-limit 512`**, and `kiln doctor` warns about a service
+  image that isn't pinned by digest (audit M6, from #66). Capabilities are
+  not dropped: images that switch user at start, postgres among them, need
+  them.
 - **Scheduled tasks no longer all see the operator's credentials.** Only a
   task with `pull_request:` does, and only for itself. A scan that fires in the
   same tick as a remediator runs scrubbed. Scheduled tasks no longer carry the

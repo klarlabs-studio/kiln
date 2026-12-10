@@ -1257,3 +1257,32 @@ func TestDoctorExplainsTheK8sPassphraseField(t *testing.T) {
 		t.Errorf("COSIGN_PASSWORD is not consulted on the k8s path; warning about it misleads:\n%s", out)
 	}
 }
+
+// A service image named by tag can be a different image next run. doctor
+// says so, and says nothing about one pinned by digest.
+func TestDoctorWarnsAboutAServiceImageNotPinnedByDigest(t *testing.T) {
+	pinned := "postgres@sha256:" + strings.Repeat("a", 64)
+	repoWith(t, `apiVersion: kiln.klarlabs.de/v1
+kind: Pipeline
+on:
+  push: [prove]
+prove: {from: warden}
+services:
+  db:
+    image: postgres:16
+    port: 5432
+    ready: pg_isready
+  cache:
+    image: `+pinned+`
+    port: 6379
+    ready: redis-cli ping
+`)
+
+	out, _, _ := capture(t, "doctor")
+	if !strings.Contains(out, "db image postgres:16 is not pinned by digest") {
+		t.Errorf("doctor did not warn about the tagged image:\n%s", out)
+	}
+	if strings.Contains(out, "cache image") {
+		t.Errorf("doctor warned about a pinned image:\n%s", out)
+	}
+}

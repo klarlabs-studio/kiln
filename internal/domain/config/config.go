@@ -696,6 +696,22 @@ func (p Pipeline) validateTasks() error {
 	return nil
 }
 
+// ImageDigestPinned reports an image reference pinned to a digest
+// (image@sha256:<64 hex>). A tag, the implicit latest included, can name a
+// different image tomorrow than the one the operator reviewed.
+func ImageDigestPinned(image string) bool {
+	_, digest, ok := strings.Cut(image, "@sha256:")
+	if !ok || len(digest) != 64 {
+		return false
+	}
+	for _, c := range digest {
+		if !strings.ContainsRune("0123456789abcdefABCDEF", c) {
+			return false
+		}
+	}
+	return true
+}
+
 // validateServices refuses a service that cannot work.
 func (p Pipeline) validateServices() error {
 	for name, svc := range p.Services {
