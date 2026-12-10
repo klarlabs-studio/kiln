@@ -1,6 +1,6 @@
 # ADR 0003: A gate that fails on an oversubscribed machine is inconclusive
 
-- Status: proposed (2026-12-10)
+- Status: accepted (2026-12-10, #115); amended the same day to add admission
 - Deciders: owner
 
 ## Context
@@ -34,7 +34,11 @@ builds on the same Mac.
 
 ## Decision
 
-Option 3.
+Option 3, in two parts: attribute a failure under load to the machine (#115),
+and do not start a gate under load in the first place (admission). The second
+part is the "admission control" this ADR first left as a follow-up.
+
+### Attribution
 
 - `ports.MachineLoad` reads the load per core: `vm.loadavg` on darwin,
   `/proc/loadavg` on Linux. Other systems give no reading, which claims nothing.
@@ -53,6 +57,32 @@ The default of 3 per core: one build slot keeps kiln's own gate near one
 runnable process per core, so 3 means two cores' worth of other work per core.
 #251 failed at 7.
 
+### Admission
+
+- Same port. Once `kiln watch` / `poll` holds a build slot, it reads
+  `ports.MachineLoad` before the run starts. At or above `KILN_ADMIT_LOAD` (default 2,
+  `0` disables) it waits, re-reading every 15 seconds, for at most
+  `KILN_ADMIT_WAIT` (default 10 minutes, `0` defers at once). It logs before
+  the wait (load, threshold, bound) and when it ends (load, time waited).
+- Still loaded at the end of the wait, the build is deferred to the next tick,
+  the way a full machine (`ErrNoBuildSlot`) defers it. The error is
+  `ports.ErrMachineLoaded`, the slot is released, nothing is written to the
+  ledger, and the rest of the tick is deferred without waiting again. A
+  deferral is not a failure, so the commit is neither blamed nor backed off.
+- The wait happens while the slot is held. If the box gave the slot back, every
+  box on the machine would queue for the same dip and start together.
+- A load kiln cannot read admits the build. `kiln run`, kilnd, MCP and
+  scheduled tasks are not held.
+- 2 is below the inconclusive threshold of 3, so a gate that starts has a
+  core's worth of headroom before its result stops counting. With the
+  15-minute slot wait, 10 minutes keeps a tick inside the half-hour box
+  interval.
+
+Admission without attribution would still blame the commit for load that
+arrives after the gate starts. Attribution without admission would keep
+starting gates that are likely to come back inconclusive. Each covers the
+other's gap.
+
 ## Consequences
 
 - A sound change no longer waits a day, or a person, after a load spike. It is
@@ -60,9 +90,15 @@ runnable process per core, so 3 means two cores' worth of other work per core.
 - A commit whose *own* gate drives the load past the threshold and fails is
   retried each hour instead of settling. It stays red throughout, so nothing
   merges on it. The box log shows the peak each time.
-- Load from elsewhere still slows gates and can still time out a phase. This
-  decides attribution; it does not make room. Admission control (deferring a
-  build until the load drops, like a full slot) is the complementary step, and
-  is left for when attribution alone proves insufficient.
+- Load from elsewhere no longer starts a gate. Load that arrives once a gate
+  has started still slows it and can time out a phase; attribution covers the
+  rejection, not the timeout.
+- On a persistently loaded machine, boxes defer tick after tick. Nothing is
+  recorded, so the PR check stays pending (or keeps its last result), and the
+  box log shows the deferral each tick. That is the honest state: the commit
+  has not been gated. The fix is on the machine (see docs/operating.md), or
+  `KILN_ADMIT_LOAD=0`.
+- `kiln run` is not held. An operator who asks for a run by name gets it, and
+  attribution still covers its result.
 - Tasks (`Kiln / <task>`) are not covered. Their failures stay the commit's,
   as before.

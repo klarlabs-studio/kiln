@@ -195,3 +195,49 @@ func TestOversubscribedLoad(t *testing.T) {
 		}
 	}
 }
+
+func TestAdmitLoad(t *testing.T) {
+	for _, tt := range []struct {
+		value string
+		want  float64
+	}{
+		{"", DefaultAdmitLoad},
+		{"0", 0},
+		{"1.5", 1.5},
+		{"-1", DefaultAdmitLoad},
+		{"busy", DefaultAdmitLoad},
+		{"NaN", DefaultAdmitLoad},
+		{"Inf", DefaultAdmitLoad},
+	} {
+		t.Setenv("KILN_ADMIT_LOAD", tt.value)
+		if got := Load().AdmitLoad; got != tt.want {
+			t.Errorf("KILN_ADMIT_LOAD=%q: got %v, want %v", tt.value, got, tt.want)
+		}
+	}
+}
+
+func TestAdmitWait(t *testing.T) {
+	for _, tt := range []struct {
+		value string
+		want  time.Duration
+	}{
+		{"", DefaultAdmitWait},
+		{"0", 0},
+		{"2m", 2 * time.Minute},
+		{"-1m", DefaultAdmitWait},
+		{"soon", DefaultAdmitWait},
+	} {
+		t.Setenv("KILN_ADMIT_WAIT", tt.value)
+		if got := Load().AdmitWait; got != tt.want {
+			t.Errorf("KILN_ADMIT_WAIT=%q: got %v, want %v", tt.value, got, tt.want)
+		}
+	}
+}
+
+// The start threshold sits below the inconclusive one: a gate admitted at the
+// start threshold has headroom before its result stops counting.
+func TestTheDefaultStartThresholdIsBelowTheInconclusiveOne(t *testing.T) {
+	if DefaultAdmitLoad >= DefaultOversubscribedLoad {
+		t.Errorf("DefaultAdmitLoad %v must be below DefaultOversubscribedLoad %v", DefaultAdmitLoad, DefaultOversubscribedLoad)
+	}
+}

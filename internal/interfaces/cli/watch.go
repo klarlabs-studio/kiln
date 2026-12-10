@@ -19,6 +19,7 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/gitcli"
 	"go.klarlabs.de/kiln/internal/infrastructure/gocache"
 	"go.klarlabs.de/kiln/internal/infrastructure/health"
+	"go.klarlabs.de/kiln/internal/infrastructure/loadavg"
 	"go.klarlabs.de/kiln/internal/infrastructure/lock"
 	"go.klarlabs.de/kiln/internal/infrastructure/logrotate"
 	"go.klarlabs.de/kiln/internal/infrastructure/prune"
@@ -277,9 +278,14 @@ func newWatcher(deps *boot.Deps, branchesOnly bool) *watch.Watcher {
 		// ever installed already runs in the repository and writes to this
 		// path, so rotation reaches them all on upgrade, with no reinstall.
 		// Outside a box the file does not exist and rotation does nothing.
-		Logs:       logrotate.New(boxLogPath(deps.Dir)),
-		GoCache:    goCacheTrimmer(deps),
-		Slots:      buildSlots(deps),
+		Logs:    logrotate.New(boxLogPath(deps.Dir)),
+		GoCache: goCacheTrimmer(deps),
+		Slots:   buildSlots(deps),
+		// Before a gate starts, wait for the machine's load to fall below
+		// the start threshold (ADR 0003).
+		Load:       loadavg.System{},
+		AdmitBelow: deps.Env.AdmitLoad,
+		AdmitWait:  deps.Env.AdmitWait,
 		Health:     health.New(deps.Runner),
 		MinFree:    deps.Env.MinFree,
 		PlanImages: deps.Dry(),

@@ -47,6 +47,15 @@ const (
 	// core. armada #251 failed at 7.0 and passed at 0.3.
 	DefaultOversubscribedLoad = 3.0
 
+	// DefaultAdmitLoad is the load per core a watch build waits to fall below
+	// before its gate starts. Below DefaultOversubscribedLoad, so a gate that
+	// starts has a core's worth of headroom before its result stops counting.
+	DefaultAdmitLoad = 2.0
+
+	// DefaultAdmitWait bounds that wait. With the 15-minute slot wait it keeps
+	// a tick inside the half-hour box interval.
+	DefaultAdmitWait = 10 * time.Minute
+
 	// DefaultMinFreeGB is the free space a watch tick insists on. Enough to
 	// link a race-instrumented test binary and write its build cache, which
 	// is what failed first on a real box that ran out.
@@ -155,6 +164,12 @@ type Env struct {
 	// failed is inconclusive and retried, not the commit's failure
 	// (KILN_OVERSUBSCRIBED_LOAD). Zero turns the check off.
 	OversubscribedLoad float64
+	// AdmitLoad is the load per core a watch build waits to fall below before
+	// it starts (KILN_ADMIT_LOAD). Zero turns admission off.
+	AdmitLoad float64
+	// AdmitWait bounds that wait (KILN_ADMIT_WAIT). A build still held at the
+	// end is deferred to the next tick; zero defers at once.
+	AdmitWait time.Duration
 	// SlotDir is where the build slots live (KILN_SLOT_DIR). Empty selects the
 	// user's cache directory. Every process meant to share a limit must see
 	// the same directory, so this is for the operator who needs to move it —
@@ -205,6 +220,8 @@ func Load() Env {
 		GoCacheMaxSize:     size(os.Getenv("KILN_GOCACHE_MAX_SIZE"), gocache.DefaultMaxSize),
 		MaxParallel:        count(os.Getenv("KILN_MAX_PARALLEL"), DefaultMaxParallel),
 		OversubscribedLoad: ratio(os.Getenv("KILN_OVERSUBSCRIBED_LOAD"), DefaultOversubscribedLoad),
+		AdmitLoad:          ratio(os.Getenv("KILN_ADMIT_LOAD"), DefaultAdmitLoad),
+		AdmitWait:          duration(os.Getenv("KILN_ADMIT_WAIT"), DefaultAdmitWait),
 		SlotDir:            strings.TrimSpace(os.Getenv("KILN_SLOT_DIR")),
 		MinFree:            gibibytes(os.Getenv("KILN_MIN_FREE_GB"), DefaultMinFreeGB),
 	}
