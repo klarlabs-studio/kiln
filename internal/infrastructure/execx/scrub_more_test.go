@@ -32,7 +32,7 @@ func TestScrubCoversCredentialPathsAndConnectionStrings(t *testing.T) {
 		}
 	}
 
-	got := Scrub([]string{"DATABASE_URL=postgres://u:p@db/x", "PATH=/bin", "KUBECONFIG=/home/op/.kube/config"})
+	got := Scrub([]string{"DATABASE_URL=postgres://db.internal/app", "PATH=/bin", "KUBECONFIG=/home/op/.kube/config"})
 	if len(got) != 1 || got[0] != "PATH=/bin" {
 		t.Errorf("Scrub = %v, want only PATH", got)
 	}
