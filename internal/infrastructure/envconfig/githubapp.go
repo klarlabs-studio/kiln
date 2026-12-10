@@ -4,6 +4,14 @@ import (
 	"fmt"
 )
 
+// The variables that configure a GitHub App, named once: Load reads them and
+// `kiln app create` prints them.
+const (
+	VarGitHubAppID             = "KILN_GITHUB_APP_ID"
+	VarGitHubAppInstallationID = "KILN_GITHUB_APP_INSTALLATION_ID"
+	VarGitHubAppKeyFile        = "KILN_GITHUB_APP_KEY_FILE"
+)
+
 // GitHubApp reports whether a GitHub App is configured. The installation id
 // is optional: without it, kiln asks GitHub which installation covers the
 // repository, which is what a box watching repositories in more than one

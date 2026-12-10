@@ -74,6 +74,7 @@ Usage:
   kiln version                          print version, commit and build date
   kiln init [--force]                   write a .kiln.yaml for this repository
   kiln login [--status | --logout]      store a GitHub token in the OS keychain
+  kiln app create --key-file P [--org O] register your own GitHub App for kiln
   kiln box install [--every 5m]         schedule this repository on this machine
   kiln doctor [--config-only]           validate configuration and toolchain; run nothing
   kiln run --sha S --event E [flags]    build one commit
@@ -133,6 +134,8 @@ func Main(ctx context.Context, args []string, io IO) int {
 
 	case "login":
 		return report(io, runLogin(ctx, rest, io))
+	case "app":
+		return report(io, runApp(ctx, rest, io))
 	case "init":
 		return report(io, runInit(ctx, rest, io))
 	case "box":

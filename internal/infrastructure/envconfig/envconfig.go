@@ -203,9 +203,9 @@ func Load() Env {
 		Token:      firstNonEmpty(os.Getenv("GITHUB_TOKEN"), os.Getenv("GH_TOKEN")),
 		Repository: os.Getenv("GITHUB_REPOSITORY"),
 
-		GitHubAppID:             strings.TrimSpace(os.Getenv("KILN_GITHUB_APP_ID")),
-		GitHubAppInstallationID: strings.TrimSpace(os.Getenv("KILN_GITHUB_APP_INSTALLATION_ID")),
-		GitHubAppKeyFile:        strings.TrimSpace(os.Getenv("KILN_GITHUB_APP_KEY_FILE")),
+		GitHubAppID:             strings.TrimSpace(os.Getenv(VarGitHubAppID)),
+		GitHubAppInstallationID: strings.TrimSpace(os.Getenv(VarGitHubAppInstallationID)),
+		GitHubAppKeyFile:        strings.TrimSpace(os.Getenv(VarGitHubAppKeyFile)),
 
 		MCPAllowRun:   truthy(os.Getenv("KILN_MCP_ALLOW_RUN")),
 		Addr:          firstNonEmpty(os.Getenv("KILN_ADDR"), DefaultAddr),
