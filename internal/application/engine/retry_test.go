@@ -22,6 +22,7 @@ func TestAFailureIsAttributedToItsCause(t *testing.T) {
 		{"a task exited non-zero", fmt.Errorf("%w: build", ports.ErrTaskFailed), run.CauseCommit},
 		{"the toolchain is missing", ports.ErrToolMissing, run.CauseEnvironment},
 		{"another process held the lock", ports.ErrGateUnavailable, run.CauseEnvironment},
+		{"the gate failed on an oversubscribed machine", fmt.Errorf("%w: %w", ports.ErrOversubscribed, ports.ErrGateFailed), run.CauseEnvironment},
 		// A timeout wraps whatever the phase was doing when it ran out. A
 		// hanging gate is about the machine, not the change.
 		{"a phase timed out mid-gate", fmt.Errorf("%w: prove: %w", ErrPhaseTimeout, ports.ErrGateFailed), run.CauseEnvironment},

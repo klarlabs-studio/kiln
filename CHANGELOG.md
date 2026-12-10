@@ -6,6 +6,17 @@ All notable changes to kiln are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **A gate that fails on an oversubscribed machine is retried, not held
+  against the commit** (ADR 0003). Kiln reads the machine's load while the gate
+  runs. A gate rejection while the load peaked at or above
+  `KILN_OVERSUBSCRIBED_LOAD` per core (default `3`; `0` disables) is reported as
+  "gate inconclusive: the machine was oversubscribed". It stays red, and is
+  recorded as the box's failure, so it is retried in 15 minutes rather than
+  settled against the commit for 24 hours. armada #251 failed its gate at load
+  69.8 on 10 cores and passed at load 3.
+
 ### Changed
 
 - **Built with Go 1.27** (go1.27.4): the release binaries, CI and the image's

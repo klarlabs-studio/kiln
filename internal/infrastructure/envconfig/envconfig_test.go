@@ -174,3 +174,24 @@ func TestMinFree(t *testing.T) {
 		}
 	}
 }
+
+func TestOversubscribedLoad(t *testing.T) {
+	for _, tt := range []struct {
+		value string
+		want  float64
+	}{
+		{"", DefaultOversubscribedLoad},
+		{"0", 0},
+		{"2.5", 2.5},
+		{" 4 ", 4},
+		{"-1", DefaultOversubscribedLoad},
+		{"lots", DefaultOversubscribedLoad},
+		{"NaN", DefaultOversubscribedLoad},
+		{"Inf", DefaultOversubscribedLoad},
+	} {
+		t.Setenv("KILN_OVERSUBSCRIBED_LOAD", tt.value)
+		if got := Load().OversubscribedLoad; got != tt.want {
+			t.Errorf("KILN_OVERSUBSCRIBED_LOAD=%q: got %v, want %v", tt.value, got, tt.want)
+		}
+	}
+}

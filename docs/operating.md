@@ -253,6 +253,10 @@ count against yours unless both point `KILN_SLOT_DIR` at a shared directory.
 
 To see who is building: `cat ~/Library/Caches/kiln/slots/*` (macOS).
 
+A slot bounds kiln's own builds, not the machine. Anything else on it, such as
+another CI runner, an agent session building a repository, or docker, still
+competes with the gate. That is what the next section is for.
+
 ## Timeouts
 
 `KILN_PHASE_TIMEOUT` (default `45m`) bounds the gate and each artifact's
@@ -727,6 +731,35 @@ kiln mcp serve
 
 Three tools: `kiln_doctor`, `kiln_status`, `kiln_run`. Push and tag runs are
 refused unless `KILN_MCP_ALLOW_RUN=1`.
+
+## Inconclusive: the machine was oversubscribed
+
+**`Kiln / Prove` fails with "gate inconclusive: the machine was
+oversubscribed".** The gate failed while the machine's one-minute load average
+was at or above `KILN_OVERSUBSCRIBED_LOAD` runnable processes per core
+(default `3`). Kiln reads the load when the gate starts, every 10 seconds
+while it runs, and when it ends, and keeps the peak.
+
+At that load the gate's wall-clock limits fire whether or not the change is
+sound: a test worker's start timeout, a deadline inside a test, a race
+detector's slowdown pushing a test past its budget. armada #251 failed its
+gate at load 69.8 on 10 cores (a vitest worker start timeout) and passed at
+load 3. Kiln cannot tell such a failure from a real one, so it does not decide.
+The check stays red, because the commit has not passed, but the run is
+recorded as the box's failure and not the commit's. It is retried on the
+environment backoff (15 minutes, doubling to hourly), instead of waiting a day
+like a commit the gate rejected.
+
+Only a gate *rejection* changes. A pass under load is still a pass: load makes
+a sound change miss a deadline, not an unsound one pass. A gate that could not
+run, or timed out, keeps its own cause.
+
+If the check keeps coming back inconclusive, something on the box is
+persistently using more CPU than it has. Find it (`top -o cpu`), move it, or
+lower its parallelism. Raising `KILN_OVERSUBSCRIBED_LOAD` hides the problem
+without fixing it, and `0` turns the check off. A commit whose own gate drives
+the load past the threshold is retried each hour, and stays red throughout, so
+nothing merges on it; the box log shows the peak each time.
 
 ## Provenance not published
 
