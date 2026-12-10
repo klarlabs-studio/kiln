@@ -200,6 +200,16 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		Store:     deps.Store,
 		Log:       log,
 	})
+	if env.PipelineFromCommit() {
+		// Opt-in, per box, and said at every boot: from here on a commit
+		// that is not from a fork chooses its own routing, services, tasks
+		// and publish targets, under this box's credentials (ADR 0005).
+		deps.Engine.CommitPipeline = pipelinefile.AtCommit{Runner: runner}
+		log.Warn("KILN_PIPELINE_FROM=commit: runs follow the .kiln.yaml of the commit being built, "+
+			"not this checkout; forks still get this checkout's",
+			"dir", deps.Dir, "adr", "docs/adr/0005-the-box-checkout-authors-the-pipeline.md")
+	}
+
 	// The engine does not know about Options.Output; surfaces attach it per
 	// request. Recording it here keeps the plumbing in one place.
 	deps.output = opts.Output

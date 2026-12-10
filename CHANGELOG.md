@@ -8,6 +8,13 @@ All notable changes to kiln are documented here. The format follows
 
 ### Added
 
+- **`KILN_PIPELINE_FROM=commit`: a per-box opt-in to commit-authored
+  pipelines** (ADR 0005). By default, and as before, the box's checkout
+  authors `.kiln.yaml`. Opted in, a run that is not from a fork follows the
+  `.kiln.yaml` of the commit being built. The box logs a warning at boot and
+  on every run, and a commit without a readable `.kiln.yaml` fails. What the
+  box watches and schedules stays the checkout's. `kiln box install` carries
+  the setting (audit H2, from #66).
 - **`kiln app create [--org X] --key-file P`: register your own GitHub App**
   (ADR 0004). GitHub's App manifest flow, from a one-shot page on 127.0.0.1:
   a private App with exactly kiln's permissions (checks, statuses, contents,
