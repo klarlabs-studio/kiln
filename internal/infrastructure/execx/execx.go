@@ -267,7 +267,24 @@ var secretNames = map[string]bool{
 	"GOOGLE_APPLICATION_CREDENTIALS": true,
 	"AZURE_CLIENT_SECRET":            true,
 	"NPM_TOKEN":                      true,
+	// Paths to credential files. The value is not the secret; the file it
+	// names is, and a command that can read the path can read the file.
+	"KUBECONFIG":                  true,
+	"NETRC":                       true,
+	"GNUPGHOME":                   true,
+	"NPM_CONFIG_USERCONFIG":       true,
+	"DOCKER_CERT_PATH":            true,
+	"DOCKER_TLS_CERTDIR":          true,
+	"AWS_SHARED_CREDENTIALS_FILE": true,
+	"AWS_CONFIG_FILE":             true,
+	"SSL_KEY_FILE":                true,
 }
+
+// secretSuffixes name values that carry a credential inside them: a
+// connection string holds its password (postgres://user:pass@host), and a
+// *_PEM holds key material. Service URLs a gate needs are not affected: kiln
+// adds them after the scrub.
+var secretSuffixes = []string{"_URL", "_URI", "_DSN", "_PEM"}
 
 // Scrub removes credential-bearing variables from an environment.
 //
@@ -295,6 +312,11 @@ func IsSecretVar(name string) bool {
 	upper := strings.ToUpper(name)
 	if secretNames[upper] {
 		return true
+	}
+	for _, suffix := range secretSuffixes {
+		if strings.HasSuffix(upper, suffix) {
+			return true
+		}
 	}
 	for _, marker := range secretMarkers {
 		if strings.Contains(upper, marker) {

@@ -26,6 +26,12 @@ All notable changes to kiln are documented here. The format follows
 
 ### Security
 
+- **A fork's environment also loses credential-file paths and connection
+  strings**: `KUBECONFIG`, `NETRC`, `GNUPGHOME`, `NPM_CONFIG_USERCONFIG`,
+  `DOCKER_CERT_PATH`, `DOCKER_TLS_CERTDIR`, `AWS_SHARED_CREDENTIALS_FILE`,
+  `AWS_CONFIG_FILE` and `SSL_KEY_FILE`, plus any name ending in `_URL`,
+  `_URI`, `_DSN` or `_PEM`. Service URLs are added after the scrub and still
+  reach the gate (audit M4, from #66).
 - **Scheduled tasks no longer all see the operator's credentials.** Only a
   task with `pull_request:` does, and only for itself. A scan that fires in the
   same tick as a remediator runs scrubbed. Scheduled tasks no longer carry the
