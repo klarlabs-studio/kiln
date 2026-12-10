@@ -520,6 +520,14 @@ published. The last fire time is kept beside the ledger, so the interval
 survives a restart, and a box that was off for a week fires each due task once
 rather than replaying the backlog.
 
+**A schedule is not a push.** Its tasks see `KILN_EVENT=schedule`. Only a task
+with a `pull_request:` sees the operator's credentials, because it pushes a
+branch and opens a pull request. Every other scheduled task runs with the
+environment scrubbed, as on an untrusted head, even when it fires in the same
+tick as a task that proposes. A scan does not need a write credential.
+Installed dependency directories stay available to every scheduled task,
+because the tracked branch is the repository's own code.
+
 Each task posts its own GitHub Check, named `Kiln / <task>`, so branch
 protection can require one and a red check names the thing that broke.
 

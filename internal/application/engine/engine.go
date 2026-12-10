@@ -585,6 +585,11 @@ func (e *Engine) report(ctx context.Context, fn func() error, log ports.Logger, 
 // schedule publish?" — and the honest answer, "no, because a schedule is not
 // evidence that anything changed", is better expressed by not offering it.
 func (e *Engine) RunScheduled(ctx context.Context, req Request, tasks []config.NamedTask) (*run.Run, error) {
+	// The ledger records the run as a schedule, and the task's KILN_EVENT
+	// says the same, so a script can tell a scheduled tick from a push.
+	// isolation.Event names the forge events; schedule is not one of them,
+	// so this path decides its policy with scheduledPolicy, not isolation.For.
+	req.Event = isolation.Event(config.ScheduleEvent)
 	r := run.New(req.SHA, req.Ref, config.ScheduleEvent, false, req.Repo)
 	log := e.Log.With("run", r.ID, "sha", run.ShortSHA(req.SHA), "event", config.ScheduleEvent)
 
@@ -601,16 +606,11 @@ func (e *Engine) RunScheduled(ctx context.Context, req Request, tasks []config.N
 	e.persist(r, log)
 	log.Info("scheduled tasks", "count", len(tasks))
 
-	// A schedule fires on the tracked ref of the operator's own repository —
-	// never a fork head — so the tasks get the trusted policy. The publish
-	// bit is off regardless: RunScheduled never publishes.
-	policy := isolation.Policy{Secrets: true, Skip: true, Dependencies: true}
-
 	if e.Worktrees == nil {
 		return r, fmt.Errorf("engine: no worktree provider configured")
 	}
 	err := e.Worktrees.With(ctx, req.Dir, req.SHA, func(dir string) error {
-		return e.runTasks(ctx, req, r, policy, tasks, dir, log)
+		return e.runTasks(ctx, req, r, scheduledPolicy, tasks, dir, log)
 	})
 	if err != nil {
 		return e.failed(r, err, log)
@@ -619,6 +619,21 @@ func (e *Engine) RunScheduled(ctx context.Context, req Request, tasks []config.N
 	r.Succeed()
 	e.persist(r, log)
 	return r, nil
+}
+
+// scheduledPolicy is what one scheduled task may do.
+//
+// A schedule fires on the operator's own tracked branch, never a fork head,
+// so its installed dependencies are the repository's own. It is not a push:
+// nothing changed, so it neither publishes nor stands in a warden note for a
+// prove. The write credential belongs to the task that opens a pull request
+// and to no other task in the same tick: a scan due in the same minute as a
+// remediator does not need it, and must not see it.
+func scheduledPolicy(nt config.NamedTask) isolation.Policy {
+	return isolation.Policy{
+		Secrets:      nt.Task.PullRequest != nil,
+		Dependencies: true,
+	}
 }
 
 // startServices brings up the pipeline's service containers.
@@ -671,17 +686,19 @@ func (e *Engine) doTasks(
 	// there is exactly one subprocess seam in this path and duplicating it
 	// would mean a test could stub one and not the other.
 	return e.Worktrees.With(ctx, req.Dir, req.SHA, func(dir string) error {
-		return e.runTasks(ctx, req, r, policy, wanted, dir, log)
+		return e.runTasks(ctx, req, r, func(config.NamedTask) isolation.Policy { return policy }, wanted, dir, log)
 	})
 }
 
 // runTasks executes the routed tasks inside an already-prepared worktree.
 func (e *Engine) runTasks(
-	ctx context.Context, req Request, r *run.Run, policy isolation.Policy,
+	ctx context.Context, req Request, r *run.Run,
+	policyFor func(config.NamedTask) isolation.Policy,
 	wanted []config.NamedTask, dir string, log ports.Logger,
 ) error {
 	var failed []string
 	for _, nt := range wanted {
+		policy := policyFor(nt)
 		e.report(ctx, func() error {
 			return e.Checks.Start(ctx, ports.TaskName(nt.Name), req.SHA)
 		}, log, ports.TaskName(nt.Name))
