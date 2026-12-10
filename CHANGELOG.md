@@ -6,6 +6,15 @@ All notable changes to kiln are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Admission: a box waits for the machine's load before a gate starts**
+  (ADR 0003). With its build slot held, a `kiln watch` / `poll` build reads the
+  load per core. At or above `KILN_ADMIT_LOAD` (default `2`; `0` disables) it
+  waits, logging the load, the threshold and the bound, for up to
+  `KILN_ADMIT_WAIT` (default `10m`). Still loaded at the end, it is deferred to
+  the next tick like a full machine: nothing is recorded against the commit.
+
 ### Fixed
 
 - **A gate that fails on an oversubscribed machine is retried, not held

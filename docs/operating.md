@@ -255,7 +255,33 @@ To see who is building: `cat ~/Library/Caches/kiln/slots/*` (macOS).
 
 A slot bounds kiln's own builds, not the machine. Anything else on it, such as
 another CI runner, an agent session building a repository, or docker, still
-competes with the gate. That is what the next section is for.
+competes with the gate. Admission and the inconclusive verdict are for that.
+
+### Admission: waiting for the machine's load
+
+With its slot in hand, a `kiln watch` / `poll` build reads the machine's
+one-minute load per core before the gate starts. At or above
+`KILN_ADMIT_LOAD` (default `2`; `0` turns admission off) it waits, reading the
+load every 15 seconds, for up to `KILN_ADMIT_WAIT` (default `10m`; `0` defers
+at once). The box log says so before it waits (`waiting for the machine load to
+drop`, with the load, the threshold and the bound) and again when it starts
+(`machine load dropped; starting`, with how long it waited).
+
+If the load is still high at the end, the build gives back its slot and is
+**deferred** exactly like a full machine: exit 0, `defer` in the output,
+nothing in the ledger, the rest of the tick deferred without waiting again,
+and the next tick tries again. The 10-minute bound plus the 15-minute slot
+wait keeps a tick inside the half-hour box interval.
+
+The box waits holding its slot, so the boxes on a machine do not all queue for
+the same dip in load and start together. A load kiln cannot read (a platform
+other than macOS or Linux) admits the build. `kiln run`, `kilnd`, MCP and
+scheduled tasks are not held: an operator who asked for a run by name gets it.
+
+The start threshold sits below `KILN_OVERSUBSCRIBED_LOAD` (default `3`), so a
+gate that starts has headroom before its result would stop counting. Admission
+decides when a gate starts; the inconclusive verdict below still covers load
+that arrives after it has.
 
 ## Timeouts
 

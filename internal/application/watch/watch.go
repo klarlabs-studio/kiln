@@ -119,6 +119,18 @@ type Watcher struct {
 	// Slots bounds concurrent builds across every repository on the machine.
 	// Nil means no limit, which is what a test should get.
 	Slots ports.BuildSlots
+	// Load reads the machine's load per core for admission. Nil admits every
+	// build, which is what a test that is not about load should get.
+	Load ports.MachineLoad
+	// AdmitBelow is the load per core a build waits to fall below before it
+	// starts (KILN_ADMIT_LOAD). Zero turns admission off.
+	AdmitBelow float64
+	// AdmitWait bounds that wait; a build still held at the end is deferred
+	// to the next tick (KILN_ADMIT_WAIT). Zero defers at once.
+	AdmitWait time.Duration
+	// AdmitPoll is how often a waiting build reads the load. Zero uses
+	// DefaultAdmitPoll.
+	AdmitPoll time.Duration
 	// Health answers whether the box can build at all. Nil skips the checks,
 	// which is what a test that is not about them should get.
 	Health ports.BoxHealth
@@ -229,7 +241,10 @@ func (w *Watcher) Once(ctx context.Context, dryRun bool) (Result, error) {
 // each inside a machine build slot.
 func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result, error) {
 	result := Result{Discovered: jobs}
-	full := false
+	// full: every build slot was taken. loaded: the machine's load outlasted
+	// the admission wait. Either way the rest of the tick is deferred rather
+	// than each job sitting through the same bound behind the same machine.
+	full, loaded := false, false
 	docker := w.dockerProbe(ctx)
 	for _, job := range jobs {
 		verdict, wait := w.coverage(job)
@@ -243,10 +258,10 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 		case dryRun:
 			result.Executed = append(result.Executed, Outcome{Job: job})
 			continue
-		case full:
-			// The machine was full a moment ago. Waiting the whole bound again
-			// per job would hold this repository's lock for an hour behind a
-			// machine already known to be busy.
+		case full || loaded:
+			// The machine was full or loaded a moment ago. Waiting the whole
+			// bound again per job would hold this repository's lock for an
+			// hour behind a machine already known to be busy.
 			result.Deferred = append(result.Deferred, job)
 			continue
 		}
@@ -264,6 +279,20 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 			continue
 		}
 		if err != nil {
+			return result, err
+		}
+
+		// Admission: a gate started on a loaded machine fails on deadlines
+		// that have nothing to do with the change (ADR 0003).
+		if err := w.admit(ctx, job); err != nil {
+			_ = slot.Release()
+			if errors.Is(err, ports.ErrMachineLoaded) {
+				loaded = true
+				w.logger().Info("deferring to the next tick: machine load",
+					"ref", job.Ref, "sha", run.ShortSHA(job.SHA), "busy", err)
+				result.Deferred = append(result.Deferred, job)
+				continue
+			}
 			return result, err
 		}
 

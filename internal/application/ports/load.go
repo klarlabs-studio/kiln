@@ -20,3 +20,9 @@ type MachineLoad interface {
 // tell such a failure from a real one, so it does not decide: it retries on a
 // quieter machine.
 var ErrOversubscribed = errors.New("gate result inconclusive: the machine was oversubscribed")
+
+// ErrMachineLoaded reports that a build did not start because the machine's
+// load stayed at or above the start threshold for the whole admission wait.
+// Like ErrNoBuildSlot it is not a failure of the work that asked: nothing ran
+// and nothing is recorded, so the next tick builds the commit.
+var ErrMachineLoaded = errors.New("machine load at or above the start threshold")
