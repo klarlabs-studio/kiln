@@ -16,6 +16,19 @@ All notable changes to kiln are documented here. The format follows
   never printed. The command prints `KILN_GITHUB_APP_ID`,
   `KILN_GITHUB_APP_KEY_FILE` and the install URL.
 
+### Changed
+
+- An empty `pull_request.base` targets the watched branch (`watch.ref`), not
+  the forge's default branch. Boxes that watch the default branch see no
+  change.
+
+### Security
+
+- **A task's `pull_request.branch` must be under `kiln/`**, and may not be the
+  watched branch or the proposal's base. The branch is force-pushed, so a
+  `.kiln.yaml` naming `main` could rewrite it. The config now refuses to load,
+  and `Propose` refuses again before any git command runs (audit H1, from #66).
+
 ## [0.12.0] - 2026-12-10
 
 ### Added
