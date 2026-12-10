@@ -472,7 +472,7 @@ tasks:
       title: "chore(sec): apply nox remediations"
       body: Opened by kiln. Review the diff before merging.
       labels: [security]
-      base: main        # optional; the repository default otherwise
+      base: main        # optional; the watched branch (watch.ref) otherwise
 ```
 
 **Nothing happens when the worktree is clean.** A remediation task that found
@@ -487,6 +487,12 @@ removed one is not fighting the machine every morning.
 
 **The branch is rebuilt from the commit under test**, force-pushed rather than
 fast-forwarded. Yesterday's fix should not outlive the code it was fixing.
+
+**The branch is kiln's own: it must start with `kiln/`.** Because it is
+force-pushed, a branch outside that namespace, or one that is the watched
+branch or the proposal's base, is refused when the config loads, and again
+before any push. A task cannot rewrite `main`. An empty `base` is the watched
+branch, so a box that watches `release` proposes against `release`.
 
 **A failed task proposes nothing.** Committing whatever a half-finished
 remediation left behind would open a pull request full of a partial fix, which

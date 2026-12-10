@@ -8,6 +8,7 @@ import (
 	"go.klarlabs.de/kiln/internal/application/ports"
 
 	"go.klarlabs.de/kiln/internal/domain/config"
+	"go.klarlabs.de/kiln/internal/domain/write"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 )
 
@@ -29,6 +30,15 @@ func (t *Runner) Propose(
 		// task; this is the second lock, for any caller that assembles a
 		// request by hand.
 		return ports.Proposal{}, fmt.Errorf("task %s: refusing to open a pull request from an untrusted head", req.Name)
+	}
+	// The push below is forced. Whatever assembled this request, it lands
+	// only on a branch kiln owns, never on the watched branch or the base.
+	base := spec.ResolvedBase(req.Watched)
+	if err := write.Owned(spec.Branch); err != nil {
+		return ports.Proposal{}, fmt.Errorf("task %s: %w", req.Name, err)
+	}
+	if spec.Branch == base || spec.Branch == req.Watched {
+		return ports.Proposal{}, fmt.Errorf("task %s: refusing to force-push %q, the branch the proposal targets", req.Name, spec.Branch)
 	}
 
 	dirty, err := t.dirty(ctx, req.Dir)
@@ -53,7 +63,7 @@ func (t *Runner) Propose(
 		return proposal, nil
 	}
 
-	number, opened, err := forge.OpenPullRequest(ctx, spec.Branch, spec.Base, spec.Title, spec.Body)
+	number, opened, err := forge.OpenPullRequest(ctx, spec.Branch, base, spec.Title, spec.Body)
 	if err != nil {
 		return proposal, err
 	}

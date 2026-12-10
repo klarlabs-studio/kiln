@@ -21,6 +21,8 @@ import (
 	"strings"
 	"time"
 
+	"go.klarlabs.de/kiln/internal/domain/write"
+
 	"gopkg.in/yaml.v3"
 )
 
@@ -140,8 +142,20 @@ type PullRequest struct {
 	Title  string   `yaml:"title"`
 	Body   string   `yaml:"body,omitempty"`
 	Labels []string `yaml:"labels,omitempty"`
-	// Base is the target branch. Empty means the repository default.
+	// Base is the target branch. Empty means the watched ref.
 	Base string `yaml:"base,omitempty"`
+}
+
+// ResolvedBase is the branch a proposal targets: Base, else the operator's
+// watched ref, else main, the same default Watch has.
+func (pr PullRequest) ResolvedBase(watched string) string {
+	if base := strings.TrimSpace(pr.Base); base != "" {
+		return base
+	}
+	if w := strings.TrimSpace(watched); w != "" {
+		return w
+	}
+	return "main"
 }
 
 // ScheduleEvent is the pseudo-event a scheduled task routes to.
@@ -642,6 +656,19 @@ func (p Pipeline) validateTasks() error {
 				return fmt.Errorf("%s.pull_request: branch and base are both %q", where, pr.Branch)
 			case strings.HasPrefix(pr.Branch, "refs/"):
 				return fmt.Errorf("%s.pull_request.branch is a branch name, not a ref: %q", where, pr.Branch)
+			}
+			// The branch is force-pushed on every run, so it must be one kiln
+			// owns: never main, the watched branch or the proposal's base.
+			if err := write.Owned(pr.Branch); err != nil {
+				return fmt.Errorf("%s.pull_request.branch: %w", where, err)
+			}
+			watched := p.Watch.Ref
+			if watched == "" {
+				watched = "main"
+			}
+			if pr.Branch == watched || pr.Branch == pr.ResolvedBase(watched) {
+				return fmt.Errorf("%s.pull_request: %q is the watched branch; kiln does not rewrite source-of-truth",
+					where, pr.Branch)
 			}
 			for _, event := range t.On {
 				if event == "pull_request" {
