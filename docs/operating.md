@@ -540,6 +540,60 @@ once, logs one `github disabled for this repository` error saying what to
 grant, and posts nothing more for the rest of that tick. Pull requests are
 treated as forks, as they are without a token.
 
+#### Round trip: proving `kiln app create` against GitHub
+
+For maintainers, before a release that changes `kiln app create` or its
+manifest. The tests run the flow against a fake GitHub, so only a real run
+shows two things: that GitHub accepts the manifest, including its inactive
+webhook, and that the form posted from `127.0.0.1` reaches GitHub's new-App
+page and comes back. It takes about 15 minutes and touches no real org or App.
+
+1. **Build the commit under test.**
+   ```bash
+   git clone https://github.com/klarlabs-studio/kiln /tmp/kiln-rt && cd /tmp/kiln-rt
+   git checkout <commit> && go build -o /tmp/kiln-rt/kiln ./cmd/kiln
+   ```
+2. **Create a throwaway org** at <https://github.com/organizations/plan>: the
+   Free plan, an obviously disposable name such as `kiln-rt-<date>`, no
+   repositories, no members.
+3. **Run the flow.**
+   ```bash
+   mkdir -p /tmp/kiln-rt/keys
+   /tmp/kiln-rt/kiln app create --org kiln-rt-<date> --key-file /tmp/kiln-rt/keys/app.pem
+   ```
+   - The browser opens `http://127.0.0.1:<port>/` and goes on to the org's
+     pre-filled new-App page. If GitHub rejects the manifest instead, its
+     exact error text is the result.
+   - After you create the App, the browser comes back to `127.0.0.1` with a
+     "registered and its key is saved" page.
+   - The terminal prints `KILN_GITHUB_APP_ID`, `KILN_GITHUB_APP_KEY_FILE` and
+     the install URL, and no key material.
+   - `ls -l /tmp/kiln-rt/keys/app.pem` shows `-rw-------`.
+4. **Check the App** at
+   `https://github.com/organizations/kiln-rt-<date>/settings/apps/<slug>`.
+   - **General:** the homepage is `https://github.com/klarlabs-studio/kiln`;
+     the description names the org; **Webhook → Active is unchecked**; the
+     App installs **only on this account**.
+   - **Permissions & events:** Checks, Commit statuses, Contents and Pull
+     requests are *Read and write*; Metadata is *Read-only*. Everything else,
+     including organization and account permissions, has no access. No
+     events are subscribed.
+   - **Optional:** to show the key works, install the App on the org, then
+     run `KILN_GITHUB_APP_ID=<id> KILN_GITHUB_APP_KEY_FILE=/tmp/kiln-rt/keys/app.pem
+     /tmp/kiln-rt/kiln doctor --config-only`. It reports the App configured,
+     with no `KILN_GITHUB_APP` error.
+5. **Negative check (optional):** run step 3 again with the same
+   `--key-file`. It must refuse at once ("exists; choose a new path") and
+   open no browser.
+6. **Clean up.** Delete the App (its settings, **Advanced → Delete GitHub
+   App**), then the org (**Settings → General → Delete this organization**),
+   then `rm -rf /tmp/kiln-rt`, which removes the key.
+
+Record pass or fail for each step in the release PR. For a failure, give
+GitHub's exact error or a screenshot of the settings page; never paste the key.
+An active webhook, or a rejection over `hook_attributes`, is a manifest bug to
+fix before the release.
+
 ## Rotating the signing key
 
 A box signs with one key, `KILN_COSIGN_KEY`. Verifiers accept a list
