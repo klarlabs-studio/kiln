@@ -28,6 +28,7 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/gitcli"
 	"go.klarlabs.de/kiln/internal/infrastructure/github"
 	"go.klarlabs.de/kiln/internal/infrastructure/gocache"
+	"go.klarlabs.de/kiln/internal/infrastructure/loadavg"
 	"go.klarlabs.de/kiln/internal/infrastructure/obs"
 	"go.klarlabs.de/kiln/internal/infrastructure/pipelinefile"
 	"go.klarlabs.de/kiln/internal/infrastructure/prove"
@@ -181,6 +182,10 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		KilnVersion:      version.Version,
 		ToolVersions:     toolVersions(ctx, runner, env),
 		PhaseTimeout:     env.PhaseTimeout,
+		// A gate that fails on an oversubscribed machine is retried, not
+		// held against the commit (ports.ErrOversubscribed).
+		Load:             loadavg.System{},
+		OversubscribedAt: env.OversubscribedLoad,
 		Provenance:       wardenProvenance,
 		SourceAttester:   wardenProvenance,
 		// A passing gate counts once its note is on the remote: warden exits 0

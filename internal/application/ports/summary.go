@@ -74,6 +74,15 @@ const unpublishedRecovery = "The change passed the gate. Its warden note was wri
 	"hold different notes for the same commit. Reconcile refs/notes/warden in the box's clone " +
 	"(see docs/operating.md, \"Provenance not published\"); the next retry completes."
 
+// oversubscribedRecovery is what a reader of an inconclusive check needs to
+// know: that nothing is required of the author, and when it resolves itself.
+const oversubscribedRecovery = "The gate failed while the build machine was running more work than it has " +
+	"cores for. At that load, timeouts in the gate fire whether or not the change is sound, so this " +
+	"result says nothing about the change.\n\n" +
+	"Kiln retries on its own, on its usual backoff (15 minutes, doubling to hourly), and this check " +
+	"turns green once the gate passes. If it keeps coming back inconclusive, the machine is " +
+	"persistently overloaded: see docs/operating.md, \"Inconclusive: the machine was oversubscribed\"."
+
 // ProveSummary renders the body of the prove check.
 func ProveSummary(skipped bool, reason string, err error) (Conclusion, string, string) {
 	switch {
@@ -85,6 +94,12 @@ func ProveSummary(skipped bool, reason string, err error) (Conclusion, string, s
 		// the body says what is wrong and what happens next.
 		return ConclusionFailure, "gate passed, provenance not published",
 			"```\n" + strings.TrimSpace(err.Error()) + "\n```\n\n" + unpublishedRecovery
+	case errors.Is(err, ErrOversubscribed):
+		// Red, like every commit that has not passed; ConclusionNeutral would
+		// post a success commit status. What changes is the claim: the gate
+		// ran, but on a machine too busy for its result to mean anything.
+		return ConclusionFailure, "gate inconclusive: the machine was oversubscribed",
+			"```\n" + strings.TrimSpace(err.Error()) + "\n```\n\n" + oversubscribedRecovery
 	case errors.Is(err, ErrToolMissing), errors.Is(err, ErrGateUnavailable):
 		// Still a failure conclusion, and deliberately: a commit whose gate
 		// never ran has not been gated, and ConclusionNeutral posts as a

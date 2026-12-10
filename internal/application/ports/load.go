@@ -1,0 +1,22 @@
+package ports
+
+import "errors"
+
+// MachineLoad reads how busy the machine is: the one-minute load average
+// divided by the number of CPUs. 1.0 is every core busy; 7.0 is seven
+// runnable processes for every core.
+type MachineLoad interface {
+	PerCore() (float64, error)
+}
+
+// ErrOversubscribed reports a gate that failed while the machine was
+// oversubscribed. It wraps the gate's own failure.
+//
+// Not a verdict on the commit. A box shares its machine with whatever else
+// runs there, and past a few runnable processes per core the gate's
+// wall-clock limits — a test worker's start timeout, a deadline in a test —
+// fire for reasons that have nothing to do with the change. armada #251
+// failed its gate at load 69.8 on 10 cores and passed at load 3. Kiln cannot
+// tell such a failure from a real one, so it does not decide: it retries on a
+// quieter machine.
+var ErrOversubscribed = errors.New("gate result inconclusive: the machine was oversubscribed")

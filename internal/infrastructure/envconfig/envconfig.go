@@ -40,6 +40,13 @@ const (
 	// it; nobody should have to discover the limit by running out of disk.
 	DefaultMaxParallel = 1
 
+	// DefaultOversubscribedLoad is the load per core at or above which a gate
+	// rejection is inconclusive rather than the commit's. One build slot keeps
+	// kiln's own work near one runnable process per core, so three means
+	// something besides the gate is running two cores' worth of work for every
+	// core. armada #251 failed at 7.0 and passed at 0.3.
+	DefaultOversubscribedLoad = 3.0
+
 	// DefaultMinFreeGB is the free space a watch tick insists on. Enough to
 	// link a race-instrumented test binary and write its build cache, which
 	// is what failed first on a real box that ran out.
@@ -144,6 +151,10 @@ type Env struct {
 	// Machine-level for the same reason as BuildCacheMaxAge: the CPU, memory
 	// and disk being protected are shared by every repository on the box.
 	MaxParallel int
+	// OversubscribedLoad is the load per core at or above which a gate that
+	// failed is inconclusive and retried, not the commit's failure
+	// (KILN_OVERSUBSCRIBED_LOAD). Zero turns the check off.
+	OversubscribedLoad float64
 	// SlotDir is where the build slots live (KILN_SLOT_DIR). Empty selects the
 	// user's cache directory. Every process meant to share a limit must see
 	// the same directory, so this is for the operator who needs to move it —
@@ -190,11 +201,12 @@ func Load() Env {
 		PhaseTimeout:  duration(os.Getenv("KILN_PHASE_TIMEOUT"), DefaultPhaseTimeout),
 		BuildCacheMaxAge: duration(
 			os.Getenv("KILN_BUILD_CACHE_MAX_AGE"), prune.DefaultBuildCacheMaxAge),
-		GoCache:        goCache(),
-		GoCacheMaxSize: size(os.Getenv("KILN_GOCACHE_MAX_SIZE"), gocache.DefaultMaxSize),
-		MaxParallel:    count(os.Getenv("KILN_MAX_PARALLEL"), DefaultMaxParallel),
-		SlotDir:        strings.TrimSpace(os.Getenv("KILN_SLOT_DIR")),
-		MinFree:        gibibytes(os.Getenv("KILN_MIN_FREE_GB"), DefaultMinFreeGB),
+		GoCache:            goCache(),
+		GoCacheMaxSize:     size(os.Getenv("KILN_GOCACHE_MAX_SIZE"), gocache.DefaultMaxSize),
+		MaxParallel:        count(os.Getenv("KILN_MAX_PARALLEL"), DefaultMaxParallel),
+		OversubscribedLoad: ratio(os.Getenv("KILN_OVERSUBSCRIBED_LOAD"), DefaultOversubscribedLoad),
+		SlotDir:            strings.TrimSpace(os.Getenv("KILN_SLOT_DIR")),
+		MinFree:            gibibytes(os.Getenv("KILN_MIN_FREE_GB"), DefaultMinFreeGB),
 	}
 }
 
@@ -247,6 +259,20 @@ func count(v string, fallback int) int {
 		return fallback
 	}
 	return n
+}
+
+// ratio parses a non-negative finite number, with the same rules as count:
+// "0" is honoured, and anything unparsable, negative or infinite falls back.
+func ratio(v string, fallback float64) float64 {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return fallback
+	}
+	f, err := strconv.ParseFloat(v, 64)
+	if err != nil || f < 0 || math.IsNaN(f) || math.IsInf(f, 0) {
+		return fallback
+	}
+	return f
 }
 
 // duration parses a timeout, falling back to the default.

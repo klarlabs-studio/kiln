@@ -117,6 +117,16 @@ type Engine struct {
 	// separate incidents, and one budget covering both would let a slow gate
 	// eat the publish's headroom.
 	PhaseTimeout time.Duration
+	// Load reads the machine's load while a gate runs. Nil, or a zero
+	// OversubscribedAt, leaves every gate failure the commit's.
+	Load ports.MachineLoad
+	// OversubscribedAt is the load per core at or above which a gate
+	// rejection is inconclusive: the box's failure, retried, rather than the
+	// commit's (ports.ErrOversubscribed).
+	OversubscribedAt float64
+	// LoadSample is how often the load is read during a gate. Zero uses
+	// DefaultLoadSample.
+	LoadSample time.Duration
 }
 
 // New builds an engine, defaulting the optional collaborators so a caller that
@@ -275,6 +285,7 @@ func (e *Engine) doProve(
 	if verdict.Skip() {
 		r.Skipped = true
 	} else {
+		load := e.watchLoad(ctx)
 		err = e.withPhaseTimeout(ctx, "prove", func(ctx context.Context) error {
 			return e.Prover.Prove(ctx, ports.ProveRequest{
 				RepoDir:     req.Dir,
@@ -287,6 +298,8 @@ func (e *Engine) doProve(
 				ServiceEnv:  req.ServiceEnv,
 			})
 		})
+		peak, seen := load.finish(e.Load)
+		err = e.attributeLoad(err, peak, seen)
 	}
 
 	if errors.Is(err, ports.ErrGatePassedUnpublished) {

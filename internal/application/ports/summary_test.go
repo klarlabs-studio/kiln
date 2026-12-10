@@ -29,6 +29,25 @@ func TestProveSummarySaysTheGateCouldNotRun(t *testing.T) {
 	}
 }
 
+// A gate that failed while the machine was oversubscribed stays red, like any
+// commit that has not passed, but it says the result is inconclusive and that
+// kiln retries, so nobody goes looking for a bug in the change.
+func TestProveSummarySaysAnOverloadedResultIsInconclusive(t *testing.T) {
+	err := fmt.Errorf("%w (load peaked at 7.0 per core): %w", ErrOversubscribed, ErrGateFailed)
+
+	conclusion, title, body := ProveSummary(false, "", err)
+
+	if conclusion != ConclusionFailure {
+		t.Errorf("conclusion = %v, want failure", conclusion)
+	}
+	if strings.Contains(title, "gate failed") || !strings.Contains(title, "inconclusive") {
+		t.Errorf("title = %q, want it to say the result is inconclusive", title)
+	}
+	if !strings.Contains(body, "7.0") || !strings.Contains(body, "retries") {
+		t.Errorf("body should give the load and say kiln retries:\n%s", body)
+	}
+}
+
 func TestProveSummaryStillCallsARejectionAFailure(t *testing.T) {
 	conclusion, title, _ := ProveSummary(false, "", errors.New("lint failed"))
 
