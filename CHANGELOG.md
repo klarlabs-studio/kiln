@@ -35,6 +35,12 @@ All notable changes to kiln are documented here. The format follows
   `.kiln.yaml` naming `main` could rewrite it. The config now refuses to load,
   and `Propose` refuses again before any git command runs (audit H1, from #66).
 
+### Fixed
+
+- MCP `kiln_run` takes the repository lock and a build slot, as `kiln run`
+  does. It is refused while another build holds the checkout, instead of
+  racing that build's worktrees and ledger (audit M9, from #66).
+
 ## [0.12.0] - 2026-12-10
 
 ### Added

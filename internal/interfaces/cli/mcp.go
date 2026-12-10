@@ -11,6 +11,8 @@ import (
 	"go.klarlabs.de/kiln/internal/boot"
 	"go.klarlabs.de/kiln/internal/domain/config"
 	"go.klarlabs.de/kiln/internal/domain/isolation"
+	"go.klarlabs.de/kiln/internal/domain/run"
+	"go.klarlabs.de/kiln/internal/infrastructure/lock"
 	"go.klarlabs.de/kiln/internal/infrastructure/publish"
 	"go.klarlabs.de/kiln/internal/infrastructure/store"
 	"go.klarlabs.de/kiln/internal/infrastructure/worktree"
@@ -197,14 +199,27 @@ func (f *facade) Run(ctx context.Context, in mcpsrv.RunRequest) (mcpsrv.RunOutpu
 		ref = "refs/pull/" + strconv.Itoa(in.PR) + "/head"
 	}
 
-	r, execErr := d.Engine.Execute(ctx, engine.Request{
-		SHA:      sha,
-		Event:    in.Event,
-		Fork:     fork,
-		Ref:      ref,
-		Repo:     repoName(d),
-		Dir:      d.Dir,
-		Pipeline: d.Pipeline,
-	})
-	return mcpsrv.FromRun(r), execErr
+	// The same locks kiln run takes, in the same order: the checkout first,
+	// then a machine build slot. Without them an agent's build races a box
+	// tick's worktrees and ledger writes on the same repository.
+	holder := "kiln mcp run " + d.Dir + " --sha " + run.ShortSHA(sha)
+	var out mcpsrv.RunOutput
+	err = withRepoLock(d.Dir, "kiln mcp run --sha "+run.ShortSHA(sha),
+		func(h lock.Holder) error { return fmt.Errorf("%w: %s", lock.ErrBusy, h) },
+		func() error {
+			return withBuildSlot(ctx, d, holder, func() error {
+				r, execErr := d.Engine.Execute(ctx, engine.Request{
+					SHA:      sha,
+					Event:    in.Event,
+					Fork:     fork,
+					Ref:      ref,
+					Repo:     repoName(d),
+					Dir:      d.Dir,
+					Pipeline: d.Pipeline,
+				})
+				out = mcpsrv.FromRun(r)
+				return execErr
+			})
+		})
+	return out, err
 }
