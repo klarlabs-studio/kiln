@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"go.klarlabs.de/kiln/internal/domain/config"
+
 	"go.klarlabs.de/kiln/internal/domain/forge"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 	"go.klarlabs.de/kiln/internal/infrastructure/gitcli"
@@ -93,6 +95,8 @@ func TestDiscovery_CarriesForkNessFromTheForge(t *testing.T) {
 // bad minute.
 func TestDiscovery_AForgeErrorIsNotAnEmptyAnswer(t *testing.T) {
 	f := newFixture(t)
+	// About fork resolution, not admission: admit every fork (ADR 0006).
+	f.watcher.Pipeline.Watch.Forks = config.ForksAll
 	f.alreadyWatching(t)
 	sha := f.upstream.Commit("pr work", "x.txt", "x\n")
 	f.upstream.Git("update-ref", "refs/pull/9/head", sha)
