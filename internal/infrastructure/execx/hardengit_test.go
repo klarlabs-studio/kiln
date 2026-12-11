@@ -1,39 +1,67 @@
 package execx
 
 import (
+	"maps"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 )
+
+// gitConfig decodes the configuration git reads from the environment: the
+// count, then each indexed key paired with its value. Asserting on the
+// decoded pairs checks what git will actually see, including that each key
+// sits beside its own value.
+func gitConfig(t *testing.T, env []string) map[string]string {
+	t.Helper()
+	vars := map[string]string{}
+	for _, kv := range env {
+		name, value, _ := strings.Cut(kv, "=")
+		vars[name] = value
+	}
+	count, err := strconv.Atoi(vars["GIT_CONFIG_COUNT"])
+	if err != nil {
+		t.Fatalf("no usable config count in %v", env)
+	}
+	out := map[string]string{}
+	for i := range count {
+		n := strconv.Itoa(i)
+		key, ok := vars["GIT_CONFIG_KEY_"+n]
+		if !ok {
+			t.Fatalf("config entry %d has no key: %v", i, env)
+		}
+		out[key] = vars["GIT_CONFIG_VALUE_"+n]
+	}
+	return out
+}
 
 // Every subprocess kiln starts, git and the tools that run git themselves
 // (warden pushing its notes, goreleaser), sees hooks and fsmonitor disabled
 // through the environment, which outranks the repository's own .git/config
 // (#141).
 func TestHardenGitDisablesHooksAndFsmonitor(t *testing.T) {
-	env := HardenGit([]string{"PATH=/bin", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=user.name", "GIT_CONFIG_VALUE_0=kiln"})
+	callers := []string{"PATH=/bin"}
+	callers = append(callers, configEnv("user.name", "kiln")...)
 
-	want := []string{
-		"GIT_CONFIG_COUNT=3",
-		"GIT_CONFIG_KEY_0=user.name", "GIT_CONFIG_VALUE_0=kiln",
-		"GIT_CONFIG_KEY_1=core.hooksPath", "GIT_CONFIG_VALUE_1=/dev/null",
-		"GIT_CONFIG_KEY_2=core.fsmonitor", "GIT_CONFIG_VALUE_2=false",
-		"PATH=/bin",
+	env := HardenGit(callers)
+
+	want := map[string]string{"user.name": "kiln", "core.hooksPath": "/dev/null", "core.fsmonitor": "false"}
+	if got := gitConfig(t, env); !maps.Equal(got, want) {
+		t.Errorf("git sees %v, want %v", got, want)
 	}
-	for _, kv := range want {
-		if !slices.Contains(env, kv) {
-			t.Errorf("hardened env lacks %s: %v", kv, env)
-		}
-	}
-	if slices.Contains(env, "GIT_CONFIG_COUNT=1") {
-		t.Errorf("the old count survived: %v", env)
+	if !slices.Contains(env, "PATH=/bin") {
+		t.Errorf("the rest of the environment was dropped: %v", env)
 	}
 }
 
 func TestHardenGitOnAnEmptyConfig(t *testing.T) {
-	env := HardenGit([]string{"PATH=/bin"})
-	for _, kv := range []string{"GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=core.hooksPath", "GIT_CONFIG_VALUE_0=/dev/null"} {
-		if !slices.Contains(env, kv) {
-			t.Errorf("hardened env lacks %s: %v", kv, env)
-		}
+	want := map[string]string{"core.hooksPath": "/dev/null", "core.fsmonitor": "false"}
+	if got := gitConfig(t, HardenGit([]string{"PATH=/bin"})); !maps.Equal(got, want) {
+		t.Errorf("git sees %v, want %v", got, want)
 	}
+}
+
+// configEnv is the environment a caller sets to pass git one setting.
+func configEnv(key, value string) []string {
+	return []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=" + key, "GIT_CONFIG_VALUE_0=" + value}
 }
