@@ -528,6 +528,15 @@ reads it exactly as the old one did. The app id and key file go together: one
 without the other is refused at boot, by name. When an app is configured it
 wins over `GITHUB_TOKEN` and the stored token.
 
+Each token is minted for **the box's repository only**, with exactly the
+permissions kiln uses (checks, statuses, contents and pull requests write;
+metadata read), however many repositories the installation covers and
+whatever else the App was granted. A build script handed `GITHUB_TOKEN`
+(goreleaser is) can write to this repository and nothing else. A box that
+can't name its repository mints nothing. An App created before it had all
+five permissions gets a 422 from GitHub naming the missing one; grant it in
+the App's settings and accept the change on the installation.
+
 `KILN_GITHUB_APP_INSTALLATION_ID` is optional, and on a box that watches more
 than one organisation, leave it out. An app has one installation per
 organisation, so a fixed id is wrong for every repository outside it. Without
