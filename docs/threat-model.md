@@ -164,14 +164,14 @@ holds (`isolation_test.go:7`), but it governs *environment variables* and
 | ID | Threat | Actor | Control | Test | Residual S | Residual M | Follow-up |
 |---|---|---|---|---|---|---|---|
 | B2-I1 | Read secrets from the environment | Fork PR author | Denylist scrub + `KILN_ISOLATED=1` (`execx.go:240-305`, `prove.go:181-199`); applied to gate, scan, setup and tasks (`task/task.go:71-76`) | `execx_test.go:79`, `prove_test.go:179,211,461`, `engine_test.go:172` | L/Low · I/High | L/Low · I/High | #132 (split 6a: credential-file paths, DSNs) |
-| B2-I2 | Read secrets from **disk**: App key, cosign key file, `~/.docker/config.json`, `~/.aws`, `0600` token file, warden key | Fork PR author | macOS keychain ACL on the kiln token only (`credstore.go:185-225`); nothing else | none | **L/High (public repo) · I/High** | **L/High · I/High** | **#140** (admission), split 7 of #66 (Landlock, Linux only) |
+| B2-I2 | Read secrets from **disk**: App key, cosign key file, `~/.docker/config.json`, `~/.aws`, `0600` token file, warden key | Fork PR author | macOS keychain ACL on the kiln token only (`credstore.go:185-225`). **Linux:** every command of a run without secrets runs under Landlock: it writes only its worktree, a scratch HOME/TMPDIR and the untrusted Go cache, and reads only system and toolchain directories, PATH and the clone's `.git`; never the box user's home (`execx/confine.go`, `confine_linux.go`; split 7) | `confine_linux_test.go` (secret file, `/proc/<kiln>/environ`), run by the required CI job `Landlock` | **L/High (public repo) · I/High** on macOS; L/Low · I/High on Linux with Landlock | **L/High · I/High** on macOS; L/Low · I/High on Linux | **#140** (admission); macOS has no equivalent |
 | B2-E1 | Plant `.git/hooks/*` or `.git/config` in the shared clone; next push run executes it **with secrets** | Fork PR author | None: no `core.hooksPath` hardening outside tests | **Reproduced** (below), no test | **L/High · I/High** | **L/High · I/High** | **#141** |
 | B2-T1 | Poison the shared Go build cache, which a tag's goreleaser build reads | Fork PR author | None: same `GOCACHE` for fork gates (`prove.go:190`) and goreleaser (`boot.go:377`, `goreleaser.go:173`); per user, so across boxes | `gocache_test.go:40` asserts the sharing *as intended* | L/Med · I/High (**exploit untested**) | L/Med · I/High | **#142** |
 | B2-T2 | Same-repo PR writes through hard-linked `node_modules` into the next push build | Repo writer | Fork gets no deps (`materialize.go:38`); same-repo deps are `os.Link` (`materialize.go:142`) | `materialize_test.go:53` (presence only) | L/Low · I/High | L/Med · I/High | **#142** |
-| B2-E2 | Docker socket from a gate: root on Linux; retag a local image another box is about to push | Fork PR author | None (service containers need docker: `service/service.go`) | none | L/Med · I/High (**untested**) | L/Med · I/High | #140; split 7; #133 hardens service containers only |
+| B2-E2 | Docker socket from a gate: root on Linux; retag a local image another box is about to push | Fork PR author | None (service containers need docker: `service/service.go`). Landlock does **not** cover it: `connect(2)` to an existing socket isn't a filesystem access it governs | none | L/Med · I/High (**untested**) | L/Med · I/High | #140; #133 hardens service containers only |
 | B2-E3 | Fork's warden note used to skip the gate | Fork PR author | Fork never consults the note (`provenance.go:65`); no pinned keys = no skip (`provenance.go:68`); `--require-signed --key` (`provenance.go:80-84`) | `provenance_test.go:50,64,81` | L/Low · I/High | L/Low · I/High | — (but B2-I2 can steal the warden key) |
 | B2-E4 | Fork publishes or opens a PR | Fork PR author | Policy `Publish=false` (`engine.go:415-419`); `Propose` refuses without secrets (`task/propose.go:26-33`) | `isolation_test.go:7`, `propose_test.go:183`, `daemon_test.go:402` | L/Low · I/High | L/Low · I/High | — |
-| B2-D1 | Gate burns the box: fork bomb, disk, a hang | Fork PR author | `KILN_PHASE_TIMEOUT` (`engine.go:222-238`); load gate (ADR 0003); `--pids-limit` on services only (#133) | `oversubscribed_test.go:60,91` | L/Med · I/Low (availability) | L/Med · I/Med | split 7; #140 |
+| B2-D1 | Gate burns the box: fork bomb, disk, a hang | Fork PR author | `KILN_PHASE_TIMEOUT` (`engine.go:222-238`); load gate (ADR 0003); `--pids-limit` on services only (#133) | `oversubscribed_test.go:60,91` | L/Med · I/Low (availability) | L/Med · I/Med | #140. Landlock limits files, not CPU, memory or processes |
 | B2-E5 | Approval-free execution: every open fork PR is proved by default | Fork PR author | None: `watch.pull_requests` defaults on (`config.go:980-982`); `pullDecision` builds open forks (`watch.go:1050-1066`) | none | **L/High · I/High** | **L/High · I/High** | **#140** |
 
 **Reproduction of B2-E1** (git 2.54.0, plain git, no kiln. Kiln's worktree
@@ -254,7 +254,7 @@ is red before the fix.
 | Audit item | Where | Relation to this model |
 |---|---|---|
 | H2: commit-sourced `.kiln.yaml` (split 4) | #131 | Actor "malicious `.kiln.yaml`"; ADR 0005 must extend B2 when the file comes from the commit |
-| M5: Landlock for fork prove and tasks (split 7) | #66 split 7 | Containment for B2-I2, B2-E2 and B2-D1 on Linux. Doesn't cover macOS boxes. Must treat `.git`, `GOCACHE` and hard-linked deps as *not writable* or it leaves #141 and #142 open. |
+| M5: Landlock for fork prove and tasks (split 7) | this PR | Containment for B2-I2 on Linux, for every run without secrets (fork and same-repo PRs): setup, gate, nox and tasks. `.git` (but the worktree's own index) and the trusted `GOCACHE` are read-only or closed; runs without secrets get copies, not hard links (#142). Doesn't cover macOS boxes, the docker socket (B2-E2) or resource exhaustion (B2-D1). `KILN_CONFINE=required` refuses to run unconfined. |
 | M8 + L9: secret IDs in the predicate; `kiln status` shows kept files | #136 (and #126) | B4-I1 / repudiation of what a build consumed |
 | L1: SECURITY.md verify identity | #137 (and #124) | B5: consumers verify the right workflow identity |
 | H3 structural: authority from evidence (split 5) | after #129/#130 | #147 already gives kilnd and MCP one claim check (`boot.CheckClaim`); what's left is the arch test that no remote surface builds a push/tag request without it |
@@ -293,8 +293,9 @@ is red before the fix.
 - Exploitation of the Go build cache (B2-T1): the sharing is a fact from the
   code and a test, but planting a cache entry that a release build links has
   not been demonstrated.
-- B2-I2 and B2-E2 follow from "same uid, no confinement" and haven't been run
-  against a live box. B2-E1 has been reproduced.
+- B2-I2 on macOS and B2-E2 follow from "same uid, no confinement" and haven't
+  been run against a live box. On Linux, B2-I2's containment is tested against
+  a real kernel in CI, not against a live box. B2-E1 has been reproduced.
 - kilnd is fronted by TLS whenever it's reachable beyond loopback. Kiln itself
   serves plain HTTP.
 - The box checkout's `.kiln.yaml` changes only through the operator or the

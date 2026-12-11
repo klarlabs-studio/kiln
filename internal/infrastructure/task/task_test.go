@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -177,4 +178,41 @@ func yamlDuration(t *testing.T, s string, d *config.Duration) error {
 		return err
 	}
 	return d.UnmarshalYAML(node.Content[0])
+}
+
+func TestAnUntrustedTaskIsConfinedToTheWorktree(t *testing.T) {
+	fake := execx.NewFake()
+	dir := t.TempDir()
+	runner := task.New(fake)
+	runner.GoCache = "/var/kiln/go-build/box"
+
+	_ = runner.Run(t.Context(), ports.TaskRequest{
+		Name: "scan", Task: config.Task{Run: "true", Workdir: "sub"}, Dir: dir,
+		Policy: isolation.For(isolation.EventPullRequest, true),
+	})
+	cmd := fake.Find("sh")
+	if cmd == nil {
+		t.Fatalf("task not run: %s", fake.Transcript())
+	}
+	if cmd.Confine == nil {
+		t.Fatal("an untrusted task ran unconfined")
+	}
+	// The worktree, not the workdir: the task may read its siblings.
+	if cmd.Confine.Root != dir {
+		t.Errorf("confine root %q, want the worktree %q", cmd.Confine.Root, dir)
+	}
+	if want := []string{"/var/kiln/go-build/box-untrusted"}; !slices.Equal(cmd.Confine.Writable, want) {
+		t.Errorf("writable %q, want %q", cmd.Confine.Writable, want)
+	}
+}
+
+func TestATrustedTaskIsNotConfined(t *testing.T) {
+	fake := execx.NewFake()
+	_ = task.New(fake).Run(t.Context(), ports.TaskRequest{
+		Name: "scan", Task: config.Task{Run: "true"}, Dir: t.TempDir(),
+		Policy: isolation.For(isolation.EventPush, false),
+	})
+	if cmd := fake.Find("sh"); cmd == nil || cmd.Confine != nil {
+		t.Fatalf("a trusted task must run unconfined: %+v", cmd)
+	}
 }

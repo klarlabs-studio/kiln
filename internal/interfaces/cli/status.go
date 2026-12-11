@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
+	"path/filepath"
 	"time"
 
 	"go.klarlabs.de/kiln/internal/application/engine"
 	"go.klarlabs.de/kiln/internal/boot"
 	"go.klarlabs.de/kiln/internal/domain/run"
 	"go.klarlabs.de/kiln/internal/infrastructure/store"
+	"go.klarlabs.de/kiln/internal/infrastructure/task"
 )
 
 // runStatus reads the ledger. It never runs anything, so it is safe on a busy
@@ -42,6 +45,7 @@ func runStatus(ctx context.Context, args []string, io IO) error {
 		return writeJSON(io, r)
 	}
 	printStatus(io, r)
+	printTasks(io, r, filepath.Dir(deps.Store.Path()))
 	return nil
 }
 
@@ -146,6 +150,34 @@ func printStatus(io IO, r *run.Run) {
 	io.printf("started %s\n", r.StartedAt.Format(time.RFC3339))
 	if !r.FinishedAt.IsZero() {
 		io.printf("took    %s\n", r.Duration().Round(time.Millisecond))
+	}
+}
+
+// printTasks shows what each task did, and the files it kept: the worktree
+// is gone by the time anyone asks, and the kept copy is the only one.
+func printTasks(io IO, r *run.Run, keepRoot string) {
+	for _, t := range r.Tasks {
+		io.printf("task    %s %s\n", t.Name, taskLabel(t))
+		dir := task.KeepDir(keepRoot, r.ID, t.Name)
+		_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				io.printf("  kept  %s\n", path)
+			}
+			return nil
+		})
+	}
+}
+
+func taskLabel(t run.Task) string {
+	switch {
+	case t.OK:
+		return "passed"
+	case t.NotApplicable:
+		return "not applicable"
+	case t.Tolerated:
+		return "failed (tolerated)"
+	default:
+		return "failed"
 	}
 }
 

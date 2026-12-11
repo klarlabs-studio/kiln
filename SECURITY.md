@@ -86,9 +86,12 @@ issues labelled
   a provenance skip and never publishes, and the code that decides this does
   not accept an override. What this withholds is the *environment* and the
   publishing phases: the gate still runs as the box's user, with its
-  filesystem. Until fork gates are confined (#140, #141, #142), don't watch
-  pull requests on a public repository from a box that holds credentials on
-  disk.
+  filesystem. On Linux with Landlock, every command of a run without
+  secrets is confined: it can write its worktree and read the system and
+  toolchain, but not the box user's home (`KILN_CONFINE`; `kiln doctor` says
+  which applies). It still reaches the network and the docker socket. On
+  macOS there is no such confinement: don't watch pull requests on a public
+  repository from a macOS box that holds credentials on disk.
 
 - **Builds run repository-authored commands.** Kiln runs what `.warden.yaml`
   and your Dockerfile/`.goreleaser.yaml` say to run, in a disposable worktree,

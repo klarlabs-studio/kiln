@@ -296,6 +296,8 @@ See [`examples/pipeline.example.yaml`](examples/pipeline.example.yaml) for the G
 | `KILN_DIR` | Repository directory for kilnd |
 | `GITHUB_REPOSITORY` | `owner/name`, when the git remote is absent |
 | `KILN_PHASE_TIMEOUT` | Bound on each phase (default `45m`; `0` disables) |
+| `KILN_CONFINE` | Landlock confinement of a run without secrets (pull requests) on Linux: `auto` (default; confine when the kernel can), `required` (refuse to run unconfined), `off`. Never available on macOS. See [isolation](docs/isolation.md#confinement-on-linux). |
+| `KILN_CONFINE_READ` | Extra read-only directories for a confined run, separated like `PATH`, for a toolchain outside the system directories. Absolute; none may contain the home directory. |
 | `KILN_BUILD_CACHE_MAX_AGE` | Prune docker build cache older than this (default `168h`; `0` disables) |
 | `KILN_GOCACHE` | Base of the per-box Go build caches for the gate, tasks and releases, trimmed each tick (default `<user cache>/kiln/go-build`; an absolute path; `off` inherits `GOCACHE` and trims nothing). An explicit `GOCACHE` in kiln's environment always wins. See [operating](docs/operating.md#the-go-build-cache). |
 | `KILN_GOCACHE_MAX_SIZE` | Cap on that cache after dropping entries unused for 24h (default `10GiB`; `0` keeps only the 24h sweep) |

@@ -89,6 +89,14 @@ func (t *Runner) Run(ctx context.Context, req ports.TaskRequest) ports.TaskResul
 		Stdout: req.Output,
 		Stderr: req.Output,
 	}
+	if req.Policy.Confined() {
+		// The worktree, not the workdir: a task may read its siblings. The
+		// untrusted cache is the only other path it may write (#66 split 7).
+		cmd.Confine = &execx.Confinement{Root: req.Dir}
+		if cache != "" {
+			cmd.Confine.Writable = []string{cache}
+		}
+	}
 
 	_, err := t.Exec.Run(ctx, cmd)
 

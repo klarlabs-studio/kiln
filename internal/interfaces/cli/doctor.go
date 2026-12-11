@@ -144,6 +144,8 @@ func (r *doctorReport) collect(ctx context.Context, deps *boot.Deps, sha, ref st
 			"the default, approved, waits for a maintainer's approving review of the exact head")
 	}
 
+	r.checkConfinement(deps)
+
 	if len(deps.Pipeline.Services) > 0 {
 		r.section("services")
 		for _, name := range slices.Sorted(maps.Keys(deps.Pipeline.Services)) {
@@ -173,6 +175,27 @@ func (r *doctorReport) collect(ctx context.Context, deps *boot.Deps, sha, ref st
 		r.section("tasks")
 		r.checkTasks(deps)
 	}
+}
+
+// checkConfinement says whether the code of a run without secrets (a pull
+// request's) is kept off this user's files. Only Linux can (#66 split 7).
+func (r *doctorReport) checkConfinement(deps *boot.Deps) {
+	mode, err := execx.ParseConfineMode(os.Getenv("KILN_CONFINE"))
+	if err != nil {
+		r.section("confinement")
+		r.fail("%v", err)
+		return
+	}
+	if !deps.Pipeline.WatchPullRequests() && mode != execx.ConfineRequired {
+		return
+	}
+	r.section("confinement")
+	status := execx.ConfineStatus()
+	if strings.HasPrefix(status, "landlock") {
+		r.ok("%s", status)
+		return
+	}
+	r.warn("%s", status)
 }
 
 // checkGate warns about a repository with no warden configuration.

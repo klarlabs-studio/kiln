@@ -101,11 +101,12 @@ func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, dir string
 		// the next human push and fail on a stale ref."
 		//
 		// Kiln proves commits. It does not move refs.
-		Args:   []string{"run", "pre-push", "--attest-only"},
-		Dir:    dir,
-		Env:    env,
-		Stdout: req.Output,
-		Stderr: req.Output,
+		Args:    []string{"run", "pre-push", "--attest-only"},
+		Dir:     dir,
+		Env:     env,
+		Stdout:  req.Output,
+		Stderr:  req.Output,
+		Confine: w.confinement(req, dir),
 	}); err != nil {
 		if code, isExit := execx.ExitCode(err); isExit {
 			if code == wardenEnvironment && strings.TrimSpace(req.Setup) == "" {
@@ -126,12 +127,13 @@ func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, dir string
 	// Kiln may invoke, not a second CI system: if `.warden.yaml` already runs
 	// it as a step, this is redundant and `prove.nox: false` is the answer.
 	if _, err := w.Runner.Run(ctx, execx.Cmd{
-		Name:   w.NoxBin,
-		Args:   []string{"scan", "."},
-		Dir:    dir,
-		Env:    env,
-		Stdout: req.Output,
-		Stderr: req.Output,
+		Name:    w.NoxBin,
+		Args:    []string{"scan", "."},
+		Dir:     dir,
+		Env:     env,
+		Stdout:  req.Output,
+		Stderr:  req.Output,
+		Confine: w.confinement(req, dir),
 	}); err != nil {
 		if _, isExit := execx.ExitCode(err); isExit {
 			return fmt.Errorf("%w: nox scan reported findings: %w", ports.ErrGateFailed, err)
@@ -152,16 +154,31 @@ func (w *Warden) runSetup(ctx context.Context, req ports.ProveRequest, dir strin
 		return nil
 	}
 	if _, err := w.Runner.Run(ctx, execx.Cmd{
-		Name:   "sh",
-		Args:   []string{"-c", req.Setup},
-		Dir:    dir,
-		Env:    w.env(req),
-		Stdout: req.Output,
-		Stderr: req.Output,
+		Name:    "sh",
+		Args:    []string{"-c", req.Setup},
+		Dir:     dir,
+		Env:     w.env(req),
+		Stdout:  req.Output,
+		Stderr:  req.Output,
+		Confine: w.confinement(req, dir),
 	}); err != nil {
 		return fmt.Errorf("%w: prove.setup failed: %w", ports.ErrToolMissing, err)
 	}
 	return nil
+}
+
+// confinement keeps an untrusted run's commands off the operator's disk: the
+// worktree and the untrusted Go cache are all they may write (#66 split 7).
+// A trusted run gets nil; its commands need the operator's credentials.
+func (w *Warden) confinement(req ports.ProveRequest, dir string) *execx.Confinement {
+	if !req.Policy.Confined() {
+		return nil
+	}
+	c := &execx.Confinement{Root: dir}
+	if cache := gocache.UntrustedDir(w.GoCache); cache != "" {
+		c.Writable = []string{cache}
+	}
+	return c
 }
 
 // env builds the child environment.

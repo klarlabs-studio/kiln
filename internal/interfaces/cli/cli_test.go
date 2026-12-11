@@ -1258,6 +1258,38 @@ func TestDoctorExplainsTheK8sPassphraseField(t *testing.T) {
 	}
 }
 
+// kiln status shows what each task did and where its kept files went: the
+// worktree is gone by the time anyone asks, and the docs promise the list
+// (audit L9).
+func TestStatusListsTasksAndTheirKeptFiles(t *testing.T) {
+	repoWith(t, `apiVersion: kiln.klarlabs.de/v1
+kind: Pipeline
+on:
+  push: [prove]
+prove: {from: warden}
+tasks:
+  report:
+    on: [push]
+    run: echo covered > coverage.out
+    keep: ["coverage.out"]
+`)
+	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-pass", passingWarden))
+	if _, errOut, code := capture(t, "run", "--sha", "HEAD", "--event", "push", "--quiet"); code != ExitOK {
+		t.Fatalf("run failed with %d: %s", code, errOut)
+	}
+
+	out, _, code := capture(t, "status")
+	if code != ExitOK {
+		t.Fatalf("code = %d", code)
+	}
+	if !strings.Contains(out, "task    report passed") {
+		t.Errorf("status does not show the task:\n%s", out)
+	}
+	if !strings.Contains(out, filepath.Join("runs", "")) || !strings.Contains(out, "coverage.out") {
+		t.Errorf("status does not list the kept file:\n%s", out)
+	}
+}
+
 // A service image named by tag can be a different image next run. doctor
 // says so, and says nothing about one pinned by digest.
 func TestDoctorWarnsAboutAServiceImageNotPinnedByDigest(t *testing.T) {
@@ -1299,5 +1331,27 @@ watch:
 	out, _, _ := capture(t, "doctor")
 	if !strings.Contains(out, "watch.forks: all builds every fork pull request without approval") {
 		t.Errorf("doctor did not warn about forks: all:\n%s", out)
+	}
+}
+
+// Pull requests are watched by default, so doctor says whether their code
+// runs confined to its worktree on this machine (#66 split 7).
+func TestDoctorSaysWhetherUntrustedRunsAreConfined(t *testing.T) {
+	repoWith(t, "")
+	t.Setenv("KILN_CONFINE", "off")
+
+	out, _, _ := capture(t, "doctor")
+	if !strings.Contains(out, "confinement") || !strings.Contains(out, "KILN_CONFINE=off") {
+		t.Errorf("doctor should report the confinement of untrusted runs:\n%s", out)
+	}
+}
+
+func TestDoctorFailsAnUnknownConfineMode(t *testing.T) {
+	repoWith(t, "")
+	t.Setenv("KILN_CONFINE", "of")
+
+	out, _, code := capture(t, "doctor")
+	if code == 0 || !strings.Contains(out, "KILN_CONFINE") {
+		t.Errorf("an unreadable KILN_CONFINE must fail doctor (exit %d):\n%s", code, out)
 	}
 }

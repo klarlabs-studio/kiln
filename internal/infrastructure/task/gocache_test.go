@@ -1,6 +1,7 @@
 package task_test
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -37,8 +38,11 @@ func TestATaskUsesKilnsGoCache(t *testing.T) {
 
 func TestAForkTaskUsesKilnsGoCacheAndStillCannotReadSecrets(t *testing.T) {
 	t.Setenv("GITHUB_TOKEN", "super-secret-value")
-	out := runWithCache(t, "/cache/kiln/go-build", isolation.For(isolation.EventPullRequest, true))
-	if !strings.Contains(out, "gocache=[/cache/kiln/go-build-untrusted]") {
+	// A real directory: on Linux the fork task runs confined, and kiln
+	// creates the untrusted cache before granting it.
+	cache := filepath.Join(t.TempDir(), "kiln", "go-build")
+	out := runWithCache(t, cache, isolation.For(isolation.EventPullRequest, true))
+	if !strings.Contains(out, "gocache=["+cache+"-untrusted]") {
 		t.Errorf("output = %q, want kiln's untrusted GOCACHE on a fork, never the trusted one (#142)", strings.TrimSpace(out))
 	}
 	if strings.Contains(out, "super-secret-value") {

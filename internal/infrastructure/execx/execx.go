@@ -38,6 +38,10 @@ type Cmd struct {
 	// stream progress to a terminal and inspect the output afterwards.
 	Stdout io.Writer
 	Stderr io.Writer
+	// Confine, when set, runs the command under Landlock: it may write only
+	// its worktree and what the Confinement names. Set for every command
+	// from a run that holds no secrets. See Confinement for what it covers.
+	Confine *Confinement
 }
 
 // String renders the command for logs and error messages. It prints arguments
@@ -183,16 +187,28 @@ func (s System) Run(ctx context.Context, c Cmd) (Result, error) {
 	if c.Name == "" {
 		return Result{}, errors.New("execx: no command")
 	}
-	if _, err := s.LookPath(c.Name); err != nil {
+	resolved, err := s.LookPath(c.Name)
+	if err != nil {
 		return Result{}, err
 	}
-
-	cmd := exec.CommandContext(ctx, c.Name, c.Args...) //nolint:gosec // the binary set is fixed by Kiln, not by repo content
-	cmd.Dir = c.Dir
 	env := c.Env
 	if env == nil {
 		env = os.Environ()
 	}
+	// shown keeps the command's own name for errors and logs, whatever
+	// confinement turns the process into.
+	shown := c
+	if c.Confine != nil {
+		confined, cleanup, err := confine(c, resolved, env)
+		if err != nil {
+			return Result{}, fmt.Errorf("%s: %w", c.String(), err)
+		}
+		defer cleanup()
+		c, env = confined, confined.Env
+	}
+
+	cmd := exec.CommandContext(ctx, c.Name, c.Args...) //nolint:gosec // the binary set is fixed by Kiln, not by repo content
+	cmd.Dir = c.Dir
 	// Hooks and fsmonitor are off for every child, so nothing a fork's
 	// gate planted in the box clone's .git runs later (#141).
 	cmd.Env = HardenGit(env)
@@ -203,7 +219,7 @@ func (s System) Run(ctx context.Context, c Cmd) (Result, error) {
 	cmd.Stderr = tee(&stderr, c.Stderr)
 
 	ownGroup(cmd)
-	err := cmd.Run()
+	err = cmd.Run()
 	reapGroup(cmd)
 	res := Result{Stdout: stdout.String(), Stderr: stderr.String()}
 	if err == nil {
@@ -212,14 +228,14 @@ func (s System) Run(ctx context.Context, c Cmd) (Result, error) {
 	// A cancelled command that cleaned up on SIGTERM exits non-zero by its own
 	// hand. That is still the cancellation, not a verdict about its subject.
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return res, fmt.Errorf("%s: %w", c.String(), ctxErr)
+		return res, fmt.Errorf("%s: %w", shown.String(), ctxErr)
 	}
 
 	var ee *exec.ExitError
 	if errors.As(err, &ee) {
 		res.ExitCode = ee.ExitCode()
 		return res, &ExitError{
-			Cmd:      c.String(),
+			Cmd:      shown.String(),
 			Code:     res.ExitCode,
 			Stderr:   res.Stderr,
 			Combined: res.Stdout + res.Stderr,
@@ -227,7 +243,7 @@ func (s System) Run(ctx context.Context, c Cmd) (Result, error) {
 	}
 	// Context cancellation and start failures land here. They are not verdicts
 	// about the command's subject, so they must not be reported as one.
-	return res, fmt.Errorf("%s: %w", c.String(), err)
+	return res, fmt.Errorf("%s: %w", shown.String(), err)
 }
 
 func tee(capture *bytes.Buffer, live io.Writer) io.Writer {
@@ -273,7 +289,24 @@ var secretNames = map[string]bool{
 	"GOOGLE_APPLICATION_CREDENTIALS": true,
 	"AZURE_CLIENT_SECRET":            true,
 	"NPM_TOKEN":                      true,
+	// Paths to credential files. The value is not the secret; the file it
+	// names is, and a command that can read the path can read the file.
+	"KUBECONFIG":                  true,
+	"NETRC":                       true,
+	"GNUPGHOME":                   true,
+	"NPM_CONFIG_USERCONFIG":       true,
+	"DOCKER_CERT_PATH":            true,
+	"DOCKER_TLS_CERTDIR":          true,
+	"AWS_SHARED_CREDENTIALS_FILE": true,
+	"AWS_CONFIG_FILE":             true,
+	"SSL_KEY_FILE":                true,
 }
+
+// secretSuffixes name values that carry a credential inside them: a
+// connection string holds its password (postgres://user:pass@host), and a
+// *_PEM holds key material. Service URLs a gate needs are not affected: kiln
+// adds them after the scrub.
+var secretSuffixes = []string{"_URL", "_URI", "_DSN", "_PEM"}
 
 // Scrub removes credential-bearing variables from an environment.
 //
@@ -301,6 +334,11 @@ func IsSecretVar(name string) bool {
 	upper := strings.ToUpper(name)
 	if secretNames[upper] {
 		return true
+	}
+	for _, suffix := range secretSuffixes {
+		if strings.HasSuffix(upper, suffix) {
+			return true
+		}
 	}
 	for _, marker := range secretMarkers {
 		if strings.Contains(upper, marker) {
