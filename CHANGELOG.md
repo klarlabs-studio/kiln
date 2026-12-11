@@ -90,11 +90,6 @@ Upgrade to 0.13.0. If kilnd was reachable by anyone else, also rotate
 - Scheduled tasks see `KILN_EVENT=schedule`. It was empty before, although the
   ledger already recorded the run as `schedule` (#128).
 
-### Fixed
-
-- `Run.Clone` copies a run's task results. The in-memory ledger shared them
-  between the stored run and every copy it handed out (audit M2, from #66).
-
 ## [0.12.0] - 2026-12-10
 
 ### Added
