@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
@@ -24,6 +25,9 @@ func TestWebhookPushAuthority(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			srv, repo := newServer(t)
+			if tag, ok := strings.CutPrefix(tt.ref, "refs/tags/"); ok {
+				repo.Tag(tag) // the clone has fetched the tag it is told about
+			}
 			proved := 0
 			srv.Deps.Engine.Prover = ports.ProveFunc(func(context.Context, ports.ProveRequest) error {
 				proved++
@@ -58,5 +62,30 @@ func TestRunPushClaimForAnOldAncestorIsRefused(t *testing.T) {
 		[]byte(`{"sha":"`+old+`","event":"push","ref":"refs/heads/main"}`), bearer())
 	if rec.Code != http.StatusForbidden {
 		t.Errorf("code = %d, want 403; body = %s", rec.Code, rec.Body.String())
+	}
+}
+
+// A captured old delivery for the watched branch, replayed, names a commit
+// that is no longer the tip. Building it would re-sign an old commit and move
+// :latest back to it (#144). The webhook's claim is checked like any other.
+func TestAReplayedOldPushDeliveryIsIgnored(t *testing.T) {
+	srv, repo := newServer(t)
+	old := repo.Head()
+	repo.Commit("second", "app.txt", "two\n")
+	proved := 0
+	srv.Deps.Engine.Prover = ports.ProveFunc(func(context.Context, ports.ProveRequest) error {
+		proved++
+		return nil
+	})
+
+	body := []byte(`{"ref":"refs/heads/main","after":"` + old + `","repository":{"full_name":"klarlabs-studio/kiln"}}`)
+	headers := sign(body)
+	headers["X-GitHub-Event"] = "push"
+	rec := do(t, srv, http.MethodPost, "/v1/github/webhook", body, headers)
+	if err := srv.Shutdown(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusAccepted || proved != 0 {
+		t.Errorf("code %d, built %d times; want 202 ignored and no build: %s", rec.Code, proved, rec.Body.String())
 	}
 }
