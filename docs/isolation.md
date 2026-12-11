@@ -124,6 +124,10 @@ internet make a machine build and sign a commit of their choosing.
 and holds no credential. `event=push` and `event=tag` are refused unless the
 operator set `KILN_MCP_ALLOW_RUN=1`, because those are the runs that publish
 and sign something real.
+Allowed or not, the agent never decides which commit is a push. kiln checks
+the claim against the clone with the same check kilnd uses for
+`POST /v1/run`: the commit must be on the branch the ref names, and a tag must
+name the commit.
 
 The refusal message names the variable. An agent told "internal error" has no
 move except to give up or retry identically.
