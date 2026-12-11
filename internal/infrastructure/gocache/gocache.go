@@ -16,6 +16,8 @@
 package gocache
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -155,4 +157,21 @@ func UntrustedDir(dir string) string {
 		return ""
 	}
 	return dir + "-untrusted"
+}
+
+// BoxDir is the cache one box uses under kiln's base: base/<key>, where the
+// key is derived from the clone's absolute path. One cache per box, because
+// a cache shared across boxes lets one repository's builds feed another
+// repository's signed release (#142). The same clone always gets the same
+// directory, so a box keeps its warm cache across restarts.
+func BoxDir(base, clone string) string {
+	if base == "" {
+		return ""
+	}
+	abs, err := filepath.Abs(clone)
+	if err != nil {
+		abs = clone
+	}
+	sum := sha256.Sum256([]byte(filepath.Clean(abs)))
+	return filepath.Join(base, hex.EncodeToString(sum[:6]))
 }

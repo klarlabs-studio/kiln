@@ -22,7 +22,7 @@ func cfg(tags ...config.Tag) config.Artifact {
 }
 
 func TestPlanProducesSHAAndMovingTags(t *testing.T) {
-	plan, err := BuildPlan(cfg(config.TagSHA, config.TagLatest), sha, "refs/heads/main")
+	plan, err := BuildPlan(cfg(config.TagSHA, config.TagLatest), sha, "refs/heads/main", true)
 	if err != nil {
 		t.Fatalf("BuildPlan: %v", err)
 	}
@@ -40,7 +40,7 @@ func TestPlanProducesSHAAndMovingTags(t *testing.T) {
 }
 
 func TestPlanSemverFromATagRef(t *testing.T) {
-	plan, err := BuildPlan(cfg(config.TagSHA, config.TagSemver), sha, "refs/tags/v0.2.0")
+	plan, err := BuildPlan(cfg(config.TagSHA, config.TagSemver), sha, "refs/tags/v0.2.0", true)
 	if err != nil {
 		t.Fatalf("BuildPlan: %v", err)
 	}
@@ -51,7 +51,7 @@ func TestPlanSemverFromATagRef(t *testing.T) {
 }
 
 func TestPlanSemverWithoutTheVPrefix(t *testing.T) {
-	plan, err := BuildPlan(cfg(config.TagSHA, config.TagSemver, config.TagLatest), sha, "refs/tags/1.4.2")
+	plan, err := BuildPlan(cfg(config.TagSHA, config.TagSemver, config.TagLatest), sha, "refs/tags/1.4.2", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func TestPlanSemverWithoutTheVPrefix(t *testing.T) {
 }
 
 func TestPlanSemverPrerelease(t *testing.T) {
-	plan, err := BuildPlan(cfg(config.TagSHA, config.TagSemver), sha, "refs/tags/v1.0.0-rc.1")
+	plan, err := BuildPlan(cfg(config.TagSHA, config.TagSemver), sha, "refs/tags/v1.0.0-rc.1", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func TestPlanSemverPrerelease(t *testing.T) {
 func TestPlanRewritesSemverBuildMetadata(t *testing.T) {
 	// '+' is legal in semver and illegal in an OCI tag. Dropping the metadata
 	// would let two different builds collide on one tag, so it is rewritten.
-	plan, err := BuildPlan(cfg(config.TagSHA, config.TagSemver), sha, "refs/tags/v1.0.0+build.7")
+	plan, err := BuildPlan(cfg(config.TagSHA, config.TagSemver), sha, "refs/tags/v1.0.0+build.7", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestPlanRewritesSemverBuildMetadata(t *testing.T) {
 }
 
 func TestPlanSemverOnABranchFallsBackToLatest(t *testing.T) {
-	plan, err := BuildPlan(cfg(config.TagSHA, config.TagLatest, config.TagSemver), sha, "refs/heads/main")
+	plan, err := BuildPlan(cfg(config.TagSHA, config.TagLatest, config.TagSemver), sha, "refs/heads/main", true)
 	if err != nil {
 		t.Fatalf("BuildPlan: %v", err)
 	}
@@ -109,7 +109,7 @@ func TestPlanSemverOnlyOnABranchIsAnError(t *testing.T) {
 	// [sha, semver] on a branch push yields no moving tag at all: RollOps'
 	// imagePolicy would never discover the build. Fail loudly rather than
 	// publish something nothing can find.
-	_, err := BuildPlan(cfg(config.TagSHA, config.TagSemver), sha, "refs/heads/main")
+	_, err := BuildPlan(cfg(config.TagSHA, config.TagSemver), sha, "refs/heads/main", true)
 
 	if err == nil {
 		t.Fatal("want an error when no moving tag can be produced")
@@ -120,7 +120,7 @@ func TestPlanSemverOnlyOnABranchIsAnError(t *testing.T) {
 }
 
 func TestPlanNonVersionTagIsNotASemverTag(t *testing.T) {
-	_, err := BuildPlan(cfg(config.TagSHA, config.TagSemver), sha, "refs/tags/nightly")
+	_, err := BuildPlan(cfg(config.TagSHA, config.TagSemver), sha, "refs/tags/nightly", true)
 
 	if err == nil {
 		t.Fatal("want an error: 'nightly' is not a version")
@@ -128,10 +128,10 @@ func TestPlanNonVersionTagIsNotASemverTag(t *testing.T) {
 }
 
 func TestPlanRejectsMissingImageOrSHA(t *testing.T) {
-	if _, err := BuildPlan(config.Artifact{Tags: []config.Tag{config.TagSHA}}, sha, "r"); err == nil {
+	if _, err := BuildPlan(config.Artifact{Tags: []config.Tag{config.TagSHA}}, sha, "r", true); err == nil {
 		t.Error("BuildPlan accepted an empty image")
 	}
-	if _, err := BuildPlan(cfg(config.TagSHA, config.TagLatest), " ", "r"); err == nil {
+	if _, err := BuildPlan(cfg(config.TagSHA, config.TagLatest), " ", "r", true); err == nil {
 		t.Error("BuildPlan accepted an empty commit")
 	}
 }
@@ -139,7 +139,7 @@ func TestPlanRejectsMissingImageOrSHA(t *testing.T) {
 func TestPlanRejectsAMissingSHATag(t *testing.T) {
 	// Defence in depth: the config loader rejects this too, but a plan without
 	// an immutable tag leaves RollOps nothing to pin.
-	_, err := BuildPlan(cfg(config.TagLatest), sha, "refs/heads/main")
+	_, err := BuildPlan(cfg(config.TagLatest), sha, "refs/heads/main", true)
 
 	if err == nil || !strings.Contains(err.Error(), "immutable") {
 		t.Errorf("err = %v, want a missing-sha-tag rejection", err)
@@ -149,7 +149,7 @@ func TestPlanRejectsAMissingSHATag(t *testing.T) {
 func TestPlanAppliesDefaults(t *testing.T) {
 	plan, err := BuildPlan(config.Artifact{
 		Image: image, Tags: []config.Tag{config.TagSHA, config.TagLatest},
-	}, sha, "refs/heads/main")
+	}, sha, "refs/heads/main", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func TestPlanAppliesDefaults(t *testing.T) {
 }
 
 func TestPlanStringIsReadable(t *testing.T) {
-	plan, _ := BuildPlan(cfg(config.TagSHA, config.TagLatest), sha, "refs/heads/main")
+	plan, _ := BuildPlan(cfg(config.TagSHA, config.TagLatest), sha, "refs/heads/main", true)
 
 	out := plan.String()
 	for _, want := range []string{image, "sha-abc1234", ":latest", "Dockerfile", "linux/amd64"} {
@@ -174,8 +174,8 @@ func TestPlanStringIsReadable(t *testing.T) {
 }
 
 func TestPlanIsStableAcrossTagOrder(t *testing.T) {
-	a, _ := BuildPlan(cfg(config.TagLatest, config.TagSHA), sha, "refs/heads/main")
-	b, _ := BuildPlan(cfg(config.TagSHA, config.TagLatest), sha, "refs/heads/main")
+	a, _ := BuildPlan(cfg(config.TagLatest, config.TagSHA), sha, "refs/heads/main", true)
+	b, _ := BuildPlan(cfg(config.TagSHA, config.TagLatest), sha, "refs/heads/main", true)
 
 	if !slices.Equal(a.Refs(), b.Refs()) {
 		t.Errorf("tag order in the config changed the plan: %v vs %v", a.Refs(), b.Refs())

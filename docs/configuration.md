@@ -165,6 +165,12 @@ on a branch push produces no moving tag at all — Kiln fails the run rather tha
 publish something undiscoverable. Pair `semver` with `latest`, or route
 `semver` only to tag events.
 
+Moving tags follow only the branch's current tip. A push build of an older
+commit, for example a local `kiln run --event push --sha <old>`, publishes
+its `sha-` tag and nothing else, with a note saying why, so `:latest` never
+moves back to it. A tag build always moves its tags: a tag names its own
+commit.
+
 Semver build metadata (`v1.0.0+build.7`) is rewritten to `v1.0.0_build.7`,
 because `+` is legal in semver and illegal in an OCI tag. Dropping it would let
 two different builds collide on one tag.
@@ -389,6 +395,14 @@ binds loopback only — a test database should not be reachable from the network
 starts. Without it the gate begins the instant the container does, which is
 well before postgres accepts connections; `kiln doctor` warns about a service
 that has no probe.
+
+**A service runs restricted.** Each container starts with
+`--security-opt no-new-privileges`, `--init` and `--pids-limit 512`: it gains
+no privileges through setuid binaries, an init reaps the processes it forks,
+and a runaway fork stops at a cap. Capabilities are not dropped, because
+images that start as root and switch user, postgres among them, need them.
+Pin the image by digest (`postgres:16@sha256:…`) to know which image ran beside
+a gate; `kiln doctor` warns about a service named by tag alone.
 
 **Teardown is guaranteed** — after the tasks, on failure, on cancellation, and
 if a later service fails to start the earlier ones come down before the error
