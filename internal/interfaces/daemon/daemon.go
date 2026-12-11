@@ -205,7 +205,7 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ref, err := s.checkClaim(r.Context(), event, req.Ref, req.SHA)
+	ref, err := s.Deps.CheckClaim(r.Context(), event, req.Ref, req.SHA)
 	if err != nil {
 		writeClaimError(w, err)
 		return

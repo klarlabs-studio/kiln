@@ -821,7 +821,9 @@ kiln mcp serve
 ```
 
 Three tools: `kiln_doctor`, `kiln_status`, `kiln_run`. Push and tag runs are
-refused unless `KILN_MCP_ALLOW_RUN=1`.
+refused unless `KILN_MCP_ALLOW_RUN=1`. Even then, the claim is checked against
+the clone, as kilnd checks it: a push's commit must be on the branch it names,
+and a tag must name the commit.
 
 ## Inconclusive: the machine was oversubscribed
 
