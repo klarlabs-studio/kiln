@@ -78,6 +78,43 @@ jobs:
             ./bin/kiln doctor --config-only --pipeline "$f"
           done
 
+  landlock:
+    name: Landlock (Linux confinement)
+    runs-on: ubuntu-24.04
+    # Untrusted runs are confined with Landlock (#66 split 7), and every test
+    # that proves it skips on a kernel without it, macOS included. This job
+    # is where they cannot skip: KILN_TEST_LANDLOCK=1 turns a missing
+    # Landlock into a failure, so a runner image that drops it fails loudly
+    # instead of reading as coverage.
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Kernel
+        run: |
+          uname -r
+          cat /sys/kernel/security/lsm; echo
+      - name: Confinement tests, required
+        shell: bash # -eo pipefail, so a failing go test is not hidden by tee
+        env:
+          KILN_TEST_LANDLOCK: "1"
+        run: |
+          go test -race -count=1 -v -run 'TestAConfined|TestAnUntrusted|TestATrusted|TestPlan|TestConfined' \
+            ./internal/infrastructure/execx/ \
+            ./internal/infrastructure/prove/ \
+            ./internal/infrastructure/task/ 2>&1 | tee landlock.out
+          # A test that skipped here proved nothing.
+          if grep -q -- '--- SKIP' landlock.out; then
+            echo "::error::a confinement test skipped on a Landlock runner"; exit 1
+          fi
+
   verify-e2e:
     name: Verify (real cosign)
     runs-on: ubuntu-latest

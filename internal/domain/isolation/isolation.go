@@ -103,3 +103,10 @@ func For(event Event, fork bool) Policy {
 		return Policy{}
 	}
 }
+
+// Confined reports whether the run's commands are kept off the operator's
+// disk. It is the secrets row, not a field of its own: a run denied the
+// operator's environment runs code the operator did not vouch for, and a
+// separate flag could withhold the token in the environment while leaving
+// the token file readable (#66 split 7).
+func (p Policy) Confined() bool { return !p.Secrets }

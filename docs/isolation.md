@@ -53,6 +53,33 @@ every build that needs a variable Kiln has never heard of, and an operator who
 works around the isolation is worse off than one whose unusually-named secret
 slipped through.
 
+### Confinement on Linux
+
+The scrub keeps credentials out of the environment; it does nothing about the
+files the box user can read. On Linux, kiln also confines every command of a
+run without secrets (a fork or same-repo pull request: setup, the gate, nox
+and tasks) with Landlock. The confined command:
+
+- writes only its worktree, a fresh scratch directory that becomes its `HOME`
+  and `TMPDIR` (removed after the command), the untrusted Go build cache, and
+  the worktree's own index in the clone's `.git`;
+- reads the system directories (`/usr`, `/etc`, `/opt`, …), the directories on
+  `PATH`, `GOROOT`, `KILN_CONFINE_READ` and the clone's `.git`;
+- cannot read the box user's home: `~/.aws`, `~/.docker/config.json`, an App
+  key, a cosign key, kiln's token file, or another process's environment
+  through `/proc`. No grant may contain the home directory, even through
+  `PATH`.
+
+It does not limit the network, `connect(2)` to an existing socket (the docker
+socket among them), or CPU, memory and process counts. It is not a sandbox;
+it closes the operator's files.
+
+`KILN_CONFINE=auto` (the default) confines when the kernel has Landlock and
+runs unconfined otherwise, including on macOS. `required` refuses to run an
+untrusted command unconfined. `kiln doctor` says which applies. The CI job
+`Landlock` runs the confinement tests on a Linux kernel with Landlock, where a
+skipped test is a failure.
+
 **No provenance skip.** The warden note on a fork head was authored on that
 same untrusted head. Kiln does not even run `warden verify` for a fork — there
 is no verdict it could produce that would change the answer, and not running is
