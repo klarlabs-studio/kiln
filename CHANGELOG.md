@@ -43,6 +43,12 @@ All notable changes to kiln are documented here. The format follows
   `.kiln.yaml` naming `main` could rewrite it. The config now refuses to load,
   and `Propose` refuses again before any git command runs (audit H1, from #66).
 
+### Fixed
+
+- SECURITY.md's release verification takes the version as `$VERSION`, like
+  the README's. It pinned v0.1.0, so it failed for every later release, and a
+  test now keeps both docs from pinning one tag (audit L1, #124).
+
 ## [0.12.0] - 2026-12-10
 
 ### Added
