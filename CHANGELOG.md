@@ -26,6 +26,14 @@ All notable changes to kiln are documented here. The format follows
 
 ### Security
 
+- **kilnd treats a `POST /v1/run` pull request with no number as a fork**, as
+  `kiln run` and MCP already did. Before, it ran as same-repo with the box's
+  credentials unless the caller sent `fork: true`. The number is also read
+  from a `refs/pull/N/head` ref; a `pr` that contradicts the ref is a 400
+  (audit M7, from #66).
+- **kilnd admits one `POST /v1/run` at a time.** A second caller gets 429
+  instead of queueing behind the repository lock, so one token cannot pin the
+  box with stacked synchronous builds. Webhooks are unchanged (audit L3).
 - **Scheduled tasks no longer all see the operator's credentials.** Only a
   task with `pull_request:` does, and only for itself. A scan that fires in the
   same tick as a remediator runs scrubbed. Scheduled tasks no longer carry the

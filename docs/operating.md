@@ -778,7 +778,7 @@ to turn off.
 |---|---|---|
 | `GET /healthz` | none | liveness |
 | `GET /readyz` | none | 503 if `warden` is missing — alive but useless |
-| `POST /v1/run` | Bearer | synchronous; a failed build is 200 with `succeeded: false` |
+| `POST /v1/run` | Bearer | synchronous, one at a time (429 while a run is in progress); a failed build is 200 with `succeeded: false` |
 | `GET /v1/runs/{id}` | Bearer | one run |
 | `GET /v1/runs` | Bearer | the ledger |
 | `POST /v1/github/webhook` | HMAC | 202, then build in the background |
@@ -788,6 +788,12 @@ curl -sS localhost:8088/v1/run \
   -H "Authorization: Bearer $KILN_TOKEN" \
   -d '{"sha":"HEAD","event":"push","ref":"refs/heads/main"}'
 ```
+
+For a pull request, send `"pr": N`, or `"ref": "refs/pull/N/head"`, so kilnd
+can ask GitHub whether the head is a fork. If you send neither, kilnd treats
+the pull request as a fork: no secrets, no publish, no provenance skip.
+`"fork": true` can only make a run stricter. If `pr` and the ref name
+different pull requests, the request gets a 400.
 
 Point the GitHub webhook at `/v1/github/webhook`, content type
 `application/json`, with `KILN_WEBHOOK_SECRET` as the secret. Subscribe to
