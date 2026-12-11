@@ -19,17 +19,18 @@ func TestBuildClaimsTheGoCacheAndHandsItToEveryBuilder(t *testing.T) {
 	e.GoCache = filepath.Join(t.TempDir(), "kiln", "go-build")
 
 	deps := build(t, repo.Dir, e)
+	box := gocache.BoxDir(e.GoCache, repo.Dir)
 
-	if !gocache.Owned(e.GoCache) {
-		t.Error("boot should create and mark the cache directory")
+	if !gocache.Owned(e.GoCache) || !gocache.Owned(box) {
+		t.Error("boot should create and mark the base and the box's cache directory")
 	}
-	if got := deps.Engine.Prover.(*prove.Warden).GoCache; got != e.GoCache {
+	if got := deps.Engine.Prover.(*prove.Warden).GoCache; got != box {
 		t.Errorf("gate GoCache = %q", got)
 	}
-	if got := deps.Engine.Tasks.(*task.Runner).GoCache; got != e.GoCache {
+	if got := deps.Engine.Tasks.(*task.Runner).GoCache; got != box {
 		t.Errorf("task GoCache = %q", got)
 	}
-	if got := deps.Engine.ReleasePublisher.(*publish.Goreleaser).GoCache; got != e.GoCache {
+	if got := deps.Engine.ReleasePublisher.(*publish.Goreleaser).GoCache; got != box {
 		t.Errorf("release GoCache = %q", got)
 	}
 }

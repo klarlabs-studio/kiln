@@ -70,7 +70,15 @@ func (t *Trimmer) Trim(ctx context.Context) (ports.CacheTrimResult, error) {
 	// The untrusted cache beside it is kiln's too, and grows the same way.
 	var total ports.CacheTrimResult
 	var firstErr error
-	for _, dir := range []string{t.Dir, UntrustedDir(t.Dir)} {
+	// The base above a box's cache held one cache shared by every box
+	// before #142. Its entries are never used again, so the idle sweep
+	// empties it. Only a parent carrying kiln's marker is swept, and one
+	// without it is simply not kiln's: no error.
+	dirs := []string{t.Dir, UntrustedDir(t.Dir)}
+	if parent := filepath.Dir(t.Dir); t.Dir != "" && Owned(parent) {
+		dirs = append(dirs, parent)
+	}
+	for _, dir := range dirs {
 		res, err := t.trimDir(ctx, dir)
 		total.Files += res.Files
 		total.Freed += res.Freed
