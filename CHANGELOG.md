@@ -90,12 +90,6 @@ Upgrade to 0.13.0. If kilnd was reachable by anyone else, also rotate
 - Scheduled tasks see `KILN_EVENT=schedule`. It was empty before, although the
   ledger already recorded the run as `schedule` (#128).
 
-### Fixed
-
-- MCP `kiln_run` takes the repository lock and a build slot, as `kiln run`
-  does. It is refused while another build holds the checkout, instead of
-  racing that build's worktrees and ledger (audit M9, from #66).
-
 ## [0.12.0] - 2026-12-10
 
 ### Added
