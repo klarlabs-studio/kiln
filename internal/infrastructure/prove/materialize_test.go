@@ -141,3 +141,28 @@ func mustFile(t *testing.T, path, body string) {
 }
 
 var _ = ports.ProveRequest{}
+
+// A run without secrets (a same-repo pull request) gets copies, never hard
+// links: a hard link is the clone's own file, so the gate writing to it in
+// the worktree would change what the next signed push build materialises
+// (#142).
+func TestAMaterializedFileWrittenInTheWorktreeLeavesTheCloneUntouched(t *testing.T) {
+	clone, worktree := t.TempDir(), t.TempDir()
+	original := filepath.Join(clone, "node_modules", "a.js")
+	mustFile(t, original, "module.exports = 1\n")
+
+	sameRepoPR := isolation.For(isolation.EventPullRequest, false)
+	if err := materialize(clone, worktree, []string{"node_modules"}, sameRepoPR); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(filepath.Join(worktree, "node_modules", "a.js"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString("planted()\n")
+	_ = f.Close()
+
+	if data, _ := os.ReadFile(original); string(data) != "module.exports = 1\n" {
+		t.Errorf("writing in the worktree changed the clone's file: %q", data)
+	}
+}
