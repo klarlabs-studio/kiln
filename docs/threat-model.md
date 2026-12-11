@@ -1,6 +1,6 @@
 # Kiln threat model
 
-- Status: v1, 2026-12-11, against `main` at `b26c5c9` (after #120, #128, #129, #130).
+- Status: v1, 2026-12-11, against `main` at `d27548c` (after #120, #128, #129, #130, #147).
 - Method: STRIDE per trust boundary, read from the code rather than from the docs.
   Every control cites `file:line` and the test that covers it. **"Untested"
   marks an assumption**: something the code suggests but no test or
@@ -39,7 +39,7 @@ availability, unless the row says so.
 | **Engine** | One phase sequence for every surface: isolate, prove (or skip), publish, tasks. | `internal/application/engine/engine.go:152-203` |
 | **Isolation policy** | Pure function from (event, fork) to {Secrets, Publish, Skip, Dependencies}. | `internal/domain/isolation/isolation.go:90-104` |
 | **kilnd** | Optional HTTP surface: `POST /v1/run`, `GET /v1/runs[/{id}]`, `POST /v1/github/webhook`, probes. Default `127.0.0.1:8088`. | `internal/interfaces/daemon/daemon.go`, `internal/infrastructure/envconfig/envconfig.go:24` |
-| **MCP** | `kiln mcp` over stdio: `doctor`, `status`, `kiln_run`. Push and tag need `KILN_MCP_ALLOW_RUN=1`. | `internal/interfaces/mcpsrv/mcpsrv.go:202-228`, `internal/interfaces/cli/mcp.go:177-210` |
+| **MCP** | `kiln mcp` over stdio: `doctor`, `status`, `kiln_run`. Push and tag need `KILN_MCP_ALLOW_RUN=1`. | `internal/interfaces/mcpsrv/mcpsrv.go:202-228`, `internal/interfaces/cli/mcp.go:177-217` |
 | **Publishers** | Docker or buildx push, then cosign sign, SLSA provenance, optional SBOM, carried warden VSA. goreleaser for binaries. | `internal/infrastructure/publish/publish.go`, `goreleaser.go` |
 | **Tasks / proposals** | Pipeline automation after publish. Proposing tasks commit and force-push a `kiln/` branch and open a PR. Scheduled tasks fire on the watched branch. | `internal/infrastructure/task/propose.go:23-79`, `internal/application/engine/engine.go:587-640` |
 | **`kiln app create`** | GitHub App manifest flow on a loopback listener. Writes the App key to a new `0600` file. | `internal/interfaces/cli/app.go`, `internal/infrastructure/github/manifest.go` |
@@ -153,7 +153,7 @@ Columns: threat, actor, existing control (`file:line`), test, residual risk
 | B1-E1 | Push to **any branch** via webhook gets Secrets+Publish and moves `:latest` | Repo writer | None: any `refs/heads/*` is `EventPush` (`webhook.go:122-130`); watch only builds the watched ref (`watch.go` `branchJob`) | `TestParsePushToABranch` asserts the push event, the opposite of the control | L/Med · I/High | L/High · I/High | **#144** |
 | B1-T1 | Replay of a captured old delivery rebuilds an old commit and moves `:latest` back | Network attacker | Loopback default (`envconfig.go:24`); TLS by a fronting proxy (**assumption**, kiln serves plain HTTP: `cmd/kilnd/main.go:75`); no delivery-ID dedupe | none | L/Low · I/Med | L/Low · I/Med | **#144** (tip-only moving tags closes it) |
 | B1-S3 | PR fork-ness misreported, so a fork is treated as same-repo | Fork PR author | API fork-ness, null head repo = fork (`github/github.go:313-318`); every failure = fork (`boot.go:452-464`); payload fork-ness for webhooks | `boot_test.go:214,222`, `watch_test.go:387,446`, `closedpr_test.go:29` | L/Low · I/Med | L/Low · I/Med | — |
-| B1-I1 | Unknown PR number becomes same-repo | Token holder | No number = fork on every surface (`daemon.go:360-373`, #129; `cli/mcp.go:185-193`; `cli/run.go:121-134`) | `runtrust_test.go:17` | L/Low · I/Med | L/Low · I/Med | — |
+| B1-I1 | Unknown PR number becomes same-repo | Token holder | No number = fork on every surface (`daemon.go:360-373`, #129; `cli/mcp.go:192-200`; `cli/run.go:121-134`) | `runtrust_test.go:17` | L/Low · I/Med | L/Low · I/Med | — |
 
 ### B2 Fork PR code → box
 
@@ -192,9 +192,9 @@ cat /tmp/pwned   # HOOK RAN with SECRET=registry-password
 | ID | Threat | Actor | Control | Test | Residual S | Residual M | Follow-up |
 |---|---|---|---|---|---|---|---|
 | B3-S1 | Unauthenticated API use | Internet | No boot without a token (`daemon.go:76-79`); bearer on every non-probe route, constant time (`daemon.go:98-100,141-150`) | `daemon_test.go:108,146,168` | L/Low · I/High | L/Low · I/High | — |
-| B3-E1 | **Token holder claims push/tag for any commit** (the v0.1.0 bug) | Token holder | Claim checked against the clone: push = contained in the branch, tag = peels to the SHA (`eventclaim.go:47-97`, #130) | `eventclaim_test.go:16` | L/Low · I/High | L/Med · I/High | residual below |
-| B3-E2 | Push claim for an **old ancestor** of the branch: rebuild a vulnerable commit, move `:latest` back | Token holder | Containment, not tip (`eventclaim.go:74-78,101-106`); `:latest` on every push publish (`publish/plan.go:205-206`) | none | L/Low · I/Med | L/Med · I/Med | **#144** |
-| B3-E3 | **MCP `kiln_run` push/tag for any commit**, including a fork head parked in the clone, through a prompt-injected agent | Token holder / injected agent | Only the opt-in `KILN_MCP_ALLOW_RUN` (`mcpsrv.go:208`); no claim check (`cli/mcp.go:177-210`) | `mcpsrv_test.go:93` (opt-in only) | L/Med when opted in · I/High | L/Med · I/High | **#143** |
+| B3-E1 | **Token holder claims push/tag for any commit** (the v0.1.0 bug) | Token holder | Claim checked against the clone: push = contained in the branch, tag = peels to the SHA (`internal/boot/claim.go:45-94`, called by kilnd at `daemon.go:208`; #130, shared since #147) | `eventclaim_test.go:16` | L/Low · I/High | L/Med · I/High | residual below |
+| B3-E2 | Push claim for an **old ancestor** of the branch: rebuild a vulnerable commit, move `:latest` back | Token holder | Containment, not tip (`boot/claim.go:71-75,98-103`); `:latest` on every push publish (`publish/plan.go:205-206`) | none | L/Low · I/Med | L/Med · I/Med | **#144** |
+| B3-E3 | **MCP `kiln_run` push/tag for any commit**, including a fork head parked in the clone, through a prompt-injected agent | Token holder / injected agent | Opt-in `KILN_MCP_ALLOW_RUN` (`mcpsrv.go:208`), then the same claim check as kilnd (`boot.CheckClaim`, called at `cli/mcp.go:183-186`; the checked ref is what the run records, `:202`). `kiln run` on the CLI stays unchecked: its caller is the operator at the box. | `mcpclaim_test.go:18`, `mcpsrv_test.go:93` | L/Low · I/High | L/Low · I/High | #143, fixed by #147; old ancestors remain (#144) |
 | B3-T1 | Caller's `pr` contradicts its `ref` | Token holder | Refused (`daemon.go:215-222`) | `runtrust_test.go:35` | L/Low · I/Low | L/Low · I/Low | — |
 | B3-D1 | Pin the box with stacked synchronous runs | Token holder | One `/v1/run` at a time, 429 otherwise (`daemon.go:228-234`, #129); 4 MiB body cap (`daemon.go:45,458-467`); read and header timeouts (`cmd/kilnd/main.go:57-67`). Webhook builds are unbounded goroutines waiting on the lock for up to 60 min (`daemon.go:321-338`). | `runtrust_test.go:48`, `daemon_test.go:440` | L/Low · I/Low | L/Med · I/Low | #135 (MCP lock + slot) |
 | B3-I1 | Run records and output leak | Token holder | Behind the bearer; `readyz` reveals the clone path unauthenticated (`daemon.go:161-174`), accepted as low on loopback | `daemon_test.go:120` | L/Low · I/Low | L/Low · I/Low | — |
@@ -244,7 +244,7 @@ is red before the fix.
 | 1 | **#140** | B2 | Every open fork PR runs on the box as the operator's user, with no approval step |
 | 2 | **#141** | B2 | A fork gate can plant git hooks or config in the box clone that the next trusted run executes with secrets (reproduced) |
 | 3 | **#142** | B2 | Untrusted gates write the Go build cache and hard-linked dependency dirs that signed builds read |
-| 4 | **#143** | B3 | MCP `kiln_run` push/tag claims are not checked (the #130 bug class on MCP) |
+| 4 | ~~#143~~ | B3 | MCP `kiln_run` push/tag claims are not checked (the #130 bug class on MCP). **Fixed by #147**: one `boot.CheckClaim` for kilnd and MCP. |
 | 5 | **#144** | B1/B3 | Push authority reaches any branch, any repository's delivery and any old ancestor; `:latest` follows it |
 | 6 | **#145** | B5 | A verification policy cannot pin the source ref or repository |
 | 7 | **#146** | B4 | App installation tokens are minted for every repository and permission of the installation |
@@ -257,7 +257,7 @@ is red before the fix.
 | M5: Landlock for fork prove and tasks (split 7) | #66 split 7 | Containment for B2-I2, B2-E2 and B2-D1 on Linux. Doesn't cover macOS boxes. Must treat `.git`, `GOCACHE` and hard-linked deps as *not writable* or it leaves #141 and #142 open. |
 | M8 + L9: secret IDs in the predicate; `kiln status` shows kept files | #136 (and #126) | B4-I1 / repudiation of what a build consumed |
 | L1: SECURITY.md verify identity | #137 (and #124) | B5: consumers verify the right workflow identity |
-| H3 structural: authority from evidence (split 5) | after #129/#130 | The natural home for #143: one claim check for every surface |
+| H3 structural: authority from evidence (split 5) | after #129/#130 | #147 already gives kilnd and MCP one claim check (`boot.CheckClaim`); what's left is the arch test that no remote surface builds a push/tag request without it |
 | M4: credential-file paths and DSNs scrubbed (split 6a) | #132 | B2-I1 |
 | M6: service containers without privilege gain (split 6b) | #133 | B2-E2, B2-D1 (services only) |
 | M2: `Run.Clone` copies tasks | #134 | Ledger integrity |
@@ -279,8 +279,14 @@ is red before the fix.
    B5-E1; #144, #145). A feature branch, a replayed or foreign delivery, or an
    old ancestor yields a fully verifying artifact and moves `:latest`, and the
    policy can't tell it apart from a release.
-5. **The #130 bug class on MCP** (B3-E3; #143). Kiln has three surfaces that
-   accept a caller-stated event, and only kilnd checks the claim.
+5. **Trusted-build credentials with a wide blast radius** (B4-E1, B4-E2;
+   #146). A compromised dependency in one repository's tag release gets an
+   installation token that can write to every repository the App is
+   installed on.
+
+   This replaces the original fifth risk, the #130 bug class on MCP (B3-E3,
+   #143), which #147 fixed by giving kilnd and MCP one claim check,
+   `boot.CheckClaim`.
 
 ## 6. Assumptions (untested)
 
@@ -306,6 +312,8 @@ is red before the fix.
 - Any code path that turns a caller's input into `EventPush`/`EventTag`,
   `Fork=false` or `Policy.Secrets` needs a row in B1 or B3, plus a test that
   a false claim is refused. That rule would have caught the v0.1.0 bug and
-  #143.
+  #143. Remote surfaces check claims through one function,
+  `boot.CheckClaim` (`internal/boot/claim.go:45`); a new surface calls it
+  rather than writing its own.
 - Re-run the review at each minor release, and record the commit it was read
   against at the top of this file.
