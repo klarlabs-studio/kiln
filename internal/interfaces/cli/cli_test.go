@@ -1257,3 +1257,18 @@ func TestDoctorExplainsTheK8sPassphraseField(t *testing.T) {
 		t.Errorf("COSIGN_PASSWORD is not consulted on the k8s path; warning about it misleads:\n%s", out)
 	}
 }
+
+func TestDoctorWarnsWhenEveryForkIsAdmitted(t *testing.T) {
+	repoWith(t, `apiVersion: kiln.klarlabs.de/v1
+kind: Pipeline
+on:
+  pull_request: [prove]
+prove: {from: warden}
+watch:
+  forks: all
+`)
+	out, _, _ := capture(t, "doctor")
+	if !strings.Contains(out, "watch.forks: all builds every fork pull request without approval") {
+		t.Errorf("doctor did not warn about forks: all:\n%s", out)
+	}
+}

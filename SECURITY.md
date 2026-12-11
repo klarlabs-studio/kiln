@@ -52,6 +52,12 @@ with an identity mismatch that looks like tampering and is not.
 
 ## Security model — what kiln does and doesn't guarantee
 
+The full threat model, with assets, trust boundaries, STRIDE per boundary,
+the control and test behind each claim below, and the open gaps, is in
+[`docs/threat-model.md`](docs/threat-model.md). Gaps it found are tracked as
+issues labelled
+[`security`](https://github.com/klarlabs-studio/kiln/issues?q=label%3Asecurity).
+
 - **Two authorities, two signatures.** Kiln signs its own build provenance
   (SLSA v1, cosign) and *carries* warden's source verdict without re-signing
   it. A summary re-signed by the builder would attest to the builder; carried
@@ -78,7 +84,11 @@ with an identity mismatch that looks like tampering and is not.
 - **Fork pull requests are not trusted, structurally.** The isolation policy is
   a function of the event, not a flag a caller passes. A fork PR never inherits
   a provenance skip and never publishes, and the code that decides this does
-  not accept an override.
+  not accept an override. What this withholds is the *environment* and the
+  publishing phases: the gate still runs as the box's user, with its
+  filesystem. Until fork gates are confined (#140, #141, #142), don't watch
+  pull requests on a public repository from a box that holds credentials on
+  disk.
 
 - **Builds run repository-authored commands.** Kiln runs what `.warden.yaml`
   and your Dockerfile/`.goreleaser.yaml` say to run, in a disposable worktree,
