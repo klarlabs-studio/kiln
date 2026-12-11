@@ -4,9 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"go.klarlabs.de/kiln/internal/domain/config"
 	"strings"
 	"testing"
+
+	"go.klarlabs.de/kiln/internal/domain/config"
 
 	"go.klarlabs.de/kiln/internal/domain/forge"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"

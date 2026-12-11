@@ -144,7 +144,7 @@ func (r *doctorReport) collect(ctx context.Context, deps *boot.Deps, sha, ref st
 			"the default, approved, waits for a maintainer's approving review of the exact head")
 	}
 
-		if len(deps.Pipeline.Services) > 0 {
+	if len(deps.Pipeline.Services) > 0 {
 		r.section("services")
 		for _, name := range slices.Sorted(maps.Keys(deps.Pipeline.Services)) {
 			svc := deps.Pipeline.Services[name]

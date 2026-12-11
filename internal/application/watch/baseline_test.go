@@ -1,12 +1,13 @@
 package watch
 
 import (
-	"go.klarlabs.de/kiln/internal/domain/config"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"go.klarlabs.de/kiln/internal/domain/config"
 
 	"go.klarlabs.de/kiln/internal/domain/isolation"
 	"go.klarlabs.de/kiln/internal/domain/run"
