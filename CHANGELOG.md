@@ -8,6 +8,17 @@ All notable changes to kiln are documented here. The format follows
 
 ### Security
 
+- **Runs without secrets no longer write what signed builds read.** A fork's
+  gate shared kiln's Go build cache with tag releases, and Go trusts its
+  cache, so the gate could plant compiled outputs a release would link. A
+  same-repo pull request's gate got the clone's dependency directories as
+  hard links, so it could change files the next push build would use. Runs
+  without secrets now use `<cache>-untrusted`, which boot claims and each
+  tick trims, and get copies instead of hard links. Affected: v0.4.0 (hard
+  links) and v0.9.0 (the shared cache) through v0.13.0 (#142).
+
+### Security
+
 - **MCP `kiln_run` checks a push or tag claim against the clone**, as kilnd
   does since 0.13.0 (#130). With `KILN_MCP_ALLOW_RUN=1`, an agent could claim
   `event: push` for any commit the clone held and have it built, signed and
