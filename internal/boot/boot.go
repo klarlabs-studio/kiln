@@ -152,7 +152,7 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 	}
 	// Before deps is built, for the same reason as the token: Env is copied,
 	// and the watcher wires its trimmer from deps.Env.GoCache.
-	env.GoCache = claimGoCache(env.GoCache, log)
+	env.GoCache = claimGoCache(env.GoCache, dir, log)
 
 	deps := &Deps{
 		Env:           env,
@@ -347,10 +347,19 @@ func buildTasks(env envconfig.Env, runner execx.Runner) *task.Runner {
 // somebody else's files, costs the box its bounded cache — children inherit
 // GOCACHE as they did before this existed — and a warning says why. Refusing
 // to boot would stop the gate over a disk-hygiene setting.
-func claimGoCache(dir string, log ports.Logger) string {
-	if dir == "" {
+//
+// base is KILN_GOCACHE (or its default). The box's own cache lives under it
+// (gocache.BoxDir), so boxes never share one (#142); base itself is claimed
+// too, so the trimmer may sweep what the shared cache left behind.
+func claimGoCache(base, clone string, log ports.Logger) string {
+	if base == "" {
 		return ""
 	}
+	if err := gocache.Claim(base); err != nil {
+		log.Warn("not using a kiln go build cache; builds inherit GOCACHE", "dir", base, "err", err)
+		return ""
+	}
+	dir := gocache.BoxDir(base, clone)
 	// Both or neither: runs without secrets must never fall back to the
 	// cache trusted builds use (#142).
 	for _, d := range []string{dir, gocache.UntrustedDir(dir)} {

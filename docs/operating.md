@@ -661,17 +661,27 @@ Every gate is `warden run pre-push`, which for a Go repository means
 own cache (`~/Library/Caches/go-build` on a Mac) and grew it by ~35 GB in
 twelve hours; Go only trims entries unused for five days, so nothing kept up.
 
-Kiln now gives its builds a cache of their own. The gate, every task and a
-goreleaser release run with `GOCACHE` pointed at `<user cache>/kiln/go-build`
-(`~/Library/Caches/kiln/go-build` on a Mac, `~/.cache/kiln/go-build` on
-Linux). A run without secrets (a fork's gate, a same-repo pull request, a
-scrubbed task) gets the sibling `go-build-untrusted` instead. Go trusts what
-it finds in its cache, so a gate that could write the cache a release reads
-could put its own compiled code into a signed artifact. Trusted builds never
-read the untrusted cache. Each tick trims both:
+Kiln now gives its builds a cache of their own, one per box. The base is
+`<user cache>/kiln/go-build` (`~/Library/Caches/kiln/go-build` on a Mac,
+`~/.cache/kiln/go-build` on Linux). Each box's gate, tasks and goreleaser
+release run with `GOCACHE` pointed at `<base>/<key>`, where the key is a hash
+of the clone's path, so it stays the same across restarts. A run without
+secrets (a fork's gate, a same-repo pull request, a scrubbed task) gets the
+sibling `<key>-untrusted` instead.
+
+Go trusts what it finds in its cache. A gate that could write the cache a
+release reads could put its own compiled code into a signed artifact, and a
+cache shared between boxes would let one repository's builds feed another's
+release. Trusted builds never read an untrusted cache, and no box reads
+another's.
+
+Each tick trims the box's two caches. It also trims entries left directly in
+the base, from before caches were per box; they are never used again, so
+they're gone within a day:
 
 1. remove entries unused for more than 24 hours
-2. if still over `KILN_GOCACHE_MAX_SIZE` (default `10GiB`), remove the least
+2. if a cache is still over `KILN_GOCACHE_MAX_SIZE` (default `10GiB`, applied
+   to each cache separately, so N boxes may hold up to N times that), remove the least
    recently used until under it — but never an entry touched in the last
    hour, because Go only refreshes an entry's mtime once it is an hour old, so
    a newer one may be in use by a build running right now
@@ -681,8 +691,8 @@ Like the rest of this section, a failure is a warning, never a failed tick.
 
 | Setting | Effect |
 |---|---|
-| `KILN_GOCACHE` unset or empty | use `<user cache>/kiln/go-build` |
-| `KILN_GOCACHE=/abs/path` | use that directory instead (must be absolute) |
+| `KILN_GOCACHE` unset or empty | use `<user cache>/kiln/go-build` as the base |
+| `KILN_GOCACHE=/abs/path` | use that directory as the base instead (must be absolute) |
 | `KILN_GOCACHE=off` | manage nothing: builds inherit `GOCACHE` as before, nothing is trimmed |
 | `GOCACHE` set in kiln's environment | the operator decided; kiln injects nothing and trims nothing, whatever `KILN_GOCACHE` says |
 | `KILN_GOCACHE_MAX_SIZE` | cap after the idle sweep, e.g. `20GiB`, `512MiB`; `0` keeps only the idle sweep |
