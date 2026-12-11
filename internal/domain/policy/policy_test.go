@@ -230,3 +230,29 @@ signature:
 		t.Errorf("checks do not say which log is trusted: %v", p.Checks())
 	}
 }
+
+// A policy can say where an artifact must come from: which repository, and
+// which refs (#145). Without it, any kiln-built, gated digest verifies, a
+// feature branch's included.
+func TestPolicyParsesSourceRefsAndRepository(t *testing.T) {
+	p, err := parse(t, minimal+`source:
+  repository: github.com/org/app
+  refs: ["refs/heads/main", "refs/tags/v*"]
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Source.Repository != "github.com/org/app" || len(p.Source.Refs) != 2 {
+		t.Errorf("source = %+v", p.Source)
+	}
+	checks := strings.Join(p.Checks(), "; ")
+	if !strings.Contains(checks, "built from github.com/org/app") || !strings.Contains(checks, "refs/tags/v*") {
+		t.Errorf("Checks() does not state the origin: %s", checks)
+	}
+}
+
+func TestPolicyRefusesAMalformedRefPattern(t *testing.T) {
+	if _, err := parse(t, minimal+"source:\n  refs: [\"refs/heads/[\"]\n"); err == nil {
+		t.Error("a malformed ref glob loaded")
+	}
+}

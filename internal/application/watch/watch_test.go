@@ -358,6 +358,8 @@ func TestTagsCanBeDisabled(t *testing.T) {
 
 func TestPullRequestsAreDiscoveredFromTheParkedRefs(t *testing.T) {
 	f := newFixture(t)
+	// About fork resolution, not admission: admit every fork (ADR 0006).
+	f.watcher.Pipeline.Watch.Forks = config.ForksAll
 	f.alreadyWatching(t)
 	// GitHub publishes a pull request head as refs/pull/N/head on the origin.
 	// Creating one upstream is exactly the shape discovery fetches.
@@ -407,6 +409,8 @@ func TestWithoutATokenEveryPullRequestIsAFork(t *testing.T) {
 
 func TestTokenResolvesSameRepoPullRequests(t *testing.T) {
 	f := newFixture(t)
+	// About fork resolution, not admission: admit every fork (ADR 0006).
+	f.watcher.Pipeline.Watch.Forks = config.ForksAll
 	prSHA := f.upstream.Commit("pr work", "feature.txt", "x\n")
 	f.upstream.Git("update-ref", "refs/pull/7/head", prSHA)
 	f.upstream.Git("update-ref", "refs/pull/8/head", prSHA)
@@ -644,6 +648,8 @@ func TestResultFailures(t *testing.T) {
 
 func TestAClosedPullRequestStopsBeingBuilt(t *testing.T) {
 	f := newFixture(t)
+	// About fork resolution, not admission: admit every fork (ADR 0006).
+	f.watcher.Pipeline.Watch.Forks = config.ForksAll
 	f.alreadyWatching(t)
 	prSHA := f.upstream.Commit("pr work", "feature.txt", "x\n")
 	f.upstream.Git("update-ref", "refs/pull/7/head", prSHA)

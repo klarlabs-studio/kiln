@@ -40,6 +40,13 @@ register what it can verify, so that the interface below stays a signed digest
 in a registry; `examples/chain/chain.sh` demonstrates it against a local
 RollOps.
 
+**The registrar's policy must pin where an artifact came from.** A
+verification policy without `source.repository` and `source.refs` accepts any
+gated artifact on the signing key: a feature branch's, an old commit's
+rebuild, another repository's. A registrar that registers whatever verifies
+would make those releases. Pin both, for example
+`refs: ["refs/heads/main", "refs/tags/v*"]` (#145).
+
 ## What RollOps consumes
 
 ```yaml

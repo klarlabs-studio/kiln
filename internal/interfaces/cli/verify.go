@@ -138,6 +138,8 @@ func applyPolicy(opts *verify.Options, p policy.Policy) {
 	opts.AllowedGates = p.Source.Gates
 	opts.RequiredLevels = p.Source.Levels
 	opts.SourceRequired = p.Source.Required
+	opts.SourceRepository = p.Source.Repository
+	opts.SourceRefs = p.Source.Refs
 }
 
 // jsonReport is the machine-readable shape. It is a separate type from

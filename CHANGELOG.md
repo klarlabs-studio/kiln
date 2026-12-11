@@ -6,6 +6,15 @@ All notable changes to kiln are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **A verification policy can pin where an artifact was built from:**
+  `source.repository` (scheme, `.git` and case ignored) and `source.refs`
+  (globs, any one matching), checked against the signed provenance as a
+  `source origin` link (#145). Without them any gated artifact on the key
+  verifies, a feature branch's included. `Checks()` says so when `refs` is
+  unset, and the example policy pins both.
+
 ### Security
 
 - **Push authority is the watched branch's tip, of the box's own
@@ -22,9 +31,13 @@ All notable changes to kiln are documented here. The format follows
   moved `:latest` back. Webhook pushes and tags now pass the same tip and tag
   check as a `POST /v1/run` claim, so every push run that can move `:latest`
   is the branch's tip. Affected: v0.1.0 through v0.13.0 (#144, part 2).
-
-### Security
-
+- **A fork's pull request runs on the box only once a maintainer approves
+  its head** (`watch.forks: approved`, the new default; ADR 0006). A fork's
+  code ran as the box's user, with the box's files in reach, as soon as the
+  pull request was open. Approval means an `APPROVED` review of that exact
+  commit by an owner, member or collaborator, and a new push needs a new one.
+  `watch.forks: all` restores the old behaviour, with a `kiln doctor`
+  warning; `off` builds no forks. Affected: v0.1.0 through v0.13.0 (#140).
 - **MCP `kiln_run` checks a push or tag claim against the clone**, as kilnd
   does since 0.13.0 (#130). With `KILN_MCP_ALLOW_RUN=1`, an agent could claim
   `event: push` for any commit the clone held and have it built, signed and
