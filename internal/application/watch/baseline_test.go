@@ -1,6 +1,7 @@
 package watch
 
 import (
+	"go.klarlabs.de/kiln/internal/domain/config"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -186,6 +187,8 @@ func TestATokenlessTickDoesNotReplayTheBaselinedPullRequests(t *testing.T) {
 // which is the only kind a tokenless box can still usefully gate.
 func TestATokenlessTickStillBuildsAPullRequestOpenedSinceTheBaseline(t *testing.T) {
 	f := newFixture(t)
+	// About fork resolution, not admission: admit every fork (ADR 0006).
+	f.watcher.Pipeline.Watch.Forks = config.ForksAll
 	if _, err := f.watcher.Once(t.Context(), false); err != nil {
 		t.Fatal(err)
 	}

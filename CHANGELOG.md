@@ -6,6 +6,16 @@ All notable changes to kiln are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- **A fork's pull request runs on the box only once a maintainer approves
+  its head** (`watch.forks: approved`, the new default; ADR 0006). A fork's
+  code ran as the box's user, with the box's files in reach, as soon as the
+  pull request was open. Approval means an `APPROVED` review of that exact
+  commit by an owner, member or collaborator, and a new push needs a new one.
+  `watch.forks: all` restores the old behaviour, with a `kiln doctor`
+  warning; `off` builds no forks. Affected: v0.1.0 through v0.13.0 (#140).
+
 ## [0.13.0] - 2026-12-11
 
 ### Security
