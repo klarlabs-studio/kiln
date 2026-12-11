@@ -595,6 +595,16 @@ away.
 default to `true`; setting either `false` is honoured (they are tri-state
 internally, so "absent" and "explicitly false" are distinguishable).
 
+`forks` decides whether a pull request from a fork runs on the box at all
+([ADR 0006](adr/0006-a-fork-runs-only-once-a-maintainer-approves-its-head.md)).
+`approved`, the default, builds a fork's head only once a maintainer (an
+owner, member or collaborator) has approved that exact commit in a pull request
+review. A new push needs a new approval. `all` builds every fork, and `kiln
+doctor` warns about it; `off` builds none. A fork's code runs as the box's
+user even though its environment is scrubbed, so admitting it is the
+operator's decision. A box with no GitHub credential cannot check approvals,
+and builds no pull request it cannot identify.
+
 `superseded_tags` defaults to `false`: a version tag that a newer release on
 the same major line has overtaken is not built. A patch on an older major line
 (`v1.9.5` after `v2.0.0`) is not overtaken and is built either way. Set it

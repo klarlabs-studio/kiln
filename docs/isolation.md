@@ -58,6 +58,16 @@ same untrusted head. Kiln does not even run `warden verify` for a fork — there
 is no verdict it could produce that would change the answer, and not running is
 one less thing a hostile head can influence.
 
+## A fork runs only once a maintainer approves it
+
+Isolation withholds the operator's environment from a fork's code. It does not
+withhold the box's files: the gate runs as the box's user. So by default
+(`watch.forks: approved`) `kiln watch` builds a fork's head only once a
+maintainer has approved that exact commit in a pull request review
+([ADR 0006](adr/0006-a-fork-runs-only-once-a-maintainer-approves-its-head.md)).
+An approved fork still runs as a fork, with no secrets, no publish and no
+provenance skip.
+
 ## Fail closed on "I don't know"
 
 Kiln asks GitHub whether a pull request head lives in the same repository.
