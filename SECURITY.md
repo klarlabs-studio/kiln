@@ -36,14 +36,19 @@ identity is the point — it names the workflow and the tag that produced the
 file, so a signature cannot be reused for a build made anywhere else:
 
 ```bash
+VERSION=v0.12.0   # the release you downloaded
+
 cosign verify-blob \
   --bundle checksums.txt.bundle \
   --certificate-identity \
-    "https://github.com/klarlabs-studio/kiln/.github/workflows/release.yml@refs/tags/v0.1.0" \
+    "https://github.com/klarlabs-studio/kiln/.github/workflows/release.yml@refs/tags/$VERSION" \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
   checksums.txt
 sha256sum --check --ignore-missing checksums.txt
 ```
+
+`$VERSION` must be the tag of the release you downloaded. Any other tag fails
+with an identity mismatch that looks like tampering and is not.
 
 ## Security model — what kiln does and doesn't guarantee
 
