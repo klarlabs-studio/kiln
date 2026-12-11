@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -132,38 +133,50 @@ func Main(ctx context.Context, args []string, io IO) int {
 		io.print(usage)
 		return ExitOK
 
-	case "login":
-		return report(io, runLogin(ctx, rest, io))
-	case "app":
-		return report(io, runApp(ctx, rest, io))
-	case "init":
-		return report(io, runInit(ctx, rest, io))
-	case "box":
-		return report(io, runBox(ctx, rest, io))
-	case "doctor":
-		return report(io, runDoctor(ctx, rest, io))
-	case "run":
-		return report(io, runRun(ctx, rest, io))
-	case "watch":
-		return report(io, runWatch(ctx, rest, io, false))
-	case "poll":
-		return report(io, runWatch(ctx, rest, io, true))
-	case "status":
-		return report(io, runStatus(ctx, rest, io))
-	case "attest":
-		return report(io, runAttest(ctx, rest, io))
-	case "verify":
-		return report(io, runVerify(ctx, rest, io))
-	case "prune":
-		return report(io, runPrune(ctx, rest, io))
-	case "mcp":
-		return report(io, runMCP(ctx, rest, io))
-
 	default:
+		run, ok := commands[command]
+		if ok {
+			return report(io, run(ctx, rest, io))
+		}
 		io.errf("kiln: unknown command %q\n\n", command)
 		io.errf("%s", usage)
 		return ExitUsage
 	}
+}
+
+// command is one `kiln <name>`.
+type command func(ctx context.Context, args []string, io IO) error
+
+// commands are the subcommands Main dispatches, besides version and help.
+// A table, so the MCP parity test can see every one (mcpparity.go).
+var commands = map[string]command{
+	"login":  runLogin,
+	"app":    runApp,
+	"init":   runInit,
+	"box":    runBox,
+	"doctor": runDoctor,
+	"run":    runRun,
+	"watch": func(ctx context.Context, args []string, io IO) error {
+		return runWatch(ctx, args, io, false)
+	},
+	"poll": func(ctx context.Context, args []string, io IO) error {
+		return runWatch(ctx, args, io, true)
+	},
+	"status": runStatus,
+	"attest": runAttest,
+	"verify": runVerify,
+	"prune":  runPrune,
+	"mcp":    runMCP,
+}
+
+// commandNames is every name Main answers to, sorted.
+func commandNames() []string {
+	names := []string{"version", "help"}
+	for name := range commands {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
 }
 
 // exitError carries a specific exit code out of a command.

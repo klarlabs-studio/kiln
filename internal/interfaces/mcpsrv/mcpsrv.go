@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"go.klarlabs.de/mcp"
 
@@ -32,11 +33,14 @@ type Facade interface {
 	// Doctor validates configuration and toolchain without running anything.
 	Doctor(ctx context.Context) (DoctorOutput, error)
 	// Status reads the ledger. An empty id means the latest run.
-	Status(ctx context.Context, id string) (RunOutput, error)
+	Status(ctx context.Context, id, box string) (RunOutput, error)
 	// Run executes one build.
 	Run(ctx context.Context, in RunRequest) (RunOutput, error)
 	// AllowPrivilegedRun reports whether KILN_MCP_ALLOW_RUN is set.
 	AllowPrivilegedRun() bool
+	// Exec runs one kiln command in-process, as a shell would, for the
+	// tools that stand for a CLI command (commands.go).
+	Exec(ctx context.Context, args []string) CommandResult
 }
 
 // RunRequest is a delivery-neutral run request.
@@ -129,6 +133,7 @@ type (
 	// StatusInput selects a run.
 	StatusInput struct {
 		RunID string `json:"run_id,omitempty" jsonschema:"description=Run id to read; omit for the most recent run"`
+		Box   string `json:"box,omitempty" jsonschema:"description=Read an installed box's ledger: its name from kiln_boxes, or auto for the box watching this repository. A box records its runs in its own clone, not in this checkout"`
 	}
 
 	// RunInput is the argument schema for kiln_run.
@@ -179,11 +184,63 @@ func NewServer(f Facade, version string) *mcp.Server {
 			"trusted warden note, and the digest and tags it produced. Omit run_id for the latest.").
 		ReadOnly().
 		Handler(func(ctx context.Context, in StatusInput) (RunOutput, error) {
-			out, err := f.Status(ctx, in.RunID)
+			out, err := f.Status(ctx, in.RunID, in.Box)
 			if err != nil {
 				return RunOutput{}, VisibleError(err)
 			}
 			return out, nil
+		})
+
+	srv.Tool("kiln_runs").
+		Description("List the most recent runs, newest first, from this repository's ledger or an " +
+			"installed box's (kiln status --list N --json).").
+		ReadOnly().
+		Handler(func(ctx context.Context, in RunsInput) (CommandOutput, error) {
+			return execTool(ctx, f, runsArgs(in))
+		})
+
+	srv.Tool("kiln_boxes").
+		Description("List the boxes installed on this machine: name, box clone, GitHub repository and " +
+			"ledger (kiln box list --json). Reads each schedule's working directory and nothing of its " +
+			"environment.").
+		ReadOnly().
+		Handler(func(ctx context.Context, _ BoxesInput) (CommandOutput, error) {
+			return execTool(ctx, f, []string{"box", "list", "--json"})
+		})
+
+	srv.Tool("kiln_box_log").
+		Description("The last lines of a box's tick log: what its watch did and the gate's output " +
+			"(kiln box log).").
+		ReadOnly().
+		Handler(func(ctx context.Context, in BoxLogInput) (CommandOutput, error) {
+			return execTool(ctx, f, boxLogArgs(in))
+		})
+
+	srv.Tool("kiln_verify").
+		Description("Verify an image's signature, provenance and source gate end to end " +
+			"(kiln verify --json). exit_code 2 means the chain is incomplete.").
+		ReadOnly().
+		Handler(func(ctx context.Context, in VerifyInput) (CommandOutput, error) {
+			if strings.TrimSpace(in.Reference) == "" {
+				return CommandOutput{}, VisibleError(errors.New("reference is required"))
+			}
+			return execTool(ctx, f, verifyArgs(in))
+		})
+
+	srv.Tool("kiln_plan").
+		Description("What kiln would do for one commit and ref: the routing, artifacts and the tags " +
+			"it would push (kiln doctor --config-only --sha --ref). Builds nothing.").
+		ReadOnly().
+		Handler(func(ctx context.Context, in PlanInput) (CommandOutput, error) {
+			return execTool(ctx, f, planArgs(in))
+		})
+
+	srv.Tool("kiln_attest").
+		Description("Write the SLSA provenance predicate for an artifact built elsewhere " +
+			"(kiln attest). Prints it; signs and uploads nothing.").
+		ReadOnly().
+		Handler(func(ctx context.Context, in AttestInput) (CommandOutput, error) {
+			return execTool(ctx, f, attestArgs(in))
 		})
 
 	srv.Tool("kiln_run").

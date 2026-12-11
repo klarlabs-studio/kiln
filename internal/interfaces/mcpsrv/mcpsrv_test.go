@@ -17,6 +17,15 @@ type fake struct {
 	runErr    error
 	runResult RunOutput
 	statusErr error
+	// execs records each command a tool ran; exec scripts the result.
+	execs  [][]string
+	exec   CommandResult
+	boxSel string
+}
+
+func (f *fake) Exec(_ context.Context, args []string) CommandResult {
+	f.execs = append(f.execs, args)
+	return f.exec
 }
 
 func (f *fake) AllowPrivilegedRun() bool { return f.allow }
@@ -25,7 +34,8 @@ func (f *fake) Doctor(context.Context) (DoctorOutput, error) {
 	return DoctorOutput{Directory: "/repo", PipelineFound: true}, nil
 }
 
-func (f *fake) Status(_ context.Context, id string) (RunOutput, error) {
+func (f *fake) Status(_ context.Context, id, box string) (RunOutput, error) {
+	f.boxSel = box
 	if f.statusErr != nil {
 		return RunOutput{}, f.statusErr
 	}

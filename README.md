@@ -564,7 +564,9 @@ Same engine, four ways in.
 | `kiln watch --once \| --every D` | Fetch branch, PR heads and tags; skip what already succeeded and tags a newer release on their major line overtook |
 | `kiln watch --repos /srv/*` | The same across a fleet, from one process |
 | `kiln poll` | Branch-only subset of watch; needs no token at all |
-| `kiln status [run-id]` | Read the ledger |
+| `kiln status [run-id]` | Read the ledger. `--box NAME\|auto` reads an installed box's ledger instead |
+| `kiln box install\|status\|uninstall` | A launchd or systemd schedule for this repository |
+| `kiln box list` / `kiln box log` | The boxes on this machine; the last lines of one's tick log |
 | `kiln verify <ref>` | Walk a published artifact's whole provenance chain. `--policy` for artifacts kiln did not build; `--json` for a gate |
 | `kiln prune [--dry-run]` | Reclaim local docker disk for this pipeline |
 | `kiln mcp serve` | Stdio MCP |
@@ -578,8 +580,16 @@ Ctrl-C cancels through `signal.NotifyContext`, so worktrees are cleaned up rathe
 | Tool | Access |
 |---|---|
 | `kiln_doctor` | Read-only |
-| `kiln_status` | Read-only |
+| `kiln_status` | Read-only; `box` reads an installed box's ledger |
+| `kiln_runs` | Read-only (`kiln status --list --json`) |
+| `kiln_boxes` | Read-only (`kiln box list --json`) |
+| `kiln_box_log` | Read-only (`kiln box log`) |
+| `kiln_verify` | Read-only (`kiln verify --json`) |
+| `kiln_plan` | Read-only (`kiln doctor --config-only --sha --ref`) |
+| `kiln_attest` | Read-only: prints the predicate (`kiln attest`) |
 | `kiln_run` | Pull request prove always; push/tag refused unless `KILN_MCP_ALLOW_RUN=1` |
+
+The tools that stand for a command run that command in-process, so their output and exit codes (`exit_code` in the result) are the CLI's. `login`, `app`, `init`, `watch`, `poll`, `prune` and `box install/uninstall` have no tool: they store credentials, write the repository, run for ever, delete, or change the machine's schedule. A test fails when a new command has neither a tool nor a stated exemption.
 
 There is no deploy tool, and adding one would be a category error.
 

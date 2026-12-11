@@ -778,7 +778,18 @@ kiln status              # the latest run
 kiln status --list 10    # the last ten
 kiln status <run-id>     # one run
 kiln status --json       # for scripting
+kiln status --box auto   # the ledger of the box watching this repository
 ```
+
+A box records runs in its own clone (`kiln box install --dir`), so `kiln
+status` in another checkout of the same repository, an agent's worktree for
+example, finds none. `--box auto` reads the ledger of the one installed box
+whose origin is the same GitHub repository; `--box NAME` names one
+(`kiln box list`). Kiln finds boxes by their schedule files
+(`~/Library/LaunchAgents/de.klarlabs.kiln.*.plist`,
+`~/.config/systemd/user/de.klarlabs.kiln.*.service`), reads only their
+working directory, and opens the ledger as a file: nothing of the box's
+environment or credentials is read.
 
 A run still in `proving` hours later shows as `proving (abandoned)`. `kiln run`
 is a one-shot process, so a non-terminal phase means the process died.
@@ -907,8 +918,11 @@ check that never concludes.
 kiln mcp serve
 ```
 
-Three tools: `kiln_doctor`, `kiln_status`, `kiln_run`. Push and tag runs are
-refused unless `KILN_MCP_ALLOW_RUN=1`. Even then, the claim is checked against
+Read-only tools: `kiln_doctor`, `kiln_status` (and `box`), `kiln_runs`,
+`kiln_boxes`, `kiln_box_log`, `kiln_verify`, `kiln_plan`, `kiln_attest`. Each
+one that stands for a CLI command runs that command, with the same output and
+exit code. `kiln_run` builds: push and tag runs are refused unless
+`KILN_MCP_ALLOW_RUN=1`. Even then, the claim is checked against
 the clone, as kilnd checks it: a push's commit must be the tip of the branch
 it names, and a tag must name the commit.
 

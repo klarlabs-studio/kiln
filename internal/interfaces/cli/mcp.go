@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -159,17 +158,18 @@ func (f *facade) installed(name string) bool {
 	return err == nil
 }
 
-func (f *facade) Status(_ context.Context, id string) (mcpsrv.RunOutput, error) {
-	r, err := f.deps.Store.Latest()
-	if id != "" {
-		r, err = f.deps.Store.Get(id)
-	}
-	if errors.Is(err, store.ErrNotFound) {
-		if id == "" {
-			return mcpsrv.RunOutput{}, errors.New("no runs recorded yet")
+// Status reads a run the way `kiln status` does, from the served
+// repository's ledger or, with box set, from an installed box's.
+func (f *facade) Status(ctx context.Context, id, box string) (mcpsrv.RunOutput, error) {
+	ledger := f.deps.Store
+	if box != "" {
+		b, err := selectBox(ctx, box, f.deps.Dir)
+		if err != nil {
+			return mcpsrv.RunOutput{}, err
 		}
-		return mcpsrv.RunOutput{}, fmt.Errorf("no run %q", id)
+		ledger = store.NewFile(b.Ledger)
 	}
+	r, err := lookup(ledger, id)
 	if err != nil {
 		return mcpsrv.RunOutput{}, err
 	}
