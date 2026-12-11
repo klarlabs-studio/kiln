@@ -54,7 +54,12 @@ to execute. Two consequences:
 drops anything matching `TOKEN`, `SECRET`, `PASSWORD`, `CREDENTIAL`, `API_KEY`,
 `AUTH` and friends, plus a named list covering `GITHUB_TOKEN`, registry
 credentials, cosign material and `SSH_AUTH_SOCK` (agent forwarding is a live
-credential, not a value). Ordinary variables — `PATH`, `HOME`, `CI` — survive,
+credential, not a value). It also drops paths to credential files
+(`KUBECONFIG`, `NETRC`, `GNUPGHOME`, `AWS_SHARED_CREDENTIALS_FILE`, …: the
+file is the secret) and anything ending in `_URL`, `_URI`, `_DSN` or `_PEM`,
+where connection strings keep their passwords. The URLs of the pipeline's own
+services are added after the scrub, so a gate still reaches its database.
+Ordinary variables — `PATH`, `HOME`, `CI` — survive,
 and `KILN_ISOLATED=1` is added so a repository's own checks can tell they are
 running without credentials and skip an integration test rather than fail
 confusingly.
