@@ -37,6 +37,8 @@ func newServer(t *testing.T) (*Server, *gittest.Repo) {
 	env := envconfig.Load()
 	env.DB = t.TempDir() + "/state.json"
 	env.Token = ""
+	// The box's own repository: a delivery for any other is ignored (#144).
+	env.Repository = "klarlabs-studio/kiln"
 	env.TrustedKeys = nil
 	env.LogLevel = "fatal"
 	// Boot would otherwise claim the developer's real <user cache>/kiln/go-build.
@@ -341,7 +343,7 @@ func TestWebhookWithNoConfiguredSecretIs401(t *testing.T) {
 
 func TestWebhookAcceptsAGenuinePush(t *testing.T) {
 	srv, repo := newServer(t)
-	body := []byte(`{"ref":"refs/heads/main","after":"` + repo.Head() + `","repository":{"full_name":"o/r"}}`)
+	body := []byte(`{"ref":"refs/heads/main","after":"` + repo.Head() + `","repository":{"full_name":"klarlabs-studio/kiln"}}`)
 
 	rec := do(t, srv, http.MethodPost, "/v1/github/webhook", body, sign(body))
 
@@ -458,7 +460,7 @@ func TestShutdownWaitsForInFlightBuilds(t *testing.T) {
 		return nil
 	})
 
-	body := []byte(`{"ref":"refs/heads/main","after":"` + repo.Head() + `"}`)
+	body := []byte(`{"ref":"refs/heads/main","after":"` + repo.Head() + `","repository":{"full_name":"klarlabs-studio/kiln"}}`)
 	_ = do(t, srv, http.MethodPost, "/v1/github/webhook", body, sign(body))
 	<-started
 
