@@ -6,6 +6,16 @@ All notable changes to kiln are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- **Git hooks and fsmonitor are off in every process kiln starts.** A fork's
+  gate could write a hook (or `core.fsmonitor`) into the box clone's `.git`,
+  and the next trusted run, with the operator's secrets, executed it: kiln's
+  own `git worktree add`, or the `pre-push` when warden pushed its notes.
+  `core.hooksPath=/dev/null` and `core.fsmonitor=false` now reach every child
+  through `GIT_CONFIG_COUNT`, which outranks `.git/config`. Affected: v0.1.0
+  through v0.13.0 (#141). Other `.git/config` keys are covered by a follow-up.
+
 ## [0.13.0] - 2026-12-11
 
 ### Security
