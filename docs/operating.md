@@ -549,6 +549,60 @@ once, logs one `github disabled for this repository` error saying what to
 grant, and posts nothing more for the rest of that tick. Pull requests are
 treated as forks, as they are without a token.
 
+#### Round trip: proving `kiln app create` against GitHub
+
+For maintainers, before a release that changes `kiln app create` or its
+manifest. The tests run the flow against a fake GitHub, so only a real run
+shows two things: that GitHub accepts the manifest, including its inactive
+webhook, and that the form posted from `127.0.0.1` reaches GitHub's new-App
+page and comes back. It takes about 15 minutes and touches no real org or App.
+
+1. **Build the commit under test.**
+   ```bash
+   git clone https://github.com/klarlabs-studio/kiln /tmp/kiln-rt && cd /tmp/kiln-rt
+   git checkout <commit> && go build -o /tmp/kiln-rt/kiln ./cmd/kiln
+   ```
+2. **Create a throwaway org** at <https://github.com/organizations/plan>: the
+   Free plan, an obviously disposable name such as `kiln-rt-<date>`, no
+   repositories, no members.
+3. **Run the flow.**
+   ```bash
+   mkdir -p /tmp/kiln-rt/keys
+   /tmp/kiln-rt/kiln app create --org kiln-rt-<date> --key-file /tmp/kiln-rt/keys/app.pem
+   ```
+   - The browser opens `http://127.0.0.1:<port>/` and goes on to the org's
+     pre-filled new-App page. If GitHub rejects the manifest instead, its
+     exact error text is the result.
+   - After you create the App, the browser comes back to `127.0.0.1` with a
+     "registered and its key is saved" page.
+   - The terminal prints `KILN_GITHUB_APP_ID`, `KILN_GITHUB_APP_KEY_FILE` and
+     the install URL, and no key material.
+   - `ls -l /tmp/kiln-rt/keys/app.pem` shows `-rw-------`.
+4. **Check the App** at
+   `https://github.com/organizations/kiln-rt-<date>/settings/apps/<slug>`.
+   - **General:** the homepage is `https://github.com/klarlabs-studio/kiln`;
+     the description names the org; **Webhook → Active is unchecked**; the
+     App installs **only on this account**.
+   - **Permissions & events:** Checks, Commit statuses, Contents and Pull
+     requests are *Read and write*; Metadata is *Read-only*. Everything else,
+     including organization and account permissions, has no access. No
+     events are subscribed.
+   - **Optional:** to show the key works, install the App on the org, then
+     run `KILN_GITHUB_APP_ID=<id> KILN_GITHUB_APP_KEY_FILE=/tmp/kiln-rt/keys/app.pem
+     /tmp/kiln-rt/kiln doctor --config-only`. It reports the App configured,
+     with no `KILN_GITHUB_APP` error.
+5. **Negative check (optional):** run step 3 again with the same
+   `--key-file`. It must refuse at once ("exists; choose a new path") and
+   open no browser.
+6. **Clean up.** Delete the App (its settings, **Advanced → Delete GitHub
+   App**), then the org (**Settings → General → Delete this organization**),
+   then `rm -rf /tmp/kiln-rt`, which removes the key.
+
+Record pass or fail for each step in the release PR. For a failure, give
+GitHub's exact error or a screenshot of the settings page; never paste the key.
+An active webhook, or a rejection over `hook_attributes`, is a manifest bug to
+fix before the release.
+
 ## Rotating the signing key
 
 A box signs with one key, `KILN_COSIGN_KEY`. Verifiers accept a list
@@ -661,17 +715,27 @@ Every gate is `warden run pre-push`, which for a Go repository means
 own cache (`~/Library/Caches/go-build` on a Mac) and grew it by ~35 GB in
 twelve hours; Go only trims entries unused for five days, so nothing kept up.
 
-Kiln now gives its builds a cache of their own. The gate, every task and a
-goreleaser release run with `GOCACHE` pointed at `<user cache>/kiln/go-build`
-(`~/Library/Caches/kiln/go-build` on a Mac, `~/.cache/kiln/go-build` on
-Linux). A run without secrets (a fork's gate, a same-repo pull request, a
-scrubbed task) gets the sibling `go-build-untrusted` instead. Go trusts what
-it finds in its cache, so a gate that could write the cache a release reads
-could put its own compiled code into a signed artifact. Trusted builds never
-read the untrusted cache. Each tick trims both:
+Kiln now gives its builds a cache of their own, one per box. The base is
+`<user cache>/kiln/go-build` (`~/Library/Caches/kiln/go-build` on a Mac,
+`~/.cache/kiln/go-build` on Linux). Each box's gate, tasks and goreleaser
+release run with `GOCACHE` pointed at `<base>/<key>`, where the key is a hash
+of the clone's path, so it stays the same across restarts. A run without
+secrets (a fork's gate, a same-repo pull request, a scrubbed task) gets the
+sibling `<key>-untrusted` instead.
+
+Go trusts what it finds in its cache. A gate that could write the cache a
+release reads could put its own compiled code into a signed artifact, and a
+cache shared between boxes would let one repository's builds feed another's
+release. Trusted builds never read an untrusted cache, and no box reads
+another's.
+
+Each tick trims the box's two caches. It also trims entries left directly in
+the base, from before caches were per box; they are never used again, so
+they're gone within a day:
 
 1. remove entries unused for more than 24 hours
-2. if still over `KILN_GOCACHE_MAX_SIZE` (default `10GiB`), remove the least
+2. if a cache is still over `KILN_GOCACHE_MAX_SIZE` (default `10GiB`, applied
+   to each cache separately, so N boxes may hold up to N times that), remove the least
    recently used until under it — but never an entry touched in the last
    hour, because Go only refreshes an entry's mtime once it is an hour old, so
    a newer one may be in use by a build running right now
@@ -681,8 +745,8 @@ Like the rest of this section, a failure is a warning, never a failed tick.
 
 | Setting | Effect |
 |---|---|
-| `KILN_GOCACHE` unset or empty | use `<user cache>/kiln/go-build` |
-| `KILN_GOCACHE=/abs/path` | use that directory instead (must be absolute) |
+| `KILN_GOCACHE` unset or empty | use `<user cache>/kiln/go-build` as the base |
+| `KILN_GOCACHE=/abs/path` | use that directory as the base instead (must be absolute) |
 | `KILN_GOCACHE=off` | manage nothing: builds inherit `GOCACHE` as before, nothing is trimmed |
 | `GOCACHE` set in kiln's environment | the operator decided; kiln injects nothing and trims nothing, whatever `KILN_GOCACHE` says |
 | `KILN_GOCACHE_MAX_SIZE` | cap after the idle sweep, e.g. `20GiB`, `512MiB`; `0` keeps only the idle sweep |

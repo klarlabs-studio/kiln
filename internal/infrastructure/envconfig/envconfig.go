@@ -123,6 +123,9 @@ type Env struct {
 	GitHubAppID             string
 	GitHubAppInstallationID string
 	GitHubAppKeyFile        string
+	// PipelineFrom is KILN_PIPELINE_FROM: "" or "operator" (the box's
+	// checkout authors .kiln.yaml), or "commit" (ADR 0005).
+	PipelineFrom string
 	// Repository is owner/name, used when the git remote is absent.
 	Repository string
 	// MCPAllowRun opts the MCP surface into push/tag runs (KILN_MCP_ALLOW_RUN=1).
@@ -206,6 +209,8 @@ func Load() Env {
 		GitHubAppID:             strings.TrimSpace(os.Getenv(VarGitHubAppID)),
 		GitHubAppInstallationID: strings.TrimSpace(os.Getenv(VarGitHubAppInstallationID)),
 		GitHubAppKeyFile:        strings.TrimSpace(os.Getenv(VarGitHubAppKeyFile)),
+
+		PipelineFrom: loadPipelineFrom(os.Getenv(VarPipelineFrom)),
 
 		MCPAllowRun:   truthy(os.Getenv("KILN_MCP_ALLOW_RUN")),
 		Addr:          firstNonEmpty(os.Getenv("KILN_ADDR"), DefaultAddr),

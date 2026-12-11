@@ -166,7 +166,7 @@ var semverRef = regexp.MustCompile(`^v?\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Z
 // tag. The config loader already rejects a sha-only tag list, but a list of
 // [sha, semver] on a branch push would produce the same dead end at runtime,
 // so it is checked again here where the ref is actually known.
-func BuildPlan(cfg config.Artifact, sha, ref string) (Plan, error) {
+func BuildPlan(cfg config.Artifact, sha, ref string, tip bool) (Plan, error) {
 	if strings.TrimSpace(cfg.Image) == "" {
 		return Plan{}, errors.New("publish: no image configured")
 	}
@@ -199,6 +199,12 @@ func BuildPlan(cfg config.Artifact, sha, ref string) (Plan, error) {
 	}
 
 	for _, kind := range cfg.TagKinds() {
+		if kind != config.TagSHA && !tip {
+			// An older commit of the branch publishes only its immutable
+			// tag: moving :latest or a version to it would roll consumers
+			// back (#144).
+			continue
+		}
 		switch kind {
 		case config.TagSHA:
 			plan.SHATag = cfg.Image + ":sha-" + shortSHA(sha)
@@ -217,6 +223,11 @@ func BuildPlan(cfg config.Artifact, sha, ref string) (Plan, error) {
 
 	if plan.SHATag == "" {
 		return Plan{}, errors.New(`publish: tag plan has no "sha" tag; RollOps has nothing immutable to pin`)
+	}
+	if !tip {
+		plan.Notes = append(plan.Notes, fmt.Sprintf(
+			"%s is not the tip of %s; published %s only, no moving tag", shortSHA(sha), ref, plan.SHATag))
+		return plan, nil
 	}
 	if len(plan.MovingTags) == 0 {
 		return Plan{}, fmt.Errorf(

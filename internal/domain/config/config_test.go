@@ -612,6 +612,27 @@ tasks:
 	}
 }
 
+func TestImageDigestPinned(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("a", 64)
+	tests := []struct {
+		image string
+		want  bool
+	}{
+		{"postgres@" + digest, true},
+		{"postgres:16@" + digest, true},
+		{"ghcr.io/x/y@" + digest, true},
+		{"postgres:16", false},
+		{"postgres", false},
+		{"postgres@sha256:abc", false},
+		{"postgres@sha256:" + strings.Repeat("z", 64), false},
+	}
+	for _, tt := range tests {
+		if got := ImageDigestPinned(tt.image); got != tt.want {
+			t.Errorf("ImageDigestPinned(%q) = %v, want %v", tt.image, got, tt.want)
+		}
+	}
+}
+
 func TestWatchForks(t *testing.T) {
 	if got := parse(t, minimal).ForkAdmission(); got != ForksApproved {
 		t.Errorf("default fork admission %q, want %q", got, ForksApproved)
