@@ -2,6 +2,7 @@ package attest
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -283,5 +284,34 @@ func TestPredicateJSONIsTheBodyCosignWants(t *testing.T) {
 		if _, found := body[want]; !found {
 			t.Errorf("the predicate body is missing %q", want)
 		}
+	}
+}
+
+// Which build secrets an image was built with is part of how it was
+// produced, and it is what gets asked when one leaks: what did this token
+// build? The ids are recorded; values never reach the attester (audit M8).
+func TestSecretIDsAreRecorded(t *testing.T) {
+	in := input()
+	in.SecretIDs = []string{"npm", "pip"}
+
+	params := build(t, in).Predicate.BuildDefinition.ExternalParameters
+	if !slices.Equal(params.SecretIDs, []string{"npm", "pip"}) {
+		t.Errorf("secretIds = %v, want [npm pip]", params.SecretIDs)
+	}
+
+	data, err := json.Marshal(build(t, in).Predicate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"secretIds":["npm","pip"]`) {
+		t.Errorf("predicate JSON lacks secretIds: %s", data)
+	}
+
+	none, err := json.Marshal(build(t, input()).Predicate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(none), "secretIds") {
+		t.Error("a build without secrets records an empty secretIds")
 	}
 }

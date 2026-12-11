@@ -54,3 +54,19 @@ func TestParseEvent(t *testing.T) {
 		}
 	}
 }
+
+// Confinement follows the secrets row, not a flag of its own: every run that
+// is denied the operator's environment is code the operator did not vouch
+// for, so it is also denied the operator's disk (#66 split 7). A field that
+// could drift from Secrets would let a policy exist that withholds the token
+// in the environment and leaves the token file readable.
+func TestEveryRunWithoutSecretsIsConfined(t *testing.T) {
+	for _, event := range []Event{EventPullRequest, EventPush, EventTag, Event("workflow_dispatch")} {
+		for _, fork := range []bool{true, false} {
+			p := For(event, fork)
+			if p.Confined() == p.Secrets {
+				t.Errorf("For(%s, fork=%v): Confined()=%v with Secrets=%v", event, fork, p.Confined(), p.Secrets)
+			}
+		}
+	}
+}
