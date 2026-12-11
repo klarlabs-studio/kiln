@@ -611,3 +611,18 @@ tasks:
 		t.Errorf("branch = %q", p.Tasks["remediate"].PullRequest.Branch)
 	}
 }
+
+func TestWatchForks(t *testing.T) {
+	if got := parse(t, minimal).ForkAdmission(); got != ForksApproved {
+		t.Errorf("default fork admission %q, want %q", got, ForksApproved)
+	}
+	for _, v := range []string{"approved", "all", "off"} {
+		if got := parse(t, minimal+"\nwatch:\n  forks: "+v+"\n").ForkAdmission(); got != v {
+			t.Errorf("forks: %s read as %q", v, got)
+		}
+	}
+	err := parseErr(t, minimal+"\nwatch:\n  forks: yes\n")
+	if !strings.Contains(err.Error(), "watch.forks") {
+		t.Errorf("an unknown watch.forks value was not refused by name: %v", err)
+	}
+}

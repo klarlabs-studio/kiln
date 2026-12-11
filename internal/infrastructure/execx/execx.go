@@ -189,7 +189,13 @@ func (s System) Run(ctx context.Context, c Cmd) (Result, error) {
 
 	cmd := exec.CommandContext(ctx, c.Name, c.Args...) //nolint:gosec // the binary set is fixed by Kiln, not by repo content
 	cmd.Dir = c.Dir
-	cmd.Env = c.Env
+	env := c.Env
+	if env == nil {
+		env = os.Environ()
+	}
+	// Hooks and fsmonitor are off for every child, so nothing a fork's
+	// gate planted in the box clone's .git runs later (#141).
+	cmd.Env = HardenGit(env)
 	cmd.Stdin = c.Stdin
 
 	var stdout, stderr bytes.Buffer

@@ -97,7 +97,7 @@ func (e errString) Error() string { return string(e) }
 func TestAppTokens_MintsAnInstallationTokenWithAValidAppJWT(t *testing.T) {
 	key := testKey(t)
 	srv, minted := fakeGitHub(t, key, "1234", time.Hour)
-	src := &AppTokens{AppID: "1234", InstallationID: "42", Key: key, BaseURL: srv.URL}
+	src := &AppTokens{AppID: "1234", InstallationID: "42", Key: key, BaseURL: srv.URL, Repo: Repo{Owner: "klarlabs-studio", Name: "kiln"}}
 
 	tok, err := src.Token(t.Context())
 	if err != nil {
@@ -115,7 +115,7 @@ func TestAppTokens_ReusesATokenUntilItIsNearExpiry(t *testing.T) {
 	key := testKey(t)
 	srv, minted := fakeGitHub(t, key, "1234", time.Hour)
 	now := time.Now()
-	src := &AppTokens{AppID: "1234", InstallationID: "42", Key: key, BaseURL: srv.URL, now: func() time.Time { return now }}
+	src := &AppTokens{AppID: "1234", InstallationID: "42", Key: key, BaseURL: srv.URL, Repo: Repo{Owner: "klarlabs-studio", Name: "kiln"}, now: func() time.Time { return now }}
 
 	first, _ := src.Token(t.Context())
 	again, _ := src.Token(t.Context())
@@ -136,7 +136,7 @@ func TestAppTokens_ReusesATokenUntilItIsNearExpiry(t *testing.T) {
 func TestAppTokens_ReportsARejectedApp(t *testing.T) {
 	key := testKey(t)
 	srv, _ := fakeGitHub(t, key, "1234", time.Hour)
-	src := &AppTokens{AppID: "9999", InstallationID: "42", Key: key, BaseURL: srv.URL}
+	src := &AppTokens{AppID: "9999", InstallationID: "42", Key: key, BaseURL: srv.URL, Repo: Repo{Owner: "klarlabs-studio", Name: "kiln"}}
 
 	if _, err := src.Token(t.Context()); err == nil {
 		t.Fatal("a JWT for the wrong app produced a token")

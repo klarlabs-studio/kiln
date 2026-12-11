@@ -528,6 +528,15 @@ reads it exactly as the old one did. The app id and key file go together: one
 without the other is refused at boot, by name. When an app is configured it
 wins over `GITHUB_TOKEN` and the stored token.
 
+Each token is minted for **the box's repository only**, with exactly the
+permissions kiln uses (checks, statuses, contents and pull requests write;
+metadata read), however many repositories the installation covers and
+whatever else the App was granted. A build script handed `GITHUB_TOKEN`
+(goreleaser is) can write to this repository and nothing else. A box that
+can't name its repository mints nothing. An App created before it had all
+five permissions gets a 422 from GitHub naming the missing one; grant it in
+the App's settings and accept the change on the installation.
+
 `KILN_GITHUB_APP_INSTALLATION_ID` is optional, and on a box that watches more
 than one organisation, leave it out. An app has one installation per
 organisation, so a fixed id is wrong for every repository outside it. Without
@@ -655,9 +664,11 @@ twelve hours; Go only trims entries unused for five days, so nothing kept up.
 Kiln now gives its builds a cache of their own. The gate, every task and a
 goreleaser release run with `GOCACHE` pointed at `<user cache>/kiln/go-build`
 (`~/Library/Caches/kiln/go-build` on a Mac, `~/.cache/kiln/go-build` on
-Linux) — for a fork pull request too, since a path is not a secret and a fork
-build left on the operator's cache would grow it just the same. Each tick then
-trims it:
+Linux). A run without secrets (a fork's gate, a same-repo pull request, a
+scrubbed task) gets the sibling `go-build-untrusted` instead. Go trusts what
+it finds in its cache, so a gate that could write the cache a release reads
+could put its own compiled code into a signed artifact. Trusted builds never
+read the untrusted cache. Each tick trims both:
 
 1. remove entries unused for more than 24 hours
 2. if still over `KILN_GOCACHE_MAX_SIZE` (default `10GiB`), remove the least
@@ -798,17 +809,29 @@ different pull requests, the request gets a 400.
 **The token asks for a build; it does not decide what the build is.** `push`
 and `tag` get the box's secrets, publish and the provenance skip, so kilnd
 checks the claim against its own clone first. A `push` must name a branch
-(`refs/heads/X`; no ref means the watched branch), and the commit must be on
-that branch, either `origin/X` or the local `X`. A `tag` must name
+(`refs/heads/X`; no ref means the watched branch), and the commit must be
+that branch's tip, either `origin/X` or the local `X`. An older commit on the
+branch is refused: rebuilding it would re-sign it and move `:latest` back. A `tag` must name
 `refs/tags/X`, and that tag must point at the commit. kilnd refuses a claim it
 cannot check with 400, and one the clone contradicts with 403. kilnd doesn't
 fetch, so fetch a commit that was just pushed before asking for it. Even so, a
-leaked `KILN_TOKEN` can still publish any commit that is already on a branch
-or tag. Treat the token like registry write access.
+leaked `KILN_TOKEN` can still publish the current tip of a branch, or a tagged
+commit. Treat the token like registry write access.
 
 Point the GitHub webhook at `/v1/github/webhook`, content type
 `application/json`, with `KILN_WEBHOOK_SECRET` as the secret. Subscribe to
 **Pushes** and **Pull requests**.
+
+A signed delivery is acted on only when it is for this box's repository (the
+secret may be shared across repositories). A push is acted on only when it is
+to the watched branch, and only when its commit is that branch's tip in the
+clone, as a `POST /v1/run` claim must be. A tag delivery must name a tag the
+clone has, pointing at that commit. A replayed old delivery therefore rebuilds
+nothing, and `:latest` never moves back. Pull requests come through as
+before.
+Anything else gets 202 with `"status": "ignored"` and the reason. A box that
+can't name its own repository ignores every delivery; set `GITHUB_REPOSITORY`
+if the clone has no GitHub remote.
 
 SIGTERM stops accepting connections and then waits up to 30 seconds for
 in-flight builds. A build killed midway leaves a half-written registry and a
@@ -821,7 +844,9 @@ kiln mcp serve
 ```
 
 Three tools: `kiln_doctor`, `kiln_status`, `kiln_run`. Push and tag runs are
-refused unless `KILN_MCP_ALLOW_RUN=1`.
+refused unless `KILN_MCP_ALLOW_RUN=1`. Even then, the claim is checked against
+the clone, as kilnd checks it: a push's commit must be the tip of the branch
+it names, and a tag must name the commit.
 
 ## Inconclusive: the machine was oversubscribed
 

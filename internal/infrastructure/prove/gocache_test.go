@@ -35,8 +35,8 @@ func TestATrustedGateUsesKilnsGoCache(t *testing.T) {
 	}
 }
 
-// A fork's scrubbed environment gets the same cache, and still no secrets:
-// without it a fork build would fall back to the operator's cache.
+// A fork's scrubbed environment gets kiln's untrusted cache, and still no
+// secrets: without one a fork build would fall back to the operator's cache.
 func TestAForkGateUsesKilnsGoCacheWithoutSecrets(t *testing.T) {
 	t.Setenv("GITHUB_TOKEN", "ghp_secret")
 	fake := fakeRepo()
@@ -49,8 +49,10 @@ func TestAForkGateUsesKilnsGoCacheWithoutSecrets(t *testing.T) {
 	if cmd == nil {
 		t.Fatalf("gate not run: %s", fake.Transcript())
 	}
-	if !slices.Contains(cmd.Env, "GOCACHE=/cache/kiln/go-build") {
-		t.Error("a fork gate did not get kiln's GOCACHE")
+	// Its own cache, never the one signed builds read: a fork's gate could
+	// otherwise plant compiled outputs a release later links (#142).
+	if !slices.Contains(cmd.Env, "GOCACHE=/cache/kiln/go-build-untrusted") {
+		t.Errorf("a fork gate did not get kiln's untrusted GOCACHE: %v", cmd.Env)
 	}
 	for _, kv := range cmd.Env {
 		name, _, _ := strings.Cut(kv, "=")
