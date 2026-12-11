@@ -756,9 +756,9 @@ func (o Options) target() string {
 
 // carriedAttestations fetches the envelopes the artifact carries, for the
 // source summary. Online, `cosign download attestation` from the registry.
-// From a bundle, `cosign verify-attestation --local-image` of the summary
-// type: there is no offline download, and the attacher's signature it adds
-// is checked as well, while the summary still stands on the gate's key.
+// From a bundle, the same envelopes read out of the saved image: warden's
+// summary is attached as is, signed by warden and not by the artifact key,
+// so cosign cannot verify it and kiln judges it by the gate's key either way.
 func (v *Verifier) carriedAttestations(ctx context.Context, opts Options) (execx.Result, error) {
 	if opts.Bundle == "" {
 		return v.Runner.Run(ctx, execx.Cmd{
@@ -767,8 +767,6 @@ func (v *Verifier) carriedAttestations(ctx context.Context, opts Options) (execx
 			Dir:  opts.RepoDir,
 		})
 	}
-	res, _, err := v.cosignEach(ctx, opts, func(args []string) []string {
-		return append(args, "--type", attest.VSAPredicateType, opts.Bundle)
-	}, "verify-attestation")
-	return res, err
+	envelopes, err := layoutEnvelopes(opts.Bundle)
+	return execx.Result{Stdout: envelopes}, err
 }

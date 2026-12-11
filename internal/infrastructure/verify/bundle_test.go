@@ -1,6 +1,8 @@
 package verify
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -35,18 +37,64 @@ func savedImage(t *testing.T, digests ...string) string {
 
 const refDigest = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
 
-// offline scripts a cosign that answers verify-attestation by --type: the
-// provenance, or the source summary.
-func offline(t *testing.T, s attest.Statement, summary string) *execx.Fake {
+// offline scripts cosign as it really behaves on a saved image: it verifies
+// the signature and the provenance, which kiln's key signed, and finds no
+// source summary, which warden signed and kiln attached as is.
+func offline(t *testing.T, s attest.Statement) *execx.Fake {
 	t.Helper()
 	f := execx.NewFake()
 	f.On("cosign verify-attestation", execx.Response{Fn: func(c execx.Cmd) (execx.Result, error) {
-		if i := slices.Index(c.Args, "--type"); i >= 0 && c.Args[i+1] == attest.VSAPredicateType {
-			return execx.Result{Stdout: summary}, nil
+		if i := slices.Index(c.Args, "--type"); i >= 0 && c.Args[i+1] != attest.CosignType {
+			return execx.Result{}, &execx.ExitError{Cmd: c.String(), Code: 1, Stderr: "none of the attestations matched the predicate type"}
 		}
 		return execx.Result{Stdout: envelope(t, s)}, nil
 	}})
 	return f
+}
+
+// attachEnvelope adds an attestation manifest to a saved image whose one
+// layer is the envelope, the way `cosign save` lays out what `cosign attach
+// attestation` uploaded.
+func attachEnvelope(t *testing.T, dir, env string) {
+	t.Helper()
+	blob := func(b []byte) string {
+		sum := sha256.Sum256(b)
+		d := hex.EncodeToString(sum[:])
+		if err := os.MkdirAll(filepath.Join(dir, "blobs", "sha256"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "blobs", "sha256", d), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return "sha256:" + d
+	}
+	layer := blob([]byte(strings.TrimSpace(env)))
+	manifest, err := json.Marshal(map[string]any{
+		"schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json",
+		"layers": []any{map[string]any{"mediaType": "application/vnd.dsse.envelope.v1+json", "digest": layer}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	md := blob(manifest)
+	raw, err := os.ReadFile(filepath.Join(dir, "index.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var index map[string]any
+	if err := json.Unmarshal(raw, &index); err != nil {
+		t.Fatal(err)
+	}
+	index["manifests"] = append(index["manifests"].([]any), map[string]any{
+		"mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": md,
+		"annotations": map[string]string{"kind": "dev.cosignproject.cosign/atts"},
+	})
+	if raw, err = json.Marshal(index); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "index.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func bundled(dir string) Options {
@@ -58,7 +106,7 @@ func bundled(dir string) Options {
 
 func TestABundleVerifiesTheSavedImageAndNeverTheRegistry(t *testing.T) {
 	dir := savedImage(t, refDigest)
-	fake := offline(t, statement(t, nil), "")
+	fake := offline(t, statement(t, nil))
 
 	report, err := New(fake).Verify(t.Context(), bundled(dir))
 	if err != nil {
@@ -86,7 +134,7 @@ func TestABundleVerifiesTheSavedImageAndNeverTheRegistry(t *testing.T) {
 // image would otherwise verify in its place.
 func TestABundleThatDoesNotHoldTheDigestIsRefused(t *testing.T) {
 	dir := savedImage(t, "sha256:"+strings.Repeat("2", 64))
-	fake := offline(t, statement(t, nil), "")
+	fake := offline(t, statement(t, nil))
 
 	report, err := New(fake).Verify(t.Context(), bundled(dir))
 	if err == nil || link(report, "bundle").Status != Fail {
@@ -98,7 +146,7 @@ func TestABundleThatDoesNotHoldTheDigestIsRefused(t *testing.T) {
 }
 
 func TestABundleThatIsNotASavedImageIsRefused(t *testing.T) {
-	report, err := New(offline(t, statement(t, nil), "")).Verify(t.Context(), bundled(t.TempDir()))
+	report, err := New(offline(t, statement(t, nil))).Verify(t.Context(), bundled(t.TempDir()))
 	if err == nil || !strings.Contains(link(report, "bundle").Detail, "cosign save") {
 		t.Errorf("err = %v, bundle = %+v", err, link(report, "bundle"))
 	}
@@ -109,7 +157,7 @@ func TestABundleThatIsNotASavedImageIsRefused(t *testing.T) {
 func TestABundleNeedsAPinnedTrustedRoot(t *testing.T) {
 	o := bundled(savedImage(t, refDigest))
 	o.TrustedRoot = ""
-	fake := offline(t, statement(t, nil), "")
+	fake := offline(t, statement(t, nil))
 
 	report, err := New(fake).Verify(t.Context(), o)
 	if err == nil || !strings.Contains(link(report, "bundle").Detail, "trusted root") {
@@ -127,7 +175,8 @@ func TestABundleReadsTheSourceSummaryFromTheSavedImage(t *testing.T) {
 	o := policyOpts(pub)
 	o.Bundle = savedImage(t, refDigest)
 	o.TrustedRoot = "trusted_root.json"
-	fake := offline(t, statement(t, nil), signedSummary(t, priv, commit, "PASSED", wardenLevels))
+	attachEnvelope(t, o.Bundle, signedSummary(t, priv, commit, "PASSED", wardenLevels))
+	fake := offline(t, statement(t, nil))
 
 	report, err := New(fake).Verify(t.Context(), o)
 	if err != nil {
@@ -141,8 +190,9 @@ func TestABundleReadsTheSourceSummaryFromTheSavedImage(t *testing.T) {
 	}
 
 	imposter, _ := gateKey(t)
-	fake = offline(t, statement(t, nil), signedSummary(t, imposter, commit, "PASSED", wardenLevels))
-	report, _ = New(fake).Verify(t.Context(), o)
+	o.Bundle = savedImage(t, refDigest)
+	attachEnvelope(t, o.Bundle, signedSummary(t, imposter, commit, "PASSED", wardenLevels))
+	report, _ = New(offline(t, statement(t, nil))).Verify(t.Context(), o)
 	if got := link(report, "source gate"); got.Status != Fail {
 		t.Errorf("a summary the gate did not sign: source gate = %s (%s)", got.Status, got.Detail)
 	}
