@@ -16,7 +16,7 @@ func TestBuildPlan_CarriesBuildArgs(t *testing.T) {
 		Image: "ghcr.io/acme/senat-api",
 		Tags:  []config.Tag{config.TagSHA, config.TagLatest},
 		Args:  map[string]string{"BIN": "api"},
-	}, "c3f7aca11112222333344445555666677778888", "refs/heads/main")
+	}, "c3f7aca11112222333344445555666677778888", "refs/heads/main", true)
 	if err != nil {
 		t.Fatalf("BuildPlan: %v", err)
 	}
@@ -76,7 +76,7 @@ func placeholderArtifact() config.Artifact {
 }
 
 func TestBuildPlan_ResolvesPlaceholders(t *testing.T) {
-	plan, err := BuildPlan(placeholderArtifact(), placeholderSHAFull, "refs/tags/v1.2.3")
+	plan, err := BuildPlan(placeholderArtifact(), placeholderSHAFull, "refs/tags/v1.2.3", true)
 	if err != nil {
 		t.Fatalf("BuildPlan: %v", err)
 	}
@@ -98,14 +98,14 @@ func TestBuildPlan_ResolvesPlaceholders(t *testing.T) {
 }
 
 func TestBuildPlan_VersionPlaceholderNeedsATag(t *testing.T) {
-	if _, err := BuildPlan(placeholderArtifact(), placeholderSHAFull, "refs/heads/main"); err == nil ||
+	if _, err := BuildPlan(placeholderArtifact(), placeholderSHAFull, "refs/heads/main", true); err == nil ||
 		!strings.Contains(err.Error(), "kiln.version") {
 		t.Fatalf("err = %v, want kiln.version error", err)
 	}
 	// Without a version placeholder a branch build is unaffected.
 	a := placeholderArtifact()
 	a.Args = map[string]string{"REVISION": "${kiln.sha}"}
-	plan, err := BuildPlan(a, placeholderSHAFull, "refs/heads/main")
+	plan, err := BuildPlan(a, placeholderSHAFull, "refs/heads/main", true)
 	if err != nil || plan.Args["REVISION"] != placeholderSHAFull {
 		t.Fatalf("plan = %v, err = %v", plan.Args, err)
 	}
@@ -114,7 +114,7 @@ func TestBuildPlan_VersionPlaceholderNeedsATag(t *testing.T) {
 // The provenance must record what the image was built with, not the template.
 func TestImageAttestInput_RecordsResolvedArgs(t *testing.T) {
 	req := ports.PublishRequest{Artifact: placeholderArtifact(), SHA: placeholderSHAFull, Ref: "refs/tags/v1.2.3"}
-	plan, err := BuildPlan(req.Artifact, req.SHA, req.Ref)
+	plan, err := BuildPlan(req.Artifact, req.SHA, req.Ref, true)
 	if err != nil {
 		t.Fatal(err)
 	}

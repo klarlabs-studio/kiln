@@ -101,7 +101,7 @@ func (f *facade) Doctor(ctx context.Context) (mcpsrv.DoctorOutput, error) {
 		if out.Image == "" {
 			out.Image = artifact.Image
 		}
-		if plan, err := publish.BuildPlan(artifact, placeholderSHA, "refs/heads/main"); err == nil {
+		if plan, err := publish.BuildPlan(artifact, placeholderSHA, "refs/heads/main", true); err == nil {
 			out.Tags = append(out.Tags, plan.Refs()...)
 		}
 	}
