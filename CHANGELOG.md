@@ -6,24 +6,6 @@ All notable changes to kiln are documented here. The format follows
 
 ## [Unreleased]
 
-### Added
-
-- **`kiln app create [--org X] --key-file P`: register your own GitHub App**
-  (ADR 0004). GitHub's App manifest flow, from a one-shot page on 127.0.0.1:
-  a private App with exactly kiln's permissions (checks, statuses, contents,
-  pull requests write; metadata read) and no webhook. The redirect must carry
-  the random state kiln sent. The private key is written to a new 0600 file and
-  never printed. The command prints `KILN_GITHUB_APP_ID`,
-  `KILN_GITHUB_APP_KEY_FILE` and the install URL.
-
-### Changed
-
-- Scheduled tasks see `KILN_EVENT=schedule`; it was empty before, although
-  the ledger already recorded the run as `schedule`.
-- An empty `pull_request.base` targets the watched branch (`watch.ref`), not
-  the forge's default branch. Boxes that watch the default branch see no
-  change.
-
 ### Security
 
 - **Service containers run with `--security-opt no-new-privileges`,
@@ -31,14 +13,56 @@ All notable changes to kiln are documented here. The format follows
   image that isn't pinned by digest (audit M6, from #66). Capabilities are
   not dropped: images that switch user at start, postgres among them, need
   them.
-- **Scheduled tasks no longer all see the operator's credentials.** Only a
-  task with `pull_request:` does, and only for itself. A scan that fires in the
-  same tick as a remediator runs scrubbed. Scheduled tasks no longer carry the
-  provenance-skip bit either (audit M3, from #66).
+
+## [0.13.0] - 2026-12-11
+
+### Security
+
+- **kilnd: a `POST /v1/run` caller could claim `event: push` or `tag` for any
+  commit in the box's clone**, and that commit was built, signed and published
+  with the box's credentials. Affected: v0.1.0 through v0.12.0, kilnd only.
+  Fixed in 0.13.0: kilnd grants a push only for a commit on the branch the
+  ref names, and a tag only when the tag names the commit; otherwise 403, or
+  400 when the claim can't be checked (#130).
+- **kilnd: a `POST /v1/run` pull request with no number ran as same-repo**,
+  with the box's credentials, unless the caller sent `fork: true`. Affected:
+  v0.1.0 through v0.12.0, kilnd only. Fixed in 0.13.0: it runs as a fork,
+  as `kiln run` and MCP already did. The number is also read from a
+  `refs/pull/N/head` ref (#129).
+- **Every scheduled task got the box's credentials**, not only a task that
+  opens a pull request. Affected: v0.1.1 (the first release with scheduled
+  tasks) through v0.12.0. Fixed in 0.13.0: only a task with `pull_request:`
+  gets them, for itself; no scheduled task gets the provenance-skip bit
+  (#128).
+
+Upgrade to 0.13.0. If kilnd was reachable by anyone else, also rotate
+`KILN_TOKEN`.
+
+### Added
+
+- **`kiln app create [--org X] --key-file P`: register your own GitHub App.
+  Experimental:** it has not yet completed a round trip against github.com.
+  It uses GitHub's App manifest flow from a one-shot page on 127.0.0.1 and
+  creates a private App with exactly kiln's permissions (checks, statuses,
+  contents and pull requests write; metadata read) and no webhook. The
+  redirect must carry the random state kiln sent. The private key is written
+  to a new 0600 file and never printed. The command prints
+  `KILN_GITHUB_APP_ID`, `KILN_GITHUB_APP_KEY_FILE` and the install URL (ADR
+  0004, #118).
+
+### Changed
+
 - **A task's `pull_request.branch` must be under `kiln/`**, and may not be the
   watched branch or the proposal's base. The branch is force-pushed, so a
-  `.kiln.yaml` naming `main` could rewrite it. The config now refuses to load,
-  and `Propose` refuses again before any git command runs (audit H1, from #66).
+  `.kiln.yaml` naming `main` could rewrite it. The config now refuses to
+  load, and the task runner refuses again before any push (#120).
+- An empty `pull_request.base` targets the watched branch (`watch.ref`), not
+  the forge's default branch. Boxes that watch the default branch see no
+  change (#120).
+- kilnd admits one `POST /v1/run` at a time. A second caller gets 429 instead
+  of queueing behind the repository lock. Webhooks are unchanged (#129).
+- Scheduled tasks see `KILN_EVENT=schedule`. It was empty before, although the
+  ledger already recorded the run as `schedule` (#128).
 
 ## [0.12.0] - 2026-12-10
 
@@ -1145,7 +1169,8 @@ Where it loses to the alternatives, and to whom, is written down in
 [`docs/competitive.md`](docs/competitive.md) rather than left for an operator
 to discover.
 
-[Unreleased]: https://github.com/klarlabs-studio/kiln/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/klarlabs-studio/kiln/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/klarlabs-studio/kiln/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/klarlabs-studio/kiln/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/klarlabs-studio/kiln/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/klarlabs-studio/kiln/compare/v0.9.2...v0.10.0
