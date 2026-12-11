@@ -87,7 +87,7 @@ func (d *Docker) Publish(ctx context.Context, req ports.PublishRequest) (ports.P
 		return ports.PublishResult{}, err
 	}
 
-	plan, err := BuildPlan(req.Artifact, req.SHA, req.Ref)
+	plan, err := BuildPlan(req.Artifact, req.SHA, req.Ref, movable(ctx, d.Runner, req.RepoDir, req.SHA, req.Ref))
 	if err != nil {
 		return ports.PublishResult{}, err
 	}
@@ -680,7 +680,7 @@ func (d *Dry) Publish(_ context.Context, req ports.PublishRequest) (ports.Publis
 		}, nil
 	}
 
-	plan, err := BuildPlan(req.Artifact, req.SHA, req.Ref)
+	plan, err := BuildPlan(req.Artifact, req.SHA, req.Ref, true)
 	if err != nil {
 		return ports.PublishResult{}, err
 	}
