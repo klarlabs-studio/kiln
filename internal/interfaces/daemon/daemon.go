@@ -29,6 +29,7 @@ import (
 	"go.klarlabs.de/kiln/internal/application/engine"
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/boot"
+	"go.klarlabs.de/kiln/internal/domain/forge"
 	"go.klarlabs.de/kiln/internal/domain/isolation"
 	"go.klarlabs.de/kiln/internal/infrastructure/github"
 	"go.klarlabs.de/kiln/internal/infrastructure/lock"
@@ -64,6 +65,8 @@ type Server struct {
 
 	// background tracks in-flight webhook builds so Shutdown can wait for them.
 	background sync.WaitGroup
+	// runs admits one synchronous POST /v1/run at a time.
+	runs chan struct{}
 }
 
 // ErrNoToken reports a server that would have booted without authentication.
@@ -77,7 +80,10 @@ func New(deps *boot.Deps, token, webhookSecret string, log ports.Logger) (*Serve
 	if log == nil {
 		log = obs.Discard()
 	}
-	return &Server{Deps: deps, Log: log, Token: token, WebhookSecret: webhookSecret}, nil
+	return &Server{
+		Deps: deps, Log: log, Token: token, WebhookSecret: webhookSecret,
+		runs: make(chan struct{}, 1),
+	}, nil
 }
 
 // Handler builds the route table.
@@ -199,9 +205,37 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ref, err := s.checkClaim(r.Context(), event, req.Ref, req.SHA)
+	if err != nil {
+		writeClaimError(w, err)
+		return
+	}
+
+	pr := req.PR
+	if fromRef := forge.PullFromRef(req.Ref); fromRef > 0 {
+		if pr != 0 && pr != fromRef {
+			writeError(w, http.StatusBadRequest,
+				fmt.Sprintf("ref %s names pull request %d but pr is %d", req.Ref, fromRef, pr))
+			return
+		}
+		pr = fromRef
+	}
+
+	// One synchronous run at a time. The request is held open for a whole
+	// build; a second caller is turned away rather than queued behind the
+	// repository lock, so one token cannot pin the box with stacked builds.
+	// Webhook builds are not affected: they answer 202 and wait on the lock.
+	select {
+	case s.runs <- struct{}{}:
+		defer func() { <-s.runs }()
+	default:
+		writeError(w, http.StatusTooManyRequests, "another run is already in progress on this box")
+		return
+	}
+
 	run, err := s.execute(r.Context(), github.Job{
-		SHA: req.SHA, Ref: req.Ref, Event: event, Fork: req.Fork,
-	}, req.PR)
+		SHA: req.SHA, Ref: ref, Event: event, Fork: req.Fork,
+	}, pr)
 	if err != nil && run.ID == "" {
 		// Nothing ran: a bad commit, an unreadable repository.
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -324,8 +358,18 @@ func (s *Server) execute(ctx context.Context, job github.Job, pr int) (mcpsrv.Ru
 	defer func() { _ = l.Release() }()
 
 	fork := job.Fork
-	if !fork && job.Event == isolation.EventPullRequest && pr > 0 {
-		fork = d.ResolvePullFork(ctx, pr)
+	if !fork && job.Event == isolation.EventPullRequest {
+		if pr > 0 {
+			fork = d.ResolvePullFork(ctx, pr)
+		} else {
+			// Nothing to look up, so nothing to say the head is ours. The
+			// permissive guess would hand the box's credentials to whoever
+			// wrote the head; the conservative one costs a re-prove.
+			s.Log.Warn("no pull request number: treating this pull request as a fork",
+				"sha", job.SHA, "ref", job.Ref,
+				"hint", `send "pr": N or "ref": "refs/pull/N/head"`)
+			fork = boot.ForkUnknown
+		}
 	}
 
 	output := &tailBuffer{max: maxLoggedOutput}

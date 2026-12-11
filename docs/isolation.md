@@ -72,6 +72,7 @@ Every way that question can fail resolves to **fork**:
 - the API call failed → fork
 - `head.repo` is null (the fork was deleted) → fork
 - `kiln run --event pull_request` with no `--pr` number, and no `--ref refs/pull/N/head` to read one from → fork
+- kilnd `POST /v1/run` with `event: pull_request`, no `pr`, and no `refs/pull/N/head` ref → fork
 
 The conservative guess costs a re-prove. The permissive guess hands a stranger
 the operator's registry credentials.
