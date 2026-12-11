@@ -154,6 +154,12 @@ func (r *doctorReport) collect(ctx context.Context, deps *boot.Deps, sha, ref st
 			} else {
 				r.ok("%s from %s (no port published)", name, svc.Image)
 			}
+			if !config.ImageDigestPinned(svc.Image) {
+				// A warning, not a refusal: a tag works, it just is not the
+				// same image every run. Pin it to know what ran beside a gate.
+				r.warn("  %s image %s is not pinned by digest; it can change between runs "+
+					"(write %s@sha256:…)", name, svc.Image, svc.Image)
+			}
 			if svc.Ready == "" {
 				// Not an error, but it is the cause of the flake that follows:
 				// the gate starts the instant the container does, which is
@@ -554,7 +560,7 @@ func planRef(artifact config.Artifact, ref string) (planned string, hypothetical
 
 func (r *doctorReport) checkImagePlan(artifact config.Artifact, sha, ref string) {
 	planned, hypothetical := planRef(artifact, ref)
-	plan, err := publish.BuildPlan(artifact, sha, planned)
+	plan, err := publish.BuildPlan(artifact, sha, planned, true)
 	if err != nil {
 		r.fail("%v", err)
 		return

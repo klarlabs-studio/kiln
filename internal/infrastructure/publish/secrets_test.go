@@ -17,7 +17,7 @@ func TestBuildPlan_CarriesSecretsAsEnvNames(t *testing.T) {
 		Image:   "ghcr.io/acme/web",
 		Tags:    []config.Tag{config.TagSHA, config.TagLatest},
 		Secrets: map[string]string{"node_auth": "env://NODE_AUTH_TOKEN"},
-	}, "c3f7aca11112222333344445555666677778888", "refs/heads/main")
+	}, "c3f7aca11112222333344445555666677778888", "refs/heads/main", true)
 	if err != nil {
 		t.Fatalf("BuildPlan: %v", err)
 	}

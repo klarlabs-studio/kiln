@@ -219,3 +219,32 @@ func shortTimeout(t *testing.T) config.Duration {
 	}
 	return d
 }
+
+// A service is a third-party image running beside a gate that may be a
+// fork's (audit M6). It gets the restrictions that break no common image:
+// no privilege gain through setuid binaries, an init that reaps its
+// children, and a process cap. Not --cap-drop ALL: images that start as
+// root and switch user, postgres among them, need CHOWN and SETUID to.
+func TestAServiceRunsWithoutPrivilegeGain(t *testing.T) {
+	f := up(t)
+
+	set, err := service.New(f, nil).Start(t.Context(), postgres(), "run-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer set.Stop()
+
+	run := findCall(t, f, "docker run")
+	for _, want := range []string{"--security-opt no-new-privileges", "--init", "--pids-limit 512"} {
+		if !strings.Contains(run, want) {
+			t.Errorf("docker run = %q, want %s", run, want)
+		}
+	}
+	if strings.Contains(run, "--privileged") || strings.Contains(run, "--cap-add") {
+		t.Errorf("docker run = %q grants privileges", run)
+	}
+	// The flags precede the image: anything after it is the image's command.
+	if strings.Index(run, "--init") > strings.Index(run, "postgres:") {
+		t.Errorf("docker run = %q puts a flag after the image", run)
+	}
+}

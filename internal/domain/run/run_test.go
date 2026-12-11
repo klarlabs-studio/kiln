@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -207,5 +208,37 @@ func TestANilErrorStillFailsTheRun(t *testing.T) {
 
 	if r.Phase != PhaseFailed || r.Error == "" {
 		t.Errorf("phase=%s error=%q, want a failed run with a placeholder", r.Phase, r.Error)
+	}
+}
+
+// Clone must copy every slice, not only the ones that existed when it was
+// written: the in-memory store hands out clones, and a shared backing array
+// lets one reader's edit show up in another's run (audit M2, Tasks). This
+// walks Run by reflection, so a slice field added later is covered too.
+func TestCloneCopiesEverySlice(t *testing.T) {
+	r := New("abc", "", "push", false, "")
+	r.Tags = []string{"ghcr.io/x/y:latest"}
+	r.Artifacts = []Artifact{{Names: []string{"a"}}}
+	r.Tasks = []Task{{Name: "scan", OK: true}}
+
+	v := reflect.ValueOf(r).Elem()
+	for i := range v.NumField() {
+		if f := v.Field(i); f.Kind() == reflect.Slice && f.Len() == 0 {
+			t.Fatalf("test does not populate %s; add it above", v.Type().Field(i).Name)
+		}
+	}
+
+	cp := reflect.ValueOf(r.Clone()).Elem()
+	for i := range v.NumField() {
+		orig, clone := v.Field(i), cp.Field(i)
+		if orig.Kind() != reflect.Slice {
+			continue
+		}
+		if orig.Pointer() == clone.Pointer() {
+			t.Errorf("Clone shares %s with the original", v.Type().Field(i).Name)
+		}
+	}
+	if &r.Artifacts[0].Names[0] == &r.Clone().Artifacts[0].Names[0] {
+		t.Error("Clone shares an artifact's Names")
 	}
 }

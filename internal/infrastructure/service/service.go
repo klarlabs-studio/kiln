@@ -128,7 +128,16 @@ func (s *Runner) startAll(ctx context.Context, services map[string]config.Servic
 func (s *Runner) start(ctx context.Context, name string, spec config.Service, runID string) (Running, error) {
 	container := fmt.Sprintf("kiln-%s-%s", shortID(runID), name)
 
-	args := []string{"run", "--detach", "--rm", "--name", container}
+	args := []string{
+		"run", "--detach", "--rm", "--name", container,
+		// A third-party image beside a gate that may be a fork's: no
+		// privilege gain through setuid binaries, an init that reaps what
+		// the image forks, and a process cap. Not --cap-drop ALL: images
+		// that start as root and switch user (postgres) need CHOWN/SETUID.
+		"--security-opt", "no-new-privileges",
+		"--init",
+		"--pids-limit", "512",
+	}
 	for _, kv := range sortedEnv(spec.Env) {
 		args = append(args, "--env", kv)
 	}
