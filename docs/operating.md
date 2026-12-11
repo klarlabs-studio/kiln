@@ -795,6 +795,17 @@ the pull request as a fork: no secrets, no publish, no provenance skip.
 `"fork": true` can only make a run stricter. If `pr` and the ref name
 different pull requests, the request gets a 400.
 
+**The token asks for a build; it does not decide what the build is.** `push`
+and `tag` get the box's secrets, publish and the provenance skip, so kilnd
+checks the claim against its own clone first. A `push` must name a branch
+(`refs/heads/X`; no ref means the watched branch), and the commit must be on
+that branch, either `origin/X` or the local `X`. A `tag` must name
+`refs/tags/X`, and that tag must point at the commit. kilnd refuses a claim it
+cannot check with 400, and one the clone contradicts with 403. kilnd doesn't
+fetch, so fetch a commit that was just pushed before asking for it. Even so, a
+leaked `KILN_TOKEN` can still publish any commit that is already on a branch
+or tag. Treat the token like registry write access.
+
 Point the GitHub webhook at `/v1/github/webhook`, content type
 `application/json`, with `KILN_WEBHOOK_SECRET` as the secret. Subscribe to
 **Pushes** and **Pull requests**.
