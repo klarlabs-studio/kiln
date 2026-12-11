@@ -21,6 +21,24 @@ All notable changes to kiln are documented here. The format follows
   on every run, and a commit without a readable `.kiln.yaml` fails. What the
   box watches and schedules stays the checkout's. `kiln box install` carries
   the setting (audit H2, #131, from #66).
+- **MCP has parity with the CLI.** New read-only tools `kiln_runs`,
+  `kiln_boxes`, `kiln_box_log`, `kiln_verify`, `kiln_plan` and `kiln_attest`
+  run their CLI command in-process, so their output and exit codes are the
+  CLI's; `kiln_status` gains `box` and each task's result and kept files. A
+  test fails when a new command has neither a tool nor a stated exemption
+  (#160).
+- **`kiln status --box NAME|auto`, `kiln box list`, `kiln box log`.** A box
+  records runs in its own clone, so `kiln status` in another checkout (an
+  agent's worktree) found none. `auto` reads the ledger of the box watching
+  the same GitHub repository. Boxes are found by their schedule files, of
+  which only the working directory is read (#160).
+- **`kiln verify --bundle DIR` verifies offline** from an image saved with
+  `cosign save --dir`, against a pinned trusted root: the same chain as
+  online, with no registry or transparency-log access. A saved copy that
+  doesn't hold the named digest is refused, as is `--bundle` without a pinned
+  root (#163, from #66).
+- `kiln status --json` carries each task's kept files beside the run record
+  (#160).
 
 ### Security
 
@@ -96,6 +114,18 @@ All notable changes to kiln are documented here. The format follows
   image that isn't pinned by digest (audit M6, #133, from #66). Capabilities
   are not dropped: images that switch user at start, postgres among them,
   need them.
+- **On Linux, every run without secrets is confined with Landlock**: setup,
+  the gate, nox and tasks of a pull request can write only their worktree, a
+  scratch HOME and the untrusted Go cache, and can't read the box user's
+  home (`~/.aws`, `~/.docker/config.json`, an App key, kiln's token) or
+  kiln's environment through `/proc`. `KILN_CONFINE=auto|required|off`
+  (default `auto`); `kiln doctor` says which applies. Not covered: the
+  network, the docker socket, resource limits, macOS. A required CI job runs
+  the kernel tests on a Landlock kernel (audit M5, #159, split 7 of #66).
+- **A remote surface can't reach the engine without the claim check.** An
+  architecture test fails when a path from kilnd or MCP builds without
+  `boot.CheckClaim` first, or when a new file calls the engine unclassified
+  (audit H3, #162, split 5 of #66).
 
 ### Fixed
 
@@ -108,6 +138,17 @@ All notable changes to kiln are documented here. The format follows
 - SECURITY.md's release verification takes the version as `$VERSION`, like
   the README's. It pinned v0.1.0, so it failed for every later release, and a
   test now keeps both docs from pinning one tag (audit L1, #124, #137).
+- **Build-secret ids reach the provenance.** `publish` passed them to the
+  attester, but the predicate had no field for them, so the documented
+  `externalParameters.secretIds` was never written (audit M8, #136, #126).
+- **`kiln status` lists each task's result and its kept files**
+  (`.kiln/runs/<run>/<task>/…`), as the docs promised (audit L9, #136, #126).
+
+### Changed
+
+- CI enforces coverage floors for the trust-critical packages
+  (`.coverctl.yaml`); an architecture test keeps every one of them floored
+  and the gate on (audit L5, #164, from #66).
 
 ## [0.13.0] - 2026-12-11
 
