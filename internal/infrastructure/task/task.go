@@ -73,7 +73,13 @@ func (t *Runner) Run(ctx context.Context, req ports.TaskRequest) ports.TaskResul
 		environ = execx.ScrubbedEnviron()
 	}
 	// A path, not a credential: a fork task gets it too.
-	environ = gocache.Env(environ, t.GoCache)
+	cache := t.GoCache
+	if !req.Policy.Secrets {
+		// A task without secrets writes its own cache, never the trusted
+		// one signed builds read (#142).
+		cache = gocache.UntrustedDir(cache)
+	}
+	environ = gocache.Env(environ, cache)
 
 	cmd := execx.Cmd{
 		Name:   shell,

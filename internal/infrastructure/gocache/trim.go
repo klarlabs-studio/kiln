@@ -67,15 +67,33 @@ type entry struct {
 // first such error is returned with whatever was freed, because a box that
 // stops trimming on one stuck file grows without bound again.
 func (t *Trimmer) Trim(ctx context.Context) (ports.CacheTrimResult, error) {
+	// The untrusted cache beside it is kiln's too, and grows the same way.
+	var total ports.CacheTrimResult
+	var firstErr error
+	for _, dir := range []string{t.Dir, UntrustedDir(t.Dir)} {
+		res, err := t.trimDir(ctx, dir)
+		total.Files += res.Files
+		total.Freed += res.Freed
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return total, firstErr
+}
+
+func (t *Trimmer) trimDir(ctx context.Context, dir string) (ports.CacheTrimResult, error) {
 	var res ports.CacheTrimResult
-	if _, err := os.Stat(t.Dir); errors.Is(err, fs.ErrNotExist) {
+	if dir == "" {
 		return res, nil
 	}
-	if !Owned(t.Dir) {
-		return res, fmt.Errorf("%w: %s", ErrNotOwned, t.Dir)
+	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
+		return res, nil
+	}
+	if !Owned(dir) {
+		return res, fmt.Errorf("%w: %s", ErrNotOwned, dir)
 	}
 
-	entries, err := t.scan(ctx)
+	entries, err := t.scan(ctx, dir)
 	if err != nil {
 		return res, err
 	}
@@ -130,10 +148,10 @@ func (t *Trimmer) Trim(ctx context.Context) (ports.CacheTrimResult, error) {
 }
 
 // scan lists the cache's entries.
-func (t *Trimmer) scan(ctx context.Context) ([]entry, error) {
-	shards, err := os.ReadDir(t.Dir)
+func (t *Trimmer) scan(ctx context.Context, dir string) ([]entry, error) {
+	shards, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, fmt.Errorf("gocache: read %s: %w", t.Dir, err)
+		return nil, fmt.Errorf("gocache: read %s: %w", dir, err)
 	}
 	var out []entry
 	for _, shard := range shards {
@@ -143,7 +161,7 @@ func (t *Trimmer) scan(ctx context.Context) ([]entry, error) {
 		if !shard.IsDir() || !isShard(shard.Name()) {
 			continue
 		}
-		dir := filepath.Join(t.Dir, shard.Name())
+		dir := filepath.Join(dir, shard.Name())
 		files, err := os.ReadDir(dir)
 		if err != nil {
 			continue
