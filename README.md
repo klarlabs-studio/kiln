@@ -658,6 +658,7 @@ Each tick recomputes the full set of interesting refs and drops the ones a **suc
 
 - [`docs/configuration.md`](docs/configuration.md) — the full `.kiln.yaml` schema
 - [`docs/isolation.md`](docs/isolation.md) — the trust model, in detail
+- [`docs/threat-model.md`](docs/threat-model.md) — assets, trust boundaries, STRIDE per boundary, and the open security gaps
 - [`docs/operating.md`](docs/operating.md) — running it unattended, kilnd, troubleshooting
 - [`docs/rollops-handoff.md`](docs/rollops-handoff.md) — what RollOps consumes
 - [`docs/competitive.md`](docs/competitive.md) — the OSS CI landscape, and where kiln loses

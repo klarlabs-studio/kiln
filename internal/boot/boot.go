@@ -361,9 +361,13 @@ func claimGoCache(dir string, log ports.Logger) string {
 	if dir == "" {
 		return ""
 	}
-	if err := gocache.Claim(dir); err != nil {
-		log.Warn("not using a kiln go build cache; builds inherit GOCACHE", "dir", dir, "err", err)
-		return ""
+	// Both or neither: runs without secrets must never fall back to the
+	// cache trusted builds use (#142).
+	for _, d := range []string{dir, gocache.UntrustedDir(dir)} {
+		if err := gocache.Claim(d); err != nil {
+			log.Warn("not using a kiln go build cache; builds inherit GOCACHE", "dir", d, "err", err)
+			return ""
+		}
 	}
 	return dir
 }

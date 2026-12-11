@@ -69,6 +69,27 @@ same untrusted head. Kiln does not even run `warden verify` for a fork — there
 is no verdict it could produce that would change the answer, and not running is
 one less thing a hostile head can influence.
 
+## A fork runs only once a maintainer approves it
+
+Isolation withholds the operator's environment from a fork's code. It does not
+withhold the box's files: the gate runs as the box's user. So by default
+(`watch.forks: approved`) `kiln watch` builds a fork's head only once a
+maintainer has approved that exact commit in a pull request review
+([ADR 0006](adr/0006-a-fork-runs-only-once-a-maintainer-approves-its-head.md)).
+An approved fork still runs as a fork, with no secrets, no publish and no
+provenance skip.
+
+## Nothing a fork planted in the clone runs later
+
+A fork's gate runs in a worktree of the box's clone, and the clone's `.git`
+directory is shared and writable. Every process kiln starts, including the
+git that warden and goreleaser run, gets `core.hooksPath=/dev/null` and
+`core.fsmonitor=false` through `GIT_CONFIG_COUNT`. Environment configuration
+outranks the repository's own `.git/config`, so a hook or fsmonitor command a
+fork wrote into the clone never runs, not even in a later trusted run that has
+the operator's secrets. One consequence: git hooks do not run inside kiln's
+runs at all.
+
 ## Fail closed on "I don't know"
 
 Kiln asks GitHub whether a pull request head lives in the same repository.
@@ -135,6 +156,10 @@ internet make a machine build and sign a commit of their choosing.
 and holds no credential. `event=push` and `event=tag` are refused unless the
 operator set `KILN_MCP_ALLOW_RUN=1`, because those are the runs that publish
 and sign something real.
+Allowed or not, the agent never decides which commit is a push. kiln checks
+the claim against the clone with the same check kilnd uses for
+`POST /v1/run`: the commit must be the tip of the branch the ref names, and a
+tag must name the commit.
 
 The refusal message names the variable. An agent told "internal error" has no
 move except to give up or retry identically.

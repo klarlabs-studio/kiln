@@ -1,6 +1,7 @@
 package github
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/rand"
@@ -88,11 +89,26 @@ func (a *AppTokens) Token(ctx context.Context) (string, error) {
 }
 
 func (a *AppTokens) mint(ctx context.Context) (string, time.Time, error) {
+	// Scoped to this box's repository (#146). A token for the whole
+	// installation would let a build script in one repository (goreleaser
+	// gets GITHUB_TOKEN) write to every other repository the App can see.
+	// With no repository to scope to, mint nothing.
+	if a.Repo.Name == "" {
+		return "", time.Time{}, errors.New("github app: no repository to scope the installation token to; " +
+			"refusing to mint one for the whole installation")
+	}
 	installation, err := a.installation(ctx)
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	status, body, err := a.call(ctx, http.MethodPost, "/app/installations/"+installation+"/access_tokens")
+	scope, err := json.Marshal(map[string]any{
+		"repositories": []string{a.Repo.Name},
+		"permissions":  kilnPermissions(),
+	})
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	status, body, err := a.callWith(ctx, http.MethodPost, "/app/installations/"+installation+"/access_tokens", scope)
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("github app: mint installation token: %w", err)
 	}
@@ -150,6 +166,11 @@ func (a *AppTokens) installation(ctx context.Context) (string, error) {
 
 // call makes one request authenticated as the app itself.
 func (a *AppTokens) call(ctx context.Context, method, path string) (int, []byte, error) {
+	return a.callWith(ctx, method, path, nil)
+}
+
+// callWith is call with a JSON body.
+func (a *AppTokens) callWith(ctx context.Context, method, path string, payload []byte) (int, []byte, error) {
 	jwt, err := a.jwt()
 	if err != nil {
 		return 0, nil, err
@@ -158,9 +179,16 @@ func (a *AppTokens) call(ctx context.Context, method, path string) (int, []byte,
 	if base == "" {
 		base = DefaultBaseURL
 	}
-	req, err := http.NewRequestWithContext(ctx, method, base+path, http.NoBody)
+	var reqBody io.Reader = http.NoBody
+	if payload != nil {
+		reqBody = bytes.NewReader(payload)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, base+path, reqBody)
 	if err != nil {
 		return 0, nil, fmt.Errorf("build request: %w", err)
+	}
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Authorization", "Bearer "+jwt)
 	req.Header.Set("Accept", "application/vnd.github+json")

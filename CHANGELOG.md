@@ -8,13 +8,37 @@ All notable changes to kiln are documented here. The format follows
 
 ### Added
 
-- **`KILN_PIPELINE_FROM=commit`: a per-box opt-in to commit-authored
-  pipelines** (ADR 0005). By default, and as before, the box's checkout
-  authors `.kiln.yaml`. Opted in, a run that is not from a fork follows the
-  `.kiln.yaml` of the commit being built. The box logs a warning at boot and
-  on every run, and a commit without a readable `.kiln.yaml` fails. What the
-  box watches and schedules stays the checkout's. `kiln box install` carries
-  the setting (audit H2, from #66).
+- **A verification policy can pin where an artifact was built from:**
+  `source.repository` (scheme, `.git` and case ignored) and `source.refs`
+  (globs, any one matching), checked against the signed provenance as a
+  `source origin` link (#145). Without them any gated artifact on the key
+  verifies, a feature branch's included. `Checks()` says so when `refs` is
+  unset, and the example policy pins both.
+
+### Security
+
+- **Push authority is the watched branch's tip, of the box's own
+  repository.** kilnd built a signed webhook push to *any* branch, and any
+  repository's delivery whose commit the clone held, with push authority. A
+  `POST /v1/run` push (and an MCP one) was granted for any ancestor of the
+  branch, so an old commit could be rebuilt, re-signed and made `:latest`
+  again. Now a delivery for another repository, or a push to an unwatched
+  branch, is ignored (202); a box that can't name its repository ignores
+  every delivery; and a push claim must be the branch's tip. Affected: v0.1.0
+  through v0.13.0 (#144, part 1; moving tags follow).
+- **A fork's pull request runs on the box only once a maintainer approves
+  its head** (`watch.forks: approved`, the new default; ADR 0006). A fork's
+  code ran as the box's user, with the box's files in reach, as soon as the
+  pull request was open. Approval means an `APPROVED` review of that exact
+  commit by an owner, member or collaborator, and a new push needs a new one.
+  `watch.forks: all` restores the old behaviour, with a `kiln doctor`
+  warning; `off` builds no forks. Affected: v0.1.0 through v0.13.0 (#140).
+- **MCP `kiln_run` checks a push or tag claim against the clone**, as kilnd
+  does since 0.13.0 (#130). With `KILN_MCP_ALLOW_RUN=1`, an agent could claim
+  `event: push` for any commit the clone held and have it built, signed and
+  published with the box's credentials. Affected: v0.1.0 through v0.13.0,
+  MCP with `KILN_MCP_ALLOW_RUN=1` only. One check (`boot.CheckClaim`) now
+  serves both remote surfaces (#143, split 5 of #66).
 
 ## [0.13.0] - 2026-12-11
 
