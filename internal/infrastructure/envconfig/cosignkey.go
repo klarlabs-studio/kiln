@@ -68,5 +68,8 @@ func (e Env) Validate() error {
 	if err := gocache.Validate(e.GoCache, os.UserCacheDir); err != nil {
 		return err
 	}
+	if err := e.validatePipelineFrom(); err != nil {
+		return err
+	}
 	return e.validateGitHubApp()
 }

@@ -48,7 +48,7 @@ func newPublisher(f execx.Runner) *Docker {
 // derives its own from the same inputs, so the two cannot drift.
 func mustPlan(t *testing.T, art config.Artifact, commit, ref string) Plan {
 	t.Helper()
-	p, err := BuildPlan(art, commit, ref)
+	p, err := BuildPlan(art, commit, ref, true)
 	if err != nil {
 		t.Fatalf("BuildPlan: %v", err)
 	}
