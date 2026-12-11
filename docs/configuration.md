@@ -321,6 +321,9 @@ secret into. Nothing here changes that.
 The secret **ids**, never the values. Which credentials a build needed is part
 of how it was produced, and it is the question asked when one is rotated or
 leaked: *what did this token build?*
+They are in the SLSA predicate as
+`buildDefinition.externalParameters.secretIds`, sorted, and absent when the
+build used none.
 
 ## `kind: binaries`
 

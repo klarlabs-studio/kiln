@@ -43,6 +43,14 @@ All notable changes to kiln are documented here. The format follows
   `.kiln.yaml` naming `main` could rewrite it. The config now refuses to load,
   and `Propose` refuses again before any git command runs (audit H1, from #66).
 
+### Fixed
+
+- **Build-secret ids reach the provenance.** `publish` passed them to the
+  attester, but the predicate had no field for them, so the documented
+  `externalParameters.secretIds` was never written (audit M8, #126).
+- **`kiln status` lists each task's result and its kept files**
+  (`.kiln/runs/<run>/<task>/…`), as the docs promised (audit L9, #126).
+
 ## [0.12.0] - 2026-12-10
 
 ### Added
