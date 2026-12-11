@@ -16,7 +16,16 @@ import (
 // Every command also takes a machine build slot. A private slot directory
 // keeps the suite from sharing the real ones and, on a box that is building,
 // queueing behind it for the full wait before failing.
+//
+// And every watch tick is admitted by the machine's load (KILN_ADMIT_LOAD,
+// default 2 per core). On a loaded machine a tick waits up to KILN_ADMIT_WAIT
+// (10m): the suite hung on TestWatchOnceOnAFreshClone at load 52 until the
+// test binary timed out. The machine's load must not decide a test; the
+// admission tests set their own threshold through envconfig.Env.
 func TestMain(m *testing.M) {
+	if err := os.Setenv("KILN_ADMIT_LOAD", "0"); err != nil {
+		panic(err)
+	}
 	if err := os.Setenv("KILN_GOCACHE", "off"); err != nil {
 		panic(err)
 	}
