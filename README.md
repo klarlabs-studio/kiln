@@ -288,6 +288,7 @@ See [`examples/pipeline.example.yaml`](examples/pipeline.example.yaml) for the G
 | `KILN_COSIGN_SIGNING_CONFIG`, `KILN_COSIGN_TRUSTED_ROOT` | Log signatures to your own Sigstore instance instead of the public one: the signing config names the log, the trusted root is what cosign checks the entry against (`cosign signing-config create`, `cosign trusted-root create`). Both or neither. See [Signing](#signing). |
 | `GITHUB_TOKEN` / `GH_TOKEN` | Checks and pull request fork lookup |
 | `KILN_GITHUB_APP_ID`, `KILN_GITHUB_APP_INSTALLATION_ID`, `KILN_GITHUB_APP_KEY_FILE` | A GitHub App instead of a token: short-lived installation tokens, minted as needed. `kiln app create` registers one and prints the app id and key file lines. The installation id is optional; without it kiln looks up the installation for each repository. Wins over `GITHUB_TOKEN`. See [operating](docs/operating.md#a-github-app-instead-of-a-token). |
+| `KILN_PIPELINE_FROM` | Who authors `.kiln.yaml` for a run. Unset or `operator`: this box's checkout. `commit`: the commit being built, except from a fork, with a warning on every run. Opt-in per box; see [ADR 0005](docs/adr/0005-the-box-checkout-authors-the-pipeline.md). |
 | `KILN_MCP_ALLOW_RUN=1` | Permit push/tag runs on the MCP surface |
 | `KILN_ADDR` | kilnd bind address (default `127.0.0.1:8088`) |
 | `KILN_TOKEN` | kilnd bearer token — **required to boot** |

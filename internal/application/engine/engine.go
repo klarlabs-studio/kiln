@@ -86,6 +86,11 @@ type Engine struct {
 	// GitHub opens the pull requests tasks propose. Nil pushes the branch and
 	// stops there, which is the right behaviour on a box with no token: the
 	// work is not thrown away, it just needs a human to notice it.
+	// CommitPipeline, when set, lets the commit being built author its own
+	// pipeline, for runs that are not from a fork. Nil, the default, runs the
+	// pipeline the caller loaded from the box's checkout (ADR 0005). Only a
+	// box whose operator set KILN_PIPELINE_FROM=commit sets it.
+	CommitPipeline ports.CommitPipeline
 	// KilnVersion is the build stamp recorded in provenance as the builder's
 	// identity. Supplied rather than read from the binary: which build is
 	// running is a fact about the process, and the composition root is what
@@ -151,8 +156,14 @@ func New(e Engine) *Engine {
 // so callers should read the *Run even when err is non-nil.
 func (e *Engine) Execute(ctx context.Context, req Request) (*run.Run, error) {
 	r := run.New(req.SHA, req.Ref, req.Event.String(), req.Fork, req.Repo)
-	r.Inputs = e.Inputs(req.Pipeline)
 	log := e.Log.With("run", r.ID, "sha", run.ShortSHA(req.SHA), "event", req.Event.String())
+
+	pipeline, err := e.pipelineFor(ctx, req, log)
+	if err != nil {
+		return e.failed(r, err, log)
+	}
+	req.Pipeline = pipeline
+	r.Inputs = e.Inputs(req.Pipeline)
 
 	if err := validate(req); err != nil {
 		return e.failed(r, err, log)
@@ -200,6 +211,31 @@ func (e *Engine) Execute(ctx context.Context, req Request) (*run.Run, error) {
 	log.Info("run succeeded",
 		"skipped_prove", r.Skipped, "digest", r.Digest, "duration", r.Duration().String())
 	return r, nil
+}
+
+// pipelineFor is the pipeline that governs this run (ADR 0005).
+//
+// The box's checkout authors it unless the operator opted this box in to
+// commit-authored pipelines. Even then a fork's head never does: it would
+// choose its own routing, services and publish targets. A commit whose
+// pipeline cannot be read fails the run instead of falling back, because
+// the box's file is exactly what the operator opted out of.
+func (e *Engine) pipelineFor(ctx context.Context, req Request, log ports.Logger) (config.Pipeline, error) {
+	if e.CommitPipeline == nil {
+		return req.Pipeline, nil
+	}
+	if req.Fork {
+		log.Info("pipeline from the box checkout: a fork never supplies its own")
+		return req.Pipeline, nil
+	}
+	p, err := e.CommitPipeline.PipelineAt(ctx, req.Dir, req.SHA)
+	if err != nil {
+		return config.Pipeline{}, fmt.Errorf("KILN_PIPELINE_FROM=commit: the commit's pipeline: %w", err)
+	}
+	log.Warn("PIPELINE FROM THE COMMIT: this run follows the .kiln.yaml of the commit being built, "+
+		"not the box's checkout (KILN_PIPELINE_FROM=commit)",
+		"sha", req.SHA, "ref", req.Ref)
+	return p, nil
 }
 
 // failed records a run's failure and whose fault it was, so the next watch
