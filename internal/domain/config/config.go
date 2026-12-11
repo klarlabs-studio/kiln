@@ -339,6 +339,27 @@ type Watch struct {
 	// after v2.0.0 is built without it; this is for the rarer case of an
 	// overtaken tag on the same line that still has to be built.
 	SupersededTags bool `yaml:"superseded_tags"`
+
+	// Forks decides whether a pull request from a fork is built at all:
+	// "approved" (the default) once a maintainer approved its exact head,
+	// "all" without approval, "off" never. A fork's code runs on the box as
+	// the operator's user, so admitting it is the operator's call (ADR 0006).
+	Forks string `yaml:"forks,omitempty"`
+}
+
+// Fork admission modes for watch.forks.
+const (
+	ForksApproved = "approved"
+	ForksAll      = "all"
+	ForksOff      = "off"
+)
+
+// ForkAdmission is watch.forks, with its default.
+func (p Pipeline) ForkAdmission() string {
+	if p.Watch.Forks == "" {
+		return ForksApproved
+	}
+	return p.Watch.Forks
 }
 
 // Duration is a YAML-friendly time.Duration.
@@ -561,6 +582,12 @@ func (p Pipeline) validate() error {
 	}
 	if p.Kind != Kind {
 		return fmt.Errorf("kind must be %q, got %q", Kind, p.Kind)
+	}
+	switch p.Watch.Forks {
+	case "", ForksApproved, ForksAll, ForksOff:
+	default:
+		return fmt.Errorf("watch.forks must be %q (the default), %q or %q, got %q",
+			ForksApproved, ForksAll, ForksOff, p.Watch.Forks)
 	}
 	if p.Prove.From != "warden" {
 		return fmt.Errorf(
