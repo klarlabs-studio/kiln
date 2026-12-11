@@ -29,6 +29,7 @@ import (
 	"go.klarlabs.de/kiln/internal/application/engine"
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/boot"
+	"go.klarlabs.de/kiln/internal/domain/forge"
 	"go.klarlabs.de/kiln/internal/domain/isolation"
 	"go.klarlabs.de/kiln/internal/infrastructure/github"
 	"go.klarlabs.de/kiln/internal/infrastructure/lock"
@@ -64,6 +65,8 @@ type Server struct {
 
 	// background tracks in-flight webhook builds so Shutdown can wait for them.
 	background sync.WaitGroup
+	// runs admits one synchronous POST /v1/run at a time.
+	runs chan struct{}
 }
 
 // ErrNoToken reports a server that would have booted without authentication.
@@ -77,7 +80,10 @@ func New(deps *boot.Deps, token, webhookSecret string, log ports.Logger) (*Serve
 	if log == nil {
 		log = obs.Discard()
 	}
-	return &Server{Deps: deps, Log: log, Token: token, WebhookSecret: webhookSecret}, nil
+	return &Server{
+		Deps: deps, Log: log, Token: token, WebhookSecret: webhookSecret,
+		runs: make(chan struct{}, 1),
+	}, nil
 }
 
 // Handler builds the route table.
@@ -199,9 +205,37 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ref, err := s.Deps.CheckClaim(r.Context(), event, req.Ref, req.SHA)
+	if err != nil {
+		writeClaimError(w, err)
+		return
+	}
+
+	pr := req.PR
+	if fromRef := forge.PullFromRef(req.Ref); fromRef > 0 {
+		if pr != 0 && pr != fromRef {
+			writeError(w, http.StatusBadRequest,
+				fmt.Sprintf("ref %s names pull request %d but pr is %d", req.Ref, fromRef, pr))
+			return
+		}
+		pr = fromRef
+	}
+
+	// One synchronous run at a time. The request is held open for a whole
+	// build; a second caller is turned away rather than queued behind the
+	// repository lock, so one token cannot pin the box with stacked builds.
+	// Webhook builds are not affected: they answer 202 and wait on the lock.
+	select {
+	case s.runs <- struct{}{}:
+		defer func() { <-s.runs }()
+	default:
+		writeError(w, http.StatusTooManyRequests, "another run is already in progress on this box")
+		return
+	}
+
 	run, err := s.execute(r.Context(), github.Job{
-		SHA: req.SHA, Ref: req.Ref, Event: event, Fork: req.Fork,
-	}, req.PR)
+		SHA: req.SHA, Ref: ref, Event: event, Fork: req.Fork,
+	}, pr)
 	if err != nil && run.ID == "" {
 		// Nothing ran: a bad commit, an unreadable repository.
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -258,6 +292,9 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 
 	eventType := r.Header.Get(github.EventHeader)
 	job, err := github.ParseDelivery(eventType, body)
+	if err == nil {
+		err = s.admitDelivery(r.Context(), job)
+	}
 	if errors.Is(err, github.ErrIgnored) {
 		// Accepted and deliberately not acted on. A 4xx here would show up as
 		// a red delivery in the repository settings for an entirely normal
@@ -324,8 +361,18 @@ func (s *Server) execute(ctx context.Context, job github.Job, pr int) (mcpsrv.Ru
 	defer func() { _ = l.Release() }()
 
 	fork := job.Fork
-	if !fork && job.Event == isolation.EventPullRequest && pr > 0 {
-		fork = d.ResolvePullFork(ctx, pr)
+	if !fork && job.Event == isolation.EventPullRequest {
+		if pr > 0 {
+			fork = d.ResolvePullFork(ctx, pr)
+		} else {
+			// Nothing to look up, so nothing to say the head is ours. The
+			// permissive guess would hand the box's credentials to whoever
+			// wrote the head; the conservative one costs a re-prove.
+			s.Log.Warn("no pull request number: treating this pull request as a fork",
+				"sha", job.SHA, "ref", job.Ref,
+				"hint", `send "pr": N or "ref": "refs/pull/N/head"`)
+			fork = boot.ForkUnknown
+		}
 	}
 
 	output := &tailBuffer{max: maxLoggedOutput}
@@ -430,4 +477,38 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func writeError(w http.ResponseWriter, status int, message string) {
 	writeJSON(w, status, map[string]string{"error": message})
+}
+
+// admitDelivery ignores a signed delivery that is not this box's to build
+// (#144). The webhook secret may be shared across repositories, so the HMAC
+// says GitHub sent it, not that it is for this clone; and a push to a branch
+// the box does not watch is not a reviewed tip.
+func (s *Server) admitDelivery(ctx context.Context, job github.Job) error {
+	own := s.Deps.RepoName()
+	if own == "" {
+		return fmt.Errorf("%w: this box does not know its repository, so it cannot tell whose delivery this is",
+			github.ErrIgnored)
+	}
+	if !strings.EqualFold(job.Repo, own) {
+		return fmt.Errorf("%w: delivery for %s, this box builds %s", github.ErrIgnored, job.Repo, own)
+	}
+	if job.Event == isolation.EventPush {
+		watched := s.Deps.Pipeline.Watch.Ref
+		if watched == "" {
+			watched = "main"
+		}
+		if job.Ref != "refs/heads/"+watched {
+			return fmt.Errorf("%w: push to %s; this box builds pushes to refs/heads/%s", github.ErrIgnored, job.Ref, watched)
+		}
+	}
+	if job.Event == isolation.EventPush || job.Event == isolation.EventTag {
+		// The same check a POST /v1/run claim gets: a push is the branch's
+		// tip, a tag names the commit. A replayed old delivery names a commit
+		// that is no longer the tip, and building it would re-sign it and
+		// move :latest back.
+		if _, err := s.Deps.CheckClaim(ctx, job.Event, job.Ref, job.SHA); err != nil {
+			return fmt.Errorf("%w: %v", github.ErrIgnored, err)
+		}
+	}
+	return nil
 }
