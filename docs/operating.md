@@ -655,9 +655,11 @@ twelve hours; Go only trims entries unused for five days, so nothing kept up.
 Kiln now gives its builds a cache of their own. The gate, every task and a
 goreleaser release run with `GOCACHE` pointed at `<user cache>/kiln/go-build`
 (`~/Library/Caches/kiln/go-build` on a Mac, `~/.cache/kiln/go-build` on
-Linux) — for a fork pull request too, since a path is not a secret and a fork
-build left on the operator's cache would grow it just the same. Each tick then
-trims it:
+Linux). A run without secrets (a fork's gate, a same-repo pull request, a
+scrubbed task) gets the sibling `go-build-untrusted` instead. Go trusts what
+it finds in its cache, so a gate that could write the cache a release reads
+could put its own compiled code into a signed artifact. Trusted builds never
+read the untrusted cache. Each tick trims both:
 
 1. remove entries unused for more than 24 hours
 2. if still over `KILN_GOCACHE_MAX_SIZE` (default `10GiB`), remove the least
