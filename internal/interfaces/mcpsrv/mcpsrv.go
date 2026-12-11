@@ -111,6 +111,17 @@ type RunOutput struct {
 	// the same information, but a string comparison is easy to get wrong and a
 	// wrong one here reads a failure as a success.
 	Succeeded bool `json:"succeeded"`
+	// Tasks are each task's result and the files it kept, as kiln status
+	// prints them.
+	Tasks []TaskOutput `json:"tasks,omitempty"`
+}
+
+// TaskOutput is one task of a run.
+type TaskOutput struct {
+	Name string `json:"name"`
+	// Result is passed, failed, failed (tolerated) or not applicable.
+	Result string   `json:"result"`
+	Kept   []string `json:"kept,omitempty"`
 }
 
 // FromRun converts a run record.

@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strconv"
 
@@ -173,7 +174,12 @@ func (f *facade) Status(ctx context.Context, id, box string) (mcpsrv.RunOutput, 
 	if err != nil {
 		return mcpsrv.RunOutput{}, err
 	}
-	return mcpsrv.FromRun(r), nil
+	out := mcpsrv.FromRun(r)
+	kept := keptFiles(r, filepath.Dir(ledger.Path()))
+	for _, t := range r.Tasks {
+		out.Tasks = append(out.Tasks, mcpsrv.TaskOutput{Name: t.Name, Result: taskLabel(t), Kept: kept[t.Name]})
+	}
+	return out, nil
 }
 
 func (f *facade) Run(ctx context.Context, in mcpsrv.RunRequest) (mcpsrv.RunOutput, error) {

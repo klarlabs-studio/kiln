@@ -3,7 +3,10 @@ package cli
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
+
+	"go.klarlabs.de/kiln/internal/boot"
 
 	"go.klarlabs.de/kiln/internal/interfaces/mcpsrv"
 )
@@ -60,5 +63,53 @@ func TestAToolRunsTheCommandItStandsFor(t *testing.T) {
 	miss := (&facade{}).Exec(t.Context(), []string{"status", "no-such-run"})
 	if miss.ExitCode != ExitError || miss.Stderr == "" {
 		t.Errorf("a missing run should carry the CLI's exit code and message: %+v", miss)
+	}
+}
+
+// #136 taught `kiln status` each task's result and its kept files. The JSON
+// and the MCP tool say the same, from the same code, so an agent sees what
+// an operator sees.
+func TestStatusTasksAndKeptFilesReachJSONAndMCP(t *testing.T) {
+	repoWith(t, `apiVersion: kiln.klarlabs.de/v1
+kind: Pipeline
+on:
+  push: [prove]
+prove: {from: warden}
+tasks:
+  report:
+    on: [push]
+    run: echo covered > coverage.out
+    keep: ["coverage.out"]
+`)
+	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-pass", passingWarden))
+	if _, errOut, code := capture(t, "run", "--sha", "HEAD", "--event", "push", "--quiet"); code != ExitOK {
+		t.Fatalf("run failed with %d: %s", code, errOut)
+	}
+
+	out, _, code := capture(t, "status", "--json")
+	if code != ExitOK {
+		t.Fatalf("status --json: %d", code)
+	}
+	var cli struct {
+		Kept map[string][]string `json:"kept"`
+	}
+	if err := json.Unmarshal([]byte(out), &cli); err != nil {
+		t.Fatal(err)
+	}
+	if len(cli.Kept["report"]) != 1 || !strings.HasSuffix(cli.Kept["report"][0], "coverage.out") {
+		t.Errorf("status --json kept = %v\n%s", cli.Kept, out)
+	}
+
+	deps, err := boot.Build(t.Context(), boot.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mcp, err := (&facade{deps: deps}).Status(t.Context(), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mcp.Tasks) != 1 || mcp.Tasks[0].Name != "report" || mcp.Tasks[0].Result != "passed" ||
+		!slices.Equal(mcp.Tasks[0].Kept, cli.Kept["report"]) {
+		t.Errorf("kiln_status tasks = %+v, want the CLI's %v", mcp.Tasks, cli.Kept)
 	}
 }

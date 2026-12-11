@@ -41,11 +41,16 @@ func runStatus(ctx context.Context, args []string, io IO) error {
 	if err != nil {
 		return err
 	}
+	kept := keptFiles(r, filepath.Dir(ledger.Path()))
 	if *asJSON {
-		return writeJSON(io, r)
+		// The run record, plus what each task kept: the same as the text.
+		return writeJSON(io, struct {
+			*run.Run
+			Kept map[string][]string `json:"kept,omitempty"`
+		}{r, kept})
 	}
 	printStatus(io, r)
-	printTasks(io, r, filepath.Dir(deps.Store.Path()))
+	printTasks(io, r, kept)
 	return nil
 }
 
@@ -155,17 +160,32 @@ func printStatus(io IO, r *run.Run) {
 
 // printTasks shows what each task did, and the files it kept: the worktree
 // is gone by the time anyone asks, and the kept copy is the only one.
-func printTasks(io IO, r *run.Run, keepRoot string) {
+func printTasks(io IO, r *run.Run, kept map[string][]string) {
 	for _, t := range r.Tasks {
 		io.printf("task    %s %s\n", t.Name, taskLabel(t))
+		for _, path := range kept[t.Name] {
+			io.printf("  kept  %s\n", path)
+		}
+	}
+}
+
+// keptFiles lists, per task, the files it kept for this run under keepRoot
+// (.kiln/runs/<run>/<task>/). One reading for the text, the JSON and MCP.
+func keptFiles(r *run.Run, keepRoot string) map[string][]string {
+	out := map[string][]string{}
+	for _, t := range r.Tasks {
 		dir := task.KeepDir(keepRoot, r.ID, t.Name)
 		_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 			if err == nil && !d.IsDir() {
-				io.printf("  kept  %s\n", path)
+				out[t.Name] = append(out[t.Name], path)
 			}
 			return nil
 		})
 	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func taskLabel(t run.Task) string {
