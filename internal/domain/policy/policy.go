@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -97,6 +98,14 @@ type Source struct {
 	// source gate at all is a normal thing to verify, and reporting it as
 	// broken would train people to ignore the tool.
 	Required bool `yaml:"required,omitempty"`
+	// Repository is where the artifact must have been built from, as the
+	// signed provenance names it (github.com/org/app; scheme, .git and case
+	// are ignored). Empty is no constraint.
+	Repository string `yaml:"repository,omitempty"`
+	// Refs are the refs it may have been built from, as globs
+	// (refs/heads/main, refs/tags/v*); any one matching is enough. Empty is
+	// no constraint, and then a feature branch's artifact verifies too.
+	Refs []string `yaml:"refs,omitempty"`
 }
 
 // Parse reads and validates a policy.
@@ -127,6 +136,11 @@ func Parse(r io.Reader) (Policy, error) {
 }
 
 func (p Policy) validate() error {
+	for _, ref := range p.Source.Refs {
+		if _, err := path.Match(ref, ""); err != nil {
+			return fmt.Errorf("source.refs: %q is not a valid pattern: %w", ref, err)
+		}
+	}
 	if p.APIVersion != APIVersion {
 		return fmt.Errorf("policy: apiVersion %q, want %q", p.APIVersion, APIVersion)
 	}
@@ -209,6 +223,14 @@ func (p Policy) Checks() []string {
 	}
 	if len(p.Source.Levels) > 0 {
 		out = append(out, "reaching "+strings.Join(p.Source.Levels, ", "))
+	}
+	if p.Source.Repository != "" {
+		out = append(out, "built from "+p.Source.Repository)
+	}
+	if len(p.Source.Refs) > 0 {
+		out = append(out, "built from ref "+strings.Join(p.Source.Refs, " or "))
+	} else {
+		out = append(out, "built from any ref (no source.refs)")
 	}
 	return out
 }
