@@ -8,6 +8,16 @@ All notable changes to kiln are documented here. The format follows
 
 ### Security
 
+- **GitHub App tokens are scoped to the box's repository.** Installation
+  tokens were minted for the whole installation, with every permission the
+  App had, and goreleaser gets the token as `GITHUB_TOKEN`. So one
+  repository's release could write to every other repository the App was
+  installed on. Tokens now name the one repository and kiln's five
+  permissions, and a box without a repository mints none. Affected: v0.8.0
+  through v0.13.0 (#146).
+
+### Security
+
 - **MCP `kiln_run` checks a push or tag claim against the clone**, as kilnd
   does since 0.13.0 (#130). With `KILN_MCP_ALLOW_RUN=1`, an agent could claim
   `event: push` for any commit the clone held and have it built, signed and
