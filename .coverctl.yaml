@@ -4,8 +4,8 @@
 # internal/arch/coverage_test.go fails if a trust-critical package loses
 # its floor or CI stops enforcing it.
 #
-# Each floor is the package's coverage on 2026-12-11 (main at 0945faa)
-# less about three points, so a test reshuffle does not fail the build
+# Each floor is the package's coverage on 2026-12-11 (main at 0945faa),
+# as CI measures it on Linux, less about three points, so a test reshuffle does not fail the build
 # and a fix that drops its tests does. Raise a floor when coverage rises;
 # lowering one is a decision for review, not a fix for a red build.
 # Other packages are not gated: a default without a measured baseline
@@ -34,8 +34,11 @@ policy:
       match: ["./internal/boot", "./internal/boot/..."]
       min: 65
     - name: execx
+      # Measured on Linux, where CI runs: 72.5%. The Landlock trampoline
+      # (confine_linux.go) runs in the re-executed child, whose coverage the
+      # profile does not count; its kernel tests prove it instead.
       match: ["./internal/infrastructure/execx", "./internal/infrastructure/execx/..."]
-      min: 75
+      min: 70
     - name: prove
       match: ["./internal/infrastructure/prove", "./internal/infrastructure/prove/..."]
       min: 80
