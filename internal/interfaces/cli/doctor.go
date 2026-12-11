@@ -136,6 +136,14 @@ func (r *doctorReport) collect(ctx context.Context, deps *boot.Deps, sha, ref st
 		r.checkArtifacts(ctx, deps, sha, ref)
 	}
 
+	if deps.Pipeline.WatchPullRequests() && deps.Pipeline.ForkAdmission() == config.ForksAll {
+		// A fork's code runs as this user with this user's files in reach;
+		// only its environment is scrubbed (ADR 0006).
+		r.section("forks")
+		r.warn("watch.forks: all builds every fork pull request without approval, as this user; " +
+			"the default, approved, waits for a maintainer's approving review of the exact head")
+	}
+
 	if len(deps.Pipeline.Services) > 0 {
 		r.section("services")
 		for _, name := range slices.Sorted(maps.Keys(deps.Pipeline.Services)) {

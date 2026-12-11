@@ -1286,3 +1286,18 @@ services:
 		t.Errorf("doctor warned about a pinned image:\n%s", out)
 	}
 }
+
+func TestDoctorWarnsWhenEveryForkIsAdmitted(t *testing.T) {
+	repoWith(t, `apiVersion: kiln.klarlabs.de/v1
+kind: Pipeline
+on:
+  pull_request: [prove]
+prove: {from: warden}
+watch:
+  forks: all
+`)
+	out, _, _ := capture(t, "doctor")
+	if !strings.Contains(out, "watch.forks: all builds every fork pull request without approval") {
+		t.Errorf("doctor did not warn about forks: all:\n%s", out)
+	}
+}

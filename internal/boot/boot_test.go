@@ -9,6 +9,7 @@ import (
 
 	"go.klarlabs.de/kiln/internal/gittest"
 	"go.klarlabs.de/kiln/internal/infrastructure/envconfig"
+	"go.klarlabs.de/kiln/internal/infrastructure/gocache"
 	"go.klarlabs.de/kiln/internal/infrastructure/obs"
 	"go.klarlabs.de/kiln/internal/infrastructure/publish"
 )
@@ -267,5 +268,22 @@ func TestALocalRemoteNamesNoSource(t *testing.T) {
 
 	if got := deps.RepoName(); got != "" {
 		t.Errorf("RepoName() = %q for a local path, want empty", got)
+	}
+}
+
+// Boot claims the untrusted cache beside kiln's own, so runs without
+// secrets have a cache of their own from the first run (#142).
+func TestBuildClaimsTheUntrustedGoCache(t *testing.T) {
+	repo := gittest.New(t)
+	repo.Commit("first", "app.txt", "one\n")
+	e := env(t)
+	e.GoCache = filepath.Join(t.TempDir(), "go-build")
+
+	deps := build(t, repo.Dir, e)
+	if deps.Env.GoCache == "" {
+		t.Fatal("boot gave up the kiln cache")
+	}
+	if !gocache.Owned(gocache.UntrustedDir(deps.Env.GoCache)) {
+		t.Error("the untrusted cache was not claimed")
 	}
 }

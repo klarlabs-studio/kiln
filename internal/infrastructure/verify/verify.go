@@ -157,6 +157,10 @@ type Options struct {
 	// same command and the same report is what makes this tool adoptable by
 	// people who will never run kiln.
 	AllowedBuilders []string
+	// SourceRepository and SourceRefs constrain where the artifact was built
+	// from, read from the signed provenance (#145). Empty is no constraint.
+	SourceRepository string
+	SourceRefs       []string
 
 	// SourceKeys are the gate's own public keys, base64 ed25519.
 	//
@@ -213,6 +217,9 @@ func (v *Verifier) Verify(ctx context.Context, opts Options) (Report, error) {
 	if stmt != nil {
 		report.Statement = stmt
 		report.Links = append(report.Links, checkBuilder(*stmt, opts.AllowedBuilders))
+		if link, ok := checkOrigin(*stmt, opts); ok {
+			report.Links = append(report.Links, link)
+		}
 		report.Links = append(report.Links, v.checkSource(ctx, opts, *stmt))
 	}
 

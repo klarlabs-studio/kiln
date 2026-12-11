@@ -164,3 +164,21 @@ func TestTrimStopsOnACancelledContext(t *testing.T) {
 		t.Error("want the cancellation reported")
 	}
 }
+
+// The untrusted cache grows like the trusted one, so the same trim covers it.
+func TestTrimAlsoSweepsTheUntrustedCache(t *testing.T) {
+	dir := claimed(t)
+	untrusted := UntrustedDir(dir)
+	if err := Claim(untrusted); err != nil {
+		t.Fatal(err)
+	}
+	stale := writeEntry(t, untrusted, "00", "aaaa-d", 100, now.Add(-25*time.Hour))
+
+	res, err := trimmer(dir, 0).Trim(t.Context())
+	if err != nil {
+		t.Fatalf("Trim: %v", err)
+	}
+	if exists(stale) || res.Files != 1 {
+		t.Errorf("the untrusted cache was not trimmed: %+v", res)
+	}
+}

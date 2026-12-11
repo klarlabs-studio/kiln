@@ -61,6 +61,13 @@ type Forge interface {
 	ListOpenPulls(ctx context.Context) ([]forge.Pull, error)
 }
 
+// ForkApprover answers whether a maintainer approved a fork pull request's
+// exact head. A Forge that does not implement it cannot admit forks under
+// watch.forks: approved (ADR 0006).
+type ForkApprover interface {
+	ForkApproved(ctx context.Context, number int, sha string) (bool, error)
+}
+
 // Watcher discovers and executes work.
 type Watcher struct {
 	Engine *engine.Engine
@@ -1002,7 +1009,7 @@ func (w *Watcher) pullJobs(ctx context.Context, branchTip string, pulls openPull
 	log := w.logger()
 
 	var jobs []Job
-	var closed int
+	var closed, held int
 	for _, r := range refs {
 		number, convErr := pullNumber(r.Name)
 		if convErr != nil {
@@ -1018,6 +1025,10 @@ func (w *Watcher) pullJobs(ctx context.Context, branchTip string, pulls openPull
 			closed++
 			continue
 		}
+		if fork && !w.admitFork(ctx, number, sha) {
+			held++
+			continue
+		}
 		jobs = append(jobs, Job{
 			SHA:   sha,
 			Ref:   fmt.Sprintf("refs/pull/%d/head", number),
@@ -1025,6 +1036,11 @@ func (w *Watcher) pullJobs(ctx context.Context, branchTip string, pulls openPull
 			Fork:  fork,
 			Label: fmt.Sprintf("PR #%d", number),
 		})
+	}
+	if held > 0 {
+		log.Info("holding fork pull requests until a maintainer approves their head",
+			"count", held, "watch.forks", w.Pipeline.ForkAdmission(),
+			"how", "approve the pull request on GitHub; a new push needs a new approval")
 	}
 	// Said out loud: a box that quietly builds nothing looks identical to a
 	// box that is broken, and "why is my pull request not being gated" is the
@@ -1065,6 +1081,32 @@ func pullDecision(number int, open map[int]bool, authoritative bool, merged func
 		// alternative hands an unknown author the operator's credentials.
 		return true, true
 	}
+}
+
+// admitFork decides whether a fork's head runs on this box at all (ADR 0006).
+//
+// A fork's code runs as the operator's user; isolation withholds secrets from
+// its environment, not the box's files from its reach. So under the default,
+// approved, a fork is built only once a maintainer approved that exact
+// commit. Anything that cannot say so (no approval support, no token, an API
+// error) is a no: an unanswered question does not admit a stranger's code.
+func (w *Watcher) admitFork(ctx context.Context, number int, sha string) bool {
+	switch w.Pipeline.ForkAdmission() {
+	case config.ForksAll:
+		return true
+	case config.ForksOff:
+		return false
+	}
+	approver, ok := w.Forge.(ForkApprover)
+	if w.Forge == nil || !ok || !w.Forge.Enabled() {
+		return false
+	}
+	approved, err := approver.ForkApproved(ctx, number, sha)
+	if err != nil {
+		w.logger().Warn("could not check a fork's approval: not building it", "pr", number, "err", err)
+		return false
+	}
+	return approved
 }
 
 // openPulls is GitHub's answer to "which pull requests are open", asked once

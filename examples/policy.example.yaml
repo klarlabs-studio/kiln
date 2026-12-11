@@ -53,3 +53,7 @@ source:
   # thing to verify, and reporting it as broken teaches people to ignore the
   # tool. On, an unestablished verdict is a failure rather than a caveat.
   required: true
+  # Where it must have been built from, read from the signed provenance. Without
+  # these, any gated artifact on the key verifies, a feature branch's included.
+  repository: github.com/klarlabs-studio/kiln
+  refs: ["refs/heads/main", "refs/tags/v*"]

@@ -38,8 +38,8 @@ func TestATaskUsesKilnsGoCache(t *testing.T) {
 func TestAForkTaskUsesKilnsGoCacheAndStillCannotReadSecrets(t *testing.T) {
 	t.Setenv("GITHUB_TOKEN", "super-secret-value")
 	out := runWithCache(t, "/cache/kiln/go-build", isolation.For(isolation.EventPullRequest, true))
-	if !strings.Contains(out, "gocache=[/cache/kiln/go-build]") {
-		t.Errorf("output = %q, want kiln's GOCACHE on a fork too", strings.TrimSpace(out))
+	if !strings.Contains(out, "gocache=[/cache/kiln/go-build-untrusted]") {
+		t.Errorf("output = %q, want kiln's untrusted GOCACHE on a fork, never the trusted one (#142)", strings.TrimSpace(out))
 	}
 	if strings.Contains(out, "super-secret-value") {
 		t.Error("a fork task read GITHUB_TOKEN")
