@@ -1333,3 +1333,25 @@ watch:
 		t.Errorf("doctor did not warn about forks: all:\n%s", out)
 	}
 }
+
+// Pull requests are watched by default, so doctor says whether their code
+// runs confined to its worktree on this machine (#66 split 7).
+func TestDoctorSaysWhetherUntrustedRunsAreConfined(t *testing.T) {
+	repoWith(t, "")
+	t.Setenv("KILN_CONFINE", "off")
+
+	out, _, _ := capture(t, "doctor")
+	if !strings.Contains(out, "confinement") || !strings.Contains(out, "KILN_CONFINE=off") {
+		t.Errorf("doctor should report the confinement of untrusted runs:\n%s", out)
+	}
+}
+
+func TestDoctorFailsAnUnknownConfineMode(t *testing.T) {
+	repoWith(t, "")
+	t.Setenv("KILN_CONFINE", "of")
+
+	out, _, code := capture(t, "doctor")
+	if code == 0 || !strings.Contains(out, "KILN_CONFINE") {
+		t.Errorf("an unreadable KILN_CONFINE must fail doctor (exit %d):\n%s", code, out)
+	}
+}
