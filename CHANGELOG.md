@@ -6,6 +6,15 @@ All notable changes to kiln are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **A verification policy can pin where an artifact was built from:**
+  `source.repository` (scheme, `.git` and case ignored) and `source.refs`
+  (globs, any one matching), checked against the signed provenance as a
+  `source origin` link (#145). Without them any gated artifact on the key
+  verifies, a feature branch's included. `Checks()` says so when `refs` is
+  unset, and the example policy pins both.
+
 ### Security
 
 - **MCP `kiln_run` checks a push or tag claim against the clone**, as kilnd
