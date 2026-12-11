@@ -288,6 +288,7 @@ See [`examples/pipeline.example.yaml`](examples/pipeline.example.yaml) for the G
 | `KILN_COSIGN_SIGNING_CONFIG`, `KILN_COSIGN_TRUSTED_ROOT` | Log signatures to your own Sigstore instance instead of the public one: the signing config names the log, the trusted root is what cosign checks the entry against (`cosign signing-config create`, `cosign trusted-root create`). Both or neither. See [Signing](#signing). |
 | `GITHUB_TOKEN` / `GH_TOKEN` | Checks and pull request fork lookup |
 | `KILN_GITHUB_APP_ID`, `KILN_GITHUB_APP_INSTALLATION_ID`, `KILN_GITHUB_APP_KEY_FILE` | A GitHub App instead of a token: short-lived installation tokens, minted as needed. `kiln app create` registers one and prints the app id and key file lines. The installation id is optional; without it kiln looks up the installation for each repository. Wins over `GITHUB_TOKEN`. See [operating](docs/operating.md#a-github-app-instead-of-a-token). |
+| `KILN_PIPELINE_FROM` | Who authors `.kiln.yaml` for a run. Unset or `operator`: this box's checkout. `commit`: the commit being built, except from a fork, with a warning on every run. Opt-in per box; see [ADR 0005](docs/adr/0005-the-box-checkout-authors-the-pipeline.md). |
 | `KILN_MCP_ALLOW_RUN=1` | Permit push/tag runs on the MCP surface |
 | `KILN_ADDR` | kilnd bind address (default `127.0.0.1:8088`) |
 | `KILN_TOKEN` | kilnd bearer token — **required to boot** |
@@ -296,7 +297,7 @@ See [`examples/pipeline.example.yaml`](examples/pipeline.example.yaml) for the G
 | `GITHUB_REPOSITORY` | `owner/name`, when the git remote is absent |
 | `KILN_PHASE_TIMEOUT` | Bound on each phase (default `45m`; `0` disables) |
 | `KILN_BUILD_CACHE_MAX_AGE` | Prune docker build cache older than this (default `168h`; `0` disables) |
-| `KILN_GOCACHE` | Go build cache for the gate, tasks and releases, trimmed each tick (default `<user cache>/kiln/go-build`; an absolute path; `off` inherits `GOCACHE` and trims nothing). An explicit `GOCACHE` in kiln's environment always wins. See [operating](docs/operating.md#the-go-build-cache). |
+| `KILN_GOCACHE` | Base of the per-box Go build caches for the gate, tasks and releases, trimmed each tick (default `<user cache>/kiln/go-build`; an absolute path; `off` inherits `GOCACHE` and trims nothing). An explicit `GOCACHE` in kiln's environment always wins. See [operating](docs/operating.md#the-go-build-cache). |
 | `KILN_GOCACHE_MAX_SIZE` | Cap on that cache after dropping entries unused for 24h (default `10GiB`; `0` keeps only the 24h sweep) |
 | `KILN_MAX_PARALLEL` | Builds that may run at once on this machine, across every repository and process (default `1`; `0` disables). See [operating](docs/operating.md#concurrency). |
 | `KILN_OVERSUBSCRIBED_LOAD` | Load per core at or above which a gate failure is inconclusive and retried rather than held against the commit (default `3`; `0` disables). See [operating](docs/operating.md#inconclusive-the-machine-was-oversubscribed). |

@@ -59,7 +59,7 @@ func newHarness(t *testing.T) *harness {
 			if h.pubErr != nil {
 				return ports.PublishResult{}, h.pubErr
 			}
-			plan, err := publish.BuildPlan(req.Artifact, req.SHA, req.Ref)
+			plan, err := publish.BuildPlan(req.Artifact, req.SHA, req.Ref, true)
 			if err != nil {
 				return ports.PublishResult{}, err
 			}
