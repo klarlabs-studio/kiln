@@ -63,7 +63,7 @@ func materialize(cloneDir, worktreeDir string, paths []string, policy isolation.
 			// to be lying in the clone.
 			continue
 		}
-		if err := copyTree(src, dst, info); err != nil {
+		if err := copyTree(src, dst, info, policy.Secrets); err != nil {
 			return fmt.Errorf("materialize %s: %w", p, err)
 		}
 	}
@@ -105,9 +105,14 @@ func contained(root, p string) (string, error) {
 // and a build that rewrites a file in place gets a copy-on-write from the
 // tooling rather than corrupting the clone — the same trade warden already
 // makes for its own validation worktree.
-func copyTree(src, dst string, info os.FileInfo) error {
+//
+// Only for a run that holds secrets: a hard link is the clone's own file, so
+// a run without them (a same-repo pull request) writing to it in the
+// worktree would change what the next signed build materialises (#142).
+// Those runs get copies.
+func copyTree(src, dst string, info os.FileInfo, link bool) error {
 	if !info.IsDir() {
-		return linkOrCopy(src, dst, info)
+		return linkOrCopy(src, dst, info, link)
 	}
 	return filepath.Walk(src, func(path string, fi os.FileInfo, err error) error {
 		if err != nil {
@@ -130,17 +135,19 @@ func copyTree(src, dst string, info os.FileInfo) error {
 			}
 			return os.Symlink(link, target)
 		default:
-			return linkOrCopy(path, target, fi)
+			return linkOrCopy(path, target, fi, link)
 		}
 	})
 }
 
-func linkOrCopy(src, dst string, fi os.FileInfo) error {
+func linkOrCopy(src, dst string, fi os.FileInfo, link bool) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
-	if err := os.Link(src, dst); err == nil {
-		return nil
+	if link {
+		if err := os.Link(src, dst); err == nil {
+			return nil
+		}
 	}
 	// A different filesystem, or a link count already at its limit.
 	in, err := os.Open(src) //nolint:gosec // path is contained above
