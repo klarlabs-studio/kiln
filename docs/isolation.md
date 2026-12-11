@@ -68,6 +68,17 @@ maintainer has approved that exact commit in a pull request review
 An approved fork still runs as a fork, with no secrets, no publish and no
 provenance skip.
 
+## Nothing a fork planted in the clone runs later
+
+A fork's gate runs in a worktree of the box's clone, and the clone's `.git`
+directory is shared and writable. Every process kiln starts, including the
+git that warden and goreleaser run, gets `core.hooksPath=/dev/null` and
+`core.fsmonitor=false` through `GIT_CONFIG_COUNT`. Environment configuration
+outranks the repository's own `.git/config`, so a hook or fsmonitor command a
+fork wrote into the clone never runs, not even in a later trusted run that has
+the operator's secrets. One consequence: git hooks do not run inside kiln's
+runs at all.
+
 ## Fail closed on "I don't know"
 
 Kiln asks GitHub whether a pull request head lives in the same repository.
