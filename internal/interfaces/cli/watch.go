@@ -17,6 +17,7 @@ import (
 	"go.klarlabs.de/kiln/internal/boot"
 	"go.klarlabs.de/kiln/internal/domain/run"
 	"go.klarlabs.de/kiln/internal/infrastructure/gitcli"
+	"go.klarlabs.de/kiln/internal/infrastructure/github"
 	"go.klarlabs.de/kiln/internal/infrastructure/gocache"
 	"go.klarlabs.de/kiln/internal/infrastructure/health"
 	"go.klarlabs.de/kiln/internal/infrastructure/loadavg"
@@ -370,3 +371,7 @@ func digestSuffix(o watch.Outcome) string {
 	}
 	return " → " + o.Run.Digest
 }
+
+// The box's GitHub client must answer fork approval, or every fork waits
+// forever under the default watch.forks: approved (ADR 0006).
+var _ watch.ForkApprover = (*github.Client)(nil)

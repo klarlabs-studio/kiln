@@ -550,3 +550,79 @@ services:
 		}
 	}
 }
+func TestProposalBranchMustBeKilnOwned(t *testing.T) {
+	doc := minimal + `
+tasks:
+  remediate:
+    on: [push]
+    run: echo x
+    pull_request:
+      branch: main
+      title: pwned
+`
+	err := parseErr(t, doc)
+	if !strings.Contains(err.Error(), "kiln/") {
+		t.Errorf("want a kiln/ namespace refusal, got %v", err)
+	}
+}
+
+func TestEmptyProposalBaseIsTheWatchedRef(t *testing.T) {
+	// An empty base is the watched branch. Equality is judged against that,
+	// not against the empty string.
+	err := parseErr(t, minimal+`
+watch:
+  ref: kiln/docs
+tasks:
+  remediate:
+    on: [push]
+    run: echo x
+    pull_request:
+      branch: kiln/docs
+      title: pwned
+`)
+	if err == nil || !strings.Contains(err.Error(), "watched branch") {
+		t.Errorf("want a watched-branch refusal when base is empty, got %v", err)
+	}
+}
+
+func TestResolvedBasePrefersExplicitThenWatchedThenMain(t *testing.T) {
+	if got := (PullRequest{Base: "develop"}).ResolvedBase("release"); got != "develop" {
+		t.Errorf("explicit base = %q", got)
+	}
+	if got := (PullRequest{}).ResolvedBase("release"); got != "release" {
+		t.Errorf("empty base = %q, want the watched ref", got)
+	}
+	if got := (PullRequest{}).ResolvedBase(""); got != "main" {
+		t.Errorf("no watched ref = %q, want main", got)
+	}
+}
+
+func TestProposalBranchInKilnNamespaceLoads(t *testing.T) {
+	p := parse(t, minimal+`
+tasks:
+  remediate:
+    on: [push]
+    run: echo x
+    pull_request:
+      branch: kiln/remediate
+      title: chore
+`)
+	if p.Tasks["remediate"].PullRequest.Branch != "kiln/remediate" {
+		t.Errorf("branch = %q", p.Tasks["remediate"].PullRequest.Branch)
+	}
+}
+
+func TestWatchForks(t *testing.T) {
+	if got := parse(t, minimal).ForkAdmission(); got != ForksApproved {
+		t.Errorf("default fork admission %q, want %q", got, ForksApproved)
+	}
+	for _, v := range []string{"approved", "all", "off"} {
+		if got := parse(t, minimal+"\nwatch:\n  forks: "+v+"\n").ForkAdmission(); got != v {
+			t.Errorf("forks: %s read as %q", v, got)
+		}
+	}
+	err := parseErr(t, minimal+"\nwatch:\n  forks: yes\n")
+	if !strings.Contains(err.Error(), "watch.forks") {
+		t.Errorf("an unknown watch.forks value was not refused by name: %v", err)
+	}
+}

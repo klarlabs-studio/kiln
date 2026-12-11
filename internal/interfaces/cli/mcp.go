@@ -177,6 +177,13 @@ func (f *facade) Status(_ context.Context, id string) (mcpsrv.RunOutput, error) 
 func (f *facade) Run(ctx context.Context, in mcpsrv.RunRequest) (mcpsrv.RunOutput, error) {
 	d := f.deps
 
+	// An agent asks for a build; the clone says what the build is. A push
+	// or tag claim the clone does not bear out is refused, as kilnd refuses
+	// it (boot.CheckClaim).
+	claimedRef, err := d.CheckClaim(ctx, in.Event, in.Ref, in.SHA)
+	if err != nil {
+		return mcpsrv.RunOutput{}, err
+	}
 	sha, err := worktree.ResolveSHA(ctx, d.Runner, d.Dir, in.SHA)
 	if err != nil {
 		return mcpsrv.RunOutput{}, err
@@ -192,7 +199,7 @@ func (f *facade) Run(ctx context.Context, in mcpsrv.RunRequest) (mcpsrv.RunOutpu
 		}
 	}
 
-	ref := in.Ref
+	ref := claimedRef
 	if ref == "" && in.Event == isolation.EventPullRequest && in.PR > 0 {
 		ref = "refs/pull/" + strconv.Itoa(in.PR) + "/head"
 	}

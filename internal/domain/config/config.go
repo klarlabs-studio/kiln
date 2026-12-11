@@ -21,6 +21,8 @@ import (
 	"strings"
 	"time"
 
+	"go.klarlabs.de/kiln/internal/domain/write"
+
 	"gopkg.in/yaml.v3"
 )
 
@@ -140,8 +142,20 @@ type PullRequest struct {
 	Title  string   `yaml:"title"`
 	Body   string   `yaml:"body,omitempty"`
 	Labels []string `yaml:"labels,omitempty"`
-	// Base is the target branch. Empty means the repository default.
+	// Base is the target branch. Empty means the watched ref.
 	Base string `yaml:"base,omitempty"`
+}
+
+// ResolvedBase is the branch a proposal targets: Base, else the operator's
+// watched ref, else main, the same default Watch has.
+func (pr PullRequest) ResolvedBase(watched string) string {
+	if base := strings.TrimSpace(pr.Base); base != "" {
+		return base
+	}
+	if w := strings.TrimSpace(watched); w != "" {
+		return w
+	}
+	return "main"
 }
 
 // ScheduleEvent is the pseudo-event a scheduled task routes to.
@@ -325,6 +339,27 @@ type Watch struct {
 	// after v2.0.0 is built without it; this is for the rarer case of an
 	// overtaken tag on the same line that still has to be built.
 	SupersededTags bool `yaml:"superseded_tags"`
+
+	// Forks decides whether a pull request from a fork is built at all:
+	// "approved" (the default) once a maintainer approved its exact head,
+	// "all" without approval, "off" never. A fork's code runs on the box as
+	// the operator's user, so admitting it is the operator's call (ADR 0006).
+	Forks string `yaml:"forks,omitempty"`
+}
+
+// Fork admission modes for watch.forks.
+const (
+	ForksApproved = "approved"
+	ForksAll      = "all"
+	ForksOff      = "off"
+)
+
+// ForkAdmission is watch.forks, with its default.
+func (p Pipeline) ForkAdmission() string {
+	if p.Watch.Forks == "" {
+		return ForksApproved
+	}
+	return p.Watch.Forks
 }
 
 // Duration is a YAML-friendly time.Duration.
@@ -548,6 +583,12 @@ func (p Pipeline) validate() error {
 	if p.Kind != Kind {
 		return fmt.Errorf("kind must be %q, got %q", Kind, p.Kind)
 	}
+	switch p.Watch.Forks {
+	case "", ForksApproved, ForksAll, ForksOff:
+	default:
+		return fmt.Errorf("watch.forks must be %q (the default), %q or %q, got %q",
+			ForksApproved, ForksAll, ForksOff, p.Watch.Forks)
+	}
 	if p.Prove.From != "warden" {
 		return fmt.Errorf(
 			"prove.from must be \"warden\", got %q: .warden.yaml is the only check language kiln speaks",
@@ -642,6 +683,19 @@ func (p Pipeline) validateTasks() error {
 				return fmt.Errorf("%s.pull_request: branch and base are both %q", where, pr.Branch)
 			case strings.HasPrefix(pr.Branch, "refs/"):
 				return fmt.Errorf("%s.pull_request.branch is a branch name, not a ref: %q", where, pr.Branch)
+			}
+			// The branch is force-pushed on every run, so it must be one kiln
+			// owns: never main, the watched branch or the proposal's base.
+			if err := write.Owned(pr.Branch); err != nil {
+				return fmt.Errorf("%s.pull_request.branch: %w", where, err)
+			}
+			watched := p.Watch.Ref
+			if watched == "" {
+				watched = "main"
+			}
+			if pr.Branch == watched || pr.Branch == pr.ResolvedBase(watched) {
+				return fmt.Errorf("%s.pull_request: %q is the watched branch; kiln does not rewrite source-of-truth",
+					where, pr.Branch)
 			}
 			for _, event := range t.On {
 				if event == "pull_request" {

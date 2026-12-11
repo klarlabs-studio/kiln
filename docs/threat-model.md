@@ -1,0 +1,319 @@
+# Kiln threat model
+
+- Status: v1, 2026-12-11, against `main` at `d27548c` (after #120, #128, #129, #130, #147).
+- Method: STRIDE per trust boundary, read from the code rather than from the docs.
+  Every control cites `file:line` and the test that covers it. **"Untested"
+  marks an assumption**: something the code suggests but no test or
+  reproduction has shown.
+- Why: an independent audit (#65, #66) found that `POST /v1/run` let any
+  `KILN_TOKEN` holder choose the trust event and publish any commit in the
+  clone. That had been true since v0.1.0. Nobody found it by design, because
+  nothing listed the places where a *caller's claim* turns into *authority*.
+  This document is that list. A new surface, flag or credential means a new
+  row here before it merges.
+
+## How to read the ratings
+
+Residual risk is rated after the existing controls, in two deployments:
+
+- **Single-operator (S):** one person, one org, a handful of private or
+  public repositories, boxes under launchd on the operator's Mac,
+  `kiln app create` for the operator's own App.
+- **Multi-org (M):** several orgs or many repositories per installation, a
+  shared or org-level webhook secret, more people holding `KILN_TOKEN`, public
+  repositories that accept fork PRs.
+
+Likelihood (L) and impact (I) are each Low, Med or High. Impact is about the
+published artifact and the credentials the box holds, not the box's
+availability, unless the row says so.
+
+## 1. System and assets
+
+### Components
+
+| Component | What it is | Code |
+|---|---|---|
+| **Box** | `kiln watch` under launchd (macOS) or a systemd user unit, one per repository, on the operator's machine. Polls the forge, fetches heads into its clone, runs each job in a disposable worktree. | `internal/application/watch/watch.go`, `internal/interfaces/cli/box.go` |
+| **Worktree** | `git worktree add --detach --force` of the box clone into a temp dir, removed afterwards. Isolation from the operator's working copy, **not a sandbox** (SECURITY.md). | `internal/infrastructure/worktree/worktree.go:68,120` |
+| **Gate** | `warden run pre-push --attest-only` in the worktree (`.warden.yaml` is read from the commit), plus optional `prove.setup` and `nox scan`. | `internal/infrastructure/prove/prove.go:54-142` |
+| **Engine** | One phase sequence for every surface: isolate, prove (or skip), publish, tasks. | `internal/application/engine/engine.go:152-203` |
+| **Isolation policy** | Pure function from (event, fork) to {Secrets, Publish, Skip, Dependencies}. | `internal/domain/isolation/isolation.go:90-104` |
+| **kilnd** | Optional HTTP surface: `POST /v1/run`, `GET /v1/runs[/{id}]`, `POST /v1/github/webhook`, probes. Default `127.0.0.1:8088`. | `internal/interfaces/daemon/daemon.go`, `internal/infrastructure/envconfig/envconfig.go:24` |
+| **MCP** | `kiln mcp` over stdio: `doctor`, `status`, `kiln_run`. Push and tag need `KILN_MCP_ALLOW_RUN=1`. | `internal/interfaces/mcpsrv/mcpsrv.go:202-228`, `internal/interfaces/cli/mcp.go:177-217` |
+| **Publishers** | Docker or buildx push, then cosign sign, SLSA provenance, optional SBOM, carried warden VSA. goreleaser for binaries. | `internal/infrastructure/publish/publish.go`, `goreleaser.go` |
+| **Tasks / proposals** | Pipeline automation after publish. Proposing tasks commit and force-push a `kiln/` branch and open a PR. Scheduled tasks fire on the watched branch. | `internal/infrastructure/task/propose.go:23-79`, `internal/application/engine/engine.go:587-640` |
+| **`kiln app create`** | GitHub App manifest flow on a loopback listener. Writes the App key to a new `0600` file. | `internal/interfaces/cli/app.go`, `internal/infrastructure/github/manifest.go` |
+| **`kiln verify`** | Consumer-side check of a digest against a `VerificationPolicy`: signature, builder, carried source verdict, commit join. | `internal/infrastructure/verify/verify.go`, `internal/domain/policy/policy.go` |
+| **RollOps handoff** | ADR 0002 option B: rollopsd's image watch runs the same verification and only then registers the artifact and release. Kiln holds no RollOps credential. | `docs/adr/0002-kiln-rollops-handoff.md` |
+
+### Assets
+
+| # | Asset | Where it lives | Who should reach it |
+|---|---|---|---|
+| A1 | **Cosign signing identity**: a key file or KMS URI (`KILN_COSIGN_KEY`), or keyless OIDC | Path or URI in the plist (`boxenv.go:27`). PEM bodies refused at startup (`envconfig/cosignkey.go:43`). | Publish phase of push and tag runs |
+| A2 | **Warden signing key** and **`KILN_TRUSTED_KEYS`** (the pinned verifier keys) | Warden's own key store on the box. Trusted keys in the plist. | Gate on trusted runs. Keys are public but must not be swappable by a head (`execx.go:252-254`). |
+| A3 | **GitHub App private key** (`KILN_GITHUB_APP_KEY_FILE`) and **installation tokens** | `0600` file written by `kiln app create` (`app.go:269-290`). Tokens minted in-process (`github/app.go:90-95`). | The kiln process; goreleaser on tags (`goreleaser.go:175-183`) |
+| A4 | **Stored GitHub token** (`kiln login`) | macOS keychain, ACL'd to the kiln binary (`credstore.go:185-225`), or a `0600` file elsewhere | The kiln process |
+| A5 | **Registry credentials** | Docker's credential store or `~/.docker/config.json`; `DOCKER_*` env | Publish phase |
+| A6 | **`KILN_TOKEN`** and **`KILN_WEBHOOK_SECRET`** | kilnd's environment | kilnd |
+| A7 | **Published artifacts**: image digest, `sha-`/semver/`latest` tags, signature, SLSA provenance, SBOM, carried VSA | Registry | Consumers; RollOps admission |
+| A8 | **Source of truth**: the watched branch, tags, `refs/notes/warden` on the remote | Forge | Repo writers through review; kiln writes only `kiln/*` (`write/write.go:16,23`) |
+| A9 | **The box itself**: the clone and its `.git`, the Go build cache, materialized dependency dirs, the kiln and warden binaries, the launchd plist, the run ledger | Operator's user account | The box user, and only kiln's trusted phases |
+
+## 2. Data flow and trust boundaries
+
+```mermaid
+flowchart LR
+  subgraph Internet["Untrusted: internet"]
+    FA["Fork PR author"]
+    WR["Repo writer"]
+  end
+
+  subgraph Forge["GitHub (forge)"]
+    REPO[("Repository<br/>branches, tags,<br/>refs/pull/*, notes")]
+    API["REST API<br/>PR fork-ness, checks"]
+    HOOK["Webhook sender"]
+  end
+
+  subgraph Operator["Operator"]
+    OP["Operator shell<br/>kiln app create, box install,<br/>kiln run, kiln login"]
+    AG["MCP agent"]
+    TH["KILN_TOKEN holder"]
+  end
+
+  subgraph Box["Box: operator's user account"]
+    W["kiln watch<br/>(launchd)"]
+    D["kilnd<br/>HTTP :8088"]
+    E["Engine +<br/>isolation policy"]
+    CL[("Box clone + .git<br/>GOCACHE, deps")]
+    WT["Worktree:<br/>gate / tasks<br/>(repo-authored code)"]
+    PUB["Publish:<br/>docker, cosign,<br/>goreleaser"]
+    SEC[("Secrets: App key,<br/>cosign key, registry,<br/>keychain token")]
+  end
+
+  REG[("OCI registry")]
+  RO["rollopsd<br/>verify-then-register"]
+
+  FA -- "B2: PR head code" --> REPO
+  WR -- "push / PR" --> REPO
+  REPO -- "B1: fetch" --> W
+  API -- "B1: fork-ness" --> W
+  HOOK -- "B1: HMAC delivery" --> D
+  TH -- "B3: bearer" --> D
+  AG -- "B3: stdio" --> E
+  OP -- "B6" --> Box
+  W --> E
+  D --> E
+  E --> WT
+  WT -. "B2: same uid" .-> CL
+  WT -. "B2: same uid" .-> SEC
+  E --> PUB
+  PUB -- "B4: push + sign" --> REG
+  PUB -- "checks, kiln/* branches" --> REPO
+  REG -- "B5: digest" --> RO
+```
+
+| Boundary | Crosses | What has to hold |
+|---|---|---|
+| **B1 Forge → box** | Fetched refs, API answers, webhook deliveries | Authority comes from what the forge proves (ref position, HMAC, API fork-ness), never from a payload field the sender controls |
+| **B2 Fork PR code → box** | Attacker-authored code executing in a worktree | It holds no credential, and nothing it writes is read later by a trusted run |
+| **B3 kilnd / MCP caller → engine** | A caller's event, ref, SHA and PR number | A claim is checked against the clone before it becomes push or tag authority |
+| **B4 Box → registry** | Image, signature, attestations | Nothing unsigned is pushed. The signature, provenance and VSA name the commit that was built. |
+| **B5 Box → rollopsd admission** | A digest in a registry, and nothing else | The consumer can tell a release artifact from any other kiln-built one, from signed evidence alone |
+| **B6 Operator → box** | Environment, plist, App registration, keys | Credentials are stored as references or in OS stores, never in repository-controlled files |
+
+## 3. Actors
+
+| Actor | Starts with | Wants |
+|---|---|---|
+| **Fork PR author** | Ability to open a PR (anyone, on a public repo) | Code execution on the box, credentials, a signed artifact of their code |
+| **Repo writer** | Push to non-protected branches; same-repo PRs | Ship unreviewed code past branch protection |
+| **Token holder** | `KILN_TOKEN` (kilnd), or an MCP client with `KILN_MCP_ALLOW_RUN=1` | Publish authority over a commit of their choice |
+| **Compromised dependency or base image** | Runs inside a *trusted* gate or build, with secrets | Exfiltrate credentials; tamper with the artifact |
+| **Another process on the box** | Same uid, or another box's gate running concurrently | Tamper with state a trusted run reads (cache, clone, local images) |
+| **Malicious `.kiln.yaml`** | Content of the pipeline file | Route publish to an untrusted event, add a proposing task, change `materialize` or `setup` |
+
+`.kiln.yaml` is read from the **box checkout**, not from the commit being
+built (`internal/boot/boot.go:253`). A fork can't supply it. Split 4 of #66
+(#131) adds an opt-in commit-sourced mode, and its threat analysis belongs to
+that PR's ADR 0005. A writer who changes `.kiln.yaml` on the watched branch is
+inside the trust boundary, and so is review.
+
+## 4. STRIDE per boundary
+
+Columns: threat, actor, existing control (`file:line`), test, residual risk
+(S/M = single-operator/multi-org, as L/I), and follow-up.
+
+### B1 Forge → box
+
+| ID | Threat | Actor | Control | Test | Residual S | Residual M | Follow-up |
+|---|---|---|---|---|---|---|---|
+| B1-S1 | Forged webhook delivery triggers a build | Internet | HMAC-SHA256 only; missing secret = 401 (`github/webhook.go:34-53`); constant-time compare | `daemon_test.go:302,314,328`, `webhook_test.go:48,58` | L/Low · I/High | L/Low · I/High | — |
+| B1-S2 | Delivery from **another repository** sharing the secret builds a SHA in this clone with push authority | Repo writer elsewhere | None: `job.Repo` parsed (`webhook.go:130,148`), ignored (`daemon.go:346-385`) | none | L/Low · I/High | L/Med · I/High | **#144** |
+| B1-E1 | Push to **any branch** via webhook gets Secrets+Publish and moves `:latest` | Repo writer | None: any `refs/heads/*` is `EventPush` (`webhook.go:122-130`); watch only builds the watched ref (`watch.go` `branchJob`) | `TestParsePushToABranch` asserts the push event, the opposite of the control | L/Med · I/High | L/High · I/High | **#144** |
+| B1-T1 | Replay of a captured old delivery rebuilds an old commit and moves `:latest` back | Network attacker | Loopback default (`envconfig.go:24`); TLS by a fronting proxy (**assumption**, kiln serves plain HTTP: `cmd/kilnd/main.go:75`); no delivery-ID dedupe | none | L/Low · I/Med | L/Low · I/Med | **#144** (tip-only moving tags closes it) |
+| B1-S3 | PR fork-ness misreported, so a fork is treated as same-repo | Fork PR author | API fork-ness, null head repo = fork (`github/github.go:313-318`); every failure = fork (`boot.go:452-464`); payload fork-ness for webhooks | `boot_test.go:214,222`, `watch_test.go:387,446`, `closedpr_test.go:29` | L/Low · I/Med | L/Low · I/Med | — |
+| B1-I1 | Unknown PR number becomes same-repo | Token holder | No number = fork on every surface (`daemon.go:360-373`, #129; `cli/mcp.go:192-200`; `cli/run.go:121-134`) | `runtrust_test.go:17` | L/Low · I/Med | L/Low · I/Med | — |
+
+### B2 Fork PR code → box
+
+This boundary is where most of the residual risk sits. The isolation matrix
+holds (`isolation_test.go:7`), but it governs *environment variables* and
+*phases*. The gate still runs as the box user, with the box's filesystem.
+
+| ID | Threat | Actor | Control | Test | Residual S | Residual M | Follow-up |
+|---|---|---|---|---|---|---|---|
+| B2-I1 | Read secrets from the environment | Fork PR author | Denylist scrub + `KILN_ISOLATED=1` (`execx.go:240-305`, `prove.go:181-199`); applied to gate, scan, setup and tasks (`task/task.go:71-76`) | `execx_test.go:79`, `prove_test.go:179,211,461`, `engine_test.go:172` | L/Low · I/High | L/Low · I/High | #132 (split 6a: credential-file paths, DSNs) |
+| B2-I2 | Read secrets from **disk**: App key, cosign key file, `~/.docker/config.json`, `~/.aws`, `0600` token file, warden key | Fork PR author | macOS keychain ACL on the kiln token only (`credstore.go:185-225`); nothing else | none | **L/High (public repo) · I/High** | **L/High · I/High** | **#140** (admission), split 7 of #66 (Landlock, Linux only) |
+| B2-E1 | Plant `.git/hooks/*` or `.git/config` in the shared clone; next push run executes it **with secrets** | Fork PR author | None: no `core.hooksPath` hardening outside tests | **Reproduced** (below), no test | **L/High · I/High** | **L/High · I/High** | **#141** |
+| B2-T1 | Poison the shared Go build cache, which a tag's goreleaser build reads | Fork PR author | None: same `GOCACHE` for fork gates (`prove.go:190`) and goreleaser (`boot.go:377`, `goreleaser.go:173`); per user, so across boxes | `gocache_test.go:40` asserts the sharing *as intended* | L/Med · I/High (**exploit untested**) | L/Med · I/High | **#142** |
+| B2-T2 | Same-repo PR writes through hard-linked `node_modules` into the next push build | Repo writer | Fork gets no deps (`materialize.go:38`); same-repo deps are `os.Link` (`materialize.go:142`) | `materialize_test.go:53` (presence only) | L/Low · I/High | L/Med · I/High | **#142** |
+| B2-E2 | Docker socket from a gate: root on Linux; retag a local image another box is about to push | Fork PR author | None (service containers need docker: `service/service.go`) | none | L/Med · I/High (**untested**) | L/Med · I/High | #140; split 7; #133 hardens service containers only |
+| B2-E3 | Fork's warden note used to skip the gate | Fork PR author | Fork never consults the note (`provenance.go:65`); no pinned keys = no skip (`provenance.go:68`); `--require-signed --key` (`provenance.go:80-84`) | `provenance_test.go:50,64,81` | L/Low · I/High | L/Low · I/High | — (but B2-I2 can steal the warden key) |
+| B2-E4 | Fork publishes or opens a PR | Fork PR author | Policy `Publish=false` (`engine.go:415-419`); `Propose` refuses without secrets (`task/propose.go:26-33`) | `isolation_test.go:7`, `propose_test.go:183`, `daemon_test.go:402` | L/Low · I/High | L/Low · I/High | — |
+| B2-D1 | Gate burns the box: fork bomb, disk, a hang | Fork PR author | `KILN_PHASE_TIMEOUT` (`engine.go:222-238`); load gate (ADR 0003); `--pids-limit` on services only (#133) | `oversubscribed_test.go:60,91` | L/Med · I/Low (availability) | L/Med · I/Med | split 7; #140 |
+| B2-E5 | Approval-free execution: every open fork PR is proved by default | Fork PR author | None: `watch.pull_requests` defaults on (`config.go:980-982`); `pullDecision` builds open forks (`watch.go:1050-1066`) | none | **L/High · I/High** | **L/High · I/High** | **#140** |
+
+**Reproduction of B2-E1** (git 2.54.0, plain git, no kiln. Kiln's worktree
+call is the same `worktree add --detach --force`):
+
+```sh
+git init -q -b main clone && cd clone && git commit -q --allow-empty -m one
+git worktree add -q --detach --force ../forkwt HEAD          # the fork gate's worktree
+cd ../forkwt && C=$(git rev-parse --git-common-dir)          # -> clone/.git
+printf '#!/bin/sh\necho "HOOK RAN with SECRET=$SECRET" > /tmp/pwned\n' > "$C/hooks/post-checkout"
+chmod +x "$C/hooks/post-checkout"; cd ../clone && git worktree remove --force ../forkwt
+SECRET=registry-password git worktree add -q --detach --force ../pushwt HEAD   # the next push run
+cat /tmp/pwned   # HOOK RAN with SECRET=registry-password
+```
+
+### B3 kilnd / MCP caller → engine
+
+| ID | Threat | Actor | Control | Test | Residual S | Residual M | Follow-up |
+|---|---|---|---|---|---|---|---|
+| B3-S1 | Unauthenticated API use | Internet | No boot without a token (`daemon.go:76-79`); bearer on every non-probe route, constant time (`daemon.go:98-100,141-150`) | `daemon_test.go:108,146,168` | L/Low · I/High | L/Low · I/High | — |
+| B3-E1 | **Token holder claims push/tag for any commit** (the v0.1.0 bug) | Token holder | Claim checked against the clone: push = contained in the branch, tag = peels to the SHA (`internal/boot/claim.go:45-94`, called by kilnd at `daemon.go:208`; #130, shared since #147) | `eventclaim_test.go:16` | L/Low · I/High | L/Med · I/High | residual below |
+| B3-E2 | Push claim for an **old ancestor** of the branch: rebuild a vulnerable commit, move `:latest` back | Token holder | Containment, not tip (`boot/claim.go:71-75,98-103`); `:latest` on every push publish (`publish/plan.go:205-206`) | none | L/Low · I/Med | L/Med · I/Med | **#144** |
+| B3-E3 | **MCP `kiln_run` push/tag for any commit**, including a fork head parked in the clone, through a prompt-injected agent | Token holder / injected agent | Opt-in `KILN_MCP_ALLOW_RUN` (`mcpsrv.go:208`), then the same claim check as kilnd (`boot.CheckClaim`, called at `cli/mcp.go:183-186`; the checked ref is what the run records, `:202`). `kiln run` on the CLI stays unchecked: its caller is the operator at the box. | `mcpclaim_test.go:18`, `mcpsrv_test.go:93` | L/Low · I/High | L/Low · I/High | #143, fixed by #147; old ancestors remain (#144) |
+| B3-T1 | Caller's `pr` contradicts its `ref` | Token holder | Refused (`daemon.go:215-222`) | `runtrust_test.go:35` | L/Low · I/Low | L/Low · I/Low | — |
+| B3-D1 | Pin the box with stacked synchronous runs | Token holder | One `/v1/run` at a time, 429 otherwise (`daemon.go:228-234`, #129); 4 MiB body cap (`daemon.go:45,458-467`); read and header timeouts (`cmd/kilnd/main.go:57-67`). Webhook builds are unbounded goroutines waiting on the lock for up to 60 min (`daemon.go:321-338`). | `runtrust_test.go:48`, `daemon_test.go:440` | L/Low · I/Low | L/Med · I/Low | #135 (MCP lock + slot) |
+| B3-I1 | Run records and output leak | Token holder | Behind the bearer; `readyz` reveals the clone path unauthenticated (`daemon.go:161-174`), accepted as low on loopback | `daemon_test.go:120` | L/Low · I/Low | L/Low · I/Low | — |
+| B3-R1 | Who triggered a run is not recorded | Token holder | One shared token, no caller identity in the ledger | none | L/Med · I/Low | L/High · I/Med | accepted for S; M needs per-caller tokens (not filed: a feature, not a gap in a claimed control) |
+
+### B4 Box → registry
+
+| ID | Threat | Actor | Control | Test | Residual S | Residual M | Follow-up |
+|---|---|---|---|---|---|---|---|
+| B4-T1 | Unsigned artifact pushed | — | cosign preflight before any push (`publish.go:104-116`); goreleaser config without `signs:` refused (`goreleaser.go:210-215`) | `publish_test.go:183`, `goreleaser_test.go:216` | L/Low · I/Med | L/Low · I/Med | — |
+| B4-S1 | Source verdict for one commit attached to another's build | — | Producer join (`publish.go:325-331`); consumer join (`verify.go:533-560`) | `publish_test.go:689`, `verify/policy_test.go:125` | L/Low · I/High | L/Low · I/High | — |
+| B4-T2 | Uncommitted operator edits in the image | — | Fresh worktree per phase (`worktree.go:120`) | worktree tests | L/Low · I/Med | L/Low · I/Med | — |
+| B4-T3 | Signed artifact built from attacker-influenced inputs (B2-E1, B2-T1, B2-T2, B2-E2) | Fork PR author | See B2 | — | High (via B2) | High (via B2) | #141, #142 |
+| B4-I1 | Signing key material in logs or the ledger | — | PEM value refused at startup (`cosignkey.go:43`); argv redaction (`execx.go:75-83`); ledger keeps `ExitError.Summary()` only (`execx.go:130-132`) | `cosignkey_test.go:18,74` | L/Low · I/High | L/Low · I/High | #136 (secret IDs in the predicate) |
+| B4-E1 | A compromised dependency or base image in a **trusted** build steals registry or cosign credentials | Compromised dependency | None by design: push builds hold secrets (`isolation.go:92-93`); service images pinned by digest only after #133 | none | L/Low · I/High | L/Med · I/High | #133; #146 limits App-token blast radius |
+| B4-E2 | Installation token from one repository's release writes to every repository in the installation | Compromised dependency | Token minted installation-wide, all permissions (`github/app.go:90-95`; manifest `manifest.go:74-80`) | `app_test.go:97` (mint only) | L/Low · I/Med | L/Med · I/High | **#146** |
+
+### B5 Box → rollopsd admission
+
+| ID | Threat | Actor | Control | Test | Residual S | Residual M | Follow-up |
+|---|---|---|---|---|---|---|---|
+| B5-S1 | Artifact signed by the wrong key or identity | — | Policy requires a key or identity+issuer pair (`policy.go:129-162`), fails closed on unknown fields (`policy.go:115`) | `policy` tests | L/Low · I/High | L/Low · I/High | — |
+| B5-S2 | Artifact from a commit warden never gated | — | `source.required` + pinned gate keys (`policy.go:85-100,164-167`); commit join | `verify/policy_test.go:108,125`; `examples/chain/chain.sh` | L/Low · I/High | L/Low · I/High | — |
+| B5-E1 | **Feature-branch, rebuilt-old or other-repository artifact registered as a release**: nothing in the policy pins ref or repository | Repo writer / token holder | None (`policy.go:31-100`) | none | L/Med · I/High | L/High · I/High | **#145** (with #144) |
+| B5-S3 | Artifact key rotation or private Rekor breaks admission | — | Keys list, trusted root (ADR 0001); RollOps side open (ADR 0002 finding 1) | `rotation_test.go:53` | L/Low · I/Low | L/Low · I/Med | RollOps-side |
+
+### B6 Operator → box
+
+| ID | Threat | Actor | Control | Test | Residual S | Residual M | Follow-up |
+|---|---|---|---|---|---|---|---|
+| B6-I1 | Secrets written into the launchd plist or systemd unit | — | Allowlist of *references* (`boxenv.go:27-50`); non-empty `COSIGN_PASSWORD` withheld (`box.go:184`); unit `0600` (`box.go:160,165`) | `boxenv_test.go` | L/Low · I/High | L/Low · I/High | — |
+| B6-S1 | App-manifest redirect hijacked: another page's code exchanged, or a DNS-rebinding page reaches the listener | Local web page | Loopback listener (`app.go:82`); Host check (`app.go:186-189`); 256-bit state, constant time (`app.go:154-160,242`); single use (`app.go:249-253`); code shape (`manifest.go:132,138`) | `app_test.go:127,182,211` | L/Low · I/High | L/Low · I/High | #119 (real round trip before release) |
+| B6-I2 | App key leaked at creation | — | `O_EXCL` + `0600` + explicit chmod (`app.go:274-282`); key never formatted (`manifest.go:119-128`) | `app_test.go:127` | L/Low · I/High | L/Low · I/High | — |
+| B6-I3 | Kiln token at rest | — | macOS keychain with a binary ACL (`credstore.go:185-225`); `0600` file elsewhere | `credstore_test.go:105,138` | L/Low · I/Med | L/Low · I/Med | file fallback readable by B2 (#140) |
+| B6-T1 | Proposal force-pushes a source-of-truth branch | Malicious `.kiln.yaml` | `kiln/` namespace at load (`config.go:650-671`) and at push (`propose.go:35-42`, `write.go:23-35`); empty base = watched ref (#120) | `write_test.go:5,13,21`, `config_test.go:553`, `propose_test.go:267,291` | L/Low · I/High | L/Low · I/High | — |
+| B6-E1 | A scheduled scan holds write credentials | Malicious `.kiln.yaml` | Secrets only for the proposing task; `KILN_EVENT=schedule` (`engine.go:632-640`, #128) | `scheduled_test.go:59,90,99` | L/Low · I/Med | L/Low · I/Med | — |
+
+## 5. Gaps
+
+### Filed by this model (label `security`, ordered by risk)
+
+Each issue is self-contained, with an attack path, a fix plan and a test that
+is red before the fix.
+
+| Rank | Issue | Boundary | One line |
+|---|---|---|---|
+| 1 | **#140** | B2 | Every open fork PR runs on the box as the operator's user, with no approval step |
+| 2 | **#141** | B2 | A fork gate can plant git hooks or config in the box clone that the next trusted run executes with secrets (reproduced) |
+| 3 | **#142** | B2 | Untrusted gates write the Go build cache and hard-linked dependency dirs that signed builds read |
+| 4 | ~~#143~~ | B3 | MCP `kiln_run` push/tag claims are not checked (the #130 bug class on MCP). **Fixed by #147**: one `boot.CheckClaim` for kilnd and MCP. |
+| 5 | **#144** | B1/B3 | Push authority reaches any branch, any repository's delivery and any old ancestor; `:latest` follows it |
+| 6 | **#145** | B5 | A verification policy cannot pin the source ref or repository |
+| 7 | **#146** | B4 | App installation tokens are minted for every repository and permission of the installation |
+
+### Already tracked by the #66 splits (not duplicated here)
+
+| Audit item | Where | Relation to this model |
+|---|---|---|
+| H2: commit-sourced `.kiln.yaml` (split 4) | #131 | Actor "malicious `.kiln.yaml`"; ADR 0005 must extend B2 when the file comes from the commit |
+| M5: Landlock for fork prove and tasks (split 7) | #66 split 7 | Containment for B2-I2, B2-E2 and B2-D1 on Linux. Doesn't cover macOS boxes. Must treat `.git`, `GOCACHE` and hard-linked deps as *not writable* or it leaves #141 and #142 open. |
+| M8 + L9: secret IDs in the predicate; `kiln status` shows kept files | #136 (and #126) | B4-I1 / repudiation of what a build consumed |
+| L1: SECURITY.md verify identity | #137 (and #124) | B5: consumers verify the right workflow identity |
+| H3 structural: authority from evidence (split 5) | after #129/#130 | #147 already gives kilnd and MCP one claim check (`boot.CheckClaim`); what's left is the arch test that no remote surface builds a push/tag request without it |
+| M4: credential-file paths and DSNs scrubbed (split 6a) | #132 | B2-I1 |
+| M6: service containers without privilege gain (split 6b) | #133 | B2-E2, B2-D1 (services only) |
+| M2: `Run.Clone` copies tasks | #134 | Ledger integrity |
+| M9: MCP `kiln_run` takes the lock and a slot | #135 | B3-D1 |
+
+### The top five risks
+
+1. **Fork PR code runs as the box user, by default** (B2-E5, B2-I2; #140).
+   On a public repository, anyone who opens a PR reaches every on-disk
+   credential the box holds. The isolation matrix is correct, but it only
+   governs environment variables.
+2. **Fork to trusted escalation through the shared `.git`** (B2-E1; #141).
+   Reproduced with plain git. It turns a no-secrets gate into code that runs
+   inside the next publishing run.
+3. **Poisoned inputs to signed builds** (B2-T1, B2-T2; #142). The Go cache is
+   shared with goreleaser across trust levels and boxes. Same-repo PRs write
+   through hard links.
+4. **Push authority wider than the reviewed tip** (B1-E1, B1-S2, B3-E2,
+   B5-E1; #144, #145). A feature branch, a replayed or foreign delivery, or an
+   old ancestor yields a fully verifying artifact and moves `:latest`, and the
+   policy can't tell it apart from a release.
+5. **Trusted-build credentials with a wide blast radius** (B4-E1, B4-E2;
+   #146). A compromised dependency in one repository's tag release gets an
+   installation token that can write to every repository the App is
+   installed on.
+
+   This replaces the original fifth risk, the #130 bug class on MCP (B3-E3,
+   #143), which #147 fixed by giving kilnd and MCP one claim check,
+   `boot.CheckClaim`.
+
+## 6. Assumptions (untested)
+
+- Exploitation of the Go build cache (B2-T1): the sharing is a fact from the
+  code and a test, but planting a cache entry that a release build links has
+  not been demonstrated.
+- B2-I2 and B2-E2 follow from "same uid, no confinement" and haven't been run
+  against a live box. B2-E1 has been reproduced.
+- kilnd is fronted by TLS whenever it's reachable beyond loopback. Kiln itself
+  serves plain HTTP.
+- The box checkout's `.kiln.yaml` changes only through the operator or the
+  reviewed watched branch.
+- Warden's key store is readable by the box user. That's how warden signs on
+  the box, and it puts the key inside B2-I2's reach.
+- B1-S2 needs another repository's webhook to share this box's secret (an
+  org-level hook or a reused secret).
+
+## 7. Keeping this model true
+
+- A PR that adds a **surface, flag, environment variable, credential or
+  writable shared path** updates the boundary table it touches. A new row
+  with no control and no issue blocks the merge.
+- Any code path that turns a caller's input into `EventPush`/`EventTag`,
+  `Fork=false` or `Policy.Secrets` needs a row in B1 or B3, plus a test that
+  a false claim is refused. That rule would have caught the v0.1.0 bug and
+  #143. Remote surfaces check claims through one function,
+  `boot.CheckClaim` (`internal/boot/claim.go:45`); a new surface calls it
+  rather than writing its own.
+- Re-run the review at each minor release, and record the commit it was read
+  against at the top of this file.

@@ -65,20 +65,14 @@ func KilnManifest(owner, name, redirectURL string) AppManifest {
 		description = "Kiln boxes for " + owner + ": posts the checks and commit statuses of kiln's gates and opens its remediation pull requests."
 	}
 	return AppManifest{
-		Name:           name,
-		URL:            KilnHomepage,
-		Description:    description,
-		HookAttributes: HookAttributes{URL: KilnHomepage, Active: false},
-		RedirectURL:    redirectURL,
-		Public:         false,
-		DefaultPermissions: map[string]string{
-			"checks":        "write",
-			"statuses":      "write",
-			"contents":      "write",
-			"pull_requests": "write",
-			"metadata":      "read",
-		},
-		DefaultEvents: []string{},
+		Name:               name,
+		URL:                KilnHomepage,
+		Description:        description,
+		HookAttributes:     HookAttributes{URL: KilnHomepage, Active: false},
+		RedirectURL:        redirectURL,
+		Public:             false,
+		DefaultPermissions: kilnPermissions(),
+		DefaultEvents:      []string{},
 	}
 }
 
@@ -177,4 +171,16 @@ func ConvertManifest(ctx context.Context, client *http.Client, apiBase, code str
 		return CreatedApp{}, errors.New("github app: the conversion response lacks the App's id, key or URL")
 	}
 	return app, nil
+}
+
+// kilnPermissions are the permissions kiln uses: what `kiln app create`
+// grants and what every installation token asks for, so the two cannot drift.
+func kilnPermissions() map[string]string {
+	return map[string]string{
+		"checks":        "write",
+		"statuses":      "write",
+		"contents":      "write",
+		"pull_requests": "write",
+		"metadata":      "read",
+	}
 }

@@ -472,7 +472,7 @@ tasks:
       title: "chore(sec): apply nox remediations"
       body: Opened by kiln. Review the diff before merging.
       labels: [security]
-      base: main        # optional; the repository default otherwise
+      base: main        # optional; the watched branch (watch.ref) otherwise
 ```
 
 **Nothing happens when the worktree is clean.** A remediation task that found
@@ -487,6 +487,12 @@ removed one is not fighting the machine every morning.
 
 **The branch is rebuilt from the commit under test**, force-pushed rather than
 fast-forwarded. Yesterday's fix should not outlive the code it was fixing.
+
+**The branch is kiln's own: it must start with `kiln/`.** Because it is
+force-pushed, a branch outside that namespace, or one that is the watched
+branch or the proposal's base, is refused when the config loads, and again
+before any push. A task cannot rewrite `main`. An empty `base` is the watched
+branch, so a box that watches `release` proposes against `release`.
 
 **A failed task proposes nothing.** Committing whatever a half-finished
 remediation left behind would open a pull request full of a partial fix, which
@@ -513,6 +519,14 @@ tracked ref — there is no new commit, nothing is proven and nothing is
 published. The last fire time is kept beside the ledger, so the interval
 survives a restart, and a box that was off for a week fires each due task once
 rather than replaying the backlog.
+
+**A schedule is not a push.** Its tasks see `KILN_EVENT=schedule`. Only a task
+with a `pull_request:` sees the operator's credentials, because it pushes a
+branch and opens a pull request. Every other scheduled task runs with the
+environment scrubbed, as on an untrusted head, even when it fires in the same
+tick as a task that proposes. A scan does not need a write credential.
+Installed dependency directories stay available to every scheduled task,
+because the tracked branch is the repository's own code.
 
 Each task posts its own GitHub Check, named `Kiln / <task>`, so branch
 protection can require one and a red check names the thing that broke.
@@ -580,6 +594,16 @@ away.
 `remote` and `ref` name the branch a tick follows. `pull_requests` and `tags`
 default to `true`; setting either `false` is honoured (they are tri-state
 internally, so "absent" and "explicitly false" are distinguishable).
+
+`forks` decides whether a pull request from a fork runs on the box at all
+([ADR 0006](adr/0006-a-fork-runs-only-once-a-maintainer-approves-its-head.md)).
+`approved`, the default, builds a fork's head only once a maintainer (an
+owner, member or collaborator) has approved that exact commit in a pull request
+review. A new push needs a new approval. `all` builds every fork, and `kiln
+doctor` warns about it; `off` builds none. A fork's code runs as the box's
+user even though its environment is scrubbed, so admitting it is the
+operator's decision. A box with no GitHub credential cannot check approvals,
+and builds no pull request it cannot identify.
 
 `superseded_tags` defaults to `false`: a version tag that a newer release on
 the same major line has overtaken is not built. A patch on an older major line

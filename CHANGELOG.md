@@ -8,13 +8,87 @@ All notable changes to kiln are documented here. The format follows
 
 ### Added
 
-- **`kiln app create [--org X] --key-file P`: register your own GitHub App**
-  (ADR 0004). GitHub's App manifest flow, from a one-shot page on 127.0.0.1:
-  a private App with exactly kiln's permissions (checks, statuses, contents,
-  pull requests write; metadata read) and no webhook. The redirect must carry
-  the random state kiln sent. The private key is written to a new 0600 file and
-  never printed. The command prints `KILN_GITHUB_APP_ID`,
-  `KILN_GITHUB_APP_KEY_FILE` and the install URL.
+- **A verification policy can pin where an artifact was built from:**
+  `source.repository` (scheme, `.git` and case ignored) and `source.refs`
+  (globs, any one matching), checked against the signed provenance as a
+  `source origin` link (#145). Without them any gated artifact on the key
+  verifies, a feature branch's included. `Checks()` says so when `refs` is
+  unset, and the example policy pins both.
+
+### Security
+
+- **Push authority is the watched branch's tip, of the box's own
+  repository.** kilnd built a signed webhook push to *any* branch, and any
+  repository's delivery whose commit the clone held, with push authority. A
+  `POST /v1/run` push (and an MCP one) was granted for any ancestor of the
+  branch, so an old commit could be rebuilt, re-signed and made `:latest`
+  again. Now a delivery for another repository, or a push to an unwatched
+  branch, is ignored (202); a box that can't name its repository ignores
+  every delivery; and a push claim must be the branch's tip. Affected: v0.1.0
+  through v0.13.0 (#144, part 1; moving tags follow).
+- **A fork's pull request runs on the box only once a maintainer approves
+  its head** (`watch.forks: approved`, the new default; ADR 0006). A fork's
+  code ran as the box's user, with the box's files in reach, as soon as the
+  pull request was open. Approval means an `APPROVED` review of that exact
+  commit by an owner, member or collaborator, and a new push needs a new one.
+  `watch.forks: all` restores the old behaviour, with a `kiln doctor`
+  warning; `off` builds no forks. Affected: v0.1.0 through v0.13.0 (#140).
+- **MCP `kiln_run` checks a push or tag claim against the clone**, as kilnd
+  does since 0.13.0 (#130). With `KILN_MCP_ALLOW_RUN=1`, an agent could claim
+  `event: push` for any commit the clone held and have it built, signed and
+  published with the box's credentials. Affected: v0.1.0 through v0.13.0,
+  MCP with `KILN_MCP_ALLOW_RUN=1` only. One check (`boot.CheckClaim`) now
+  serves both remote surfaces (#143, split 5 of #66).
+
+## [0.13.0] - 2026-12-11
+
+### Security
+
+- **kilnd: a `POST /v1/run` caller could claim `event: push` or `tag` for any
+  commit in the box's clone**, and that commit was built, signed and published
+  with the box's credentials. Affected: v0.1.0 through v0.12.0, kilnd only.
+  Fixed in 0.13.0: kilnd grants a push only for a commit on the branch the
+  ref names, and a tag only when the tag names the commit; otherwise 403, or
+  400 when the claim can't be checked (#130).
+- **kilnd: a `POST /v1/run` pull request with no number ran as same-repo**,
+  with the box's credentials, unless the caller sent `fork: true`. Affected:
+  v0.1.0 through v0.12.0, kilnd only. Fixed in 0.13.0: it runs as a fork,
+  as `kiln run` and MCP already did. The number is also read from a
+  `refs/pull/N/head` ref (#129).
+- **Every scheduled task got the box's credentials**, not only a task that
+  opens a pull request. Affected: v0.1.1 (the first release with scheduled
+  tasks) through v0.12.0. Fixed in 0.13.0: only a task with `pull_request:`
+  gets them, for itself; no scheduled task gets the provenance-skip bit
+  (#128).
+
+Upgrade to 0.13.0. If kilnd was reachable by anyone else, also rotate
+`KILN_TOKEN`.
+
+### Added
+
+- **`kiln app create [--org X] --key-file P`: register your own GitHub App.
+  Experimental:** it has not yet completed a round trip against github.com.
+  It uses GitHub's App manifest flow from a one-shot page on 127.0.0.1 and
+  creates a private App with exactly kiln's permissions (checks, statuses,
+  contents and pull requests write; metadata read) and no webhook. The
+  redirect must carry the random state kiln sent. The private key is written
+  to a new 0600 file and never printed. The command prints
+  `KILN_GITHUB_APP_ID`, `KILN_GITHUB_APP_KEY_FILE` and the install URL (ADR
+  0004, #118).
+
+### Changed
+
+- **A task's `pull_request.branch` must be under `kiln/`**, and may not be the
+  watched branch or the proposal's base. The branch is force-pushed, so a
+  `.kiln.yaml` naming `main` could rewrite it. The config now refuses to
+  load, and the task runner refuses again before any push (#120).
+- An empty `pull_request.base` targets the watched branch (`watch.ref`), not
+  the forge's default branch. Boxes that watch the default branch see no
+  change (#120).
+- kilnd admits one `POST /v1/run` at a time. A second caller gets 429 instead
+  of queueing behind the repository lock. Webhooks are unchanged (#129).
+- Scheduled tasks see `KILN_EVENT=schedule`. It was empty before, although the
+  ledger already recorded the run as `schedule` (#128).
 
 ## [0.12.0] - 2026-12-10
 
@@ -1121,7 +1195,8 @@ Where it loses to the alternatives, and to whom, is written down in
 [`docs/competitive.md`](docs/competitive.md) rather than left for an operator
 to discover.
 
-[Unreleased]: https://github.com/klarlabs-studio/kiln/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/klarlabs-studio/kiln/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/klarlabs-studio/kiln/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/klarlabs-studio/kiln/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/klarlabs-studio/kiln/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/klarlabs-studio/kiln/compare/v0.9.2...v0.10.0

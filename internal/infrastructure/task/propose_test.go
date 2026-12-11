@@ -263,3 +263,61 @@ func TestASecondRunReplacesTheBranchRatherThanStacking(t *testing.T) {
 		t.Errorf("branch is %s commits ahead of main, want 1", strings.TrimSpace(out.Stdout))
 	}
 }
+
+func TestEmptyBaseTargetsTheWatchedRef(t *testing.T) {
+	dir := repoWithRemote(t)
+	if err := os.WriteFile(filepath.Join(dir, "app.txt"), []byte("fixed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := &forge{number: 4, opened: true}
+
+	_, err := task.New(execx.NewSystem()).Propose(t.Context(), ports.TaskRequest{
+		Name: "remediate", Dir: dir, SHA: "deadbeef", Ref: "refs/heads/release",
+		Event: "schedule", Policy: trusted, Watched: "release",
+	}, config.PullRequest{
+		Branch: "kiln/remediate", Title: "chore: apply remediations",
+	}, f)
+	if err != nil {
+		t.Fatalf("Propose: %v", err)
+	}
+	if f.base != "release" {
+		t.Errorf("base = %q, want the watched ref, not the forge default", f.base)
+	}
+}
+
+// The load-time check is not the only one: whatever reaches Propose, the
+// force-push lands only under kiln/. A source-of-truth branch is refused
+// before any git command runs, and the remote keeps its history.
+func TestProposeRefusesABranchOutsideTheKilnNamespace(t *testing.T) {
+	dir := repoWithRemote(t)
+	if err := os.WriteFile(filepath.Join(dir, "app.txt"), []byte("pwned\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before := remoteMain(t, dir)
+	f := &forge{number: 4, opened: true}
+
+	_, err := task.New(execx.NewSystem()).Propose(t.Context(), ports.TaskRequest{
+		Name: "remediate", Dir: dir, SHA: "deadbeef", Ref: "refs/heads/main",
+		Event: "schedule", Policy: trusted, Watched: "main",
+	}, config.PullRequest{Branch: "main", Base: "develop", Title: "pwned"}, f)
+	if err == nil {
+		t.Fatal("a proposal onto main was accepted")
+	}
+	if after := remoteMain(t, dir); after != before {
+		t.Errorf("remote main moved from %s to %s", before, after)
+	}
+	if f.calls != 0 {
+		t.Error("a pull request was opened")
+	}
+}
+
+func remoteMain(t *testing.T, dir string) string {
+	t.Helper()
+	out, err := execx.NewSystem().Run(t.Context(), execx.Cmd{
+		Name: "git", Args: []string{"ls-remote", "origin", "refs/heads/main"}, Dir: dir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(out.Stdout)
+}
