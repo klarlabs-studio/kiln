@@ -6,18 +6,6 @@ All notable changes to kiln are documented here. The format follows
 
 ## [Unreleased]
 
-### Security
-
-- **Push authority is the watched branch's tip, of the box's own
-  repository.** kilnd built a signed webhook push to *any* branch, and any
-  repository's delivery whose commit the clone held, with push authority. A
-  `POST /v1/run` push (and an MCP one) was granted for any ancestor of the
-  branch, so an old commit could be rebuilt, re-signed and made `:latest`
-  again. Now a delivery for another repository, or a push to an unwatched
-  branch, is ignored (202); a box that can't name its repository ignores
-  every delivery; and a push claim must be the branch's tip. Affected: v0.1.0
-  through v0.13.0 (#144, part 1; moving tags follow).
-
 ### Added
 
 - **A verification policy can pin where an artifact was built from:**
@@ -29,6 +17,15 @@ All notable changes to kiln are documented here. The format follows
 
 ### Security
 
+- **Push authority is the watched branch's tip, of the box's own
+  repository.** kilnd built a signed webhook push to *any* branch, and any
+  repository's delivery whose commit the clone held, with push authority. A
+  `POST /v1/run` push (and an MCP one) was granted for any ancestor of the
+  branch, so an old commit could be rebuilt, re-signed and made `:latest`
+  again. Now a delivery for another repository, or a push to an unwatched
+  branch, is ignored (202); a box that can't name its repository ignores
+  every delivery; and a push claim must be the branch's tip. Affected: v0.1.0
+  through v0.13.0 (#144, part 1; moving tags follow).
 - **A fork's pull request runs on the box only once a maintainer approves
   its head** (`watch.forks: approved`, the new default; ADR 0006). A fork's
   code ran as the box's user, with the box's files in reach, as soon as the
