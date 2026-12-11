@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"go.klarlabs.de/kiln/internal/domain/isolation"
-	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 	"go.klarlabs.de/kiln/internal/infrastructure/worktree"
 )
 
@@ -36,7 +35,7 @@ func refusedClaim(format string, args ...any) error {
 // build, not what the build is, so the claim is checked against refs only a
 // fetch from the operator's remote can move:
 //
-//   - push: the commit is contained in the branch the ref names, as the
+//   - push: the commit is the tip of the branch the ref names, as the
 //     remote-tracking branch or the local one. No ref is a push on the
 //     watched branch.
 //   - tag: the tag the ref names peels to the commit.
@@ -68,12 +67,14 @@ func (d *Deps) CheckClaim(ctx context.Context, event isolation.Event, ref, commi
 		if !ok || branch == "" {
 			return "", badClaim("a push names a branch: ref %q is not refs/heads/<branch>", ref)
 		}
+		// The tip, not any ancestor: rebuilding an old commit as a push
+		// would re-sign it and move :latest back to it (#144).
 		for _, tip := range []string{"refs/remotes/" + remote + "/" + branch, ref} {
-			if contains(ctx, d.Runner, d.Dir, sha, tip) {
+			if at, err := worktree.ResolveSHA(ctx, d.Runner, d.Dir, tip); err == nil && at == sha {
 				return ref, nil
 			}
 		}
-		return "", refusedClaim("%s is not on %s in this clone; push authority is not granted "+
+		return "", refusedClaim("%s is not the tip of %s in this clone; push authority is not granted "+
 			"(fetch the branch first if it was just pushed)", sha, ref)
 
 	case isolation.EventTag:
@@ -91,13 +92,4 @@ func (d *Deps) CheckClaim(ctx context.Context, event isolation.Event, ref, commi
 		return ref, nil
 	}
 	return "", badClaim("event %q has no claim kilnd can check", event)
-}
-
-// contains reports whether sha is an ancestor of (or is) tip. A missing tip
-// is a no, not an error.
-func contains(ctx context.Context, r execx.Runner, dir, sha, tip string) bool {
-	_, err := r.Run(ctx, execx.Cmd{
-		Name: "git", Args: []string{"merge-base", "--is-ancestor", sha, tip}, Dir: dir,
-	})
-	return err == nil
 }
