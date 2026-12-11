@@ -813,7 +813,11 @@ Point the GitHub webhook at `/v1/github/webhook`, content type
 
 A signed delivery is acted on only when it is for this box's repository (the
 secret may be shared across repositories). A push is acted on only when it is
-to the watched branch; tags and pull requests come through as before.
+to the watched branch, and only when its commit is that branch's tip in the
+clone, as a `POST /v1/run` claim must be. A tag delivery must name a tag the
+clone has, pointing at that commit. A replayed old delivery therefore rebuilds
+nothing, and `:latest` never moves back. Pull requests come through as
+before.
 Anything else gets 202 with `"status": "ignored"` and the reason. A box that
 can't name its own repository ignores every delivery; set `GITHUB_REPOSITORY`
 if the clone has no GitHub remote.
