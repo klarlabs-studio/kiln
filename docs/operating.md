@@ -798,17 +798,25 @@ different pull requests, the request gets a 400.
 **The token asks for a build; it does not decide what the build is.** `push`
 and `tag` get the box's secrets, publish and the provenance skip, so kilnd
 checks the claim against its own clone first. A `push` must name a branch
-(`refs/heads/X`; no ref means the watched branch), and the commit must be on
-that branch, either `origin/X` or the local `X`. A `tag` must name
+(`refs/heads/X`; no ref means the watched branch), and the commit must be
+that branch's tip, either `origin/X` or the local `X`. An older commit on the
+branch is refused: rebuilding it would re-sign it and move `:latest` back. A `tag` must name
 `refs/tags/X`, and that tag must point at the commit. kilnd refuses a claim it
 cannot check with 400, and one the clone contradicts with 403. kilnd doesn't
 fetch, so fetch a commit that was just pushed before asking for it. Even so, a
-leaked `KILN_TOKEN` can still publish any commit that is already on a branch
-or tag. Treat the token like registry write access.
+leaked `KILN_TOKEN` can still publish the current tip of a branch, or a tagged
+commit. Treat the token like registry write access.
 
 Point the GitHub webhook at `/v1/github/webhook`, content type
 `application/json`, with `KILN_WEBHOOK_SECRET` as the secret. Subscribe to
 **Pushes** and **Pull requests**.
+
+A signed delivery is acted on only when it is for this box's repository (the
+secret may be shared across repositories). A push is acted on only when it is
+to the watched branch; tags and pull requests come through as before.
+Anything else gets 202 with `"status": "ignored"` and the reason. A box that
+can't name its own repository ignores every delivery; set `GITHUB_REPOSITORY`
+if the clone has no GitHub remote.
 
 SIGTERM stops accepting connections and then waits up to 30 seconds for
 in-flight builds. A build killed midway leaves a half-written registry and a
@@ -822,8 +830,8 @@ kiln mcp serve
 
 Three tools: `kiln_doctor`, `kiln_status`, `kiln_run`. Push and tag runs are
 refused unless `KILN_MCP_ALLOW_RUN=1`. Even then, the claim is checked against
-the clone, as kilnd checks it: a push's commit must be on the branch it names,
-and a tag must name the commit.
+the clone, as kilnd checks it: a push's commit must be the tip of the branch
+it names, and a tag must name the commit.
 
 ## Inconclusive: the machine was oversubscribed
 

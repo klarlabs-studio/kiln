@@ -8,6 +8,18 @@ All notable changes to kiln are documented here. The format follows
 
 ### Security
 
+- **Push authority is the watched branch's tip, of the box's own
+  repository.** kilnd built a signed webhook push to *any* branch, and any
+  repository's delivery whose commit the clone held, with push authority. A
+  `POST /v1/run` push (and an MCP one) was granted for any ancestor of the
+  branch, so an old commit could be rebuilt, re-signed and made `:latest`
+  again. Now a delivery for another repository, or a push to an unwatched
+  branch, is ignored (202); a box that can't name its repository ignores
+  every delivery; and a push claim must be the branch's tip. Affected: v0.1.0
+  through v0.13.0 (#144, part 1; moving tags follow).
+
+### Security
+
 - **MCP `kiln_run` checks a push or tag claim against the clone**, as kilnd
   does since 0.13.0 (#130). With `KILN_MCP_ALLOW_RUN=1`, an agent could claim
   `event: push` for any commit the clone held and have it built, signed and
