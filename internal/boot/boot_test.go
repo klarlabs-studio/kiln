@@ -271,6 +271,23 @@ func TestALocalRemoteNamesNoSource(t *testing.T) {
 	}
 }
 
+// The box's checkout authors the pipeline unless this box's operator opted
+// in (ADR 0005); only then does the engine get a commit source.
+func TestBuildWiresTheCommitPipelineOnlyWhenOptedIn(t *testing.T) {
+	repo := gittest.New(t)
+	repo.Commit("first", "app.txt", "one\n")
+
+	if deps := build(t, repo.Dir, env(t)); deps.Engine.CommitPipeline != nil {
+		t.Error("a box that did not opt in reads pipelines from commits")
+	}
+
+	opted := env(t)
+	opted.PipelineFrom = "commit"
+	if deps := build(t, repo.Dir, opted); deps.Engine.CommitPipeline == nil {
+		t.Error("KILN_PIPELINE_FROM=commit was ignored")
+	}
+}
+
 // Boot claims the untrusted cache beside kiln's own, so runs without
 // secrets have a cache of their own from the first run (#142).
 func TestBuildClaimsTheUntrustedGoCache(t *testing.T) {
