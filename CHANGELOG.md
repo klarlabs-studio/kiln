@@ -17,14 +17,15 @@ All notable changes to kiln are documented here. The format follows
 
 ### Security
 
-- **Runs without secrets no longer write what signed builds read.** A fork's
-  gate shared kiln's Go build cache with tag releases, and Go trusts its
-  cache, so the gate could plant compiled outputs a release would link. A
-  same-repo pull request's gate got the clone's dependency directories as
-  hard links, so it could change files the next push build would use. Runs
-  without secrets now use `<cache>-untrusted`, which boot claims and each
-  tick trims, and get copies instead of hard links. Affected: v0.4.0 (hard
-  links) and v0.9.0 (the shared cache) through v0.13.0 (#142).
+- **Push authority is the watched branch's tip, of the box's own
+  repository.** kilnd built a signed webhook push to *any* branch, and any
+  repository's delivery whose commit the clone held, with push authority. A
+  `POST /v1/run` push (and an MCP one) was granted for any ancestor of the
+  branch, so an old commit could be rebuilt, re-signed and made `:latest`
+  again. Now a delivery for another repository, or a push to an unwatched
+  branch, is ignored (202); a box that can't name its repository ignores
+  every delivery; and a push claim must be the branch's tip. Affected: v0.1.0
+  through v0.13.0 (#144, part 1; moving tags follow).
 - **A fork's pull request runs on the box only once a maintainer approves
   its head** (`watch.forks: approved`, the new default; ADR 0006). A fork's
   code ran as the box's user, with the box's files in reach, as soon as the

@@ -292,6 +292,9 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 
 	eventType := r.Header.Get(github.EventHeader)
 	job, err := github.ParseDelivery(eventType, body)
+	if err == nil {
+		err = s.admitDelivery(job)
+	}
 	if errors.Is(err, github.ErrIgnored) {
 		// Accepted and deliberately not acted on. A 4xx here would show up as
 		// a red delivery in the repository settings for an entirely normal
@@ -474,4 +477,29 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func writeError(w http.ResponseWriter, status int, message string) {
 	writeJSON(w, status, map[string]string{"error": message})
+}
+
+// admitDelivery ignores a signed delivery that is not this box's to build
+// (#144). The webhook secret may be shared across repositories, so the HMAC
+// says GitHub sent it, not that it is for this clone; and a push to a branch
+// the box does not watch is not a reviewed tip.
+func (s *Server) admitDelivery(job github.Job) error {
+	own := s.Deps.RepoName()
+	if own == "" {
+		return fmt.Errorf("%w: this box does not know its repository, so it cannot tell whose delivery this is",
+			github.ErrIgnored)
+	}
+	if !strings.EqualFold(job.Repo, own) {
+		return fmt.Errorf("%w: delivery for %s, this box builds %s", github.ErrIgnored, job.Repo, own)
+	}
+	if job.Event == isolation.EventPush {
+		watched := s.Deps.Pipeline.Watch.Ref
+		if watched == "" {
+			watched = "main"
+		}
+		if job.Ref != "refs/heads/"+watched {
+			return fmt.Errorf("%w: push to %s; this box builds pushes to refs/heads/%s", github.ErrIgnored, job.Ref, watched)
+		}
+	}
+	return nil
 }
