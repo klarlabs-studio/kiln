@@ -182,3 +182,22 @@ func TestTrimAlsoSweepsTheUntrustedCache(t *testing.T) {
 		t.Errorf("the untrusted cache was not trimmed: %+v", res)
 	}
 }
+
+// After the move to one cache per box, the entries left in the shared base
+// are swept like any other idle entry (they are never used again), but only
+// when the base is kiln's.
+func TestTrimSweepsTheSharedCacheBoxesNoLongerUse(t *testing.T) {
+	base := claimed(t)
+	box := filepath.Join(base, "0123456789ab")
+	if err := Claim(box); err != nil {
+		t.Fatal(err)
+	}
+	legacy := writeEntry(t, base, "00", "aaaa-d", 100, now.Add(-25*time.Hour))
+
+	if _, err := trimmer(box, 0).Trim(t.Context()); err != nil {
+		t.Fatalf("Trim: %v", err)
+	}
+	if exists(legacy) {
+		t.Error("the shared cache's idle entry survived")
+	}
+}

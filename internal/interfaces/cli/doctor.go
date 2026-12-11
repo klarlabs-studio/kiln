@@ -560,7 +560,7 @@ func planRef(artifact config.Artifact, ref string) (planned string, hypothetical
 
 func (r *doctorReport) checkImagePlan(artifact config.Artifact, sha, ref string) {
 	planned, hypothetical := planRef(artifact, ref)
-	plan, err := publish.BuildPlan(artifact, sha, planned)
+	plan, err := publish.BuildPlan(artifact, sha, planned, true)
 	if err != nil {
 		r.fail("%v", err)
 		return

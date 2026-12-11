@@ -25,6 +25,17 @@ HTTP client.
 That inversion is why new surfaces are cheap: they cannot express a way around
 the rules, because the rules are not applied at the edge.
 
+## Who authors `.kiln.yaml`
+
+The box's checkout, not the commit being built
+([ADR 0005](adr/0005-the-box-checkout-authors-the-pipeline.md)). A pull request
+head, a pushed branch or a tag cannot change the rules of its own run; a
+change to `.kiln.yaml` takes effect once it is merged and fetched into the box's
+checkout. An operator can opt a box in to commit-authored pipelines with
+`KILN_PIPELINE_FROM=commit`. Even then a fork's head never authors its
+pipeline. The box logs a warning at every boot and on every run that follows a
+commit's file, and a commit without a readable `.kiln.yaml` fails its run.
+
 ## Why a pull request never publishes
 
 Not just fork pull requests — any pull request.
