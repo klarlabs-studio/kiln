@@ -396,6 +396,14 @@ starts. Without it the gate begins the instant the container does, which is
 well before postgres accepts connections; `kiln doctor` warns about a service
 that has no probe.
 
+**A service runs restricted.** Each container starts with
+`--security-opt no-new-privileges`, `--init` and `--pids-limit 512`: it gains
+no privileges through setuid binaries, an init reaps the processes it forks,
+and a runaway fork stops at a cap. Capabilities are not dropped, because
+images that start as root and switch user, postgres among them, need them.
+Pin the image by digest (`postgres:16@sha256:…`) to know which image ran beside
+a gate; `kiln doctor` warns about a service named by tag alone.
+
 **Teardown is guaranteed** — after the tasks, on failure, on cancellation, and
 if a later service fails to start the earlier ones come down before the error
 is returned. A leaked container holds a port on a box that is about to try
