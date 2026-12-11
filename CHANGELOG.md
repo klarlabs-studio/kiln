@@ -25,12 +25,7 @@ All notable changes to kiln are documented here. The format follows
   again. Now a delivery for another repository, or a push to an unwatched
   branch, is ignored (202); a box that can't name its repository ignores
   every delivery; and a push claim must be the branch's tip. Affected: v0.1.0
-  through v0.13.0 (#144, part 1).
-- **A replayed webhook delivery rebuilds nothing.** A captured old push
-  delivery for the watched branch rebuilt its old commit, re-signed it and
-  moved `:latest` back. Webhook pushes and tags now pass the same tip and tag
-  check as a `POST /v1/run` claim, so every push run that can move `:latest`
-  is the branch's tip. Affected: v0.1.0 through v0.13.0 (#144, part 2).
+  through v0.13.0 (#144, part 1; moving tags follow).
 - **A fork's pull request runs on the box only once a maintainer approves
   its head** (`watch.forks: approved`, the new default; ADR 0006). A fork's
   code ran as the box's user, with the box's files in reach, as soon as the
