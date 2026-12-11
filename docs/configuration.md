@@ -327,6 +327,9 @@ secret into. Nothing here changes that.
 The secret **ids**, never the values. Which credentials a build needed is part
 of how it was produced, and it is the question asked when one is rotated or
 leaked: *what did this token build?*
+They are in the SLSA predicate as
+`buildDefinition.externalParameters.secretIds`, sorted, and absent when the
+build used none.
 
 ## `kind: binaries`
 
@@ -395,6 +398,14 @@ binds loopback only — a test database should not be reachable from the network
 starts. Without it the gate begins the instant the container does, which is
 well before postgres accepts connections; `kiln doctor` warns about a service
 that has no probe.
+
+**A service runs restricted.** Each container starts with
+`--security-opt no-new-privileges`, `--init` and `--pids-limit 512`: it gains
+no privileges through setuid binaries, an init reaps the processes it forks,
+and a runaway fork stops at a cap. Capabilities are not dropped, because
+images that start as root and switch user, postgres among them, need them.
+Pin the image by digest (`postgres:16@sha256:…`) to know which image ran beside
+a gate; `kiln doctor` warns about a service named by tag alone.
 
 **Teardown is guaranteed** — after the tasks, on failure, on cancellation, and
 if a later service fails to start the earlier ones come down before the error

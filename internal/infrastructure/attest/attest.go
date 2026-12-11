@@ -97,6 +97,10 @@ type ExternalParameters struct {
 	// this their attestations would be identical while their contents are not.
 	// Anyone reproducing the build needs them.
 	BuildArgs map[string]string `json:"buildArgs,omitempty"`
+	// SecretIDs names the BuildKit secrets the build was given: the ids,
+	// never the values. It answers "what did this token build?" when a
+	// credential is rotated or leaks.
+	SecretIDs []string `json:"secretIds,omitempty"`
 	// Workflow is where GitHub's attest-build-provenance records the ref, the
 	// repository and the workflow file. kiln never writes it; it is read so a
 	// GitHub Actions artifact verified under a policy reports its ref like
@@ -239,6 +243,7 @@ func Build(in ports.AttestInput) (Statement, error) {
 					Artifact:   in.ArtifactKind,
 					Config:     in.Config,
 					BuildArgs:  in.BuildArgs,
+					SecretIDs:  in.SecretIDs,
 				},
 				InternalParameters: InternalParameters{
 					Isolated: in.Isolated,

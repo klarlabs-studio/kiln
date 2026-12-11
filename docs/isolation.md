@@ -25,6 +25,17 @@ HTTP client.
 That inversion is why new surfaces are cheap: they cannot express a way around
 the rules, because the rules are not applied at the edge.
 
+## Who authors `.kiln.yaml`
+
+The box's checkout, not the commit being built
+([ADR 0005](adr/0005-the-box-checkout-authors-the-pipeline.md)). A pull request
+head, a pushed branch or a tag cannot change the rules of its own run; a
+change to `.kiln.yaml` takes effect once it is merged and fetched into the box's
+checkout. An operator can opt a box in to commit-authored pipelines with
+`KILN_PIPELINE_FROM=commit`. Even then a fork's head never authors its
+pipeline. The box logs a warning at every boot and on every run that follows a
+commit's file, and a commit without a readable `.kiln.yaml` fails its run.
+
 ## Why a pull request never publishes
 
 Not just fork pull requests — any pull request.
@@ -43,7 +54,12 @@ to execute. Two consequences:
 drops anything matching `TOKEN`, `SECRET`, `PASSWORD`, `CREDENTIAL`, `API_KEY`,
 `AUTH` and friends, plus a named list covering `GITHUB_TOKEN`, registry
 credentials, cosign material and `SSH_AUTH_SOCK` (agent forwarding is a live
-credential, not a value). Ordinary variables — `PATH`, `HOME`, `CI` — survive,
+credential, not a value). It also drops paths to credential files
+(`KUBECONFIG`, `NETRC`, `GNUPGHOME`, `AWS_SHARED_CREDENTIALS_FILE`, …: the
+file is the secret) and anything ending in `_URL`, `_URI`, `_DSN` or `_PEM`,
+where connection strings keep their passwords. The URLs of the pipeline's own
+services are added after the scrub, so a gate still reaches its database.
+Ordinary variables — `PATH`, `HOME`, `CI` — survive,
 and `KILN_ISOLATED=1` is added so a repository's own checks can tell they are
 running without credentials and skip an integration test rather than fail
 confusingly.
