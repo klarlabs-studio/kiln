@@ -90,12 +90,6 @@ Upgrade to 0.13.0. If kilnd was reachable by anyone else, also rotate
 - Scheduled tasks see `KILN_EVENT=schedule`. It was empty before, although the
   ledger already recorded the run as `schedule` (#128).
 
-### Fixed
-
-- SECURITY.md's release verification takes the version as `$VERSION`, like
-  the README's. It pinned v0.1.0, so it failed for every later release, and a
-  test now keeps both docs from pinning one tag (audit L1, #124).
-
 ## [0.12.0] - 2026-12-10
 
 ### Added
