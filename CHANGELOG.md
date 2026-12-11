@@ -14,6 +14,13 @@ All notable changes to kiln are documented here. The format follows
   `source origin` link (#145). Without them any gated artifact on the key
   verifies, a feature branch's included. `Checks()` says so when `refs` is
   unset, and the example policy pins both.
+- **`KILN_PIPELINE_FROM=commit`: a per-box opt-in to commit-authored
+  pipelines** (ADR 0005). By default, and as before, the box's checkout
+  authors `.kiln.yaml`. Opted in, a run that is not from a fork follows the
+  `.kiln.yaml` of the commit being built. The box logs a warning at boot and
+  on every run, and a commit without a readable `.kiln.yaml` fails. What the
+  box watches and schedules stays the checkout's. `kiln box install` carries
+  the setting (audit H2, #131, from #66).
 
 ### Security
 
@@ -25,7 +32,8 @@ All notable changes to kiln are documented here. The format follows
   again. Now a delivery for another repository, or a push to an unwatched
   branch, is ignored (202); a box that can't name its repository ignores
   every delivery; and a push claim must be the branch's tip. Affected: v0.1.0
-  through v0.13.0 (#144, part 1; moving tags follow).
+  through v0.13.0 (#144, part 1; the replayed delivery and moving tags are
+  the two entries below).
 - **A fork's pull request runs on the box only once a maintainer approves
   its head** (`watch.forks: approved`, the new default; ADR 0006). A fork's
   code ran as the box's user, with the box's files in reach, as soon as the
@@ -39,6 +47,67 @@ All notable changes to kiln are documented here. The format follows
   published with the box's credentials. Affected: v0.1.0 through v0.13.0,
   MCP with `KILN_MCP_ALLOW_RUN=1` only. One check (`boot.CheckClaim`) now
   serves both remote surfaces (#143, split 5 of #66).
+- **A replayed webhook delivery rebuilds nothing.** A captured old push
+  delivery for the watched branch rebuilt its old commit, re-signed it and
+  moved `:latest` back. Webhook pushes and tags now pass the same tip and tag
+  check as a `POST /v1/run` claim, so every push run that can move `:latest`
+  is the branch's tip. Affected: v0.1.0 through v0.13.0 (#144, part 2; #153).
+- **`:latest` and version tags move only for the branch's tip.** A push
+  build of an older commit (for example a local `kiln run --event push --sha
+  <old>`) moved `:latest` back to it. Such a build now publishes only its
+  immutable `sha-` tag and notes why. Tag builds are unchanged. Affected:
+  v0.1.0 through v0.13.0 (#144, part 3; #158).
+- **Git hooks and fsmonitor are off in every process kiln starts.** A fork's
+  gate could write a hook (or `core.fsmonitor`) into the box clone's `.git`,
+  and the next trusted run, with the operator's secrets, executed it: kiln's
+  own `git worktree add`, or the `pre-push` when warden pushed its notes.
+  `core.hooksPath=/dev/null` and `core.fsmonitor=false` now reach every child
+  through `GIT_CONFIG_COUNT`, which outranks `.git/config`. Affected: v0.1.0
+  through v0.13.0 (#141, #150).
+- **Runs without secrets no longer write what signed builds read.** A fork's
+  gate shared kiln's Go build cache with tag releases, and Go trusts its
+  cache, so the gate could plant compiled outputs a release would link. A
+  same-repo pull request's gate got the clone's dependency directories as
+  hard links, so it could change files the next push build would use. Runs
+  without secrets now use `<cache>-untrusted`, which boot claims and each
+  tick trims, and get copies instead of hard links. Affected: v0.4.0 (hard
+  links) and v0.9.0 (the shared cache) through v0.13.0 (#142, #152).
+- **No box reads another box's Go build cache.** One cache served every box
+  on the machine, so one repository's builds could feed another's signed
+  release. Each box now has its own, `<base>/<key>` keyed on the clone's
+  path, plus `<key>-untrusted`. The old shared entries are trimmed away
+  within a day. `KILN_GOCACHE_MAX_SIZE` now applies to each cache. Affected:
+  v0.9.0 through v0.13.0 (#142, #157).
+- **GitHub App tokens are scoped to the box's repository.** Installation
+  tokens were minted for the whole installation, with every permission the
+  App had, and goreleaser gets the token as `GITHUB_TOKEN`. So one
+  repository's release could write to every other repository the App was
+  installed on. Tokens now name the one repository and kiln's five
+  permissions, and a box without a repository mints none. Affected: v0.8.0
+  through v0.13.0 (#146, #155).
+- **A fork's environment also loses credential-file paths and connection
+  strings**: `KUBECONFIG`, `NETRC`, `GNUPGHOME`, `NPM_CONFIG_USERCONFIG`,
+  `DOCKER_CERT_PATH`, `DOCKER_TLS_CERTDIR`, `AWS_SHARED_CREDENTIALS_FILE`,
+  `AWS_CONFIG_FILE` and `SSL_KEY_FILE`, plus any name ending in `_URL`,
+  `_URI`, `_DSN` or `_PEM`. Service URLs are added after the scrub and still
+  reach the gate (audit M4, #132, from #66).
+- **Service containers run with `--security-opt no-new-privileges`,
+  `--init` and `--pids-limit 512`**, and `kiln doctor` warns about a service
+  image that isn't pinned by digest (audit M6, #133, from #66). Capabilities
+  are not dropped: images that switch user at start, postgres among them,
+  need them.
+
+### Fixed
+
+- `Run.Clone` copies a run's task results. The in-memory ledger shared them
+  between the stored run and every copy it handed out (audit M2, #134, from
+  #66).
+- MCP `kiln_run` takes the repository lock and a build slot, as `kiln run`
+  does. It is refused while another build holds the checkout, instead of
+  racing that build's worktrees and ledger (audit M9, #135, from #66).
+- SECURITY.md's release verification takes the version as `$VERSION`, like
+  the README's. It pinned v0.1.0, so it failed for every later release, and a
+  test now keeps both docs from pinning one tag (audit L1, #124, #137).
 
 ## [0.13.0] - 2026-12-11
 
