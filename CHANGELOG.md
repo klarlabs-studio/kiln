@@ -6,6 +6,15 @@ All notable changes to kiln are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- **MCP `kiln_run` checks a push or tag claim against the clone**, as kilnd
+  does since #130. With `KILN_MCP_ALLOW_RUN=1`, an agent could claim
+  `event: push` for any commit the clone held and have it built, signed and
+  published with the box's credentials. Affected: v0.1.0 up to this release,
+  MCP with `KILN_MCP_ALLOW_RUN=1` only. One check (`boot.CheckClaim`) now
+  serves both remote surfaces (split 5 of #66).
+
 ### Added
 
 - **`kiln app create [--org X] --key-file P`: register your own GitHub App**
