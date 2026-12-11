@@ -187,7 +187,9 @@ func (w *Warden) env(req ports.ProveRequest) []string {
 		// be rebuilt explicitly once there is anything to add to it.
 		return append(gocache.Env(os.Environ(), w.GoCache), req.ServiceEnv...)
 	}
-	scrubbed := append(gocache.Env(execx.Scrub(os.Environ()), w.GoCache),
+	// Its own cache: a gate without secrets must not write what a signed
+	// build will later read (#142).
+	scrubbed := append(gocache.Env(execx.Scrub(os.Environ()), gocache.UntrustedDir(w.GoCache)),
 		// Mark the isolation so a repo's own checks can behave accordingly —
 		// skipping an integration test that needs a credential, say — instead
 		// of failing confusingly on a variable that is not there.

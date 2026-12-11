@@ -144,3 +144,15 @@ func Env(environ []string, dir string) []string {
 	out = append(out, environ...)
 	return append(out, "GOCACHE="+dir)
 }
+
+// UntrustedDir is the cache runs without secrets use: fork gates, same-repo
+// pull requests, scrubbed tasks. Its own directory, beside dir, because Go
+// trusts what it finds in a cache: a gate that rewrote entries in the cache
+// a release build reads would put its own compiled code into a signed
+// artifact (#142). Trusted builds never read it.
+func UntrustedDir(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	return dir + "-untrusted"
+}
