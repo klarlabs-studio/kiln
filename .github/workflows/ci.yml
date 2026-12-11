@@ -33,8 +33,9 @@ jobs:
       pull-requests: write
     secrets: inherit
     with:
-      # No .coverctl.yaml threshold yet.
-      coverage: false
+      # Enforce the floors in .coverctl.yaml (audit L5).
+      # internal/arch/coverage_test.go keeps this true.
+      coverage: true
       # The shared default (v2.12.2) is built with go1.26 and refuses a module
       # whose toolchain is go1.27 ("the Go language version used to build
       # golangci-lint is lower than the targeted Go version"). Raise it with

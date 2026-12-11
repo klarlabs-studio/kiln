@@ -1,0 +1,76 @@
+# Coverage floors for the packages that implement kiln's trust model
+# (audit L5, from #66). CI enforces them: the shared go-ci bar runs
+# `coverctl check` with coverage: true (.github/workflows/ci.yml), and
+# internal/arch/coverage_test.go fails if a trust-critical package loses
+# its floor or CI stops enforcing it.
+#
+# Each floor is the package's coverage on 2026-12-11 (main at 0945faa)
+# less about three points, so a test reshuffle does not fail the build
+# and a fix that drops its tests does. Raise a floor when coverage rises;
+# lowering one is a decision for review, not a fix for a red build.
+# Other packages are not gated: a default without a measured baseline
+# would fail the build for reasons nobody can act on.
+version: 1
+policy:
+  default:
+    min: 0
+  domains:
+    - name: isolation
+      match: ["./internal/domain/isolation", "./internal/domain/isolation/..."]
+      min: 73
+    - name: write
+      match: ["./internal/domain/write", "./internal/domain/write/..."]
+      min: 87
+    - name: policy
+      match: ["./internal/domain/policy", "./internal/domain/policy/..."]
+      min: 92
+    - name: forge
+      match: ["./internal/domain/forge", "./internal/domain/forge/..."]
+      min: 95
+    - name: engine
+      match: ["./internal/application/engine", "./internal/application/engine/..."]
+      min: 83
+    - name: boot
+      match: ["./internal/boot", "./internal/boot/..."]
+      min: 65
+    - name: execx
+      match: ["./internal/infrastructure/execx", "./internal/infrastructure/execx/..."]
+      min: 75
+    - name: prove
+      match: ["./internal/infrastructure/prove", "./internal/infrastructure/prove/..."]
+      min: 80
+    - name: task
+      match: ["./internal/infrastructure/task", "./internal/infrastructure/task/..."]
+      min: 80
+    - name: gocache
+      match: ["./internal/infrastructure/gocache", "./internal/infrastructure/gocache/..."]
+      min: 80
+    - name: worktree
+      match: ["./internal/infrastructure/worktree", "./internal/infrastructure/worktree/..."]
+      min: 80
+    - name: github
+      match: ["./internal/infrastructure/github", "./internal/infrastructure/github/..."]
+      min: 70
+    - name: publish
+      match: ["./internal/infrastructure/publish", "./internal/infrastructure/publish/..."]
+      min: 85
+    - name: attest
+      match: ["./internal/infrastructure/attest", "./internal/infrastructure/attest/..."]
+      min: 75
+    - name: provenance
+      match: ["./internal/infrastructure/provenance", "./internal/infrastructure/provenance/..."]
+      min: 72
+    - name: verify
+      match: ["./internal/infrastructure/verify", "./internal/infrastructure/verify/..."]
+      min: 90
+    - name: policyfile
+      match: ["./internal/infrastructure/policyfile", "./internal/infrastructure/policyfile/..."]
+      min: 95
+    - name: daemon
+      match: ["./internal/interfaces/daemon", "./internal/interfaces/daemon/..."]
+      min: 84
+    - name: mcpsrv
+      match: ["./internal/interfaces/mcpsrv", "./internal/interfaces/mcpsrv/..."]
+      min: 75
+exclude:
+  - "**/testdata/**"
