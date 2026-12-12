@@ -63,7 +63,7 @@ func New(stateDir string, tools []string) *Guard {
 
 // stat is a fingerprint of one file as the kernel keeps it.
 type stat struct {
-	Mode  uint32 `json:"mode"`
+	Mode  uint64 `json:"mode"`
 	Size  int64  `json:"size"`
 	Mtime int64  `json:"mtime"`
 	Ctime int64  `json:"ctime,omitempty"`

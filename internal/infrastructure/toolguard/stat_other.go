@@ -18,7 +18,7 @@ func lstat(path string) (stat, bool, error) {
 	if err != nil {
 		return stat{}, false, err
 	}
-	return stat{Mode: uint32(info.Mode()), Size: info.Size(), Mtime: info.ModTime().UnixNano()}, true, nil
+	return stat{Mode: uint64(info.Mode()), Size: info.Size(), Mtime: info.ModTime().UnixNano()}, true, nil
 }
 
 // mine treats every existing path as the box user's: without ownership to

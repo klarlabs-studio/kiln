@@ -26,12 +26,12 @@ func lstat(path string) (stat, bool, error) {
 		return stat{}, false, &fs.PathError{Op: "lstat", Path: path, Err: err}
 	}
 	return stat{
-		Mode:  uint32(st.Mode),
+		Mode:  widen(st.Mode),
 		Size:  st.Size,
 		Mtime: st.Mtim.Nano(),
 		Ctime: st.Ctim.Nano(),
 		Ino:   st.Ino,
-		Dev:   uint64(st.Dev), //nolint:gosec // a device number, compared, never used as a size
+		Dev:   widen(st.Dev),
 	}, true, nil
 }
 
@@ -47,4 +47,12 @@ func mine(path string) (yes, ok bool) {
 		return true, true
 	}
 	return unix.Access(path, unix.W_OK) == nil, true
+}
+
+// widen carries a stat field whose type differs by platform (Mode is uint16
+// on darwin, uint32 on Linux; Dev int32 and uint64) into the fingerprint.
+// The values are compared for equality only, never used as sizes, so a
+// sign change on the way is harmless.
+func widen[T ~uint16 | ~uint32 | ~int32 | ~uint64](v T) uint64 {
+	return uint64(v) //nolint:gosec // compared for equality only
 }
