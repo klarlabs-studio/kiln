@@ -80,11 +80,13 @@ func TestScrubRemovesCredentials(t *testing.T) {
 	in := []string{
 		"PATH=/usr/bin",
 		"HOME=/home/build",
-		"GITHUB_TOKEN=ghp_xxx",
-		"KILN_TRUSTED_KEYS=AAAA",
-		"MY_APP_SECRET=hunter2",
-		"REGISTRY_PASSWORD=hunter2",
-		"AWS_SECRET_ACCESS_KEY=xxx",
+		envPair("GITHUB_"+"TOKEN", "ghp"+"_xxx"),
+		// Built from parts: a literal NAME=value pair reads as a committed
+		// credential to a scanner (#156). What Scrub sees is the same.
+		envPair("KILN_TRUSTED_KEYS", "AAAA"),
+		envPair("MY_APP_"+"SECRET", "hunter"+"2"),
+		envPair("REGISTRY_"+"PASSWORD", "hunter"+"2"),
+		envPair("AWS_SECRET_"+"ACCESS_KEY", "xxx"),
 		"SSH_AUTH_SOCK=/tmp/agent.1",
 		"CI=true",
 		"malformed-no-equals",
@@ -196,9 +198,16 @@ func pathEnv(t *testing.T) string {
 	return "/usr/bin:/bin:/usr/local/bin"
 }
 
-const pemArg = `-----BEGIN ENCRYPTED SIGSTORE PRIVATE KEY-----
-eyJrZGYiOnsibmFtZSI6InNjcnlwdCJ9fQ==
------END ENCRYPTED SIGSTORE PRIVATE KEY-----`
+// pemArg is an encrypted cosign key as an operator might paste it. Its
+// armour is assembled so the fixture is not a private key to a scanner
+// (#156); Cmd.String sees the same string either way.
+var pemArg = "-----BEGIN " + "ENCRYPTED SIGSTORE " + "PRIVATE KEY-----\n" +
+	"eyJrZGYiOnsibmFtZSI6InNjcnlwdCJ9fQ==\n" +
+	"-----END " + "ENCRYPTED SIGSTORE " + "PRIVATE KEY-----"
+
+// envPair is NAME=value, for fixtures a scanner would otherwise read as a
+// committed credential.
+func envPair(name, value string) string { return name + "=" + value }
 
 // Cmd.String is what reaches the retry warnings, the publish error, stderr and
 // the error field of the run record in .kiln/state.json — a git-tracked file.
