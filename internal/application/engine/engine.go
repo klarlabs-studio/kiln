@@ -83,6 +83,10 @@ type Engine struct {
 	// engine used to reach through Tasks.Exec for this, which meant it could
 	// not run a phase without a task runner it might not need.
 	Worktrees ports.Worktrees
+	// GitGuard watches the git configuration around a run without secrets
+	// and keeps a trusted run from starting on what one left behind (#141).
+	// Nil skips both, for tests and embedders with no shared clone.
+	GitGuard ports.GitGuard
 	// GitHub opens the pull requests tasks propose. Nil pushes the branch and
 	// stops there, which is the right behaviour on a box with no token: the
 	// work is not thrown away, it just needs a human to notice it.
@@ -176,33 +180,7 @@ func (e *Engine) Execute(ctx context.Context, req Request) (*run.Run, error) {
 		"secrets", policy.Secrets, "may_publish", policy.Publish, "may_skip", policy.Skip)
 	e.persist(r, log)
 
-	// Services come up before the gate and go down after the tasks, whatever
-	// happened in between. The gate is the thing that usually needs them —
-	// a test suite talking to postgres — so starting them after it would
-	// serve nobody.
-	services, err := e.startServices(ctx, req, r, log)
-	if err != nil {
-		return e.failed(r, err, log)
-	}
-	defer services.Stop()
-
-	req.ServiceEnv = services.Env()
-
-	gate, err := e.doProve(ctx, req, r, policy, log)
-	if err != nil {
-		return e.failed(r, err, log)
-	}
-
-	if err := e.doPublish(ctx, req, r, policy, gate, log); err != nil {
-		return e.failed(r, err, log)
-	}
-
-	// Tasks run last, after the artifact exists. Most of them are about a
-	// build that happened — uploading its scan, announcing its release — and
-	// the ones that are not lose nothing by waiting. Running them before
-	// publish would also mean an automation failure could stop an artifact
-	// that was otherwise ready to ship.
-	if err := e.doTasks(ctx, req, r, policy, log); err != nil {
+	if err := e.guarded(ctx, req, r, policy, log); err != nil {
 		return e.failed(r, err, log)
 	}
 
@@ -211,6 +189,72 @@ func (e *Engine) Execute(ctx context.Context, req Request) (*run.Run, error) {
 	log.Info("run succeeded",
 		"skipped_prove", r.Skipped, "digest", r.Digest, "duration", r.Duration().String())
 	return r, nil
+}
+
+// guarded runs the phases inside the git guard (#141). A trusted run first
+// makes sure no untrusted run left git configuration behind it would
+// execute; an untrusted run is watched, and whatever it changed is put
+// back and fails it, gate verdict or not.
+func (e *Engine) guarded(ctx context.Context, req Request, r *run.Run, policy isolation.Policy, log ports.Logger) error {
+	if e.GitGuard == nil {
+		return e.phases(ctx, req, r, policy, log)
+	}
+	if policy.Secrets {
+		if err := e.GitGuard.Clean(ctx, req.Dir); err != nil {
+			return err
+		}
+		return e.phases(ctx, req, r, policy, log)
+	}
+	watch, err := e.GitGuard.Watch(ctx, req.Dir)
+	if err != nil {
+		return err
+	}
+	runErr := e.phases(ctx, req, r, policy, log)
+	changed, finishErr := watch.Finish()
+	if len(changed) > 0 {
+		log.Error("an untrusted run changed the git configuration a trusted run reads; restored",
+			"files", changed)
+		return fmt.Errorf("%w: %s (restored)", ports.ErrGitTampered, strings.Join(changed, ", "))
+	}
+	if runErr != nil {
+		return runErr
+	}
+	return finishErr
+}
+
+// phases are a run's work once its policy is set: services, prove,
+// publish and tasks.
+func (e *Engine) phases(ctx context.Context, req Request, r *run.Run, policy isolation.Policy, log ports.Logger) error {
+	// Services come up before the gate and go down after the tasks, whatever
+	// happened in between. The gate is the thing that usually needs them —
+	// a test suite talking to postgres — so starting them after it would
+	// serve nobody.
+	services, err := e.startServices(ctx, req, r, log)
+	if err != nil {
+		return err
+	}
+	defer services.Stop()
+
+	req.ServiceEnv = services.Env()
+
+	gate, err := e.doProve(ctx, req, r, policy, log)
+	if err != nil {
+		return err
+	}
+
+	if err := e.doPublish(ctx, req, r, policy, gate, log); err != nil {
+		return err
+	}
+
+	// Tasks run last, after the artifact exists. Most of them are about a
+	// build that happened — uploading its scan, announcing its release — and
+	// the ones that are not lose nothing by waiting. Running them before
+	// publish would also mean an automation failure could stop an artifact
+	// that was otherwise ready to ship.
+	if err := e.doTasks(ctx, req, r, policy, log); err != nil {
+		return err
+	}
+	return nil
 }
 
 // pipelineFor is the pipeline that governs this run (ADR 0005).
@@ -636,6 +680,14 @@ func (e *Engine) RunScheduled(ctx context.Context, req Request, tasks []config.N
 	if strings.TrimSpace(req.SHA) == "" {
 		err := errors.New("engine: no commit to run scheduled tasks against")
 		return e.failed(r, err, log)
+	}
+
+	// A scheduled task may hold secrets (it opens a pull request), so the
+	// tick is held to a trusted run's rule (#141).
+	if e.GitGuard != nil {
+		if err := e.GitGuard.Clean(ctx, req.Dir); err != nil {
+			return e.failed(r, err, log)
+		}
 	}
 
 	r.Phase = run.PhaseTasks

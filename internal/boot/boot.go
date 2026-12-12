@@ -26,6 +26,7 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/envconfig"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 	"go.klarlabs.de/kiln/internal/infrastructure/gitcli"
+	"go.klarlabs.de/kiln/internal/infrastructure/gitguard"
 	"go.klarlabs.de/kiln/internal/infrastructure/github"
 	"go.klarlabs.de/kiln/internal/infrastructure/gocache"
 	"go.klarlabs.de/kiln/internal/infrastructure/loadavg"
@@ -193,12 +194,16 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		Notes:     provenance.NewNotes(runner),
 		Tasks:     buildTasks(env, runner),
 		Worktrees: worktree.NewTrees(runner),
-		Proposer:  github.NewProposer(deps.GitHub),
-		KeepRoot:  filepath.Dir(deps.Store.Path()),
-		Services:  service.New(runner, log),
-		Checks:    deps.Checks,
-		Store:     deps.Store,
-		Log:       log,
+		// A run without secrets is watched for git configuration it plants
+		// in the shared clone or the user's config; a trusted run refuses
+		// to start on any it left (#141).
+		GitGuard: gitguard.New(),
+		Proposer: github.NewProposer(deps.GitHub),
+		KeepRoot: filepath.Dir(deps.Store.Path()),
+		Services: service.New(runner, log),
+		Checks:   deps.Checks,
+		Store:    deps.Store,
+		Log:      log,
 	})
 	if env.PipelineFromCommit() {
 		// Opt-in, per box, and said at every boot: from here on a commit
