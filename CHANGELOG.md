@@ -36,7 +36,7 @@ All notable changes to kiln are documented here. The format follows
   `cosign save --dir`, against a pinned trusted root: the same chain as
   online, with no registry or transparency-log access. A saved copy that
   doesn't hold the named digest is refused, as is `--bundle` without a pinned
-  root (#163, from #66).
+  root (#163, from #66). MCP `kiln_verify` takes it as `bundle` (#160).
 - `kiln status --json` carries each task's kept files beside the run record
   (#160).
 
