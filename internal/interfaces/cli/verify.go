@@ -37,6 +37,8 @@ func runVerify(ctx context.Context, args []string, io IO) error {
 	issuer := fs.String("issuer", "", "certificate OIDC issuer to require, for keyless verification")
 	trusted := fs.String("trusted-keys", "", "comma-separated warden signers the note must match")
 	asJSON := fs.Bool("json", false, "emit the report as JSON, for a gate that has to act on it")
+	bundle := fs.String("bundle", "", "verify offline, from a directory `cosign save --dir` wrote; "+
+		"needs a pinned trusted root (--trusted-root or the policy's)")
 	if err := fs.Parse(args); err != nil {
 		return wrapExit(ExitUsage, err)
 	}
@@ -49,6 +51,7 @@ func runVerify(ctx context.Context, args []string, io IO) error {
 
 	opts := verify.Options{
 		Reference:   reference,
+		Bundle:      *bundle,
 		RepoDir:     *dir,
 		CosignKeys:  splitCommas(*key),
 		Identity:    *identity,

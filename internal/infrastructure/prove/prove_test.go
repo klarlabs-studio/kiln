@@ -474,3 +474,44 @@ func TestForkSetupRunsScrubbed(t *testing.T) {
 		t.Error("a fork's setup ran with the operator's credentials")
 	}
 }
+
+// Every command from the commit runs confined when the run holds no secrets:
+// setup, the gate and the scanner alike (#66 split 7). The worktree is the
+// writable root, and the untrusted Go cache is the only other writable path.
+func TestAnUntrustedRunAsksForConfinementOfEveryCommand(t *testing.T) {
+	fake := fakeRepo()
+	w := NewWarden(fake, "warden", "nox")
+	w.GoCache = "/var/kiln/go-build/box"
+	_ = w.Prove(t.Context(), ports.ProveRequest{
+		RepoDir: "/repo", SHA: "abc123", Policy: untrusted, Nox: true, Setup: "npm ci",
+	})
+
+	for _, prefix := range []string{"sh -c", "warden run pre-push", "nox scan"} {
+		cmd := fake.Find(prefix)
+		if cmd == nil {
+			t.Fatalf("%s not run: %s", prefix, fake.Transcript())
+		}
+		if cmd.Confine == nil {
+			t.Fatalf("%s ran unconfined on an untrusted run", prefix)
+		}
+		if cmd.Confine.Root != cmd.Dir {
+			t.Errorf("%s: confine root %q, want the worktree %q", prefix, cmd.Confine.Root, cmd.Dir)
+		}
+		want := []string{"/var/kiln/go-build/box-untrusted"}
+		if !slices.Equal(cmd.Confine.Writable, want) {
+			t.Errorf("%s: writable %q, want only the untrusted cache %q", prefix, cmd.Confine.Writable, want)
+		}
+	}
+}
+
+func TestATrustedRunIsNotConfined(t *testing.T) {
+	fake := fakeRepo()
+	_ = NewWarden(fake, "warden", "nox").Prove(t.Context(), ports.ProveRequest{
+		RepoDir: "/repo", SHA: "abc123", Policy: trusted, Nox: true, Setup: "npm ci",
+	})
+	for _, c := range fake.Calls() {
+		if c.Confine != nil {
+			t.Errorf("%s: a trusted run was confined", c.String())
+		}
+	}
+}

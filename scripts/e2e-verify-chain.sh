@@ -9,7 +9,8 @@
 #   1. a repository gated by real warden is built, signed and attested by real
 #      kiln into a local registry;
 #   2. a container holding nothing but `kiln` and `cosign` — no clone, no
-#      warden, no docker, no kiln state — verifies it N times with --policy;
+#      warden, no docker, no kiln state — verifies it N times with --policy,
+#      and N times offline (--network none) from a `cosign save` copy;
 #   3. the same container refuses, N times each: an image nobody signed, a tag
 #      moved to an unsigned image, and an image signed with the right key but
 #      attested as built by a builder the policy does not name.
@@ -174,6 +175,12 @@ cosign attest "${sign_args[@]}" --type https://slsa.dev/provenance/v1 \
 
 # --- 4. verify from the clean machine ---------------------------------------
 verify() {
+  if [ -n "${OFFLINE:-}" ]; then
+    # No network at all: the saved copy and the pinned root are everything.
+    docker run --rm --network none -v "$V:/v:ro" \
+      "$VERIFIER" verify --policy /v/policy.yaml --bundle /v/saved "$1"
+    return
+  fi
   docker run --rm --network "container:$KILN_E2E_REGISTRY_CONTAINER" -v "$V:/v:ro" \
     "$VERIFIER" verify --policy /v/policy.yaml "$1"
 }
@@ -210,6 +217,15 @@ run_case "kiln-built image verifies end to end" pass "chain verified end to end"
 run_case "an unsigned image is refused" refuse "no signatures found" "$UNSIGNED"
 run_case "a tag moved to an unsigned image is refused" refuse "no signatures found" "$RETAGGED"
 run_case "a builder the policy does not name is refused" refuse "which the policy does not allow" "$WRONG"
+
+# --- 5. offline: the same artifact from a `cosign save` copy ----------------
+# Saved on this host, with the registry; verified in a container with no
+# network, so neither the registry nor the transparency log can be reached.
+cosign save --dir "$V/saved" "$GOOD" >/dev/null
+chmod -R a+rX "$V/saved"
+OFFLINE=1 run_case "offline from a saved copy verifies end to end" pass "chain verified end to end" "$GOOD"
+# The saved copy is GOOD; naming another image must not borrow its signatures.
+OFFLINE=1 run_case "a saved copy of another image is refused" refuse "does not hold" "$UNSIGNED"
 
 # The same artifact, without the private trust root: refused, and saying why.
 cat >"$V/no-root.yaml" <<EOF

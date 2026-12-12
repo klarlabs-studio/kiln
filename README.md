@@ -296,6 +296,8 @@ See [`examples/pipeline.example.yaml`](examples/pipeline.example.yaml) for the G
 | `KILN_DIR` | Repository directory for kilnd |
 | `GITHUB_REPOSITORY` | `owner/name`, when the git remote is absent |
 | `KILN_PHASE_TIMEOUT` | Bound on each phase (default `45m`; `0` disables) |
+| `KILN_CONFINE` | Landlock confinement of a run without secrets (pull requests) on Linux: `auto` (default; confine when the kernel can), `required` (refuse to run unconfined), `off`. Never available on macOS. See [isolation](docs/isolation.md#confinement-on-linux). |
+| `KILN_CONFINE_READ` | Extra read-only directories for a confined run, separated like `PATH`, for a toolchain outside the system directories. Absolute; none may contain the home directory. |
 | `KILN_BUILD_CACHE_MAX_AGE` | Prune docker build cache older than this (default `168h`; `0` disables) |
 | `KILN_GOCACHE` | Base of the per-box Go build caches for the gate, tasks and releases, trimmed each tick (default `<user cache>/kiln/go-build`; an absolute path; `off` inherits `GOCACHE` and trims nothing). An explicit `GOCACHE` in kiln's environment always wins. See [operating](docs/operating.md#the-go-build-cache). |
 | `KILN_GOCACHE_MAX_SIZE` | Cap on that cache after dropping entries unused for 24h (default `10GiB`; `0` keeps only the 24h sweep) |
@@ -428,6 +430,25 @@ Kiln's own releases are not among them: they are cut by goreleaser in
 no `cosign.pub`. Verifying those is the `cosign verify-blob` command at the
 top of this README. Pointing the command above at a kiln release fails on a
 missing file, which looks like a verification failure and is not one.
+
+### Verifying offline
+
+An air-gapped consumer verifies from a saved copy instead of the registry.
+On a connected machine, save the image with its signatures and attestations;
+carry the directory and a pinned trusted root across:
+
+```bash
+cosign save --dir app-saved ghcr.io/acme/app@sha256:…
+kiln verify --policy policy.yaml --bundle app-saved ghcr.io/acme/app@sha256:…
+```
+
+The chain is the same as online: signature, provenance, builder, origin and
+the gate's signed summary, checked by `cosign --local-image` against the
+trusted root, with no registry and no transparency-log lookup. Kiln refuses a
+saved copy that doesn't hold the digest you named, and refuses `--bundle`
+without a pinned trusted root (`--trusted-root`, or `signature.trustedRoot`
+in the policy), since cosign would otherwise fetch the public one online. For
+the public Sigstore instance, save its `trusted_root.json` alongside.
 
 ### Verifying without kiln
 
@@ -565,7 +586,7 @@ Same engine, four ways in.
 | `kiln watch --repos /srv/*` | The same across a fleet, from one process |
 | `kiln poll` | Branch-only subset of watch; needs no token at all |
 | `kiln status [run-id]` | Read the ledger |
-| `kiln verify <ref>` | Walk a published artifact's whole provenance chain. `--policy` for artifacts kiln did not build; `--json` for a gate |
+| `kiln verify <ref>` | Walk a published artifact's whole provenance chain. `--policy` for artifacts kiln did not build; `--json` for a gate; `--bundle DIR` offline from a `cosign save` copy |
 | `kiln prune [--dry-run]` | Reclaim local docker disk for this pipeline |
 | `kiln mcp serve` | Stdio MCP |
 

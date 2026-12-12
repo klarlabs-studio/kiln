@@ -111,6 +111,7 @@ Verify flags:
   --identity I      certificate identity to require, with --issuer
   --trusted-root R  Sigstore trusted root for a private transparency log
   --dir D           local clone, so the warden note on the source commit is read
+  --bundle B        verify offline from a 'cosign save --dir' copy; needs a pinned trusted root
 
 Kiln never deploys. Deployment belongs to RollOps.
 `
