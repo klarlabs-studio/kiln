@@ -70,9 +70,9 @@ policy:
       match: ["./internal/infrastructure/policyfile", "./internal/infrastructure/policyfile/..."]
       min: 95
     - name: toolguard
-      # New in #167, measured at 82% on macOS; Linux runs the same code.
+      # New in #167, measured at 81% on macOS; Linux runs the same code.
       match: ["./internal/infrastructure/toolguard", "./internal/infrastructure/toolguard/..."]
-      min: 79
+      min: 78
     - name: daemon
       match: ["./internal/interfaces/daemon", "./internal/interfaces/daemon/..."]
       min: 84

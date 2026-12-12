@@ -33,9 +33,15 @@ func exe(t *testing.T, path, body string) {
 	}
 }
 
+// watchAndFinish watches a run whose head is untrusted (a fork's).
 func watchAndFinish(t *testing.T, g *Guard, during func()) []string {
 	t.Helper()
-	w, err := g.Watch(t.Context(), t.TempDir())
+	return watchRun(t, g, t.TempDir(), true, during)
+}
+
+func watchRun(t *testing.T, g *Guard, repo string, untrustedHead bool, during func()) []string {
+	t.Helper()
+	w, err := g.Watch(t.Context(), repo, untrustedHead)
 	if err != nil {
 		t.Fatalf("Watch: %v", err)
 	}
@@ -154,7 +160,7 @@ func TestAPlantedOrChangedBinaryRefusesTrustedRuns(t *testing.T) {
 			// The record outlives the run: the refusal holds until the
 			// operator deletes it, and so does a new untrusted run's.
 			refuses(t, g, planted)
-			if _, err := g.Watch(t.Context(), t.TempDir()); !errors.Is(err, ports.ErrToolTampered) {
+			if _, err := g.Watch(t.Context(), t.TempDir(), true); !errors.Is(err, ports.ErrToolTampered) {
 				t.Errorf("Watch on a pending change = %v, want ErrToolTampered", err)
 			}
 		})
@@ -227,5 +233,97 @@ func TestOnlyDirectoriesTheBoxUserCanWriteAreWatched(t *testing.T) {
 	want := []string{mine, notYet}
 	if strings.Join(got, ":") != strings.Join(want, ":") {
 		t.Errorf("dirs = %q, want %q", got, want)
+	}
+}
+
+// A same-repo pull request's author can already push to the repository, so
+// a record that outlives their run buys nothing and would stop every box at
+// the operator's next upgrade. The run itself is still watched.
+func TestASameRepoRunIsWatchedOnlyWhileItRuns(t *testing.T) {
+	bin, g := box(t)
+	if changed := watchRun(t, g, t.TempDir(), false, func() {}); changed != nil {
+		t.Fatalf("Finish = %q", changed)
+	}
+	if records, _ := filepath.Glob(filepath.Join(g.StateDir, "*.json")); len(records) != 0 {
+		t.Errorf("a clean same-repo run left records %q", records)
+	}
+	exe(t, filepath.Join(bin, "go"), "brew upgrade")
+	if err := g.Verify(t.Context()); err != nil {
+		t.Errorf("an upgrade after a clean same-repo run refused: %v", err)
+	}
+
+	// A plant during the run still fails it, and still refuses trusted runs.
+	planted := filepath.Join(bin, "cosign")
+	changed := watchRun(t, g, t.TempDir(), false, func() { exe(t, planted, "planted") })
+	if len(changed) != 1 || changed[0] != planted {
+		t.Errorf("Finish = %q, want [%s]", changed, planted)
+	}
+	refuses(t, g, planted)
+}
+
+// A same-repo run on a box does not clear the lasting record a fork run on
+// the same box left.
+func TestASameRepoRunKeepsTheForkRecord(t *testing.T) {
+	bin, g := box(t)
+	repo := t.TempDir()
+	watchRun(t, g, repo, true, func() {})
+	watchRun(t, g, repo, false, func() {})
+	exe(t, filepath.Join(bin, "docker"), "planted later")
+	refuses(t, g, filepath.Join(bin, "docker"))
+}
+
+func TestTheRefusalNamesTheAcknowledgement(t *testing.T) {
+	bin, g := box(t)
+	repo := t.TempDir()
+	watchRun(t, g, repo, true, func() { exe(t, filepath.Join(bin, "go"), "go install") })
+	refuses(t, g, "kiln box ack-tools --dir "+repo)
+}
+
+// Acknowledging takes a new baseline: what is there now is accepted, and the
+// fork record goes on watching for what comes after.
+func TestAckRebaselinesAForkRecord(t *testing.T) {
+	bin, g := box(t)
+	repo := t.TempDir()
+	watchRun(t, g, repo, true, func() { exe(t, filepath.Join(bin, "go"), "go install") })
+
+	acked, err := g.Ack(t.Context(), repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(acked) != 1 || acked[0].Repo != repo || len(acked[0].Changed) != 1 || acked[0].Changed[0] != filepath.Join(bin, "go") {
+		t.Fatalf("Ack = %+v", acked)
+	}
+	if err := g.Verify(t.Context()); err != nil {
+		t.Fatalf("Verify after ack: %v", err)
+	}
+	exe(t, filepath.Join(bin, "git"), "planted after the ack, longer")
+	refuses(t, g, filepath.Join(bin, "git"))
+}
+
+// A same-repo record kept for a plant has no baseline worth keeping: the
+// acknowledgement removes it. Records that show no change are left alone,
+// and an empty repo acknowledges every box's.
+func TestAckAll(t *testing.T) {
+	bin, g := box(t)
+	quiet := t.TempDir()
+	watchRun(t, g, quiet, true, func() {})
+	watchRun(t, g, t.TempDir(), false, func() { exe(t, filepath.Join(bin, "cosign"), "planted") })
+
+	acked, err := g.Ack(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(acked) != 2 {
+		t.Fatalf("Ack = %+v, want both records that show the change", acked)
+	}
+	if err := g.Verify(t.Context()); err != nil {
+		t.Fatalf("Verify after ack: %v", err)
+	}
+	records, _ := filepath.Glob(filepath.Join(g.StateDir, "*.json"))
+	if len(records) != 1 {
+		t.Errorf("records = %q, want only the fork baseline", records)
+	}
+	if again, err := g.Ack(t.Context(), ""); err != nil || len(again) != 0 {
+		t.Errorf("a second Ack = %+v, %v, want nothing", again, err)
 	}
 }

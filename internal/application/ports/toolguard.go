@@ -14,10 +14,13 @@ var ErrToolTampered = errors.New("a binary a trusted run would execute was plant
 // directory the box user can write, ahead of the real one (#167). The git
 // guard covers configuration; a replaced binary bypasses it.
 type ToolGuard interface {
-	// Watch records the binaries a trusted run could resolve, before an
-	// untrusted run. It refuses, with ErrToolTampered, when an earlier
-	// record already shows a change.
-	Watch(ctx context.Context, repoDir string) (ToolWatch, error)
+	// Watch records the binaries a trusted run could resolve, before a run
+	// without secrets. It refuses, with ErrToolTampered, when an earlier
+	// record already shows a change. untrustedHead (a fork's head) keeps
+	// the record after the run, as the baseline trusted runs are checked
+	// against; any other run's record goes when it finishes clean, since a
+	// same-repo author can push to the repository anyway.
+	Watch(ctx context.Context, repoDir string, untrustedHead bool) (ToolWatch, error)
 	// Verify returns ErrToolTampered when anything recorded at the start of
 	// an untrusted run, on this box or another of the same user, has since
 	// appeared or changed. A trusted run calls it first and refuses to start
@@ -30,6 +33,6 @@ type ToolWatch interface {
 	// Finish returns the paths that appeared or changed during the run. A
 	// nil slice means none. Nothing is restored: kiln keeps no copy of a
 	// binary, and the record stays, so a trusted run keeps refusing until
-	// the operator has looked.
+	// the operator acknowledges it (kiln box ack-tools).
 	Finish() ([]string, error)
 }

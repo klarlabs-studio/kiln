@@ -210,7 +210,7 @@ func (e *Engine) guarded(ctx context.Context, req Request, r *run.Run, policy is
 	}
 	var tools ports.ToolWatch
 	if e.ToolGuard != nil {
-		w, err := e.ToolGuard.Watch(ctx, req.Dir)
+		w, err := e.ToolGuard.Watch(ctx, req.Dir, req.Fork)
 		if err != nil {
 			return err
 		}
