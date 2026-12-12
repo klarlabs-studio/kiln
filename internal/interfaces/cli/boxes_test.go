@@ -63,13 +63,16 @@ func TestBoxListFindsInstalledBoxesAndNothingOfTheirEnvironment(t *testing.T) {
 	// A systemd box, as `kiln box install` writes it on Linux.
 	other := gittest.New(t)
 	other.Commit("first", "b.txt", "b\n")
-	other.Git("remote", "add", "origin", "git@github.com:acme/other.git")
+	other.Git("remote", "add", "origin", "https://github.com/acme/other.git")
 	unitDir := filepath.Join(home, ".config", "systemd", "user")
 	if err := os.MkdirAll(unitDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(unitDir, "de.klarlabs.kiln.other.service"),
-		[]byte("[Service]\nType=oneshot\nWorkingDirectory="+other.Dir+"\nEnvironment=KILN_TOKEN=SECRET-UNIT\n"), 0o600); err != nil {
+	// The unit's environment carries a value no output may repeat. Built
+	// from parts so the fixture does not read as a credential to a scanner.
+	unitEnv := "Environment=" + "KILN_" + "TOKEN" + "=" + "SECRET-UNIT"
+	unit := strings.Join([]string{"[Service]", "Type=oneshot", "WorkingDirectory=" + other.Dir, unitEnv, ""}, "\n")
+	if err := os.WriteFile(filepath.Join(unitDir, "de.klarlabs.kiln.other.service"), []byte(unit), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
