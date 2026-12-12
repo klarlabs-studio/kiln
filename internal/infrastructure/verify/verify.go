@@ -126,6 +126,11 @@ func (r Report) String() string {
 type Options struct {
 	// Reference is the artifact: an image ref, ideally by digest.
 	Reference string
+	// Bundle, when set, is a directory `cosign save --dir` wrote: the image
+	// with its signatures and attestations. Everything is verified from it,
+	// against TrustedRoot, with no registry and no transparency-log lookup.
+	// It must hold Reference's digest.
+	Bundle string
 	// RepoDir is a local clone, used to check the warden note on the commit
 	// the provenance names. Without it the source link stays Unknown.
 	RepoDir string
@@ -203,6 +208,14 @@ func (v *Verifier) Verify(ctx context.Context, opts Options) (Report, error) {
 		return report, ErrIncomplete
 	}
 
+	if opts.Bundle != "" {
+		link := checkBundle(opts)
+		report.Links = append(report.Links, link)
+		if link.Status != Pass {
+			return report, ErrIncomplete
+		}
+	}
+
 	if _, err := v.Runner.LookPath(v.Cosign); err != nil {
 		report.Links = append(report.Links, Link{
 			"signature", Unknown, "cosign is not installed, so nothing could be checked",
@@ -255,7 +268,7 @@ func checkReferenceShape(ref string) error {
 // checkSignature asks cosign whether anyone vouched for these bytes.
 func (v *Verifier) checkSignature(ctx context.Context, opts Options) Link {
 	_, trust, err := v.cosignEach(ctx, opts, func(args []string) []string {
-		return append(args, opts.Reference)
+		return append(args, opts.target())
 	}, "verify")
 	if err != nil {
 		return Link{"signature", statusOf(err), err.Error()}
@@ -266,7 +279,7 @@ func (v *Verifier) checkSignature(ctx context.Context, opts Options) Link {
 // checkProvenance fetches the attestation and parses the predicate out of it.
 func (v *Verifier) checkProvenance(ctx context.Context, opts Options) (*attest.Statement, Link) {
 	res, _, err := v.cosignEach(ctx, opts, func(args []string) []string {
-		return append(args, "--type", attest.CosignType, opts.Reference)
+		return append(args, "--type", attest.CosignType, opts.target())
 	}, "verify-attestation")
 	if err != nil {
 		return nil, Link{"provenance", statusOf(err), err.Error()}
@@ -497,11 +510,7 @@ func (v *Verifier) checkSource(ctx context.Context, opts Options, stmt attest.St
 // keyid is attacker-controlled metadata: fine for selecting a key from a
 // roster, worthless as an authorisation.
 func (v *Verifier) checkCarriedSummary(ctx context.Context, opts Options, builtFrom string) Link {
-	res, err := v.Runner.Run(ctx, execx.Cmd{
-		Name: v.Cosign,
-		Args: []string{"download", "attestation", opts.Reference},
-		Dir:  opts.RepoDir,
-	})
+	res, err := v.carriedAttestations(ctx, opts)
 	if err != nil {
 		return Link{"source gate", Fail, "no source summary on this artifact: " + condense(err)}
 	}
@@ -585,6 +594,9 @@ func hasLevel(levels []string, want string) bool {
 // private transparency log.
 func verifyArgs(sub string, opts Options, key string) ([]string, error) {
 	args := []string{sub}
+	if opts.Bundle != "" {
+		args = append(args, "--local-image")
+	}
 	if opts.TrustedRoot != "" {
 		args = append(args, "--trusted-root", opts.TrustedRoot)
 	}
@@ -731,4 +743,30 @@ func hasLetter(s string) bool {
 		}
 	}
 	return false
+}
+
+// target is what cosign verifies: the saved image when there is a bundle,
+// the registry reference otherwise.
+func (o Options) target() string {
+	if o.Bundle != "" {
+		return o.Bundle
+	}
+	return o.Reference
+}
+
+// carriedAttestations fetches the envelopes the artifact carries, for the
+// source summary. Online, `cosign download attestation` from the registry.
+// From a bundle, the same envelopes read out of the saved image: warden's
+// summary is attached as is, signed by warden and not by the artifact key,
+// so cosign cannot verify it and kiln judges it by the gate's key either way.
+func (v *Verifier) carriedAttestations(ctx context.Context, opts Options) (execx.Result, error) {
+	if opts.Bundle == "" {
+		return v.Runner.Run(ctx, execx.Cmd{
+			Name: v.Cosign,
+			Args: []string{"download", "attestation", opts.Reference},
+			Dir:  opts.RepoDir,
+		})
+	}
+	envelopes, err := layoutEnvelopes(opts.Bundle)
+	return execx.Result{Stdout: envelopes}, err
 }
