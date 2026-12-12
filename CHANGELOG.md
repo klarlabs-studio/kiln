@@ -91,9 +91,12 @@ All notable changes to kiln are documented here. The format follows
   paths at boot, and records every entry of those directories (and any
   user-writable tool outside them, such as a `KILN_WARDEN` path) when a run
   without secrets starts. A run that planted or changed one fails, and boot,
-  trusted and scheduled runs refuse to start until the operator deletes the
-  record the refusal names. The record outlives the run, so an operator's own
-  `brew upgrade` after a fork run needs the same acknowledgement.
+  trusted and scheduled runs refuse to start until the operator runs
+  `kiln box ack-tools [--box NAME | --all]`, which the refusal names. A fork
+  run's record also outlasts the run, so a later plant is seen too, and an
+  operator's own `brew upgrade` after a fork run needs the same
+  acknowledgement; a same-repo pull request's record is cleared when it
+  finishes clean.
   `KILN_TOOLGUARD_DIR` moves the records. Affected: v0.1.0 through v0.13.0
   (#167).
 - **Runs without secrets no longer write what signed builds read.** A fork's
