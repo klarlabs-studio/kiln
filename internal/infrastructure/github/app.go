@@ -65,6 +65,10 @@ type AppTokens struct {
 	// Kept, because it will be the answer for the rest of the process, and
 	// asking again on every request is how one box logged 900 warnings.
 	missing error
+	// grants is what the installation grants, read with the App's JWT at
+	// grantsAt; a token asks for no more (#170).
+	grants   map[string]string
+	grantsAt time.Time
 }
 
 // renewBefore is how long before expiry a token is replaced. Long enough
@@ -101,9 +105,20 @@ func (a *AppTokens) mint(ctx context.Context) (string, time.Time, error) {
 	if err != nil {
 		return "", time.Time{}, err
 	}
+	granted, err := a.granted(ctx)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	permissions := scopeFor(granted)
+	if len(permissions) == 0 {
+		// An empty set would not mean "nothing": GitHub reads an absent
+		// permissions field as everything the installation grants.
+		return "", time.Time{}, fmt.Errorf("github app %s, installation %s grants none of kiln's permissions (%v)",
+			a.AppID, installation, kilnPermissions())
+	}
 	scope, err := json.Marshal(map[string]any{
 		"repositories": []string{a.Repo.Name},
-		"permissions":  kilnPermissions(),
+		"permissions":  permissions,
 	})
 	if err != nil {
 		return "", time.Time{}, err

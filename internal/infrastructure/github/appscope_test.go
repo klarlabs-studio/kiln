@@ -20,6 +20,10 @@ func TestAppTokensAreScopedToTheBoxRepository(t *testing.T) {
 		Permissions  map[string]string `json:"permissions"`
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/app/installations/42" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 42, "permissions": kilnPermissions()})
+			return
+		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			http.Error(w, "no scope in the mint request: "+err.Error(), http.StatusBadRequest)
 			return

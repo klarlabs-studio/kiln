@@ -34,6 +34,11 @@ func fakeGitHub(t *testing.T, key *rsa.PrivateKey, appID string, expiresIn time.
 	t.Helper()
 	var minted atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/app/installations/42" {
+			// The grant the token is capped at (#170): all of kiln's.
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 42, "permissions": kilnPermissions()})
+			return
+		}
 		if r.Method != http.MethodPost || r.URL.Path != "/app/installations/42/access_tokens" {
 			http.Error(w, "unexpected "+r.Method+" "+r.URL.Path, http.StatusNotFound)
 			return
