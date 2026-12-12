@@ -173,6 +173,7 @@ holds (`isolation_test.go:7`), but it governs *environment variables* and
 | B2-E4 | Fork publishes or opens a PR | Fork PR author | Policy `Publish=false` (`engine.go:415-419`); `Propose` refuses without secrets (`task/propose.go:26-33`) | `isolation_test.go:7`, `propose_test.go:183`, `daemon_test.go:402` | L/Low · I/High | L/Low · I/High | — |
 | B2-D1 | Gate burns the box: fork bomb, disk, a hang | Fork PR author | `KILN_PHASE_TIMEOUT` (`engine.go:222-238`); load gate (ADR 0003); `--pids-limit` on services only (#133) | `oversubscribed_test.go:60,91` | L/Med · I/Low (availability) | L/Med · I/Med | #140. Landlock limits files, not CPU, memory or processes |
 | B2-E5 | Approval-free execution: every open fork PR is proved by default | Fork PR author | None: `watch.pull_requests` defaults on (`config.go:980-982`); `pullDecision` builds open forks (`watch.go:1050-1066`) | none | **L/High · I/High** | **L/High · I/High** | **#140** |
+| B2-E6 | Plant a `git`, `cosign`, `docker`, `warden`, `go` (or anything a trusted run's tools start) in a `PATH` directory the box user can write that precedes the real one (`~/.local/bin`, `~/bin`, `~/.cargo/bin`, `~/Developer/go/bin`, a Homebrew prefix); the next trusted run executes it **with secrets**. The git guard (B2-E1) covers configuration, not binaries | Fork PR author | kiln resolves the binaries it starts to absolute paths at boot (`execx.Resolve`). Every run without secrets records each entry of every user-writable `PATH` directory (owned by or writable by the box user, or under a directory that is) and every user-writable resolved tool: inode, size, mtime and the ctime the user cannot set, following symlinks. A run that planted or changed one fails, and its record stays. For a run whose head is untrusted (a fork, `--fork`, a pull request whose fork status is unknown) the record also stays after a clean finish, so a plant by a process the gate left behind is seen; a same-repo pull request's is cleared, since its author can push anyway. Boot, trusted and scheduled runs refuse while any box's record shows a new or different entry, until the operator runs `kiln box ack-tools` (named in the refusal; it takes a new baseline for a fork record). On Linux, Landlock keeps the gate off those directories. **Residual:** a process a same-repo pull request's gate leaves behind (escaping the process group) and that plants after its run finished is not seen; that author could push the same change anyway (`infrastructure/toolguard`, engine `guarded`, boot, `cli/acktools.go`) | `cli/toolguard_test.go` (real git: a `git` planted in a user-writable `PATH` directory never runs in the next push run, red before; an install after a same-repo run doesn't stop trusted runs; `ack-tools` lets them start again), `toolguard_test.go`, `engine/toolguard_test.go`, `execx/resolve_test.go` | L/Med · I/High on macOS | L/Low · I/High | **[#167](https://github.com/klarlabs-studio/kiln/issues/167)**. Structural fix: untrusted builds in a disposable Lima VM, the host signing only the digest the VM produced (owner decision 2026-12-11), which removes the shared uid |
 
 **Reproduction of B2-E1** (git 2.54.0, plain git, no kiln. Kiln's worktree
 call is the same `worktree add --detach --force`):
@@ -248,6 +249,7 @@ is red before the fix.
 | 5 | **#144** | B1/B3 | Push authority reaches any branch, any repository's delivery and any old ancestor; `:latest` follows it |
 | 6 | **#145** | B5 | A verification policy cannot pin the source ref or repository |
 | 7 | **#146** | B4 | App installation tokens are minted for every repository and permission of the installation |
+| 8 | **#167** | B2 | A fork gate can plant a binary in a user-writable `PATH` directory ahead of `/usr/bin` that the next trusted run executes (macOS). Fixed: binaries pinned at boot, `PATH` watched, trusted runs refuse on a change; the Lima VM is the structural fix |
 
 ### Already tracked by the #66 splits (not duplicated here)
 
@@ -269,7 +271,7 @@ is red before the fix.
    On a public repository, anyone who opens a PR reaches every on-disk
    credential the box holds. The isolation matrix is correct, but it only
    governs environment variables.
-2. **Fork to trusted escalation through the shared `.git`** (B2-E1; #141, now fixed: hooks off, config watched and restored, trusted runs refuse on a pending change).
+2. **Fork to trusted escalation through the shared `.git` or `PATH`** (B2-E1; #141, now fixed: hooks off, config watched and restored, trusted runs refuse on a pending change. B2-E6; #167, now fixed: binaries pinned at boot, user-writable `PATH` directories watched, trusted runs refuse on a planted binary).
    Reproduced with plain git. It turns a no-secrets gate into code that runs
    inside the next publishing run.
 3. **Poisoned inputs to signed builds** (B2-T1, B2-T2; #142). The Go cache is
@@ -296,6 +298,12 @@ is red before the fix.
 - B2-I2 on macOS and B2-E2 follow from "same uid, no confinement" and haven't
   been run against a live box. On Linux, B2-I2's containment is tested against
   a real kernel in CI, not against a live box. B2-E1 has been reproduced.
+- B2-E6 records the `PATH` of the box whose fork run it watches. A box of the
+  same user whose `PATH` holds a user-writable directory the watched box's
+  does not is not covered for that directory; `kiln box install` captures the
+  installing shell's `PATH`, so boxes installed from one shell share it. A
+  trusted run that is already running when another box's fork run plants is
+  not stopped, the same window B2-E1 has. Both go away with the Lima VM.
 - kilnd is fronted by TLS whenever it's reachable beyond loopback. Kiln itself
   serves plain HTTP.
 - The box checkout's `.kiln.yaml` changes only through the operator or the

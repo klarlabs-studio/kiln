@@ -15,6 +15,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -170,12 +172,55 @@ func (e *NotFoundError) Error() string {
 const StopGrace = time.Minute
 
 // System is the real Runner.
-type System struct{}
+type System struct {
+	// pinned are binaries resolved once, by Resolve, to the absolute path
+	// they had then. A run looks them up here, not on PATH (#167).
+	pinned map[string]string
+}
 
-// NewSystem returns a Runner backed by os/exec.
+// NewSystem returns a Runner backed by os/exec, resolving every command
+// through PATH when it runs.
 func NewSystem() System { return System{} }
 
-func (System) LookPath(name string) (string, error) {
+// Resolve returns a Runner that runs the named binaries from the absolute
+// paths PATH gives them now, whatever appears on PATH later (#167).
+//
+// A box's PATH puts directories its user can write ahead of /usr/bin, and an
+// untrusted gate runs as that user. Resolved at boot, before any run, a `git`
+// a gate drops there afterwards is not what kiln itself starts. A name that
+// is not found now is left to be looked up, and reported, when it runs.
+func Resolve(names ...string) System {
+	s := System{pinned: map[string]string{}}
+	for _, name := range names {
+		if name == "" {
+			continue
+		}
+		if path, err := exec.LookPath(name); err == nil {
+			if abs, err := filepath.Abs(path); err == nil {
+				s.pinned[name] = abs
+			}
+		}
+	}
+	return s
+}
+
+// Resolved are the absolute paths Resolve pinned, sorted and without
+// repeats.
+func (s System) Resolved() []string {
+	out := make([]string, 0, len(s.pinned))
+	for _, path := range s.pinned {
+		if !slices.Contains(out, path) {
+			out = append(out, path)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func (s System) LookPath(name string) (string, error) {
+	if path, ok := s.pinned[name]; ok {
+		return path, nil
+	}
 	path, err := exec.LookPath(name)
 	if err != nil {
 		return "", &NotFoundError{Name: name}
@@ -204,10 +249,16 @@ func (s System) Run(ctx context.Context, c Cmd) (Result, error) {
 			return Result{}, fmt.Errorf("%s: %w", c.String(), err)
 		}
 		defer cleanup()
+		if confined.Name != c.Name {
+			resolved = confined.Name
+		}
 		c, env = confined, confined.Env
 	}
 
-	cmd := exec.CommandContext(ctx, c.Name, c.Args...) //nolint:gosec // the binary set is fixed by Kiln, not by repo content
+	// The path resolved above, not the name: exec would look the name up on
+	// PATH again, past a binary Resolve pinned.
+	cmd := exec.CommandContext(ctx, resolved, c.Args...) //nolint:gosec // the binary set is fixed by Kiln, not by repo content
+	cmd.Args[0] = c.Name
 	cmd.Dir = c.Dir
 	// Hooks and fsmonitor are off for every child, so nothing a fork's
 	// gate planted in the box clone's .git runs later (#141).

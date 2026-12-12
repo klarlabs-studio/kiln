@@ -179,6 +179,11 @@ type Env struct {
 	// two accounts sharing one machine, or a test that must not queue behind
 	// the real box it runs on.
 	SlotDir string
+	// ToolGuardDir is where the tool guard keeps its records
+	// (KILN_TOOLGUARD_DIR). Empty selects <user cache dir>/kiln/toolguard.
+	// Every box of one user must see the same directory: a fork on one
+	// plants for all of them (#167).
+	ToolGuardDir string
 	// MinFree is the free disk space below which a watch tick builds nothing
 	// (KILN_MIN_FREE_GB, in GiB). Zero disables the check.
 	//
@@ -228,6 +233,7 @@ func Load() Env {
 		AdmitLoad:          ratio(os.Getenv("KILN_ADMIT_LOAD"), DefaultAdmitLoad),
 		AdmitWait:          duration(os.Getenv("KILN_ADMIT_WAIT"), DefaultAdmitWait),
 		SlotDir:            strings.TrimSpace(os.Getenv("KILN_SLOT_DIR")),
+		ToolGuardDir:       strings.TrimSpace(os.Getenv("KILN_TOOLGUARD_DIR")),
 		MinFree:            gibibytes(os.Getenv("KILN_MIN_FREE_GB"), DefaultMinFreeGB),
 	}
 }

@@ -82,6 +82,23 @@ All notable changes to kiln are documented here. The format follows
   `core.hooksPath=/dev/null` and `core.fsmonitor=false` now reach every child
   through `GIT_CONFIG_COUNT`, which outranks `.git/config`. Affected: v0.1.0
   through v0.13.0 (#141, #150).
+- **A binary a fork's gate plants on PATH no longer runs in a trusted run.**
+  On macOS a gate runs as the box user, and the box PATH puts directories
+  that user can write (`~/.local/bin`, `~/bin`, `~/.cargo/bin`, a Go bin
+  directory, a Homebrew prefix) ahead of `/usr/bin`, so a gate could drop a
+  `git`, `cosign`, `docker`, `warden` or `go` there for the next run with
+  secrets to execute. kiln now resolves the binaries it starts to absolute
+  paths at boot, and records every entry of those directories (and any
+  user-writable tool outside them, such as a `KILN_WARDEN` path) when a run
+  without secrets starts. A run that planted or changed one fails, and boot,
+  trusted and scheduled runs refuse to start until the operator runs
+  `kiln box ack-tools [--box NAME | --all]`, which the refusal names. A fork
+  run's record also outlasts the run, so a later plant is seen too, and an
+  operator's own `brew upgrade` after a fork run needs the same
+  acknowledgement; a same-repo pull request's record is cleared when it
+  finishes clean.
+  `KILN_TOOLGUARD_DIR` moves the records. Affected: v0.1.0 through v0.13.0
+  (#167).
 - **Runs without secrets no longer write what signed builds read.** A fork's
   gate shared kiln's Go build cache with tag releases, and Go trusts its
   cache, so the gate could plant compiled outputs a release would link. A

@@ -306,6 +306,7 @@ See [`examples/pipeline.example.yaml`](examples/pipeline.example.yaml) for the G
 | `KILN_ADMIT_LOAD` | Load per core at or above which a `watch` / `poll` build waits before its gate starts (default `2`; `0` disables). See [operating](docs/operating.md#admission-waiting-for-the-machines-load). |
 | `KILN_ADMIT_WAIT` | How long such a build waits for the load to drop before it is deferred to the next tick (default `10m`; `0` defers at once). |
 | `KILN_SLOT_DIR` | Where the machine's build slots live (default `<user cache dir>/kiln/slots`). Every kiln meant to share the limit must use the same one. |
+| `KILN_TOOLGUARD_DIR` | Where the tool guard keeps the record of the binaries on `PATH` taken when each box's last fork run (and any run without secrets in flight) started (default `<user cache dir>/kiln/toolguard`). Every box of one user must use the same one. See [threat model](docs/threat-model.md) B2-E6. |
 | `KILN_MIN_FREE_GB` | A watch tick builds nothing below this much free disk (default `5`; `0` disables) |
 | `KILN_LOG_LEVEL` | `debug`, `info`, `warn`, `error` |
 
@@ -588,6 +589,7 @@ Same engine, four ways in.
 | `kiln status [run-id]` | Read the ledger. `--box NAME\|auto` reads an installed box's ledger instead |
 | `kiln box install\|status\|uninstall` | A launchd or systemd schedule for this repository |
 | `kiln box list` / `kiln box log` | The boxes on this machine; the last lines of one's tick log |
+| `kiln box ack-tools [--box NAME\|auto \| --all]` | Accept binaries that appeared or changed on a user-writable `PATH` directory since a fork run started (a `brew upgrade`, a `go install`), so trusted runs start again. Names every path it accepts (#167) |
 | `kiln verify <ref>` | Walk a published artifact's whole provenance chain. `--policy` for artifacts kiln did not build; `--json` for a gate; `--bundle DIR` offline from a `cosign save` copy |
 | `kiln prune [--dry-run]` | Reclaim local docker disk for this pipeline |
 | `kiln mcp serve` | Stdio MCP |
@@ -610,7 +612,7 @@ Ctrl-C cancels through `signal.NotifyContext`, so worktrees are cleaned up rathe
 | `kiln_attest` | Read-only: prints the predicate (`kiln attest`) |
 | `kiln_run` | Pull request prove always; push/tag refused unless `KILN_MCP_ALLOW_RUN=1` |
 
-The tools that stand for a command run that command in-process, so their output and exit codes (`exit_code` in the result) are the CLI's. `login`, `app`, `init`, `watch`, `poll`, `prune` and `box install/uninstall` have no tool: they store credentials, write the repository, run for ever, delete, or change the machine's schedule. A test fails when a new command has neither a tool nor a stated exemption.
+The tools that stand for a command run that command in-process, so their output and exit codes (`exit_code` in the result) are the CLI's. `login`, `app`, `init`, `watch`, `poll`, `prune`, `box install/uninstall` and `box ack-tools` have no tool: they store credentials, write the repository, run for ever, delete, change the machine's schedule, or accept binaries trusted runs will execute. A test fails when a new command has neither a tool nor a stated exemption.
 
 There is no deploy tool, and adding one would be a category error.
 

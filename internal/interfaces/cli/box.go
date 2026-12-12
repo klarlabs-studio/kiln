@@ -35,7 +35,8 @@ func runBox(ctx context.Context, args []string, io IO) error {
 	// meant every flag written after the verb — the natural way to write it —
 	// was silently ignored, defaults applied, and nothing said so.
 	asJSON := fs.Bool("json", false, "list: emit the boxes as JSON")
-	box := fs.String("box", "", "log: the box to read, by name, or auto for the box watching --dir")
+	box := fs.String("box", "", "log, ack-tools: the box, by name, or auto for the box watching --dir")
+	all := fs.Bool("all", false, "ack-tools: acknowledge for every box")
 	lines := fs.Int("lines", 200, "log: how many of the last lines to print")
 	action, rest := splitAction(args)
 	if err := fs.Parse(rest); err != nil {
@@ -58,6 +59,8 @@ func runBox(ctx context.Context, args []string, io IO) error {
 			repo = b.Dir
 		}
 		return tailBoxLog(io, repo, *lines)
+	case "ack-tools":
+		return ackTools(ctx, io, repo, *box, *all)
 	}
 
 	agent, err := newAgent(repo, *every, *branchesOnly)
@@ -73,12 +76,12 @@ func runBox(ctx context.Context, args []string, io IO) error {
 	case "uninstall":
 		return agent.uninstall(ctx, io)
 	default:
-		return failWith(ExitUsage, "usage: kiln box install|status|uninstall [--every 5m] | list [--json] | log [--box name|auto] [--lines N]")
+		return failWith(ExitUsage, "usage: kiln box install|status|uninstall [--every 5m] | list [--json] | log [--box name|auto] [--lines N] | ack-tools [--box name|auto | --all]")
 	}
 }
 
 // boxActions are the verbs of `kiln box`, for the MCP parity test.
-var boxActions = []string{"install", "status", "uninstall", "list", "log"}
+var boxActions = []string{"install", "status", "uninstall", "list", "log", "ack-tools"}
 
 // splitAction separates the verb from the flags, wherever the verb appears.
 func splitAction(args []string) (string, []string) {

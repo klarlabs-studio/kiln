@@ -2,6 +2,7 @@ package cli
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -34,6 +35,12 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	if err := os.Setenv("KILN_SLOT_DIR", dir); err != nil {
+		panic(err)
+	}
+	// The tool guard's records outlive a run by design (#167); a test's
+	// must never reach the cache of the user running the suite, which may
+	// be a live box's.
+	if err := os.Setenv("KILN_TOOLGUARD_DIR", filepath.Join(dir, "toolguard")); err != nil {
 		panic(err)
 	}
 	code := m.Run()

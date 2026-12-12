@@ -38,6 +38,7 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/service"
 	"go.klarlabs.de/kiln/internal/infrastructure/store"
 	"go.klarlabs.de/kiln/internal/infrastructure/task"
+	"go.klarlabs.de/kiln/internal/infrastructure/toolguard"
 	"go.klarlabs.de/kiln/internal/infrastructure/worktree"
 )
 
@@ -123,7 +124,15 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		return nil, err
 	}
 
-	runner := execx.NewSystem()
+	// kiln's own binaries are pinned to the paths PATH gives them now, and
+	// nothing is started while an untrusted run's record shows a binary
+	// planted on PATH since: the first git below already runs with this
+	// process's environment (#167).
+	runner := execx.Resolve(toolNames(env)...)
+	tools := toolguard.New(env.ToolGuardDir, runner.Resolved())
+	if err := tools.Verify(ctx); err != nil {
+		return nil, err
+	}
 	if !worktree.IsRepo(ctx, runner, dir) {
 		return nil, fmt.Errorf("boot: %s is not a git repository — kiln builds commits, so it needs one", dir)
 	}
@@ -198,12 +207,15 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		// in the shared clone or the user's config; a trusted run refuses
 		// to start on any it left (#141).
 		GitGuard: gitguard.New(),
-		Proposer: github.NewProposer(deps.GitHub),
-		KeepRoot: filepath.Dir(deps.Store.Path()),
-		Services: service.New(runner, log),
-		Checks:   deps.Checks,
-		Store:    deps.Store,
-		Log:      log,
+		// The same runs are watched for a binary planted on PATH, which a
+		// trusted run would execute with its secrets (#167).
+		ToolGuard: tools,
+		Proposer:  github.NewProposer(deps.GitHub),
+		KeepRoot:  filepath.Dir(deps.Store.Path()),
+		Services:  service.New(runner, log),
+		Checks:    deps.Checks,
+		Store:     deps.Store,
+		Log:       log,
 	})
 	if env.PipelineFromCommit() {
 		// Opt-in, per box, and said at every boot: from here on a commit
@@ -422,6 +434,16 @@ func (u releaseUploader) UploadReleaseAssetByTag(ctx context.Context, tag, name 
 		return err
 	}
 	return u.c.UploadReleaseAsset(ctx, rel, name, body)
+}
+
+// toolNames are the binaries kiln starts, by the names it starts them.
+func toolNames(env envconfig.Env) []string {
+	return []string{
+		"git", "sh", "go", "docker", "cosign",
+		env.Warden, env.Nox, env.Goreleaser,
+		// The keychain and the secret service, for the stored token.
+		"security", "secret-tool",
+	}
 }
 
 // toolVersions records what the gate and the builders are, for the provenance

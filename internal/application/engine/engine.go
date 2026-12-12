@@ -87,6 +87,10 @@ type Engine struct {
 	// and keeps a trusted run from starting on what one left behind (#141).
 	// Nil skips both, for tests and embedders with no shared clone.
 	GitGuard ports.GitGuard
+	// ToolGuard watches the binaries on PATH the box user can write around
+	// a run without secrets, and keeps a trusted run from starting while one
+	// appeared or changed since (#167). Nil skips both.
+	ToolGuard ports.ToolGuard
 	// GitHub opens the pull requests tasks propose. Nil pushes the branch and
 	// stops there, which is the right behaviour on a box with no token: the
 	// work is not thrown away, it just needs a human to notice it.
@@ -191,35 +195,80 @@ func (e *Engine) Execute(ctx context.Context, req Request) (*run.Run, error) {
 	return r, nil
 }
 
-// guarded runs the phases inside the git guard (#141). A trusted run first
-// makes sure no untrusted run left git configuration behind it would
-// execute; an untrusted run is watched, and whatever it changed is put
-// back and fails it, gate verdict or not.
+// guarded runs the phases inside the git guard (#141) and the tool guard
+// (#167). A trusted run first makes sure no untrusted run left git
+// configuration or a binary behind it would execute; an untrusted run is
+// watched, and whatever it changed fails it, gate verdict or not. Changed
+// git configuration is put back; a binary cannot be, so trusted runs keep
+// refusing until the operator has looked.
 func (e *Engine) guarded(ctx context.Context, req Request, r *run.Run, policy isolation.Policy, log ports.Logger) error {
-	if e.GitGuard == nil {
-		return e.phases(ctx, req, r, policy, log)
-	}
 	if policy.Secrets {
-		if err := e.GitGuard.Clean(ctx, req.Dir); err != nil {
+		if err := e.trustedMayStart(ctx, req.Dir); err != nil {
 			return err
 		}
 		return e.phases(ctx, req, r, policy, log)
 	}
-	watch, err := e.GitGuard.Watch(ctx, req.Dir)
-	if err != nil {
-		return err
+	var tools ports.ToolWatch
+	if e.ToolGuard != nil {
+		w, err := e.ToolGuard.Watch(ctx, req.Dir, req.Fork)
+		if err != nil {
+			return err
+		}
+		tools = w
+	}
+	var git ports.GitWatch
+	if e.GitGuard != nil {
+		w, err := e.GitGuard.Watch(ctx, req.Dir)
+		if err != nil {
+			return err
+		}
+		git = w
 	}
 	runErr := e.phases(ctx, req, r, policy, log)
-	changed, finishErr := watch.Finish()
-	if len(changed) > 0 {
-		log.Error("an untrusted run changed the git configuration a trusted run reads; restored",
-			"files", changed)
-		return fmt.Errorf("%w: %s (restored)", ports.ErrGitTampered, strings.Join(changed, ", "))
+
+	var tampered, finishErrs []error
+	if git != nil {
+		changed, err := git.Finish()
+		finishErrs = append(finishErrs, err)
+		if len(changed) > 0 {
+			log.Error("an untrusted run changed the git configuration a trusted run reads; restored",
+				"files", changed)
+			tampered = append(tampered,
+				fmt.Errorf("%w: %s (restored)", ports.ErrGitTampered, strings.Join(changed, ", ")))
+		}
+	}
+	if tools != nil {
+		planted, err := tools.Finish()
+		finishErrs = append(finishErrs, err)
+		if len(planted) > 0 {
+			log.Error("an untrusted run planted or changed a binary on PATH that a trusted run would execute; "+
+				"trusted runs refuse until it is reviewed", "files", planted)
+			tampered = append(tampered, fmt.Errorf("%w: %s (not restored: kiln keeps no copy of a binary; "+
+				"trusted runs refuse to start until it is reviewed)", ports.ErrToolTampered, strings.Join(planted, ", ")))
+		}
+	}
+	if len(tampered) > 0 {
+		return errors.Join(tampered...)
 	}
 	if runErr != nil {
 		return runErr
 	}
-	return finishErr
+	return errors.Join(finishErrs...)
+}
+
+// trustedMayStart refuses a run with secrets while an untrusted run's
+// leftovers would reach it: a binary on PATH (#167) or git configuration
+// (#141).
+func (e *Engine) trustedMayStart(ctx context.Context, dir string) error {
+	if e.ToolGuard != nil {
+		if err := e.ToolGuard.Verify(ctx); err != nil {
+			return err
+		}
+	}
+	if e.GitGuard != nil {
+		return e.GitGuard.Clean(ctx, dir)
+	}
+	return nil
 }
 
 // phases are a run's work once its policy is set: services, prove,
@@ -683,11 +732,9 @@ func (e *Engine) RunScheduled(ctx context.Context, req Request, tasks []config.N
 	}
 
 	// A scheduled task may hold secrets (it opens a pull request), so the
-	// tick is held to a trusted run's rule (#141).
-	if e.GitGuard != nil {
-		if err := e.GitGuard.Clean(ctx, req.Dir); err != nil {
-			return e.failed(r, err, log)
-		}
+	// tick is held to a trusted run's rule (#141, #167).
+	if err := e.trustedMayStart(ctx, req.Dir); err != nil {
+		return e.failed(r, err, log)
 	}
 
 	r.Phase = run.PhaseTasks

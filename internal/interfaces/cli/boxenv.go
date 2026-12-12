@@ -42,6 +42,7 @@ var carried = []string{
 	"KILN_GOCACHE_MAX_SIZE",
 	"KILN_MAX_PARALLEL",
 	"KILN_SLOT_DIR",
+	"KILN_TOOLGUARD_DIR",
 	"KILN_MIN_FREE_GB",
 	"KILN_LOG_LEVEL",
 	// Where docker is, when it is not at the default socket — Docker Desktop
