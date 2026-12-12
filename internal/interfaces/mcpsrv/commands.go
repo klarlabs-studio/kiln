@@ -84,6 +84,7 @@ type (
 		TrustedRoot string `json:"trusted_root,omitempty" jsonschema:"description=Sigstore trusted root for a private transparency log"`
 		TrustedKeys string `json:"trusted_keys,omitempty" jsonschema:"description=Comma-separated warden signers the note must match"`
 		Dir         string `json:"dir,omitempty" jsonschema:"description=Local clone to read the source commit's warden note from"`
+		Bundle      string `json:"bundle,omitempty" jsonschema:"description=Verify offline from a directory cosign save --dir wrote; needs a pinned trusted root (trusted_root or the policy's)"`
 	}
 	// PlanInput is kiln_plan.
 	PlanInput struct {
@@ -134,6 +135,7 @@ func verifyArgs(in VerifyInput) []string {
 	args = flag(args, "trusted-root", in.TrustedRoot)
 	args = flag(args, "trusted-keys", in.TrustedKeys)
 	args = flag(args, "dir", in.Dir)
+	args = flag(args, "bundle", in.Bundle)
 	return append(args, "--", in.Reference)
 }
 

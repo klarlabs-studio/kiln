@@ -257,7 +257,7 @@ is red before the fix.
 | M5: Landlock for fork prove and tasks (split 7) | this PR | Containment for B2-I2 on Linux, for every run without secrets (fork and same-repo PRs): setup, gate, nox and tasks. `.git` (but the worktree's own index) and the trusted `GOCACHE` are read-only or closed; runs without secrets get copies, not hard links (#142). Doesn't cover macOS boxes, the docker socket (B2-E2) or resource exhaustion (B2-D1). `KILN_CONFINE=required` refuses to run unconfined. |
 | M8 + L9: secret IDs in the predicate; `kiln status` shows kept files | #136 (and #126) | B4-I1 / repudiation of what a build consumed |
 | L1: SECURITY.md verify identity | #137 (and #124) | B5: consumers verify the right workflow identity |
-| H3 structural: authority from evidence (split 5) | after #129/#130 | #147 already gives kilnd and MCP one claim check (`boot.CheckClaim`); what's left is the arch test that no remote surface builds a push/tag request without it |
+| H3 structural: authority from evidence (split 5) | #147, and the arch test in this PR | kilnd and MCP share one claim check (`boot.CheckClaim`, #147). `internal/arch/claims_test.go` fails when a path from a remote surface reaches the engine without it, and when a new file calls the engine without being classified remote or local |
 | M4: credential-file paths and DSNs scrubbed (split 6a) | #132 | B2-I1 |
 | M6: service containers without privilege gain (split 6b) | #133 | B2-E2, B2-D1 (services only) |
 | M2: `Run.Clone` copies tasks | #134 | Ledger integrity |

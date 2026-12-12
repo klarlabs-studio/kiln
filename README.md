@@ -431,6 +431,25 @@ no `cosign.pub`. Verifying those is the `cosign verify-blob` command at the
 top of this README. Pointing the command above at a kiln release fails on a
 missing file, which looks like a verification failure and is not one.
 
+### Verifying offline
+
+An air-gapped consumer verifies from a saved copy instead of the registry.
+On a connected machine, save the image with its signatures and attestations;
+carry the directory and a pinned trusted root across:
+
+```bash
+cosign save --dir app-saved ghcr.io/acme/app@sha256:…
+kiln verify --policy policy.yaml --bundle app-saved ghcr.io/acme/app@sha256:…
+```
+
+The chain is the same as online: signature, provenance, builder, origin and
+the gate's signed summary, checked by `cosign --local-image` against the
+trusted root, with no registry and no transparency-log lookup. Kiln refuses a
+saved copy that doesn't hold the digest you named, and refuses `--bundle`
+without a pinned trusted root (`--trusted-root`, or `signature.trustedRoot`
+in the policy), since cosign would otherwise fetch the public one online. For
+the public Sigstore instance, save its `trusted_root.json` alongside.
+
 ### Verifying without kiln
 
 Producing provenance means changing how you build. **Checking it does not** —
@@ -569,7 +588,7 @@ Same engine, four ways in.
 | `kiln status [run-id]` | Read the ledger. `--box NAME\|auto` reads an installed box's ledger instead |
 | `kiln box install\|status\|uninstall` | A launchd or systemd schedule for this repository |
 | `kiln box list` / `kiln box log` | The boxes on this machine; the last lines of one's tick log |
-| `kiln verify <ref>` | Walk a published artifact's whole provenance chain. `--policy` for artifacts kiln did not build; `--json` for a gate |
+| `kiln verify <ref>` | Walk a published artifact's whole provenance chain. `--policy` for artifacts kiln did not build; `--json` for a gate; `--bundle DIR` offline from a `cosign save` copy |
 | `kiln prune [--dry-run]` | Reclaim local docker disk for this pipeline |
 | `kiln mcp serve` | Stdio MCP |
 

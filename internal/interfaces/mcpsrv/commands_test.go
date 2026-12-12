@@ -106,3 +106,11 @@ func TestEveryToolButRunIsReadOnly(t *testing.T) {
 		}
 	}
 }
+
+// kiln verify --bundle (#163) reaches the tool as a flag value like the rest.
+func TestVerifyPassesTheBundle(t *testing.T) {
+	args := verifyArgs(VerifyInput{Reference: "img@sha256:abc", Bundle: "/saved", TrustedRoot: "root.json"})
+	if !slices.Contains(args, "--bundle=/saved") || args[len(args)-1] != "img@sha256:abc" {
+		t.Errorf("verify args = %q", args)
+	}
+}
