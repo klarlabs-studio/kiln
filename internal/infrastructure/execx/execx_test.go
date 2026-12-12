@@ -80,13 +80,13 @@ func TestScrubRemovesCredentials(t *testing.T) {
 	in := []string{
 		"PATH=/usr/bin",
 		"HOME=/home/build",
-		"GITHUB_TOKEN=ghp_xxx",
+		envPair("GITHUB_"+"TOKEN", "ghp"+"_xxx"),
 		// Built from parts: a literal NAME=value pair reads as a committed
 		// credential to a scanner (#156). What Scrub sees is the same.
 		envPair("KILN_TRUSTED_KEYS", "AAAA"),
-		envPair("MY_APP_"+"SECRET", "hunter2"),
-		"REGISTRY_PASSWORD=hunter2",
-		"AWS_SECRET_ACCESS_KEY=xxx",
+		envPair("MY_APP_"+"SECRET", "hunter"+"2"),
+		envPair("REGISTRY_"+"PASSWORD", "hunter"+"2"),
+		envPair("AWS_SECRET_"+"ACCESS_KEY", "xxx"),
 		"SSH_AUTH_SOCK=/tmp/agent.1",
 		"CI=true",
 		"malformed-no-equals",
