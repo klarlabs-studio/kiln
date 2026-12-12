@@ -6,6 +6,28 @@ All notable changes to kiln are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-12
+
+### Fixed
+
+- **A GitHub App installation that grants less than kiln uses no longer
+  loses every token.** 0.14.0 scoped installation tokens to kiln's five
+  permissions (#146), including `pull_requests: write`. GitHub refuses (422)
+  any token request for more than the installation grants. So on an
+  installation granting `pull_requests: read`, every mint failed, and a box
+  lost check runs, commit statuses and fork status at once; every pull
+  request was held as an unknown fork. Tokens now ask for kiln's permissions
+  capped at what the installation grants: never more than kiln uses, never
+  more than granted. The grant is read with the App's JWT
+  (`GET /app/installations/{id}`) and cached for an hour. An operation that
+  needs more than the grant fails on its own, before calling GitHub, naming
+  the permission, the level it needs and the level granted; for example,
+  opening a task's pull request needs `pull_requests: write`. Everything the
+  grant covers goes on working. `kiln doctor` warns about each withheld
+  permission and what stops working without it, and fails when the grant
+  can't be read. Affected: v0.14.0, boxes using a GitHub App whose
+  installation grants less than kiln's set (#170).
+
 ## [0.14.0] - 2026-12-12
 
 A security release: every finding of the threat model
@@ -1423,7 +1445,8 @@ Where it loses to the alternatives, and to whom, is written down in
 [`docs/competitive.md`](docs/competitive.md) rather than left for an operator
 to discover.
 
-[Unreleased]: https://github.com/klarlabs-studio/kiln/compare/v0.14.0...HEAD
+[Unreleased]: https://github.com/klarlabs-studio/kiln/compare/v0.14.1...HEAD
+[0.14.1]: https://github.com/klarlabs-studio/kiln/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/klarlabs-studio/kiln/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/klarlabs-studio/kiln/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/klarlabs-studio/kiln/compare/v0.11.0...v0.12.0

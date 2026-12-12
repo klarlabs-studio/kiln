@@ -25,6 +25,9 @@ type reviewPayload struct {
 // exactly sha (ADR 0006). A review approves the commit it names, so a push
 // after it is code nobody approved. It implements watch.ForkApprover.
 func (c *Client) ForkApproved(ctx context.Context, number int, sha string) (bool, error) {
+	if err := c.need(ctx, "pull_requests", "read", "reading a fork pull request's reviews"); err != nil {
+		return false, err
+	}
 	for page := 1; page <= 10; page++ {
 		var reviews []reviewPayload
 		path := c.path(fmt.Sprintf("pulls/%d/reviews?per_page=100&page=%d", number, page))

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
+	"go.klarlabs.de/kiln/internal/infrastructure/github"
 
 	"go.klarlabs.de/kiln/internal/boot"
 	"go.klarlabs.de/kiln/internal/domain/config"
@@ -128,7 +129,7 @@ func (r *doctorReport) collect(ctx context.Context, deps *boot.Deps, sha, ref st
 		r.checkToolchain(deps)
 
 		r.section("credentials")
-		r.checkCredentials(deps)
+		r.checkCredentials(ctx, deps)
 	}
 
 	if len(deps.Pipeline.Publish) > 0 {
@@ -445,14 +446,56 @@ func ambientOIDC() (string, bool) {
 	return "", false
 }
 
-func (r *doctorReport) checkCredentials(deps *boot.Deps) {
+// grantReader is what checkAppGrant asks: the GitHub client, with an App.
+type grantReader interface {
+	MissingPermissions(ctx context.Context) ([]github.Permission, error)
+}
+
+// consequence says what stops working without a permission at kiln's level.
+var consequence = map[string]string{
+	"pull_requests": "tasks can't open or label their pull requests (with no read access, every pull request is treated as a fork)",
+	"checks":        "no check runs are posted",
+	"statuses":      "no commit statuses are posted",
+	"contents":      "release assets can't be uploaded and pushes with the token fail",
+	"metadata":      "the repository can't be read",
+}
+
+// checkAppGrant warns about each of kiln's permissions the App installation
+// grants below what kiln uses (#170). Tokens ask only for what is granted,
+// so the box works within the grant; the operations that need more fail,
+// each naming the permission.
+func (r *doctorReport) checkAppGrant(ctx context.Context, g grantReader) {
+	missing, err := g.MissingPermissions(ctx)
+	if err != nil {
+		r.fail("could not read the GitHub App installation's permissions, so no token can be minted: %v", err)
+		return
+	}
+	if len(missing) == 0 {
+		r.ok("the GitHub App installation grants every permission kiln uses")
+		return
+	}
+	for _, m := range missing {
+		granted := m.Granted
+		if granted == "" {
+			granted = "none"
+		}
+		r.warn("the GitHub App installation grants %s: %s, kiln uses %s: %s. "+
+			"Grant it in the App's settings and accept it on the installation",
+			m.Permission, granted, m.Want, consequence[m.Permission])
+	}
+}
+
+func (r *doctorReport) checkCredentials(ctx context.Context, deps *boot.Deps) {
 	switch {
-	case deps.ChecksEnabled() && deps.Env.GitHubApp() && deps.Env.GitHubAppInstallationID == "":
-		r.ok("GitHub App %s: installation looked up for this repository, short-lived tokens minted as needed",
-			deps.Env.GitHubAppID)
 	case deps.ChecksEnabled() && deps.Env.GitHubApp():
-		r.ok("GitHub App %s (installation %s): short-lived installation tokens, minted as needed",
-			deps.Env.GitHubAppID, deps.Env.GitHubAppInstallationID)
+		if deps.Env.GitHubAppInstallationID == "" {
+			r.ok("GitHub App %s: installation looked up for this repository, short-lived tokens minted as needed",
+				deps.Env.GitHubAppID)
+		} else {
+			r.ok("GitHub App %s (installation %s): short-lived installation tokens, minted as needed",
+				deps.Env.GitHubAppID, deps.Env.GitHubAppInstallationID)
+		}
+		r.checkAppGrant(ctx, deps.GitHub)
 	case deps.ChecksEnabled():
 		// Deliberately not promising check runs. The Checks API only accepts a
 		// GitHub App token; a personal access token gets a 403 and kiln falls

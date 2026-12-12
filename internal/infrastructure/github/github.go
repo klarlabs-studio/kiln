@@ -233,6 +233,9 @@ type CheckRun struct {
 
 // CreateCheckRun opens an in-progress check run for a commit.
 func (c *Client) CreateCheckRun(ctx context.Context, name, sha string) (CheckRun, error) {
+	if err := c.need(ctx, "checks", "write", "posting a check run"); err != nil {
+		return CheckRun{}, err
+	}
 	payload := map[string]any{
 		"name":       name,
 		"head_sha":   sha,
@@ -261,6 +264,9 @@ func isAppOnly(err error) bool {
 // one outright, so a verbose build log would fail the *reporting* of a build
 // that otherwise succeeded. Truncating here keeps the Check honest.
 func (c *Client) CompleteCheckRun(ctx context.Context, id int64, conclusion, title, summary string) error {
+	if err := c.need(ctx, "checks", "write", "completing a check run"); err != nil {
+		return err
+	}
 	payload := map[string]any{
 		"status":       "completed",
 		"conclusion":   conclusion,
@@ -292,6 +298,9 @@ type pullPayload struct {
 
 // LookupPull fetches one pull request.
 func (c *Client) LookupPull(ctx context.Context, number int) (forge.Pull, error) {
+	if err := c.need(ctx, "pull_requests", "read", "reading a pull request"); err != nil {
+		return forge.Pull{}, err
+	}
 	var p pullPayload
 	if err := c.do(ctx, http.MethodGet, c.path(fmt.Sprintf("pulls/%d", number)), nil, &p); err != nil {
 		return forge.Pull{}, err
@@ -319,6 +328,9 @@ func isFork(p pullPayload) bool {
 
 // ListOpenPulls returns the open pull requests, for watch discovery.
 func (c *Client) ListOpenPulls(ctx context.Context) ([]forge.Pull, error) {
+	if err := c.need(ctx, "pull_requests", "read", "listing open pull requests"); err != nil {
+		return nil, err
+	}
 	var payload []pullPayload
 	if err := c.do(ctx, http.MethodGet, c.path("pulls?state=open&per_page=100"), nil, &payload); err != nil {
 		return nil, err
@@ -387,6 +399,9 @@ var ErrNeedsGitHubApp = errors.New("the checks api requires a github app")
 // for kiln's purpose — a name that can gate a merge — a status does the job
 // with a plainer body.
 func (c *Client) CreateStatus(ctx context.Context, sha, state, context, description string) error {
+	if err := c.need(ctx, "statuses", "write", "posting a commit status"); err != nil {
+		return err
+	}
 	payload := map[string]any{
 		"state":       state,
 		"context":     context,
@@ -418,6 +433,9 @@ func truncateDescription(s string) string {
 // pull request rather than opening one per day until somebody notices thirty
 // of them.
 func (c *Client) OpenPullRequest(ctx context.Context, head, base, title, body string) (forge.Pull, bool, error) {
+	if err := c.need(ctx, "pull_requests", "write", "opening a task's pull request"); err != nil {
+		return forge.Pull{}, false, err
+	}
 	if existing, found, err := c.pullForHead(ctx, head); err != nil {
 		return forge.Pull{}, false, err
 	} else if found {
@@ -456,6 +474,9 @@ func (c *Client) pullForHead(ctx context.Context, head string) (forge.Pull, bool
 // LabelPull adds labels to a pull request. Labels are an issue-level concept
 // in GitHub's API, which is why this is not a pulls/ path.
 func (c *Client) LabelPull(ctx context.Context, number int, labels []string) error {
+	if err := c.need(ctx, "pull_requests", "write", "labelling a task's pull request"); err != nil {
+		return err
+	}
 	if len(labels) == 0 {
 		return nil
 	}
@@ -609,6 +630,9 @@ type Release struct {
 // goreleaser already did, and two components racing to create the same one
 // would be a good way to lose a changelog.
 func (c *Client) ReleaseByTag(ctx context.Context, tag string) (Release, error) {
+	if err := c.need(ctx, "contents", "read", "reading a release"); err != nil {
+		return Release{}, err
+	}
 	var r Release
 	err := c.do(ctx, http.MethodGet, c.path("releases/tags/"+url.PathEscape(tag)), nil, &r)
 	return r, err
@@ -622,6 +646,9 @@ func (c *Client) ReleaseByTag(ctx context.Context, tag string) (Release, error) 
 // uploaded asset that succeeded on retry would be indistinguishable from one
 // that uploaded twice, and GitHub rejects a duplicate name anyway.
 func (c *Client) UploadReleaseAsset(ctx context.Context, rel Release, name string, body []byte) error {
+	if err := c.need(ctx, "contents", "write", "uploading a release asset"); err != nil {
+		return err
+	}
 	if !c.Enabled() {
 		return errors.New("github: no token or repository configured")
 	}
