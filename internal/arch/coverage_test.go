@@ -31,8 +31,9 @@ var trustCritical = []string{
 	"infrastructure/provenance",
 	"infrastructure/verify",
 	"infrastructure/policyfile",
-	"interfaces/daemon", // kilnd
-	"interfaces/mcpsrv", // MCP
+	"infrastructure/toolguard", // binaries planted on PATH (#167)
+	"interfaces/daemon",        // kilnd
+	"interfaces/mcpsrv",        // MCP
 }
 
 type coverctlConfig struct {
