@@ -34,6 +34,9 @@ func runBox(ctx context.Context, args []string, io IO) error {
 	// works. Go's flag package stops at the first non-flag argument, which
 	// meant every flag written after the verb — the natural way to write it —
 	// was silently ignored, defaults applied, and nothing said so.
+	asJSON := fs.Bool("json", false, "list: emit the boxes as JSON")
+	box := fs.String("box", "", "log: the box to read, by name, or auto for the box watching --dir")
+	lines := fs.Int("lines", 200, "log: how many of the last lines to print")
 	action, rest := splitAction(args)
 	if err := fs.Parse(rest); err != nil {
 		return wrapExit(ExitUsage, err)
@@ -41,6 +44,20 @@ func runBox(ctx context.Context, args []string, io IO) error {
 	repo, err := boxDir(*dir)
 	if err != nil {
 		return wrapExit(ExitConfig, err)
+	}
+
+	switch action {
+	case "list":
+		return listBoxes(ctx, io, *asJSON)
+	case "log":
+		if *box != "" {
+			b, err := selectBox(ctx, *box, repo)
+			if err != nil {
+				return err
+			}
+			repo = b.Dir
+		}
+		return tailBoxLog(io, repo, *lines)
 	}
 
 	agent, err := newAgent(repo, *every, *branchesOnly)
@@ -56,9 +73,12 @@ func runBox(ctx context.Context, args []string, io IO) error {
 	case "uninstall":
 		return agent.uninstall(ctx, io)
 	default:
-		return failWith(ExitUsage, "usage: kiln box install|status|uninstall [--every 5m]")
+		return failWith(ExitUsage, "usage: kiln box install|status|uninstall [--every 5m] | list [--json] | log [--box name|auto] [--lines N]")
 	}
 }
+
+// boxActions are the verbs of `kiln box`, for the MCP parity test.
+var boxActions = []string{"install", "status", "uninstall", "list", "log"}
 
 // splitAction separates the verb from the flags, wherever the verb appears.
 func splitAction(args []string) (string, []string) {

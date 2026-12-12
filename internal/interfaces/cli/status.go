@@ -22,49 +22,79 @@ func runStatus(ctx context.Context, args []string, io IO) error {
 	dir := fs.String("dir", "", "repository directory")
 	asJSON := fs.Bool("json", false, "emit the run as JSON")
 	list := fs.Int("list", 0, "show the N most recent runs instead of one")
+	box := fs.String("box", "", "read an installed box's ledger: its name, or auto for the box "+
+		"watching this repository (kiln box list)")
 	if err := fs.Parse(args); err != nil {
 		return wrapExit(ExitUsage, err)
 	}
 
-	deps, err := boot.Build(ctx, boot.Options{Dir: *dir})
-	if err != nil {
-		return wrapExit(ExitConfig, err)
-	}
-
-	if *list > 0 {
-		return printList(io, deps, *list, *asJSON)
-	}
-
-	r, err := lookup(deps, fs.Arg(0))
+	ledger, err := ledgerFor(ctx, *dir, *box)
 	if err != nil {
 		return err
 	}
+
+	if *list > 0 {
+		return printList(io, ledger, *list, *asJSON)
+	}
+
+	r, err := lookup(ledger, fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	kept := keptFiles(r, filepath.Dir(ledger.Path()))
 	if *asJSON {
-		return writeJSON(io, r)
+		// The run record, plus what each task kept: the same as the text.
+		return writeJSON(io, struct {
+			*run.Run
+			Kept map[string][]string `json:"kept,omitempty"`
+		}{r, kept})
 	}
 	printStatus(io, r)
-	printTasks(io, r, filepath.Dir(deps.Store.Path()))
+	printTasks(io, r, kept)
 	return nil
 }
 
-func lookup(deps *boot.Deps, id string) (*run.Run, error) {
+// ledgerFor is the ledger status reads: the repository's own, or with box
+// set, the ledger of an installed box. A box's ledger is opened as a file
+// and nothing else of the box is loaded: not its pipeline, not its
+// environment, not its credentials.
+func ledgerFor(ctx context.Context, dir, box string) (*store.File, error) {
+	if box != "" {
+		served, err := boxDir(dir)
+		if err != nil {
+			return nil, wrapExit(ExitConfig, err)
+		}
+		b, err := selectBox(ctx, box, served)
+		if err != nil {
+			return nil, err
+		}
+		return store.NewFile(b.Ledger), nil
+	}
+	deps, err := boot.Build(ctx, boot.Options{Dir: dir})
+	if err != nil {
+		return nil, wrapExit(ExitConfig, err)
+	}
+	return deps.Store, nil
+}
+
+func lookup(ledger *store.File, id string) (*run.Run, error) {
 	var (
 		r   *run.Run
 		err error
 	)
 	if id == "" {
-		r, err = deps.Store.Latest()
+		r, err = ledger.Latest()
 	} else {
-		r, err = deps.Store.Get(id)
+		r, err = ledger.Get(id)
 	}
 
 	if errors.Is(err, store.ErrNotFound) {
 		if id == "" {
 			// An empty ledger is not an error. A fresh checkout has simply not
 			// built anything yet, and saying so beats a stack of jargon.
-			return nil, failWith(ExitError, "no runs recorded in %s yet", deps.Store.Path())
+			return nil, failWith(ExitError, "no runs recorded in %s yet", ledger.Path())
 		}
-		return nil, failWith(ExitError, "no run %q in %s", id, deps.Store.Path())
+		return nil, failWith(ExitError, "no run %q in %s", id, ledger.Path())
 	}
 	if err != nil {
 		return nil, wrapExit(ExitError, err)
@@ -72,8 +102,8 @@ func lookup(deps *boot.Deps, id string) (*run.Run, error) {
 	return r, nil
 }
 
-func printList(io IO, deps *boot.Deps, limit int, asJSON bool) error {
-	runs, err := deps.Store.List()
+func printList(io IO, ledger *store.File, limit int, asJSON bool) error {
+	runs, err := ledger.List()
 	if err != nil {
 		return wrapExit(ExitError, err)
 	}
@@ -84,7 +114,7 @@ func printList(io IO, deps *boot.Deps, limit int, asJSON bool) error {
 		return writeJSON(io, runs)
 	}
 	if len(runs) == 0 {
-		io.printf("no runs recorded in %s yet\n", deps.Store.Path())
+		io.printf("no runs recorded in %s yet\n", ledger.Path())
 		return nil
 	}
 
@@ -130,17 +160,32 @@ func printStatus(io IO, r *run.Run) {
 
 // printTasks shows what each task did, and the files it kept: the worktree
 // is gone by the time anyone asks, and the kept copy is the only one.
-func printTasks(io IO, r *run.Run, keepRoot string) {
+func printTasks(io IO, r *run.Run, kept map[string][]string) {
 	for _, t := range r.Tasks {
 		io.printf("task    %s %s\n", t.Name, taskLabel(t))
+		for _, path := range kept[t.Name] {
+			io.printf("  kept  %s\n", path)
+		}
+	}
+}
+
+// keptFiles lists, per task, the files it kept for this run under keepRoot
+// (.kiln/runs/<run>/<task>/). One reading for the text, the JSON and MCP.
+func keptFiles(r *run.Run, keepRoot string) map[string][]string {
+	out := map[string][]string{}
+	for _, t := range r.Tasks {
 		dir := task.KeepDir(keepRoot, r.ID, t.Name)
 		_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 			if err == nil && !d.IsDir() {
-				io.printf("  kept  %s\n", path)
+				out[t.Name] = append(out[t.Name], path)
 			}
 			return nil
 		})
 	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func taskLabel(t run.Task) string {
