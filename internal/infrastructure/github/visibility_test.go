@@ -94,6 +94,8 @@ func TestAppTokens_DiscoversTheInstallationForTheRepository(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/other-org/service/installation":
 			lookups.Add(1)
 			_, _ = w.Write([]byte(`{"id":77}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/app/installations/77":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 77, "permissions": grantAllOfKiln})
 		case r.Method == http.MethodPost && r.URL.Path == "/app/installations/77/access_tokens":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"token": "ghs_other", "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
