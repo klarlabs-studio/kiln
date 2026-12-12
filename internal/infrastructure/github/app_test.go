@@ -34,6 +34,11 @@ func fakeGitHub(t *testing.T, key *rsa.PrivateKey, appID string, expiresIn time.
 	t.Helper()
 	var minted atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The mint asks for the installation's grant, not the manifest's (#170).
+		if r.Method == http.MethodGet && r.URL.Path == "/app/installations/42" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 42, "permissions": grantAllOfKiln})
+			return
+		}
 		if r.Method != http.MethodPost || r.URL.Path != "/app/installations/42/access_tokens" {
 			http.Error(w, "unexpected "+r.Method+" "+r.URL.Path, http.StatusNotFound)
 			return

@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -65,6 +66,10 @@ type AppTokens struct {
 	// Kept, because it will be the answer for the rest of the process, and
 	// asking again on every request is how one box logged 900 warnings.
 	missing error
+	// granted is what the installation actually grants, read once. A mint
+	// that asks for more is refused with 422 and the box loses GitHub for
+	// the life of the token, so the request is cut down to this (#170).
+	granted map[string]string
 }
 
 // renewBefore is how long before expiry a token is replaced. Long enough
@@ -101,9 +106,18 @@ func (a *AppTokens) mint(ctx context.Context) (string, time.Time, error) {
 	if err != nil {
 		return "", time.Time{}, err
 	}
+	granted, err := a.grantedPermissions(ctx, installation)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	permissions := intersection(kilnPermissions(), granted)
+	if len(permissions) == 0 {
+		return "", time.Time{}, fmt.Errorf("github app %s, installation %s: grants none of the permissions kiln uses "+
+			"(%s); grant at least checks, statuses and contents write", a.AppID, installation, permissionNames(kilnPermissions()))
+	}
 	scope, err := json.Marshal(map[string]any{
 		"repositories": []string{a.Repo.Name},
-		"permissions":  kilnPermissions(),
+		"permissions":  permissions,
 	})
 	if err != nil {
 		return "", time.Time{}, err
@@ -125,6 +139,60 @@ func (a *AppTokens) mint(ctx context.Context) (string, time.Time, error) {
 		return "", time.Time{}, fmt.Errorf("github app: unreadable token response: %w", errors.Join(err, errors.New("no token")))
 	}
 	return out.Token, out.ExpiresAt, nil
+}
+
+// grantedPermissions reads what the installation grants, so a mint can ask
+// for no more than that (#170). GitHub refuses a token request that asks for
+// a permission the installation does not grant, with 422, and the box then
+// posts no checks and treats every pull request as an unknown fork.
+//
+// Read once: the grant changes only when someone edits the installation, and
+// a token that outlives it is re-minted under the same answer.
+// Called under a.mu.
+func (a *AppTokens) grantedPermissions(ctx context.Context, installation string) (map[string]string, error) {
+	if a.granted != nil {
+		return a.granted, nil
+	}
+	status, body, err := a.call(ctx, http.MethodGet, "/app/installations/"+installation)
+	if err != nil {
+		return nil, fmt.Errorf("github app: read the permissions of installation %s: %w", installation, err)
+	}
+	if status != http.StatusOK {
+		// Fail closed: minting with the manifest's permissions is exactly the
+		// 422 this avoids, and guessing is worse than a named error.
+		return nil, fmt.Errorf("github app %s: reading installation %s returned %d: %s; cannot tell what it grants, "+
+			"so no token is minted", a.AppID, installation, status, strings.TrimSpace(string(body)))
+	}
+	var out struct {
+		Permissions map[string]string `json:"permissions"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return nil, fmt.Errorf("github app: unreadable installation %s: %w", installation, err)
+	}
+	a.granted = out.Permissions
+	return a.granted, nil
+}
+
+// intersection is the permissions both maps name at the same level, which is
+// what an installation token may ask for.
+func intersection(want, granted map[string]string) map[string]string {
+	out := map[string]string{}
+	for name, level := range want {
+		if granted[name] == level {
+			out[name] = level
+		}
+	}
+	return out
+}
+
+// permissionNames sorts the names of a permission map for a message.
+func permissionNames(m map[string]string) string {
+	names := make([]string, 0, len(m))
+	for name := range m {
+		names = append(names, name+": "+m[name])
+	}
+	sort.Strings(names)
+	return strings.Join(names, ", ")
 }
 
 // installation returns the configured installation, or asks GitHub which
