@@ -6,6 +6,96 @@ All notable changes to kiln are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-12
+
+A security release: every finding of the threat model
+([`docs/threat-model.md`](docs/threat-model.md)) and every security split of
+#66 is fixed. Several fixes change what a box does without being asked, so
+read the upgrade notes before rolling it out.
+
+### Upgrade notes (behaviour changes for box operators)
+
+kiln is pre-1.0, so these come in a minor release. None needs a
+configuration change to keep a box safe; some need one to keep the old
+behaviour, and two can stop trusted runs until the operator acts.
+
+- **Fork pull requests wait for an approval** (#140). `watch.forks` defaults
+  to `approved`: a fork's head builds only once an owner, member or
+  collaborator approves that exact commit. Forks that built before now sit
+  unbuilt. `watch.forks: all` restores the old behaviour (with a `kiln
+  doctor` warning); a box with no GitHub credential builds no pull request
+  it can't identify.
+- **Trusted runs can refuse to start after an untrusted run** (#165, #167).
+  A run without secrets that changes the git configuration a trusted run
+  reads, or plants or changes a binary in a `PATH` directory the box user
+  can write, now fails. Until it is dealt with, boot, push, tag and
+  scheduled runs refuse with an error naming the files:
+  - for git configuration kiln could not restore (kiln was killed mid-run),
+    review it and delete the record the error names;
+  - for binaries, run `kiln box ack-tools [--box NAME|auto | --all]`, which
+    lists what it accepts. Do this only for changes you made yourself;
+    otherwise remove the file and rotate the box's credentials first.
+  A fork run's binary record outlasts the run, so **after any fork run, the
+  operator's own `brew upgrade` or `go install` into such a directory also
+  stops trusted runs until `kiln box ack-tools --all`.** See *Upgrading
+  boxes* below.
+- **New state directories under the user cache**: `kiln/toolguard`
+  (`KILN_TOOLGUARD_DIR` moves it) and `kiln/gitguard`. Every box of one user
+  must see the same tool guard directory; `kiln box install` carries the
+  variable.
+- **A webhook or remote push builds only the watched branch's tip, of the
+  box's own repository** (#144). Deliveries for other repositories or
+  unwatched branches are ignored (202); a box that can't name its
+  repository ignores every delivery; a `POST /v1/run` or MCP push claim for
+  an older commit is refused. A push build of a non-tip commit publishes
+  only its `sha-` tag, never `:latest`.
+- **GitHub App tokens are scoped to the box's repository and kiln's five
+  permissions** (#146). A release that wrote to another repository with the
+  box's App token (a Homebrew tap, a docs site) now fails: give that step
+  its own token, as kiln's own release does with `HOMEBREW_TAP_TOKEN`.
+- **One Go build cache per box**, plus an untrusted one (#142). The shared
+  cache's entries are trimmed within a day; expect a cold first build per
+  box, and up to `KILN_GOCACHE_MAX_SIZE` per cache rather than in total.
+- **Runs without secrets are more confined.** On Linux they run under
+  Landlock (`KILN_CONFINE=auto` by default; `required` refuses to run
+  unconfined, `off` disables): a pull request's gate, setup and tasks that
+  wrote outside their worktree, a scratch HOME and the untrusted Go cache,
+  or read the box user's home, now fail. On every platform their
+  environment also loses credential-file paths and any variable ending in
+  `_URL`, `_URI`, `_DSN` or `_PEM`; service URLs still reach the gate.
+  Same-repo pull requests get copied, not hard-linked, dependency
+  directories.
+- **Service containers** run with `no-new-privileges`, `--init` and
+  `--pids-limit 512`. A service that needs more processes fails to start.
+- **MCP `kiln_run`** checks push and tag claims like kilnd, and is refused
+  while another build holds the repository.
+
+### Upgrading boxes
+
+After `brew upgrade --cask kiln` (or replacing the binary) on a box machine:
+
+1. **Nothing to reinstall.** Each box's schedule runs
+   `/opt/homebrew/bin/kiln watch --once` (or `poll --once`) every tick, so
+   the next tick runs 0.14.0. `kiln box list` shows the boxes; a schedule
+   that names a `Caskroom/kiln/<version>/kiln` path predates 0.4.1 and needs
+   `kiln box install` again. Restart `kilnd` if it runs.
+2. **Run `kiln doctor` in each box clone.** It checks the toolchain, says which
+   confinement applies (Linux), warns about `watch.forks: all` and about
+   service images not pinned by digest.
+3. **Decide the fork policy.** Forks now wait for an approval; set
+   `watch.forks` in `.kiln.yaml` if that is not what you want.
+4. **The first upgrade to 0.14.0 needs no acknowledgement**: the tool guard
+   has no records before the first 0.14.0 fork run. **Every later upgrade**
+   that touches a watched directory (the Homebrew prefix, where `kiln`
+   itself lives, `~/.local/bin`, `~/bin`, `~/.cargo/bin`, a Go bin
+   directory) after a fork run makes trusted runs refuse. Run
+   `kiln box ack-tools --all`, check that the paths it lists are the ones
+   the upgrade changed, and the next tick builds. A box `PATH` without
+   user-writable directories (re-run `kiln box install` from a shell with
+   such a `PATH`) avoids this altogether.
+5. **If a release step pushed to another repository with the box's GitHub
+   App token**, give it its own token before the next tag.
+
 ### Added
 
 - **A verification policy can pin where an artifact was built from:**
@@ -82,6 +172,17 @@ All notable changes to kiln are documented here. The format follows
   `core.hooksPath=/dev/null` and `core.fsmonitor=false` now reach every child
   through `GIT_CONFIG_COUNT`, which outranks `.git/config`. Affected: v0.1.0
   through v0.13.0 (#141, #150).
+- **Git configuration a fork's gate plants never runs in a trusted run.**
+  A gate could write a filter driver, `credential.helper`,
+  `core.sshCommand`, an include or `url.*.insteadOf` into the box clone's
+  `.git/config` or the user's global git config, and the next run with
+  secrets executed it. Every run without secrets is now watched: those files,
+  and the files their includes name, are hashed before the run, and anything
+  changed is restored and fails the run. A trusted or scheduled run refuses
+  to start while a watch kiln could not finish shows a change, on this box
+  or, for the global files, another. Only hashes are stored, under
+  `<user cache>/kiln/gitguard`. Affected: v0.1.0 through v0.13.0 (#141,
+  #165).
 - **A binary a fork's gate plants on PATH no longer runs in a trusted run.**
   On macOS a gate runs as the box user, and the box PATH puts directories
   that user can write (`~/.local/bin`, `~/bin`, `~/.cargo/bin`, a Go bin
@@ -1322,7 +1423,8 @@ Where it loses to the alternatives, and to whom, is written down in
 [`docs/competitive.md`](docs/competitive.md) rather than left for an operator
 to discover.
 
-[Unreleased]: https://github.com/klarlabs-studio/kiln/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/klarlabs-studio/kiln/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/klarlabs-studio/kiln/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/klarlabs-studio/kiln/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/klarlabs-studio/kiln/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/klarlabs-studio/kiln/compare/v0.10.0...v0.11.0
