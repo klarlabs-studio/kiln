@@ -121,6 +121,7 @@ flowchart LR
 | **B4 Box → registry** | Image, signature, attestations | Nothing unsigned is pushed. The signature, provenance and VSA name the commit that was built. |
 | **B5 Box → rollopsd admission** | A digest in a registry, and nothing else | The consumer can tell a release artifact from any other kiln-built one, from signed evidence alone |
 | **B6 Operator → box** | Environment, plist, App registration, keys | Credentials are stored as references or in OS stores, never in repository-controlled files |
+| **B7 Kiln repository → GitHub release consumers** | Version tag, release workflow OIDC identity, signed checksum manifest | Consumers can verify that the release workflow signed the manifest for the exact tag they downloaded |
 
 ## 3. Actors
 
@@ -232,6 +233,12 @@ cat /tmp/pwned   # HOOK RAN with SECRET=registry-password
 | B6-I3 | Kiln token at rest | — | macOS keychain with a binary ACL (`credstore.go:185-225`); `0600` file elsewhere | `credstore_test.go:105,138` | L/Low · I/Med | L/Low · I/Med | file fallback readable by B2 (#140) |
 | B6-T1 | Proposal force-pushes a source-of-truth branch | Malicious `.kiln.yaml` | `kiln/` namespace at load (`config.go:650-671`) and at push (`propose.go:35-42`, `write.go:23-35`); empty base = watched ref (#120) | `write_test.go:5,13,21`, `config_test.go:553`, `propose_test.go:267,291` | L/Low · I/High | L/Low · I/High | — |
 | B6-E1 | A scheduled scan holds write credentials | Malicious `.kiln.yaml` | Secrets only for the proposing task; `KILN_EVENT=schedule` (`engine.go:632-640`, #128) | `scheduled_test.go:59,90,99` | L/Low · I/Med | L/Low · I/Med | — |
+
+### B7 Kiln repository → GitHub release consumers
+
+| ID | Threat | Actor | Control | Test | Residual S | Residual M | Follow-up |
+|---|---|---|---|---|---|---|---|
+| B7-S1 / B7-E1 | Spoof kiln's release identity or elevate branch push access into signing and publishing authority | Repo writer | Only pushes of `v*` tags trigger the workflow (`.github/workflows/release.yml:9-11`). Workflow defaults grant no permissions, and only the release job receives `id-token: write` and `contents: write` (`:20,27-31,42-49`). GoReleaser runs its normal release validation (`:88-89`) and checks that the selected tag points at HEAD ([GoReleaser v2.19.0](https://github.com/goreleaser/goreleaser/blob/v2.19.0/internal/pipe/git/git.go#L178-L198)). Consumer verification pins the exact workflow, `@refs/tags/$VERSION` and GitHub's OIDC issuer (`SECURITY.md:41-46`). Release tag push access remains trusted. | `internal/arch/release_test.go:13` (workflow configuration). Untested in this repo for GoReleaser's tag check and live verification of the identity pin. | L/Low · I/High | L/Low · I/High | — |
 
 ## 5. Gaps
 

@@ -90,8 +90,8 @@ func New(deps *boot.Deps, token, webhookSecret string, log ports.Logger) (*Serve
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
-	// Probes are unauthenticated by necessity: a load balancer or a container
-	// runtime has no token, and they reveal nothing but liveness.
+	// Load balancers and container runtimes can call both probes without a token.
+	// /readyz includes the clone path in its response.
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.HandleFunc("GET /readyz", s.handleReady)
 

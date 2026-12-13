@@ -7,7 +7,6 @@
 name: Release
 
 on:
-  workflow_dispatch:
   push:
     tags: ['v*']
 
@@ -18,30 +17,13 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
-permissions:
-  contents: write
-  # Keyless cosign. Fulcio issues a short-lived certificate against this
-  # workflow's OIDC identity, which is what makes the signature traceable to
-  # this repository and this tag rather than to a key somebody holds.
-  #
-  # Granted at the workflow level, so every job gets it unless it says
-  # otherwise — which is why `test` below says otherwise. See its comment.
-  id-token: write
+permissions: {}
 
 jobs:
   # The tag's own commit, tested in the environment CI tests in.
-  #
-  # A separate job for one reason: permissions. This workflow grants
-  # id-token: write so cosign can sign keylessly, and that sets
-  # ACTIONS_ID_TOKEN_REQUEST_URL for every step in the job. CI has no such
-  # permission and no such variable, so a test that reads the ambient
-  # environment — "is there an OIDC identity?" — passed everywhere a developer
-  # or a pull request would ever look, and failed only once a tag was pushed.
-  #
-  # That is the worst possible moment to find out, and it cost two tags:
-  # v0.3.0 and v0.3.1 are tagged with no release attached. Overriding
-  # permissions here makes this job's environment the same one CI runs, so a
-  # test that passes on main passes here.
+  # Keep the suite in its own job so cosign's OIDC permission does not set
+  # ACTIONS_ID_TOKEN_REQUEST_URL during tests. That difference made the suite
+  # fail on the v0.3.0 and v0.3.1 tags after passing in CI.
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -60,6 +42,11 @@ jobs:
   release:
     needs: test
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      # Fulcio uses the workflow's OIDC identity to issue a short-lived
+      # certificate that binds the cosign signature to this repository and tag.
+      id-token: write
     # Generous next to CI's ten minutes: this cross-compiles four archives and
     # catalogues an SBOM for each. Still a bound, because a release wedged on a
     # registry read is worse than a release that failed.
