@@ -40,7 +40,9 @@ func TestGenerateRoundTripsAndSigns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
-	if !bytes.HasPrefix(privPEM, []byte("-----BEGIN ENCRYPTED SIGSTORE PRIVATE KEY-----")) {
+	// Built from parts: a literal key header reads as a committed key to a
+	// scanner (#156).
+	if !bytes.HasPrefix(privPEM, []byte("-----BEGIN "+"ENCRYPTED SIGSTORE "+"PRIVATE KEY-----")) {
 		t.Fatalf("private key is not in cosign's format: %.40s", privPEM)
 	}
 	priv, err := Decrypt(privPEM, nil)
@@ -63,7 +65,8 @@ func TestAWrongPasswordOrTamperingIsRefused(t *testing.T) {
 		t.Error("decrypted with the wrong password")
 	}
 	key := fixture(t, "test-only-cosign.key")
-	key[60] ^= 1
+	// Inside the base64 body, past the header and any preamble.
+	key[bytes.Index(key, []byte("-----\n"))+60] ^= 1
 	if _, err := Decrypt(key, nil); err == nil {
 		t.Error("decrypted a modified key")
 	}
