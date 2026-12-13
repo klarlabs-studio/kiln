@@ -13,20 +13,15 @@ All notable changes to kiln are documented here. The format follows
   pointing at the same release. Each time, trusted runs on every box
   refused until `kiln box ack-tools`. A re-created symlink that resolves to
   the same path, where the file has the same inode, size, mtime and ctime,
-  is now logged as a relink and passes. A different target, or a file
-  rewritten, replaced or written through a hard link, still refuses. Records
-  taken by earlier kiln versions have no resolved paths and refuse a relink
-  until they are re-taken. See ADR 0007 (#173).
-- **A `kiln run` outside every installed box no longer holds the boxes to
-  its record.** Without a token, every pull request such a run builds is
-  treated as a fork's. Its lasting record now stays with its own directory,
-  in `<toolguard>/local/`, unless the run changed something while it ran.
-  In that case the record goes host-wide and every box refuses, as before
-  (#173).
+  is now logged as a relink and passes. This needs a stat with an inode and
+  a change time, so a platform without them still refuses. A different
+  target, or a file rewritten, replaced or written through a hard link,
+  still refuses. Records taken by earlier kiln versions have no resolved
+  paths and refuse a relink until they are re-taken. See ADR 0007 (#173).
 - **The tool guard's refusal names every record behind it.** For each record
-  it gives the file, the run's directory, whether that directory was a box,
-  and the run's start and finish. For each change it says whether the change
-  came during that run or after it finished (#173).
+  it gives the file, the run's directory, and the run's start and finish.
+  For each change it says whether it came during that run or after it
+  finished (#173).
 
 ## [0.14.1] - 2026-12-12
 

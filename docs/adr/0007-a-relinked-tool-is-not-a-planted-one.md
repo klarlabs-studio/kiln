@@ -1,4 +1,4 @@
-# ADR 0007: A relinked tool is not a planted one, and a run outside a box guards only itself
+# ADR 0007: A relinked tool is not a planted one
 
 - Status: proposed (2026-12-13)
 - Deciders: owner
@@ -17,10 +17,7 @@ Codex's long-running `app-server` daemon re-creates `~/.local/bin/codex` and
 pointing at the same release, whose file nobody touched (on the operator's
 machine on 2026-12-13: link ctime 07:59:59, target inode 1799692334, ctime
 23:54:48 the night before). Every such relink during or after an untrusted
-run stopped trusted runs on every box: 73 failed jobs on one box alone. Two
-`kiln run` invocations in `/tmp` clones without a token caused the first
-occurrence. Neither clone was a box, but both were recorded as forks, and
-their records applied host-wide.
+run stopped trusted runs on every box: 73 failed jobs on one box alone.
 
 Taking `~/.local/bin` off the box `PATH` is not an option: pet-medical runs
 `~/.local/bin/kiln-box`, and devatlas and skene use warden `agent: auto`.
@@ -36,7 +33,9 @@ of these hold. Otherwise it is a change, as before:
   records from before this change have none, so they refuse as they did),
 - it resolves to the same path now,
 - the file there has the same device, inode, size, mtime and **ctime** as
-  recorded,
+  recorded, and both the recorded and the current stat carry a non-zero
+  inode and ctime (the portable `stat_other` fallback has neither, so there
+  a relink always refuses),
 - the link did not change while it was read: its own entry is read before
   and after following it, and both reads must agree.
 
@@ -54,26 +53,31 @@ before the guard has finished checking. One consequence: if an updater
 re-extracts identical bytes into a new file, that is still a change, and
 the guard stays fail-closed.
 
-### 2. A run outside every box keeps its record to its own directory
+### 2. Runs outside a box are unchanged
 
-`kiln run` asks whether its directory is an installed box's clone. It
-reads the launchd and systemd units `kiln box install` writes, starts no
-process, and compares directories after resolving links. When the
-directory is not a box's, the lasting record goes to
-`<toolguard>/local/`. Only trusted runs in that same directory read it.
+A `kiln run` outside every installed box (a developer's or an agent's
+scratch clone, usually token-less and so treated as a fork) records
+host-wide from `Watch`, as on `main`. An earlier draft of this change kept
+such a record to the run's own directory and moved it host-wide only if
+`Finish` saw a change. Review showed that fails open:
 
-What such a run changes **while it runs** is not its own business: the
-directories are the user's. A record that shows a change when the run
-finishes is moved host-wide, and every box refuses, as before. Everything
-else stays host-wide by default. That covers `kiln watch` (the box
-itself), kilnd, MCP `kiln_run`, an `InBox` that fails, and a guard whose
-directory is not the run's.
+- a box's trusted run that starts while the local run is still going does
+  not see its plant;
+- a `kill -9` or a crash before `Finish` leaves the record invisible for
+  good;
+- a plant removed before `Finish` and put back afterwards evades the
+  promotion.
+
+What #173 needs is the relink rule, and that rule covers these runs too.
+Tests pin it: `TestABoxCheckDuringARunOutsideABoxRefusesItsPlant`,
+`TestARunThatNeverFinishesStillBlocks`,
+`TestAPlantRemovedBeforeFinishAndReplantedStillBlocks`, and the CLI test
+`TestAForkRunOutsideABoxRecordsHostWide`.
 
 ### 3. The refusal names every record behind it
 
-The refusal names each record file, the run's directory, whether that
-directory was a box or a run outside every box, and the run's start and
-finish times. For each changed path it says whether the change came
+The refusal names each record file, the run's directory, and the run's
+start and finish times. For each changed path it says whether the change came
 **during that run** or **after it finished**, judged by the path's ctime
 against the recorded finish. It also gives the `ack-tools` command for each
 record.
@@ -97,7 +101,8 @@ process behind (B2-E6). It wants a trusted run to execute its bytes.
 | Old record (no resolved path) plus a relink | cannot be shown a relink: refused | `TestARecordWithoutResolvedPathsRefusesARelink` |
 | Swap the link while the check reads it | the two reads of the entry differ: refused | `TestALinkSwappedDuringTheCheckIsNotARelink` |
 | Swap the link away, then back before the next check | refused while swapped; a relink once back | `TestALinkSwappedAwayIsCaughtWhileItIsSwapped` |
-| Plant during a run outside a box | record moved host-wide: every box refuses | `TestAPlantDuringARunOutsideABoxStillStopsEveryBox` |
+| A platform whose stat has no inode or ctime | identity unprovable: refused | `TestARelinkWithoutInodeOrChangeTimeIsAChange` |
+| Plant during a run outside a box, checked mid-run or after a kill | record is host-wide from `Watch`: refused | `TestABoxCheckDuringARunOutsideABoxRefusesItsPlant`, `TestARunThatNeverFinishesStillBlocks` |
 
 **Residual, check versus exec.** A process a fork left behind can swap a
 link after a trusted run's check, let that run execute the swapped-in file,
@@ -111,13 +116,29 @@ already lists it for a trusted run in flight. The structural fix is still
 the Lima VM, which removes the shared uid. A test pins this residual so
 that changing it is a deliberate decision.
 
-**Residual, local runs.** A process left behind by an untrusted `kiln run`
-outside a box can plant after that run finished, and boxes will not see
-it. Running a fork's code by hand outside a box already gives it the
-operator's account: their SSH keys, their tokens, `~/.config`. The tool
-guard cannot protect that account. What it guarded before was the boxes
-against the operator's own scratch runs, and that is what stopped every box
-in #173.
+**Limit: only the file a link resolves to is fingerprinted.** The rule
+proves that the entry file is the same, nothing more. It does not cover
+sibling executables the tool starts from its own directory (codex's
+`codex-exec-server` next to `codex`), nor the dylibs or shared objects it
+loads from a path the box user can write. If such a file lies outside
+every watched `PATH` directory, the tool guard never recorded it, under
+#167 or here. A fork's gate that rewrites `releases/<v>/bin/codex-exec-server`
+is not seen. The relink rule does not widen this gap, since a relink of
+the entry never vouched for the siblings, but it does not close it either.
+Closing it would mean recording every file under each resolved target's
+directory tree. That is a different and much larger guard. It belongs
+with the confinement fix, not here.
+
+**Limit: the records live where the attacker can write.**
+`~/Library/Caches/kiln/toolguard` (or `KILN_TOOLGUARD_DIR`) belongs to the
+box user, and so does a fork's gate. The gate can rewrite a record so that
+it matches its plant, add a resolved path that turns its swap into a
+"relink", or delete the record outright. That residual sits under B2-E6
+from #167 on; the relink rule does not create it. Signing or MACing the
+records would not help, because the key would be just as readable by the
+same uid. The only mitigations are confinement that keeps the gate off the
+store: Landlock on Linux, which already confines the gate to its worktree,
+and the Lima VM on macOS.
 
 ## Consequences
 
@@ -126,5 +147,7 @@ in #173.
   `kiln box ack-tools`, as before.
 - Records taken by kiln before this change refuse a relink until they are
   re-taken: by the next untrusted run, or by `ack-tools`.
-- Token-less agent runs in scratch clones no longer reach the boxes.
+- Token-less runs in scratch clones still hold every box to their record,
+  from the moment they start. Only the relinks they happen to see no longer
+  block.
 - The refusal is longer: one sentence per record.
