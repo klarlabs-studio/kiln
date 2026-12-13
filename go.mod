@@ -20,7 +20,7 @@ go 1.26.0
 // The Dockerfile's build stage must use the same Go minor: the golang images
 // set GOTOOLCHAIN=local, so this line does not reach into them
 // (internal/arch/toolchain_test.go).
-toolchain go1.27.4
+toolchain go1.27.5
 
 require (
 	go.klarlabs.de/bolt v1.7.0
@@ -42,7 +42,7 @@ require (
 	go.opentelemetry.io/otel/sdk v1.48.0 // indirect
 	go.opentelemetry.io/otel/sdk/metric v1.48.0 // indirect
 	go.opentelemetry.io/otel/trace v1.48.0 // indirect
-	golang.org/x/net v0.63.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260630182238-925bb5da69e7 // indirect
 	google.golang.org/grpc v1.83.2 // indirect
