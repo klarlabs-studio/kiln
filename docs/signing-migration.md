@@ -56,7 +56,7 @@ On the box's Mac, as the box user. Every command prints public values only.
    `~/Developer/klarlabs/boxes/<box>`, which is the box's live checkout):
 
    ```sh
-   kiln signing keygen --box <box>
+   kiln signing init --box <box>
    git add .kiln/signing/cosign.key.sops.json .kiln/signing/cosign.pub
    git commit -m "chore(signing): per-repository cosign key (kiln ADR 0008)"
    ```
@@ -65,7 +65,7 @@ On the box's Mac, as the box user. Every command prints public values only.
    so losing the box doesn't lose the key.
 
    - [ ] PR opened in the repository; `cosign.pub` fingerprint noted from the
-         keygen output.
+         init output.
 
 3. **RollOps lists the public key** for this repository's watch (handoff
    below). This happens before the box signs with it.
@@ -120,7 +120,7 @@ The repository already signs releases on a workstation with
 `deploy/cosign-release.pub`, and RollOps admits them with that key
 (ADR-0013). The owner chooses one:
 
-- **(recommended)** A new kiln key from `keygen`. RollOps switches the watch's
+- **(recommended)** A new kiln key from `kiln signing init`. RollOps switches the watch's
   `admissionKeyFile` to it at cutover. Workstation releases then stop being
   admitted, so cut releases through the box from then on.
 - Encrypt the existing release key with SOPS (the private key is on the
@@ -133,12 +133,12 @@ ADR 0008 describes all three. Moving a key to a new identity:
 
 ```sh
 kiln signing identity --box <box>-2027
-kiln signing keygen --box <box> --reencrypt --recipient "$(kiln signing recipient --box <box>-2027)"
+kiln signing init --box <box> --reencrypt --recipient "$(kiln signing recipient --box <box>-2027)"
 # PR, merge, set KILN_SIGNING_IDENTITY=keychain:<box>-2027, reinstall, then
 security delete-generic-password -s de.klarlabs.kiln.signing -a <box>
 ```
 
-Rotating the cosign key itself (`keygen --rotate`) needs RollOps to list the
+Rotating the cosign key itself (`kiln signing init --rotate`) needs RollOps to list the
 new public key first. Until R2 below exists, a watch holds one key, so the
 switch is a single coordinated step.
 
