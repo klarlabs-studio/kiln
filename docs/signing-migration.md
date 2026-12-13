@@ -14,6 +14,11 @@ a tag, a release or a cask is taken:
       owner.
 - [ ] kiln with `sops://` support (#184, #185) is merged **and released**. A
       box runs the released cask, not a branch.
+- [ ] nox recognises SOPS ciphertext. Today it reports the `ENC[AES256_GCM,…]`
+      values and the age-armored data key of a SOPS file as high-entropy
+      secrets (SEC-161, and SEC-629 on a post-quantum stanza). `nox` is a
+      required check, so every repository's key PR would fail it. That is
+      measured on kiln #184's test fixtures.
 - [ ] The owner confirms the rollout.
 
 ## Inventory (read from the units and pipelines on 2026-12-13)
