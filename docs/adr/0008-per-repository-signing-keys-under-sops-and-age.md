@@ -164,7 +164,11 @@ This is a handoff, because only RollOps touches production. The steps are in
 `docs/signing-migration.md`.
 
 - Each application is verified with **its own repository's** public key
-  list, never a cluster-wide union (S9).
+  list, never a cluster-wide union (S9). RollOps already has the per-watch
+  half of this: `admissionKeyFile` (RollOps ADR-0013, v1.2.2). It lacks a key
+  **list** per watch for rotation overlap, and its deploy-time artifact gate
+  still checks with the fleet key, so that gate stays off until it is scoped
+  per watch.
 - Public keys come from RollOps' own reviewed configuration, never from the
   repository at the commit being deployed (S8).
 - The rest of the chain is unchanged: provenance from an allowed builder,
