@@ -32,7 +32,7 @@ const (
 	KeychainService = "de.klarlabs.kiln.signing"
 	// CosignKeyArg is what cosign's --key gets: the pipe on fd 3.
 	CosignKeyArg = "/dev/fd/3"
-	// DefaultPath is where `kiln signing keygen` writes the encrypted key.
+	// DefaultPath is where `kiln signing init` writes the encrypted key.
 	DefaultPath = ".kiln/signing/cosign.key.sops.json"
 
 	identityPrefix = "keychain:"
@@ -237,7 +237,7 @@ func (s *Source) blobID(ctx context.Context, repoDir, sha string) (string, error
 	meta, name, ok := strings.Cut(entry, "\t")
 	fields := strings.Fields(meta)
 	if !ok || name != s.Path || len(fields) != 3 {
-		return "", fmt.Errorf("%w: %s at %s; commit one with `kiln signing keygen`", ErrKeyMissing, s.Path, short(sha))
+		return "", fmt.Errorf("%w: %s at %s; commit one with `kiln signing init`", ErrKeyMissing, s.Path, short(sha))
 	}
 	if fields[1] != "blob" || (fields[0] != "100644" && fields[0] != "100755") {
 		return "", fmt.Errorf("%w: %s at %s is not a regular file (mode %s)", ErrKeyMissing, s.Path, short(sha), fields[0])
