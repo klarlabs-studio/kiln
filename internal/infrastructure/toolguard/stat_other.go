@@ -29,3 +29,8 @@ func mine(path string) (yes, ok bool) {
 	}
 	return true, true
 }
+
+// isLink reports a symbolic link.
+func (s stat) isLink() bool {
+	return fs.FileMode(s.Mode)&fs.ModeSymlink != 0
+}

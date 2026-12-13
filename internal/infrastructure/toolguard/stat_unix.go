@@ -56,3 +56,8 @@ func mine(path string) (yes, ok bool) {
 func widen[T ~uint16 | ~uint32 | ~int32 | ~uint64](v T) uint64 {
 	return uint64(v) //nolint:gosec // compared for equality only
 }
+
+// isLink reports a symbolic link.
+func (s stat) isLink() bool {
+	return s.Mode&unix.S_IFMT == unix.S_IFLNK
+}
