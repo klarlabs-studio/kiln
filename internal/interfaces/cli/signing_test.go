@@ -1,0 +1,254 @@
+package cli
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"filippo.io/age"
+
+	"go.klarlabs.de/kiln/internal/infrastructure/cosignkey"
+	"go.klarlabs.de/kiln/internal/infrastructure/signingkey"
+	"go.klarlabs.de/kiln/internal/infrastructure/sopsage"
+)
+
+// stubKeychain is a `security` that keeps items as files in a directory:
+// `-i` with an add-generic-password line on stdin stores one, and
+// find-generic-password reads one back (with -w) or reports it (without),
+// exiting 44 when it is absent, as the real one does. The real keychain is
+// never touched by a test.
+const stubKeychain = `dir="$STUB_KEYCHAIN"
+if [ "$1" = "-i" ]; then
+  read -r line
+  set -- $line
+  acct=""; val=""
+  while [ $# -gt 0 ]; do
+    case "$1" in -a) acct=$2; shift;; -w) val=$2; shift;; esac; shift
+  done
+  printf '%s' "$val" > "$dir/$acct"
+  exit 0
+fi
+acct=""; w=0
+while [ $# -gt 0 ]; do
+  case "$1" in -a) acct=$2; shift;; -w) w=1;; esac; shift
+done
+[ -f "$dir/$acct" ] || exit 44
+if [ $w = 1 ]; then cat "$dir/$acct"; echo; fi
+exit 0`
+
+func withStubKeychain(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("STUB_KEYCHAIN", dir)
+	fakeBin(t, "security", stubKeychain)
+	return dir
+}
+
+func storedIdentity(t *testing.T, keychain, box string) []age.Identity {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(keychain, box)) //nolint:gosec // test keychain
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := age.ParseIdentities(bytes.NewReader(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ids
+}
+
+// noMaterial fails if output carries an age identity or a private key.
+func noMaterial(t *testing.T, outputs ...string) {
+	t.Helper()
+	for _, o := range outputs {
+		if strings.Contains(o, "AGE-SECRET-KEY") || strings.Contains(o, "PRIVATE KEY") {
+			t.Fatalf("key material in the output:\n%s", o)
+		}
+	}
+}
+
+func TestSigningIdentityStoresAndPrintsOnlyTheRecipient(t *testing.T) {
+	repoWith(t, "")
+	kc := withStubKeychain(t)
+
+	out, errOut, code := capture(t, "signing", "identity", "--box", "armada")
+	if code != ExitOK {
+		t.Fatalf("code = %d: %s", code, errOut)
+	}
+	noMaterial(t, out, errOut)
+	ids := storedIdentity(t, kc, "armada")
+	if !strings.Contains(out, sopsage.Recipients(ids)[0]) {
+		t.Fatalf("output does not name the stored identity's recipient:\n%s", out)
+	}
+	if !strings.HasPrefix(sopsage.Recipients(ids)[0], "age1pq1") {
+		t.Error("the default identity should be age's post-quantum hybrid")
+	}
+
+	_, errOut, code = capture(t, "signing", "identity", "--box", "armada")
+	if code == ExitOK || !strings.Contains(errOut, "--replace") {
+		t.Fatalf("a second identity replaced the first silently (code %d): %s", code, errOut)
+	}
+
+	out, _, code = capture(t, "signing", "recipient", "--box", "armada")
+	if code != ExitOK || strings.TrimSpace(out) != sopsage.Recipients(ids)[0] {
+		t.Fatalf("recipient printed %q", out)
+	}
+}
+
+func TestSigningKeygenWritesAKeyOnlyTheBoxOpens(t *testing.T) {
+	repo := repoWith(t, "")
+	kc := withStubKeychain(t)
+	if _, e, code := capture(t, "signing", "identity", "--box", "armada", "--classic"); code != ExitOK {
+		t.Fatal(e)
+	}
+
+	out, errOut, code := capture(t, "signing", "keygen", "--box", "armada")
+	if code != ExitOK {
+		t.Fatalf("code = %d: %s", code, errOut)
+	}
+	noMaterial(t, out, errOut)
+
+	doc, err := os.ReadFile(filepath.Join(repo.Dir, signingkey.DefaultPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(doc, []byte("SIGSTORE")) {
+		t.Fatal("the committed file holds the key in clear")
+	}
+	plain, err := sopsage.Decrypt(doc, storedIdentity(t, kc, "armada")...)
+	if err != nil {
+		t.Fatalf("the box cannot open its key: %v", err)
+	}
+	key, err := cosignkey.Decrypt(plain, nil)
+	if err != nil {
+		t.Fatalf("not a cosign key with an empty password: %v", err)
+	}
+	pub, _ := cosignkey.PublicPEM(key)
+	written, _ := os.ReadFile(filepath.Join(repo.Dir, ".kiln/signing/cosign.pub"))
+	if !bytes.Equal(pub, written) {
+		t.Fatal("cosign.pub is not the encrypted key's public half")
+	}
+	fp, _ := cosignkey.Fingerprint(written)
+	if !strings.Contains(out, fp) {
+		t.Errorf("output should carry the public key's fingerprint:\n%s", out)
+	}
+
+	// Another box's identity does not open it.
+	stranger, _ := age.GenerateX25519Identity()
+	if _, err := sopsage.Decrypt(doc, stranger); err == nil {
+		t.Fatal("an unrelated identity opened the key")
+	}
+
+	_, errOut, code = capture(t, "signing", "keygen", "--box", "armada")
+	if code == ExitOK || !strings.Contains(errOut, "--rotate") {
+		t.Fatalf("keygen replaced an existing key without --rotate (code %d): %s", code, errOut)
+	}
+	if _, e, code := capture(t, "signing", "keygen", "--box", "armada", "--rotate"); code != ExitOK {
+		t.Fatal(e)
+	}
+	rotated, _ := os.ReadFile(filepath.Join(repo.Dir, ".kiln/signing/cosign.pub"))
+	if bytes.Equal(rotated, written) {
+		t.Fatal("--rotate kept the old key")
+	}
+}
+
+func TestSigningKeygenReencryptMovesTheKeyToANewIdentity(t *testing.T) {
+	repo := repoWith(t, "")
+	kc := withStubKeychain(t)
+	for _, box := range []string{"armada", "armada-2027"} {
+		if _, e, code := capture(t, "signing", "identity", "--box", box); code != ExitOK {
+			t.Fatal(e)
+		}
+	}
+	if _, e, code := capture(t, "signing", "keygen", "--box", "armada"); code != ExitOK {
+		t.Fatal(e)
+	}
+	before, _ := os.ReadFile(filepath.Join(repo.Dir, ".kiln/signing/cosign.pub"))
+	next := sopsage.Recipients(storedIdentity(t, kc, "armada-2027"))[0]
+
+	out, errOut, code := capture(t, "signing", "keygen", "--box", "armada", "--reencrypt", "--recipient", next)
+	if code != ExitOK {
+		t.Fatalf("code = %d: %s", code, errOut)
+	}
+	noMaterial(t, out, errOut)
+	after, _ := os.ReadFile(filepath.Join(repo.Dir, ".kiln/signing/cosign.pub"))
+	if !bytes.Equal(before, after) {
+		t.Fatal("--reencrypt changed the key")
+	}
+	doc, _ := os.ReadFile(filepath.Join(repo.Dir, signingkey.DefaultPath))
+	if _, err := sopsage.Decrypt(doc, storedIdentity(t, kc, "armada-2027")...); err != nil {
+		t.Fatalf("the new identity cannot open it: %v", err)
+	}
+	if _, err := sopsage.Decrypt(doc, storedIdentity(t, kc, "armada")...); err == nil {
+		t.Fatal("the old identity still opens it")
+	}
+}
+
+func TestSigningKeygenNeedsSomeoneToEncryptTo(t *testing.T) {
+	repoWith(t, "")
+	withStubKeychain(t)
+	if _, _, code := capture(t, "signing", "keygen"); code != ExitUsage {
+		t.Fatalf("code = %d", code)
+	}
+	if _, _, code := capture(t, "signing", "keygen", "--box", "nobody"); code == ExitOK {
+		t.Fatal("encrypted for a box with no identity")
+	}
+}
+
+func TestDoctorChecksARepositoryKey(t *testing.T) {
+	repo := repoWith(t, publishingPipeline)
+	withStubKeychain(t)
+	t.Setenv("KILN_COSIGN_KEY", "sops://"+signingkey.DefaultPath)
+	t.Setenv("KILN_SIGNING_IDENTITY", "keychain:armada")
+	t.Setenv("KUBECONFIG", "")
+	stubTool(t, "docker")
+	stubTool(t, "cosign")
+
+	out, _, _ := capture(t, "doctor")
+	if !strings.Contains(out, "repository key: sops://") || !strings.Contains(out, "FAIL  repository key: ") {
+		t.Fatalf("doctor should fail a repository key with no identity and no file:\n%s", out)
+	}
+
+	if _, e, code := capture(t, "signing", "identity", "--box", "armada"); code != ExitOK {
+		t.Fatal(e)
+	}
+	if _, e, code := capture(t, "signing", "keygen", "--box", "armada"); code != ExitOK {
+		t.Fatal(e)
+	}
+	repo.Git("add", "-A")
+	repo.Git("commit", "-q", "-m", "signing key")
+
+	out, _, _ = capture(t, "doctor")
+	if !strings.Contains(out, "committed at HEAD and the identity item is present") {
+		t.Fatalf("doctor did not confirm the key:\n%s", out)
+	}
+	noMaterial(t, out)
+}
+
+func TestDoctorWarnsAboutAClusterCredentialOnABox(t *testing.T) {
+	repoWith(t, publishingPipeline)
+	kubeconfig := filepath.Join(t.TempDir(), "kiln-signer.config")
+	if err := os.WriteFile(kubeconfig, []byte("apiVersion: v1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KUBECONFIG", kubeconfig)
+	t.Setenv("KILN_COSIGN_KEY", "k8s://signing/cosign-key")
+	stubTool(t, "docker")
+	stubTool(t, "cosign")
+
+	out, _, _ := capture(t, "doctor")
+	if !strings.Contains(out, "KUBECONFIG names "+kubeconfig) {
+		t.Errorf("doctor should flag the kubeconfig:\n%s", out)
+	}
+	if !strings.Contains(out, "credential to the cluster") {
+		t.Errorf("doctor should flag the k8s:// key's cluster credential:\n%s", out)
+	}
+
+	t.Setenv("KUBECONFIG", os.DevNull)
+	out, _, _ = capture(t, "doctor")
+	if strings.Contains(out, "KUBECONFIG names") {
+		t.Errorf("/dev/null is no credential:\n%s", out)
+	}
+}

@@ -368,6 +368,19 @@ export KILN_COSIGN_KEY=sops://.kiln/signing/cosign.key.sops.json
 export KILN_SIGNING_IDENTITY=keychain:armada
 ```
 
+Set up once per box, in the repository it publishes:
+
+```sh
+kiln signing identity --box armada   # age identity into the keychain; prints the recipient
+kiln signing keygen --box armada     # writes .kiln/signing/cosign.key.sops.json and cosign.pub
+```
+
+Neither command prints, logs or writes key material: the identity goes from
+memory to the keychain on stdin, and the cosign key from memory into the SOPS
+file. Commit both files in a pull request. `kiln doctor` checks the item and
+the committed file without decrypting anything, and flags a box that still
+holds a cluster credential (`KUBECONFIG`, `k8s://`).
+
 The file is a SOPS document encrypted to the box's age recipient. The age
 identity is a keychain item (service `de.klarlabs.kiln.signing`, account the
 box). kiln reads the file from the commit it publishes, decrypts it in its own

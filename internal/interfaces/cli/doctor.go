@@ -18,6 +18,7 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 	"go.klarlabs.de/kiln/internal/infrastructure/policyfile"
 	"go.klarlabs.de/kiln/internal/infrastructure/publish"
+	"go.klarlabs.de/kiln/internal/infrastructure/signingkey"
 	"go.klarlabs.de/kiln/internal/infrastructure/task"
 )
 
@@ -126,7 +127,7 @@ func (r *doctorReport) collect(ctx context.Context, deps *boot.Deps, sha, ref st
 
 	if !r.configOnly {
 		r.section("toolchain")
-		r.checkToolchain(deps)
+		r.checkToolchain(ctx, deps)
 
 		r.section("credentials")
 		r.checkCredentials(ctx, deps)
@@ -274,7 +275,7 @@ func noxWantedBy(deps *boot.Deps) (bool, string) {
 	return false, ""
 }
 
-func (r *doctorReport) checkToolchain(deps *boot.Deps) {
+func (r *doctorReport) checkToolchain(ctx context.Context, deps *boot.Deps) {
 	// warden is required whenever anything proves, which is every sane
 	// pipeline. Its absence is the one toolchain gap that is never a warning.
 	if path, err := deps.Runner.LookPath(deps.Env.Warden); err != nil {
@@ -295,10 +296,10 @@ func (r *doctorReport) checkToolchain(deps *boot.Deps) {
 		}
 	}
 
-	r.checkPublishTools(deps)
+	r.checkPublishTools(ctx, deps)
 }
 
-func (r *doctorReport) checkPublishTools(deps *boot.Deps) {
+func (r *doctorReport) checkPublishTools(ctx context.Context, deps *boot.Deps) {
 	if !deps.Pipeline.WantsPublish() {
 		r.ok("no event publishes: docker and cosign are not needed")
 		return
@@ -319,7 +320,8 @@ func (r *doctorReport) checkPublishTools(deps *boot.Deps) {
 		}
 	}
 
-	r.checkSigningMode(deps)
+	r.checkSigningMode(ctx, deps)
+	r.checkClusterCredential()
 	r.checkTransparencyLog(deps)
 }
 
@@ -364,8 +366,12 @@ func (r *doctorReport) checkTransparencyLog(deps *boot.Deps) {
 // repaired by hand. An encrypted key file with no COSIGN_PASSWORD waits on a
 // prompt in the same way. Neither is visible until a release is already
 // half-published, so doctor is the right place to say it.
-func (r *doctorReport) checkSigningMode(deps *boot.Deps) {
+func (r *doctorReport) checkSigningMode(ctx context.Context, deps *boot.Deps) {
 	key := deps.Env.CosignKey
+	if signingkey.IsSopsRef(key) {
+		r.checkRepositoryKey(ctx, deps)
+		return
+	}
 	if key == "" {
 		if id, ok := ambientOIDC(); ok {
 			r.ok("keyless signing: %s provides the identity cosign proves", id)
@@ -401,6 +407,11 @@ func (r *doctorReport) checkSigningMode(deps *boot.Deps) {
 			r.ok("keyed signing: k8s://, so the private key never sits on this box " +
 				"(the passphrase comes from the secret's own cosign.password field, " +
 				"not COSIGN_PASSWORD)")
+			// But a credential to the cluster does, and every trusted build
+			// step inherits it (ADR 0008, S1).
+			r.warn("k8s:// means this box holds a credential to the cluster the secret is in, "+
+				"which every push and tag build step inherits: sign with a repository key instead "+
+				"(KILN_COSIGN_KEY=sops://%s, `kiln signing keygen`)", signingkey.DefaultPath)
 			return
 		default:
 			r.ok("keyed signing: %s, so the private key never sits on this box", scheme+"://")
@@ -409,6 +420,54 @@ func (r *doctorReport) checkSigningMode(deps *boot.Deps) {
 	}
 	r.ok("keyed signing with the key file %s", key)
 	r.warnIfNoCosignPassword()
+}
+
+// checkRepositoryKey reports a sops:// key (ADR 0008): the identity item is
+// there and the encrypted key is committed at HEAD. Nothing is decrypted;
+// the identity's attributes are read, never its value.
+func (r *doctorReport) checkRepositoryKey(ctx context.Context, deps *boot.Deps) {
+	path, err1 := signingkey.ParseKeyRef(deps.Env.CosignKey)
+	account, err2 := signingkey.ParseIdentityRef(deps.Env.SigningIdentity)
+	if err := errors.Join(err1, err2); err != nil {
+		r.fail("repository key: %v", err)
+		return
+	}
+	r.ok("repository key: sops://%s, opened with the age identity in the keychain item %s/%s, "+
+		"handed to cosign on fd 3 only", path, signingkey.KeychainService, account)
+	src := &signingkey.Source{
+		Runner: deps.Runner, Path: path,
+		Identity: &signingkey.Keychain{Runner: deps.Runner, Account: account},
+	}
+	if err := src.Check(ctx, deps.Dir, "HEAD"); err != nil {
+		r.fail("repository key: %v", err)
+	} else {
+		r.ok("the encrypted key is committed at HEAD and the identity item is present")
+	}
+	if slices.ContainsFunc(deps.Pipeline.Publish, func(a config.Artifact) bool { return a.Kind == config.KindBinaries }) {
+		r.fail("a binaries artifact is never signed with a repository key: goreleaser runs the " +
+			"repository's hooks where it signs (ADR 0008); the release would be refused")
+	}
+}
+
+// checkClusterCredential warns about a kubeconfig on a publishing box.
+//
+// Only RollOps touches the cluster. A KUBECONFIG in a box's environment is
+// inherited by every push and tag build step, and on macOS any step can read
+// the file it names (ADR 0008, S1).
+func (r *doctorReport) checkClusterCredential() {
+	v := os.Getenv("KUBECONFIG")
+	if v == "" {
+		return
+	}
+	for _, p := range filepath.SplitList(v) {
+		if p == "" || p == os.DevNull {
+			continue
+		}
+		if _, err := os.Stat(p); err == nil {
+			r.warn("KUBECONFIG names %s: a cluster credential on a build box, inherited by every push and "+
+				"tag build step; remove it from the box's unit (only RollOps touches the cluster)", p)
+		}
+	}
 }
 
 // warnIfNoCosignPassword reports the prompt an unattended run cannot answer.
