@@ -97,14 +97,14 @@ func TestSigningIdentityStoresAndPrintsOnlyTheRecipient(t *testing.T) {
 	}
 }
 
-func TestSigningKeygenWritesAKeyOnlyTheBoxOpens(t *testing.T) {
+func TestSigningInitWritesAKeyOnlyTheBoxOpens(t *testing.T) {
 	repo := repoWith(t, "")
 	kc := withStubKeychain(t)
 	if _, e, code := capture(t, "signing", "identity", "--box", "armada", "--classic"); code != ExitOK {
 		t.Fatal(e)
 	}
 
-	out, errOut, code := capture(t, "signing", "keygen", "--box", "armada")
+	out, errOut, code := capture(t, "signing", "init", "--box", "armada")
 	if code != ExitOK {
 		t.Fatalf("code = %d: %s", code, errOut)
 	}
@@ -141,11 +141,11 @@ func TestSigningKeygenWritesAKeyOnlyTheBoxOpens(t *testing.T) {
 		t.Fatal("an unrelated identity opened the key")
 	}
 
-	_, errOut, code = capture(t, "signing", "keygen", "--box", "armada")
+	_, errOut, code = capture(t, "signing", "init", "--box", "armada")
 	if code == ExitOK || !strings.Contains(errOut, "--rotate") {
-		t.Fatalf("keygen replaced an existing key without --rotate (code %d): %s", code, errOut)
+		t.Fatalf("init replaced an existing key without --rotate (code %d): %s", code, errOut)
 	}
-	if _, e, code := capture(t, "signing", "keygen", "--box", "armada", "--rotate"); code != ExitOK {
+	if _, e, code := capture(t, "signing", "init", "--box", "armada", "--rotate"); code != ExitOK {
 		t.Fatal(e)
 	}
 	rotated, _ := os.ReadFile(filepath.Join(repo.Dir, ".kiln/signing/cosign.pub"))
@@ -154,7 +154,7 @@ func TestSigningKeygenWritesAKeyOnlyTheBoxOpens(t *testing.T) {
 	}
 }
 
-func TestSigningKeygenReencryptMovesTheKeyToANewIdentity(t *testing.T) {
+func TestSigningInitReencryptMovesTheKeyToANewIdentity(t *testing.T) {
 	repo := repoWith(t, "")
 	kc := withStubKeychain(t)
 	for _, box := range []string{"armada", "armada-2027"} {
@@ -162,13 +162,13 @@ func TestSigningKeygenReencryptMovesTheKeyToANewIdentity(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	if _, e, code := capture(t, "signing", "keygen", "--box", "armada"); code != ExitOK {
+	if _, e, code := capture(t, "signing", "init", "--box", "armada"); code != ExitOK {
 		t.Fatal(e)
 	}
 	before, _ := os.ReadFile(filepath.Join(repo.Dir, ".kiln/signing/cosign.pub"))
 	next := sopsage.Recipients(storedIdentity(t, kc, "armada-2027"))[0]
 
-	out, errOut, code := capture(t, "signing", "keygen", "--box", "armada", "--reencrypt", "--recipient", next)
+	out, errOut, code := capture(t, "signing", "init", "--box", "armada", "--reencrypt", "--recipient", next)
 	if code != ExitOK {
 		t.Fatalf("code = %d: %s", code, errOut)
 	}
@@ -186,13 +186,13 @@ func TestSigningKeygenReencryptMovesTheKeyToANewIdentity(t *testing.T) {
 	}
 }
 
-func TestSigningKeygenNeedsSomeoneToEncryptTo(t *testing.T) {
+func TestSigningInitNeedsSomeoneToEncryptTo(t *testing.T) {
 	repoWith(t, "")
 	withStubKeychain(t)
-	if _, _, code := capture(t, "signing", "keygen"); code != ExitUsage {
+	if _, _, code := capture(t, "signing", "init"); code != ExitUsage {
 		t.Fatalf("code = %d", code)
 	}
-	if _, _, code := capture(t, "signing", "keygen", "--box", "nobody"); code == ExitOK {
+	if _, _, code := capture(t, "signing", "init", "--box", "nobody"); code == ExitOK {
 		t.Fatal("encrypted for a box with no identity")
 	}
 }
@@ -214,7 +214,7 @@ func TestDoctorChecksARepositoryKey(t *testing.T) {
 	if _, e, code := capture(t, "signing", "identity", "--box", "armada"); code != ExitOK {
 		t.Fatal(e)
 	}
-	if _, e, code := capture(t, "signing", "keygen", "--box", "armada"); code != ExitOK {
+	if _, e, code := capture(t, "signing", "init", "--box", "armada"); code != ExitOK {
 		t.Fatal(e)
 	}
 	repo.Git("add", "-A")
@@ -250,5 +250,15 @@ func TestDoctorWarnsAboutAClusterCredentialOnABox(t *testing.T) {
 	out, _, _ = capture(t, "doctor")
 	if strings.Contains(out, "KUBECONFIG names") {
 		t.Errorf("/dev/null is no credential:\n%s", out)
+	}
+}
+
+// The command is `kiln signing init`; keygen was its draft name and is not
+// kept as an alias.
+func TestSigningKeygenIsNotACommand(t *testing.T) {
+	repoWith(t, "")
+	withStubKeychain(t)
+	if _, _, code := capture(t, "signing", "keygen", "--box", "armada"); code != ExitUsage {
+		t.Fatalf("code = %d, want usage", code)
 	}
 }

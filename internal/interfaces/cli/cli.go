@@ -86,7 +86,7 @@ Usage:
   kiln attest --subject S --commit C    emit provenance for an artifact built elsewhere
   kiln verify <ref> [--key k]           check a published artifact's whole chain
   kiln prune [--dry-run]                reclaim local docker disk for this pipeline
-  kiln signing identity|recipient|keygen per-repository signing keys (ADR 0008)
+  kiln signing identity|recipient|init per-repository signing keys (ADR 0008)
   kiln mcp serve                        MCP server over stdio
 
 Run flags:
