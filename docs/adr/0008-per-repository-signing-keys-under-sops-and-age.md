@@ -148,7 +148,7 @@ credential (`KUBECONFIG` other than `/dev/null`, or a `k8s://` key).
   removes the old public key.
 - **Rotating the age identity** (a box rebuilt, or routine). Create the new
   item, then re-encrypt the repository's file to the new recipient (`sops
-  updatekeys`, or `kiln signing keygen --reencrypt`), merge, delete the old
+  updatekeys`, or `kiln signing init --reencrypt`), merge, delete the old
   item. The cosign key doesn't change, and verifiers see nothing.
 - **Identity compromised.** Every key ever encrypted to that identity is
   compromised. That includes earlier versions, which stay in git history.
