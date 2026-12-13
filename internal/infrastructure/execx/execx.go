@@ -44,6 +44,16 @@ type Cmd struct {
 	// its worktree and what the Confinement names. Set for every command
 	// from a run that holds no secrets. See Confinement for what it covers.
 	Confine *Confinement
+	// ExtraFiles are passed to the child as fd 3, 4, … and to no other
+	// process. kiln uses one to hand cosign a repository signing key through
+	// a pipe, read once, instead of an environment variable every process of
+	// the user can read, or a file (ADR 0008). Refused with Confine: an
+	// untrusted command never gets one.
+	ExtraFiles []*os.File
+	// SensitiveStdout sends stdout only to Stdout, which must be set: it is
+	// kept out of Result and out of any error, both of which callers log and
+	// the ledger keeps. For a command that prints a secret.
+	SensitiveStdout bool
 }
 
 // String renders the command for logs and error messages. It prints arguments
@@ -236,6 +246,12 @@ func (s System) Run(ctx context.Context, c Cmd) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	if c.SensitiveStdout && c.Stdout == nil {
+		return Result{}, fmt.Errorf("%s: execx: sensitive output needs a writer", c.String())
+	}
+	if len(c.ExtraFiles) > 0 && c.Confine != nil {
+		return Result{}, fmt.Errorf("%s: execx: a confined command is never handed a file", c.String())
+	}
 	env := c.Env
 	if env == nil {
 		env = os.Environ()
@@ -264,9 +280,13 @@ func (s System) Run(ctx context.Context, c Cmd) (Result, error) {
 	// gate planted in the box clone's .git runs later (#141).
 	cmd.Env = HardenGit(env)
 	cmd.Stdin = c.Stdin
+	cmd.ExtraFiles = c.ExtraFiles
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = tee(&stdout, c.Stdout)
+	if c.SensitiveStdout {
+		cmd.Stdout = c.Stdout
+	}
 	cmd.Stderr = tee(&stderr, c.Stderr)
 
 	ownGroup(cmd)
@@ -325,6 +345,9 @@ var secretNames = map[string]bool{
 	// The trusted-key list is not itself a secret, but a fork head that can
 	// read it learns exactly which signature to try to forge.
 	"KILN_TRUSTED_KEYS": true,
+	// A keychain account, not the identity; a fork head that can read it
+	// learns which item to ask for (ADR 0008, S3).
+	"KILN_SIGNING_IDENTITY": true,
 	// Agent forwarding is a live credential, not a value.
 	"SSH_AUTH_SOCK": true,
 	// Registry and signing material.
