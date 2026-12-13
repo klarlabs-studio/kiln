@@ -321,3 +321,28 @@ func (l *recordingLog) said(words ...string) bool {
 	}
 	return false
 }
+
+// A platform without inodes or change times (stat_other) cannot show that
+// a link resolves to the same file: a relink there refuses (fail closed).
+func TestARelinkWithoutInodeOrChangeTimeIsAChange(t *testing.T) {
+	file := stat{Mode: 0o100755, Size: 10, Mtime: 1, Ctime: 2, Ino: 3, Dev: 4}
+	link := func(ino uint64) stat { return stat{Mode: 0o120755, Size: 5, Mtime: 1, Ctime: 1, Ino: ino, Dev: 4} }
+	for name, target := range map[string]stat{
+		"no inode":       {Mode: file.Mode, Size: file.Size, Mtime: file.Mtime, Ctime: file.Ctime, Dev: file.Dev},
+		"no change time": {Mode: file.Mode, Size: file.Size, Mtime: file.Mtime, Ino: file.Ino, Dev: file.Dev},
+		"neither":        {Mode: file.Mode, Size: file.Size, Mtime: file.Mtime},
+	} {
+		t.Run(name, func(t *testing.T) {
+			was := fingerprint{Self: link(7), Target: target, Resolved: "/opt/codex"}
+			now := fingerprint{Self: link(8), Target: target, Resolved: "/opt/codex"}
+			if got := compare(was, now); got != changedFile {
+				t.Errorf("compare = %v, want a change", got)
+			}
+		})
+	}
+	was := fingerprint{Self: link(7), Target: file, Resolved: "/opt/codex"}
+	now := fingerprint{Self: link(8), Target: file, Resolved: "/opt/codex"}
+	if got := compare(was, now); got != relinked {
+		t.Errorf("with inode and change time: compare = %v, want a relink", got)
+	}
+}

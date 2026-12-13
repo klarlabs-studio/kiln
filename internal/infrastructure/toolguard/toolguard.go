@@ -117,10 +117,17 @@ func compare(was, now fingerprint) verdict {
 		return same
 	}
 	if was.Resolved != "" && now.Resolved == was.Resolved &&
-		was.Target != (stat{}) && now.Target == was.Target {
+		identifies(was.Target) && identifies(now.Target) && now.Target == was.Target {
 		return relinked
 	}
 	return changedFile
+}
+
+// identifies reports a stat that pins one file: an inode, and a change time
+// the box user cannot set. Without both (stat_other has neither), equal
+// stats do not show the same bytes, and a relink cannot be told from a plant.
+func identifies(s stat) bool {
+	return s.Ino != 0 && s.Ctime != 0
 }
 
 type record struct {
