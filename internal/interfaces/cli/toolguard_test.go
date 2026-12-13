@@ -164,3 +164,76 @@ prove: {from: warden}
 		t.Fatalf("push run after an upgrade that followed a same-repo run: exit %d: %s", code, errOut)
 	}
 }
+
+// #173: a token-less `kiln run` in a scratch clone is treated as a fork,
+// and its lasting record stopped every box on the host. Outside an
+// installed box the record is kept to the run's own directory; in a box's
+// clone it stays host-wide.
+func TestAForkRunOutsideABoxKeepsItsToolRecordToItsDirectory(t *testing.T) {
+	repo := repoWith(t, `apiVersion: kiln.klarlabs.de/v1
+kind: Pipeline
+on:
+  pull_request: [prove]
+prove: {from: warden}
+`)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	state := t.TempDir()
+	t.Setenv("KILN_TOOLGUARD_DIR", state)
+
+	if _, errOut, code := capture(t, "run", "--sha", "HEAD", "--event", "pull_request", "--quiet"); code != ExitOK {
+		t.Fatalf("fork run outside a box: exit %d: %s", code, errOut)
+	}
+	host, _ := filepath.Glob(filepath.Join(state, "*.json"))
+	local, _ := filepath.Glob(filepath.Join(state, "local", "*.json"))
+	if len(host) != 0 || len(local) != 1 {
+		t.Fatalf("outside a box: host-wide records %q, local %q; want none and one", host, local)
+	}
+
+	installUnit(t, home, "app", repo.Dir)
+	if _, errOut, code := capture(t, "run", "--sha", "HEAD", "--event", "pull_request", "--quiet"); code != ExitOK {
+		t.Fatalf("fork run in a box: exit %d: %s", code, errOut)
+	}
+	if host, _ := filepath.Glob(filepath.Join(state, "*.json")); len(host) != 1 {
+		t.Errorf("in a box: host-wide records %q, want one", host)
+	}
+}
+
+// installUnit writes a box's launchd unit for dir, the part of it kiln
+// reads.
+func installUnit(t *testing.T, home, name, dir string) {
+	t.Helper()
+	plist := filepath.Join(home, "Library", "LaunchAgents", "de.klarlabs.kiln."+name+".plist")
+	if err := os.MkdirAll(filepath.Dir(plist), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	unit := "<plist><dict><key>WorkingDirectory</key><string>" + dir + "</string></dict></plist>\n"
+	if err := os.WriteFile(plist, []byte(unit), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInBoxMatchesAnInstalledBoxsDirectory(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := t.TempDir()
+	if in, err := inBox(t.Context(), dir); err != nil || in {
+		t.Fatalf("inBox with no boxes = %v, %v", in, err)
+	}
+	installUnit(t, home, "app", dir)
+	if in, err := inBox(t.Context(), dir); err != nil || !in {
+		t.Errorf("inBox(%s) = %v, %v, want the box", dir, in, err)
+	}
+	// The same directory, through a link to it (/tmp and /private/tmp).
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(dir, alias); err != nil {
+		t.Fatal(err)
+	}
+	if in, err := inBox(t.Context(), alias); err != nil || !in {
+		t.Errorf("inBox(%s) = %v, %v, want the box", alias, in, err)
+	}
+	if in, _ := inBox(t.Context(), t.TempDir()); in {
+		t.Errorf("another directory is not the box")
+	}
+}

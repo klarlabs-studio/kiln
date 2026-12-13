@@ -51,6 +51,7 @@ func runRun(ctx context.Context, args []string, io IO) error {
 		Dir:          *dir,
 		PipelinePath: *pipelinePath,
 		Output:       quietOr(*quiet, os.Stderr),
+		InBox:        inBox,
 	})
 	if err != nil {
 		return wrapExit(ExitConfig, err)
