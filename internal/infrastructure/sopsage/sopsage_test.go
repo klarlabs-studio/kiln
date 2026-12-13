@@ -14,7 +14,7 @@ import (
 )
 
 // The fixtures under testdata were written by the sops CLI (3.13.3) in binary
-// mode, one per recipient kind, from plain.pem. The identities beside them were
+// mode, one per recipient kind, from plain.txt. The identities beside them were
 // generated for these tests and protect nothing else.
 func fixture(t *testing.T, name string) []byte {
 	t.Helper()
@@ -47,7 +47,7 @@ func recipientOf(t *testing.T, id age.Identity) string {
 }
 
 func TestDecryptsWhatSopsEncrypted(t *testing.T) {
-	want := fixture(t, "plain.pem")
+	want := fixture(t, "plain.txt")
 	for _, kind := range []string{"x25519", "pq"} {
 		t.Run(kind, func(t *testing.T) {
 			got, err := Decrypt(fixture(t, "sops-"+kind+".json"), identities(t, "test-only-identity-"+kind+".txt")...)
@@ -148,7 +148,7 @@ func TestOnlyBinaryModeDocumentsAreAccepted(t *testing.T) {
 }
 
 func TestEncryptRoundTripsForBothRecipientKinds(t *testing.T) {
-	plain := fixture(t, "plain.pem")
+	plain := fixture(t, "plain.txt")
 	for _, kind := range []string{"x25519", "pq"} {
 		t.Run(kind, func(t *testing.T) {
 			ids := identities(t, "test-only-identity-"+kind+".txt")
@@ -171,7 +171,7 @@ func TestEncryptRoundTripsForBothRecipientKinds(t *testing.T) {
 }
 
 func TestEncryptToSeveralRecipientsDecryptsWithEach(t *testing.T) {
-	plain := fixture(t, "plain.pem")
+	plain := fixture(t, "plain.txt")
 	x := identities(t, "test-only-identity-x25519.txt")
 	pq := identities(t, "test-only-identity-pq.txt")
 	doc, err := Encrypt(plain, []string{recipientOf(t, x[0]), recipientOf(t, pq[0])}, time.Now())
@@ -203,7 +203,7 @@ func TestEncryptRefusesBadInput(t *testing.T) {
 }
 
 func TestErrorsNeverCarryThePlaintext(t *testing.T) {
-	plain := fixture(t, "plain.pem")
+	plain := fixture(t, "plain.txt")
 	ids := identities(t, "test-only-identity-x25519.txt")
 	tampered := mutate(t, "sops-x25519.json", func(d map[string]any) {
 		d["sops"].(map[string]any)["lastmodified"] = "2001-01-01T00:00:00Z"

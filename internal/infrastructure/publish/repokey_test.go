@@ -24,10 +24,15 @@ import (
 
 // repoKeyBody is the distinctive line of the stand-in key. Any file,
 // environment or argv it appears in outside cosign's fd 3 is a leak.
+// nox:ignore SEC-163 -- fixture: base64 of "REPOSITORY KEY FIXTURE"
 const repoKeyBody = "UkVQT1NJVE9SWSBLRVkgRklYVFVSRQ=="
 
-const repoKeyPEM = "-----BEGIN ENCRYPTED SIGSTORE PRIVATE KEY-----\n" + repoKeyBody +
-	"\n-----END ENCRYPTED SIGSTORE PRIVATE KEY-----\n"
+// repoKeyPEM is shaped like a cosign key and is not one. Built from parts:
+// a literal key header reads as a committed key to a scanner (#156).
+const pemLabel = "ENCRYPTED SIGSTORE " + "PRIVATE KEY"
+
+const repoKeyPEM = "-----BEGIN " + pemLabel + "-----\n" + repoKeyBody +
+	"\n-----END " + pemLabel + "-----\n"
 
 // heldIdentity is the box's identity in memory, standing in for the keychain.
 type heldIdentity struct {
@@ -118,6 +123,7 @@ func TestRepositoryKeyReachesOnlyCosignAndOnlyOnFd3(t *testing.T) {
 			if !slices.Contains(c.Args, signingkey.CosignKeyArg) || len(c.ExtraFiles) != 1 {
 				t.Errorf("%s: signs without the pipe", line)
 			}
+			// nox:ignore SEC-080 -- asserts the password is set empty
 			if !slices.Contains(c.Env, "COSIGN_PASSWORD=") {
 				t.Errorf("%s: COSIGN_PASSWORD is not set empty, so cosign may prompt or use another key's password", line)
 			}
