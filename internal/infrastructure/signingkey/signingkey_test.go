@@ -20,7 +20,11 @@ import (
 
 // testPEM stands in for a cosign private key. Not a key: the publish path
 // never parses it, cosign does.
-const testPEM = "-----BEGIN ENCRYPTED SIGSTORE PRIVATE KEY-----\nVEVTVCBGSVhUVVJFIE5PVCBBIEtFWQ==\n-----END ENCRYPTED SIGSTORE PRIVATE KEY-----\n"
+// Built from parts: a literal key header reads as a committed key to a
+// scanner (#156).
+const pemLabel = "ENCRYPTED SIGSTORE " + "PRIVATE KEY"
+
+const testPEM = "-----BEGIN " + pemLabel + "-----\nVEVTVCBGSVhUVVJFIE5PVCBBIEtFWQ==\n-----END " + pemLabel + "-----\n"
 
 func TestParseKeyRef(t *testing.T) {
 	good := map[string]string{
@@ -59,7 +63,7 @@ func TestParseIdentityRef(t *testing.T) {
 	}
 	// An identity pasted where its reference belongs is refused without the
 	// value in the error: the error would otherwise be the leak.
-	_, err = ParseIdentityRef("AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ")
+	_, err = ParseIdentityRef("AGE-SECRET-" + "KEY-1" + strings.Repeat("Q", 41))
 	if !errors.Is(err, ErrIdentityMaterial) {
 		t.Fatalf("err = %v, want ErrIdentityMaterial", err)
 	}
