@@ -284,7 +284,8 @@ See [`examples/pipeline.example.yaml`](examples/pipeline.example.yaml) for the G
 | `KILN_DRY=1` | Plan tags; call neither docker nor cosign |
 | `KILN_WARDEN` / `KILN_NOX` / `KILN_GORELEASER` | Binary names |
 | `KILN_TRUSTED_KEYS` | Comma-separated signer keys that permit a provenance skip. **Operator environment, never the PR head.** |
-| `KILN_COSIGN_KEY` | Signing key for publish. Empty means keyless, which needs an ambient OIDC identity. Takes any form cosign's `--key` does: a path, `env://VAR`, `k8s://ns/name`, or a KMS URI. **Required on a self-hosted builder** — see [Signing](#signing). |
+| `KILN_COSIGN_KEY` | Signing key for publish. Empty means keyless, which needs an ambient OIDC identity. Takes any form cosign's `--key` does: a path, `env://VAR`, `k8s://ns/name`, or a KMS URI. Or `sops://<path>`: the repository's own SOPS-encrypted key, which kiln decrypts itself (see [A key per repository](#a-key-per-repository)). **Required on a self-hosted builder** — see [Signing](#signing). |
+| `KILN_SIGNING_IDENTITY` | `keychain:<box>`: the keychain item holding the box's age identity. Set exactly when `KILN_COSIGN_KEY` is `sops://`. A reference, never the identity. |
 | `KILN_COSIGN_SIGNING_CONFIG`, `KILN_COSIGN_TRUSTED_ROOT` | Log signatures to your own Sigstore instance instead of the public one: the signing config names the log, the trusted root is what cosign checks the entry against (`cosign signing-config create`, `cosign trusted-root create`). Both or neither. See [Signing](#signing). |
 | `GITHUB_TOKEN` / `GH_TOKEN` | Checks and pull request fork lookup |
 | `KILN_GITHUB_APP_ID`, `KILN_GITHUB_APP_INSTALLATION_ID`, `KILN_GITHUB_APP_KEY_FILE` | A GitHub App instead of a token: short-lived installation tokens, minted as needed. `kiln app create` registers one and prints the app id and key file lines. The installation id is optional; without it kiln looks up the installation for each repository. Wins over `GITHUB_TOKEN`. See [operating](docs/operating.md#a-github-app-instead-of-a-token). |
@@ -356,6 +357,27 @@ verification (`kiln verify --key cosign.pub`, and RollOps' apply-time check).
 An encrypted key needs `COSIGN_PASSWORD` in the environment — cosign otherwise
 prompts, which is the same hang in a different place. An unencrypted key needs
 `COSIGN_PASSWORD` **set and empty**, not left unset.
+
+### A key per repository
+
+A box can sign with a key of the repository's own, committed encrypted
+([ADR 0008](docs/adr/0008-per-repository-signing-keys-under-sops-and-age.md)):
+
+```sh
+export KILN_COSIGN_KEY=sops://.kiln/signing/cosign.key.sops.json
+export KILN_SIGNING_IDENTITY=keychain:armada
+```
+
+The file is a SOPS document encrypted to the box's age recipient. The age
+identity is a keychain item (service `de.klarlabs.kiln.signing`, account the
+box). kiln reads the file from the commit it publishes, decrypts it in its own
+process after the image is pushed, and hands it to each cosign signing call
+through a pipe on fd 3. No other process gets it, and nothing is written to
+disk. If anything is missing, the publish fails. It never falls back to
+another key or to keyless. Binary releases are refused on such a box:
+goreleaser runs repository hooks in the process that would sign. Read the
+ADR's finding S3 before relying on it. On a box whose builds run as the same
+user, a build step can reach the identity.
 
 ---
 

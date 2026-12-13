@@ -26,6 +26,8 @@ import (
 // would make a schedule that plans forever and publishes nothing.
 var carried = []string{
 	"KILN_COSIGN_KEY",
+	// A keychain account name, not the identity (ADR 0008).
+	"KILN_SIGNING_IDENTITY",
 	"KILN_COSIGN_SIGNING_CONFIG",
 	"KILN_COSIGN_TRUSTED_ROOT",
 	"KILN_TRUSTED_KEYS",

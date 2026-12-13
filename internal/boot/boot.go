@@ -36,6 +36,7 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/provenance"
 	"go.klarlabs.de/kiln/internal/infrastructure/publish"
 	"go.klarlabs.de/kiln/internal/infrastructure/service"
+	"go.klarlabs.de/kiln/internal/infrastructure/signingkey"
 	"go.klarlabs.de/kiln/internal/infrastructure/store"
 	"go.klarlabs.de/kiln/internal/infrastructure/task"
 	"go.klarlabs.de/kiln/internal/infrastructure/toolguard"
@@ -348,12 +349,36 @@ func buildPublisher(env envconfig.Env, runner execx.Runner, log ports.Logger) po
 	}
 	d := publish.NewDocker(runner, log)
 	d.SigningKey = env.CosignKey
+	if keys := repositoryKey(env, runner); keys != nil {
+		d.SigningKey, d.Keys = "", keys
+	}
 	d.SigningConfig = env.CosignSigningConfig
 	d.TrustedRoot = env.CosignTrustedRoot
 	// Only consulted when an artifact sets sbom: true, so a box without nox
 	// publishes exactly as it did before.
 	d.Nox = env.Nox
 	return d
+}
+
+// repositoryKey is the repository signing key a sops:// KILN_COSIGN_KEY names,
+// or nil. Build has already refused a reference that does not parse or lacks
+// its identity (envconfig.Validate). For a caller that skipped it, nil leaves
+// the sops:// value as cosign's --key, which cosign cannot open: the publish
+// fails rather than falling back to keyless or any other key.
+func repositoryKey(env envconfig.Env, runner execx.Runner) *signingkey.Source {
+	if !signingkey.IsSopsRef(env.CosignKey) {
+		return nil
+	}
+	path, err1 := signingkey.ParseKeyRef(env.CosignKey)
+	account, err2 := signingkey.ParseIdentityRef(env.SigningIdentity)
+	if err1 != nil || err2 != nil {
+		return nil
+	}
+	return &signingkey.Source{
+		Runner:   runner,
+		Path:     path,
+		Identity: &signingkey.Keychain{Runner: runner, Account: account},
+	}
 }
 
 func buildProver(env envconfig.Env, runner execx.Runner) *prove.Warden {
@@ -413,6 +438,10 @@ func buildReleasePublisher(
 		g.Tokens = gh.Tokens.Token
 	}
 	g.SigningKey = env.CosignKey
+	if signingkey.IsSopsRef(env.CosignKey) {
+		// Never handed to goreleaser (ADR 0008, S7): the release refuses.
+		g.SigningKey, g.RepositoryKey = "", true
+	}
 	g.SigningConfig = env.CosignSigningConfig
 	g.TrustedRoot = env.CosignTrustedRoot
 	g.GoCache = env.GoCache

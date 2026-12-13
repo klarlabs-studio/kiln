@@ -70,7 +70,19 @@ type Goreleaser struct {
 	// on the image path.
 	SigningConfig string
 	TrustedRoot   string
+	// RepositoryKey reports that the box signs with a repository key
+	// (KILN_COSIGN_KEY=sops://…). A binary release is then refused: see
+	// ErrRepositoryKeyForBinaries.
+	RepositoryKey bool
 }
+
+// ErrRepositoryKeyForBinaries reports a binary release on a box that signs
+// with a repository key.
+//
+// goreleaser signs from `.goreleaser.yaml`, inside a process that also runs
+// the repository's own hooks and builds. Handing it the key would hand it to
+// whatever those run, so kiln never does (ADR 0008, finding S7).
+var ErrRepositoryKeyForBinaries = errors.New("publish: binary releases are not signed with a repository key")
 
 // AssetUploader attaches a file to an existing release. It is an interface so
 // this package does not depend on the forge client, and so the attachment can
@@ -124,6 +136,10 @@ func (g *Goreleaser) Publish(ctx context.Context, req ports.PublishRequest) (por
 }
 
 func (g *Goreleaser) preflight(req ports.PublishRequest) error {
+	if g.RepositoryKey {
+		return fmt.Errorf("%w: goreleaser runs the repository's hooks in the process that would sign, "+
+			"so kiln does not hand it the key (ADR 0008); publish binaries from a box that signs another way", ErrRepositoryKeyForBinaries)
+	}
 	if !strings.HasPrefix(req.Ref, "refs/tags/") {
 		return fmt.Errorf("%w: ref %q is not one (route binaries to tag events, or push a tag)",
 			ErrNotATag, req.Ref)
