@@ -33,6 +33,11 @@ func env(t *testing.T) envconfig.Env {
 		Nox:      "nox",
 		Addr:     envconfig.DefaultAddr,
 		LogLevel: "fatal",
+		// Boot reads every tool guard record (#167). The default directory
+		// is the cache of the user running the suite, on a machine with
+		// boxes a live box's: what an untrusted run recorded there would
+		// fail these tests, or pass them for the wrong reason.
+		ToolGuardDir: t.TempDir(),
 	}
 }
 

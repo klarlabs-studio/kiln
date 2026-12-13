@@ -6,6 +6,23 @@ All notable changes to kiln are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **A tool re-linked to the same, untouched file no longer stops every box.**
+  Codex's app-server daemon re-creates `~/.local/bin/codex` now and then,
+  pointing at the same release. Each time, trusted runs on every box
+  refused until `kiln box ack-tools`. A re-created symlink that resolves to
+  the same path, where the file has the same inode, size, mtime and ctime,
+  is now logged as a relink and passes. This needs a stat with an inode and
+  a change time, so a platform without them still refuses. A different
+  target, or a file rewritten, replaced or written through a hard link,
+  still refuses. Records taken by earlier kiln versions have no resolved
+  paths and refuse a relink until they are re-taken. See ADR 0007 (#173).
+- **The tool guard's refusal names every record behind it.** For each record
+  it gives the file, the run's directory, and the run's start and finish.
+  For each change it says whether it came during that run or after it
+  finished (#173).
+
 ## [0.14.1] - 2026-12-12
 
 ### Fixed

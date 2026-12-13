@@ -130,6 +130,7 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 	// process's environment (#167).
 	runner := execx.Resolve(toolNames(env)...)
 	tools := toolguard.New(env.ToolGuardDir, runner.Resolved())
+	tools.Log = log
 	if err := tools.Verify(ctx); err != nil {
 		return nil, err
 	}

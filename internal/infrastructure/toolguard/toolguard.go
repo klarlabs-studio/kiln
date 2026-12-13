@@ -22,6 +22,11 @@
 // until they acknowledge it with `kiln box ack-tools`, which the refusal
 // names.
 //
+// A symlink re-created pointing at the same, untouched file (an updater's
+// relink: same resolved path, same device, inode, size, mtime and ctime) is
+// not a change; anything else about a link that differs is (#173, ADR
+// 0007).
+//
 // The structural fix is to run untrusted builds in a disposable VM (Lima),
 // with the host signing only the digest the VM produced: then there is no
 // shared user to plant as.
@@ -58,6 +63,9 @@ type Guard struct {
 	// the box user can write is watched wherever it lives (KILN_WARDEN may
 	// name a file outside PATH).
 	Tools []string
+	// Log hears about relinks: a link re-created pointing at the same,
+	// untouched file, which is let through (#173). Nil discards.
+	Log ports.Logger
 }
 
 // New builds a guard for this process's PATH and the given resolved tools.
@@ -80,11 +88,54 @@ type stat struct {
 type fingerprint struct {
 	Self   stat `json:"self"`
 	Target stat `json:"target"`
+	// Resolved is the file a symlink resolves to, every link on the way
+	// followed. Empty for anything else, for a dangling link, for a link
+	// that changed while it was read, and in records taken before #173.
+	Resolved string `json:"resolved,omitempty"`
+}
+
+// verdict is what became of one recorded path.
+type verdict int
+
+const (
+	same verdict = iota
+	// relinked: the link itself is new, but it resolves to the same path,
+	// and the file there is the one recorded: same device and inode, same
+	// size, mtime and ctime. ctime cannot be set by the box user, and every
+	// write, chmod, rename or new hard link moves it, so the same file
+	// means the same bytes. What a lookup executes has not changed (#173).
+	relinked
+	changedFile
+)
+
+// compare decides what became of a recorded path. It fails closed: a
+// relink needs a resolved path on both sides, the same one, and the same
+// resolved file; everything else that differs is a change.
+func compare(was, now fingerprint) verdict {
+	if was.Self == now.Self && was.Target == now.Target &&
+		(was.Resolved == "" || was.Resolved == now.Resolved) {
+		return same
+	}
+	if was.Resolved != "" && now.Resolved == was.Resolved &&
+		identifies(was.Target) && identifies(now.Target) && now.Target == was.Target {
+		return relinked
+	}
+	return changedFile
+}
+
+// identifies reports a stat that pins one file: an inode, and a change time
+// the box user cannot set. Without both (stat_other has neither), equal
+// stats do not show the same bytes, and a relink cannot be told from a plant.
+func identifies(s stat) bool {
+	return s.Ino != 0 && s.Ctime != 0
 }
 
 type record struct {
 	Repo    string    `json:"repo"`
 	Started time.Time `json:"started"`
+	// Finished is when a run that left its record finished; zero while it
+	// runs, and in records taken before #173.
+	Finished time.Time `json:"finished,omitzero"`
 	// Lasting marks the record of a run whose head was untrusted: it stays
 	// after the run, as the baseline trusted runs are checked against.
 	Lasting bool                   `json:"lasting"`
@@ -98,13 +149,13 @@ func (g *Guard) Watch(ctx context.Context, repoDir string, untrustedHead bool) (
 	if err := g.Verify(ctx); err != nil {
 		return nil, err
 	}
-	path, err := g.recordPath(repoDir, untrustedHead)
-	if err != nil {
-		return nil, err
-	}
 	abs, err := filepath.Abs(repoDir)
 	if err != nil {
 		return nil, fmt.Errorf("toolguard: %w", err)
+	}
+	path, err := g.recordPath(abs, untrustedHead)
+	if err != nil {
+		return nil, err
 	}
 	var tools []string
 	for _, tool := range g.Tools {
@@ -119,7 +170,14 @@ func (g *Guard) Watch(ctx context.Context, repoDir string, untrustedHead bool) (
 	if err := rec.write(path); err != nil {
 		return nil, err
 	}
-	return &watch{rec: rec, path: path}, nil
+	return &watch{rec: rec, path: path, log: g.log()}, nil
+}
+
+func (g *Guard) log() ports.Logger {
+	if g.Log == nil {
+		return ports.DiscardLogger()
+	}
+	return g.Log
 }
 
 func (r record) write(path string) error {
@@ -139,41 +197,99 @@ func (r record) write(path string) error {
 // Verify implements ports.ToolGuard.
 //
 // Every box's record is read, not only this one's: the directories are the
-// user's, so one box's fork reaches every other box's trusted runs.
+// user's, so one box's fork reaches every other box's trusted runs, and so
+// does an untrusted run outside every box. Every record that shows a change
+// is named, not only the first.
 func (g *Guard) Verify(context.Context) error {
 	paths, err := g.records()
 	if err != nil {
 		return err
 	}
+	var held []heldRecord
 	for _, path := range paths {
 		rec, err := load(path)
 		if err != nil {
 			return err
 		}
-		changed, err := rec.changed()
+		changes, relinks, err := rec.changed()
 		if err != nil {
 			return err
 		}
-		if len(changed) > 0 {
-			return refusal(rec, path, changed)
+		logRelinks(g.log(), rec, path, relinks)
+		if len(changes) > 0 {
+			held = append(held, heldRecord{rec: rec, path: path, changes: changes})
 		}
+	}
+	if len(held) > 0 {
+		return refusal(held)
 	}
 	return nil
 }
 
-func refusal(rec record, path string, changed []string) error {
-	return fmt.Errorf("%w: %s, in a directory the box user can write, is new or different since "+
-		"the untrusted run of %s started at %s, and a trusted run would execute it with its secrets. "+
-		"If you put it there yourself (brew upgrade, go install, cargo install), accept it with "+
-		"`kiln box ack-tools --dir %s` (or --all, after an upgrade every box sees). "+
-		"Otherwise treat the box as compromised: remove it and rotate the credentials the box holds, then acknowledge. "+
-		"A box PATH without user-writable directories (it is captured by kiln box install) avoids this (record %s)",
-		ports.ErrToolTampered, strings.Join(changed, ", "), rec.Repo, rec.Started.Format(time.RFC3339), rec.Repo, path)
+func logRelinks(log ports.Logger, rec record, path string, relinks []string) {
+	if len(relinks) == 0 {
+		return
+	}
+	log.Info("toolguard: relink, not a plant: a link was re-created pointing at the same, unchanged file",
+		"links", relinks, "record", path, "repo", rec.Repo)
+}
+
+// heldRecord is one record that shows a change, and the changes.
+type heldRecord struct {
+	rec     record
+	path    string
+	changes []change
+}
+
+func refusal(held []heldRecord) error {
+	var b strings.Builder
+	var all []string
+	for _, h := range held {
+		for _, c := range h.changes {
+			all = append(all, c.path)
+		}
+	}
+	fmt.Fprintf(&b, "%s, in a directory the box user can write, is new or different since an untrusted run "+
+		"recorded it, and a trusted run would execute it with its secrets.", strings.Join(all, ", "))
+	for _, h := range held {
+		fmt.Fprintf(&b, " Record %s: the untrusted run in %s started at %s", h.path, h.rec.Repo,
+			h.rec.Started.Format(time.RFC3339))
+		if !h.rec.Finished.IsZero() {
+			fmt.Fprintf(&b, " and finished at %s", h.rec.Finished.Format(time.RFC3339))
+		}
+		parts := make([]string, 0, len(h.changes))
+		for _, c := range h.changes {
+			parts = append(parts, c.path+" ("+h.rec.when(c.at)+")")
+		}
+		fmt.Fprintf(&b, "; changed: %s. Accept it with `kiln box ack-tools --dir %s`.",
+			strings.Join(parts, ", "), h.rec.Repo)
+	}
+	b.WriteString(" If you put it there yourself (brew upgrade, go install, cargo install, a self-updater), " +
+		"acknowledge it so (or with --all, after an upgrade every box sees). " +
+		"Otherwise treat the box as compromised: remove it and rotate the credentials the box holds, then acknowledge. " +
+		"A box PATH without user-writable directories (it is captured by kiln box install) avoids this")
+	return fmt.Errorf("%w: %s", ports.ErrToolTampered, b.String())
+}
+
+// when says whether a change came while the run was going or after it.
+// at is the kernel's change time of what is there now, which the box user
+// cannot set back; a change after the finish was made by another process:
+// a self-updater, an upgrade, or something the run left behind.
+func (r record) when(at time.Time) string {
+	switch {
+	case r.Finished.IsZero():
+		return "during that run or since: it recorded no finish"
+	case !at.After(r.Finished):
+		return "during that run"
+	default:
+		return "after that run finished, at " + at.UTC().Format(time.RFC3339)
+	}
 }
 
 type watch struct {
 	rec  record
 	path string
+	log  ports.Logger
 }
 
 // Finish implements ports.ToolWatch. A fork's record stays: it is the
@@ -181,19 +297,22 @@ type watch struct {
 // Any other run's goes once it finished clean; one that planted keeps it,
 // so trusted runs refuse until the operator acknowledges.
 func (w *watch) Finish() ([]string, error) {
-	changed, err := w.rec.changed()
+	changes, relinks, err := w.rec.changed()
 	if err != nil {
 		return nil, err
 	}
-	if len(changed) > 0 {
-		return changed, nil
+	logRelinks(w.log, w.rec, w.path, relinks)
+	w.rec.Finished = time.Now().UTC()
+	if len(changes) > 0 {
+		return pathsOf(changes), w.rec.write(w.path)
 	}
 	if !w.rec.Lasting {
 		if err := os.Remove(w.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, fmt.Errorf("toolguard: %w", err)
 		}
+		return nil, nil
 	}
-	return nil, nil
+	return nil, w.rec.write(w.path)
 }
 
 // Acked is one record an acknowledgement settled.
@@ -206,10 +325,9 @@ type Acked struct {
 
 // Ack accepts what appeared or changed since the records were taken: the
 // operator's answer to a refusal, `kiln box ack-tools`. repoDir selects
-// one box's records; empty selects every box's. A record that shows no
-// change is left alone, so a run in flight keeps its watch. A fork's
-// record is taken again, so it goes on watching from what is there now;
-// any other run's is removed.
+// one box's records; empty selects every box's. A record that shows no change is left alone, so a run in flight
+// keeps its watch. A fork's record is taken again, so it goes on watching
+// from what is there now; any other run's is removed.
 func (g *Guard) Ack(_ context.Context, repoDir string) ([]Acked, error) {
 	want := ""
 	if repoDir != "" {
@@ -232,17 +350,17 @@ func (g *Guard) Ack(_ context.Context, repoDir string) ([]Acked, error) {
 		if want != "" && rec.Repo != want {
 			continue
 		}
-		changed, err := rec.changed()
+		changes, _, err := rec.changed()
 		if err != nil {
 			return out, err
 		}
-		if len(changed) == 0 {
+		if len(changes) == 0 {
 			continue
 		}
 		if err := settle(rec, path); err != nil {
 			return out, err
 		}
-		out = append(out, Acked{Repo: rec.Repo, Changed: changed})
+		out = append(out, Acked{Repo: rec.Repo, Changed: pathsOf(changes)})
 	}
 	return out, nil
 }
@@ -258,6 +376,7 @@ func settle(rec record, path string) error {
 	if err != nil {
 		return err
 	}
+	fresh.Finished = fresh.Started
 	return fresh.write(path)
 }
 
@@ -296,12 +415,28 @@ func (r record) add(path string) error {
 	return nil
 }
 
+// change is one path that is new or different, and when the kernel last
+// saw it change.
+type change struct {
+	path string
+	at   time.Time
+}
+
+func pathsOf(changes []change) []string {
+	out := make([]string, 0, len(changes))
+	for _, c := range changes {
+		out = append(out, c.path)
+	}
+	return out
+}
+
 // changed lists what exists now and either was not there when the record
-// was taken or is not the file it was, sorted. Something that disappeared
-// is not listed: a missing entry cannot be executed, and the lookup falls
-// through to a later directory that is watched too or that the box user
-// cannot write.
-func (r record) changed() ([]string, error) {
+// was taken or is not the file it was, sorted, and apart from those the
+// links that were re-created pointing at the same, untouched file.
+// Something that disappeared is not listed: a missing entry cannot be
+// executed, and the lookup falls through to a later directory that is
+// watched too or that the box user cannot write.
+func (r record) changed() ([]change, []string, error) {
 	candidates := map[string]bool{}
 	for path := range r.Files {
 		candidates[path] = true
@@ -309,47 +444,82 @@ func (r record) changed() ([]string, error) {
 	for _, dir := range r.Dirs {
 		entries, err := entries(dir)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for _, path := range entries {
 			candidates[path] = true
 		}
 	}
-	var out []string
+	var out []change
+	var relinks []string
 	for path := range candidates {
 		now, ok, err := fingerprintOf(path)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if !ok {
 			continue
 		}
-		if was, known := r.Files[path]; !known || was != now {
-			out = append(out, path)
+		was, known := r.Files[path]
+		switch {
+		case !known:
+			out = append(out, change{path: path, at: now.changedAt()})
+		case compare(was, now) == relinked:
+			relinks = append(relinks, path)
+		case compare(was, now) == changedFile:
+			out = append(out, change{path: path, at: now.changedAt()})
 		}
 	}
-	slices.Sort(out)
-	return out, nil
+	slices.SortFunc(out, func(a, b change) int { return strings.Compare(a.path, b.path) })
+	slices.Sort(relinks)
+	return out, relinks, nil
 }
 
+// changedAt is the latest kernel change time of the path and the file it
+// resolves to.
+func (f fingerprint) changedAt() time.Time {
+	at := max(f.Self.Ctime, f.Self.Mtime, f.Target.Ctime, f.Target.Mtime)
+	return time.Unix(0, at).UTC()
+}
+
+// fingerprintOf reads path and, for a symlink, the file it resolves to.
+//
+// The link is read twice, before and after it is followed. A link that was
+// swapped in between pairs one link's entry with another's target: its
+// resolved path is left empty, so it can never pass as a relink.
 func fingerprintOf(path string) (fingerprint, bool, error) {
 	self, ok, err := lstat(path)
 	if err != nil || !ok {
 		return fingerprint{}, ok, toolErr(err)
 	}
+	if afterLstat != nil {
+		afterLstat(path)
+	}
 	fp := fingerprint{Self: self}
-	if info, err := os.Lstat(path); err != nil || info.Mode()&fs.ModeSymlink == 0 {
+	if !self.isLink() {
 		return fp, true, nil
 	}
-	if target, err := filepath.EvalSymlinks(path); err == nil {
-		// A dangling link is recorded as itself; following one that
-		// resolves records the file a lookup would execute.
-		if t, ok, err := lstat(target); err == nil && ok {
-			fp.Target = t
-		}
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		// A dangling link is recorded as itself.
+		return fp, true, nil //nolint:nilerr // dangling: nothing to follow
 	}
+	t, ok, err := lstat(target)
+	if err != nil || !ok {
+		return fp, true, nil //nolint:nilerr // gone between resolving and reading
+	}
+	fp.Target = t
+	again, ok, err := lstat(path)
+	if err != nil || !ok || again != self {
+		return fp, true, nil //nolint:nilerr // swapped while read: not a relink
+	}
+	fp.Resolved = target
 	return fp, true, nil
 }
+
+// afterLstat, when set by a test, runs between reading a path's own entry
+// and following it: the window a swap during the check would use.
+var afterLstat func(path string)
 
 func toolErr(err error) error {
 	if err == nil {
@@ -461,15 +631,14 @@ func (g *Guard) records() ([]string, error) {
 
 // recordPath is a box's record: one for its last fork run, which lasts, and
 // one for the run without secrets in flight, so a same-repo run's clean
-// finish never clears the fork's baseline.
-func (g *Guard) recordPath(repoDir string, untrustedHead bool) (string, error) {
+// finish never clears the fork's baseline. It is written when the run
+// starts, where every box reads it: a run outside every box is no
+// exception, or a box's trusted run while it runs, or after it was killed,
+// would not see what it planted (#175 review).
+func (g *Guard) recordPath(abs string, untrustedHead bool) (string, error) {
 	dir, err := g.stateDir()
 	if err != nil {
 		return "", err
-	}
-	abs, err := filepath.Abs(repoDir)
-	if err != nil {
-		return "", fmt.Errorf("toolguard: %w", err)
 	}
 	sum := sha256.Sum256([]byte(abs))
 	name := hex.EncodeToString(sum[:8])

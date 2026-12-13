@@ -48,12 +48,18 @@ tidy:
 	$(GO) mod tidy
 	@git diff --exit-code go.mod go.sum
 
+# The checks below boot kiln, and boot reads every tool guard record (#167).
+# A directory of the build's own keeps a developer's live box records from
+# deciding whether a config parses; make clean removes it with the build.
+CHECK_TOOLGUARD = KILN_TOOLGUARD_DIR="$(CURDIR)/$(BINDIR)/check-toolguard"
+
 # examples-check keeps the shipped examples honest: a pipeline in the README
 # that no longer parses is worse than no example at all, and so is a
 # verification policy, which is the file a consumer copies. Two kinds of file,
 # two validators, the same split as CI's Examples job.
 examples-check: build
-	@set -e; for f in examples/*policy*.yaml; do \
+	@set -e; export $(CHECK_TOOLGUARD); \
+	for f in examples/*policy*.yaml; do \
 		echo "checking $$f (policy)"; \
 		./$(BINDIR)/kiln doctor --policy "$$f" >/dev/null || exit 1; \
 	done; \
@@ -71,7 +77,7 @@ dist:
 dist-check:
 	goreleaser check
 	$(GO) build -o $(BINDIR)/kiln ./cmd/kiln
-	./$(BINDIR)/kiln doctor --config-only
+	$(CHECK_TOOLGUARD) ./$(BINDIR)/kiln doctor --config-only
 
 docker:
 	docker build -t $(IMAGE):$(VERSION) -t $(IMAGE):latest .

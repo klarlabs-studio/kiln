@@ -164,3 +164,31 @@ prove: {from: warden}
 		t.Fatalf("push run after an upgrade that followed a same-repo run: exit %d: %s", code, errOut)
 	}
 }
+
+// #175 review: a token-less `kiln run` in a scratch clone is treated as a
+// fork, and its record must reach every box from the moment it starts. A
+// record kept to the clone until the run finished let a box's trusted run
+// in the meantime, or after a kill -9, execute what the run planted.
+func TestAForkRunOutsideABoxRecordsHostWide(t *testing.T) {
+	repoWith(t, `apiVersion: kiln.klarlabs.de/v1
+kind: Pipeline
+on:
+  pull_request: [prove]
+prove: {from: warden}
+`)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", "")
+	state := t.TempDir()
+	t.Setenv("KILN_TOOLGUARD_DIR", state)
+
+	if _, errOut, code := capture(t, "run", "--sha", "HEAD", "--event", "pull_request", "--quiet"); code != ExitOK {
+		t.Fatalf("fork run outside a box: exit %d: %s", code, errOut)
+	}
+	host, _ := filepath.Glob(filepath.Join(state, "*.json"))
+	if len(host) != 1 {
+		t.Errorf("host-wide records %q, want the fork run's", host)
+	}
+	if local, _ := filepath.Glob(filepath.Join(state, "local", "*")); len(local) != 0 {
+		t.Errorf("records kept to the clone %q, want none", local)
+	}
+}
