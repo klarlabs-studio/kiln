@@ -58,6 +58,8 @@ var (
 	ErrIdentityRefused = errors.New("signingkey: the keychain refused the identity")
 	// ErrIdentityMaterial reports an identity where its reference belongs.
 	ErrIdentityMaterial = errors.New("signingkey: KILN_SIGNING_IDENTITY holds an age identity, not a reference to one")
+	// ErrIdentityExists reports a Store that would replace an identity.
+	ErrIdentityExists = errors.New("signingkey: the keychain already holds an identity for this box")
 	// ErrKeyMissing reports no encrypted key file at the commit.
 	ErrKeyMissing = errors.New("signingkey: no encrypted signing key at the commit")
 	// ErrNotAKey reports a decrypted file that is not a private key.
@@ -142,6 +144,48 @@ func (k *Keychain) Identity(ctx context.Context) ([]age.Identity, error) {
 		return nil, fmt.Errorf("%w: the item %s does not hold an age identity", ErrIdentityMissing, k.item())
 	}
 	return ids, nil
+}
+
+// Store writes identity into the item, through `security -i` on stdin so it
+// never appears in an argv. It refuses to replace an existing identity unless
+// replace is set: every key encrypted to the old one becomes unreadable.
+//
+// The item trusts /usr/bin/security, which is how Identity reads it
+// unattended. That also lets every process of this user read it (ADR 0008,
+// S3).
+func (k *Keychain) Store(ctx context.Context, identity []byte, replace bool) error {
+	if !replace {
+		err := k.Present(ctx)
+		if err == nil {
+			return fmt.Errorf("%w: %s (pass --replace to discard it and every key encrypted to it)", ErrIdentityExists, k.item())
+		}
+		if !errors.Is(err, ErrIdentityMissing) {
+			return err
+		}
+	}
+	var line bytes.Buffer
+	line.WriteString("add-generic-password ")
+	if replace {
+		line.WriteString("-U ")
+	}
+	fmt.Fprintf(&line, "-s %s -a %s -l kiln-signing-identity -T /usr/bin/security -w ", KeychainService, k.Account)
+	line.Write(bytes.TrimSpace(identity))
+	line.WriteByte('\n')
+	defer func() { sopsage.Zero(line.Bytes()[:line.Cap()]) }()
+
+	var discard bytes.Buffer
+	if _, err := k.Runner.Run(ctx, execx.Cmd{
+		Name: "security", Args: []string{"-i"}, Stdin: bytes.NewReader(line.Bytes()),
+		Stdout: &discard, SensitiveStdout: true,
+	}); err != nil {
+		return fmt.Errorf("signingkey: store %s: %w", k.item(), err)
+	}
+	// security -i reports a failed command on its output, not always in its
+	// exit status; the item being there is the answer.
+	if err := k.Present(ctx); err != nil {
+		return fmt.Errorf("signingkey: the keychain did not keep %s: %w", k.item(), err)
+	}
+	return nil
 }
 
 // Present looks the item up without -w, which returns its attributes only.
