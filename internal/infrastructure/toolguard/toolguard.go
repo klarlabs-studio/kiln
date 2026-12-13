@@ -25,8 +25,7 @@
 // A symlink re-created pointing at the same, untouched file (an updater's
 // relink: same resolved path, same device, inode, size, mtime and ctime) is
 // not a change; anything else about a link that differs is (#173, ADR
-// 0007). A run outside every installed box keeps its lasting record to its
-// own directory, unless it changed something while it ran.
+// 0007).
 //
 // The structural fix is to run untrusted builds in a disposable VM (Lima),
 // with the host signing only the digest the VM produced: then there is no
@@ -64,13 +63,6 @@ type Guard struct {
 	// the box user can write is watched wherever it lives (KILN_WARDEN may
 	// name a file outside PATH).
 	Tools []string
-	// Local is the directory of a run outside every installed box (a
-	// developer's or an agent's checkout), empty for a box's. Such a run's
-	// lasting record is kept to that directory: only trusted runs there are
-	// checked against it, not every box on the host (#173). What changes
-	// while it runs still reaches every box. Empty is the safe default:
-	// records are host-wide.
-	Local string
 	// Log hears about relinks: a link re-created pointing at the same,
 	// untouched file, which is let through (#173). Nil discards.
 	Log ports.Logger
@@ -139,13 +131,10 @@ type record struct {
 	Finished time.Time `json:"finished,omitzero"`
 	// Lasting marks the record of a run whose head was untrusted: it stays
 	// after the run, as the baseline trusted runs are checked against.
-	Lasting bool `json:"lasting"`
-	// Local marks the record of a run outside every box, kept to its own
-	// directory (#173).
-	Local bool                   `json:"local,omitempty"`
-	Dirs  []string               `json:"dirs"`
-	Tools []string               `json:"tools,omitempty"`
-	Files map[string]fingerprint `json:"files"`
+	Lasting bool                   `json:"lasting"`
+	Dirs    []string               `json:"dirs"`
+	Tools   []string               `json:"tools,omitempty"`
+	Files   map[string]fingerprint `json:"files"`
 }
 
 // Watch implements ports.ToolGuard.
@@ -157,8 +146,7 @@ func (g *Guard) Watch(ctx context.Context, repoDir string, untrustedHead bool) (
 	if err != nil {
 		return nil, fmt.Errorf("toolguard: %w", err)
 	}
-	local := g.local(abs)
-	path, err := g.recordPath(abs, untrustedHead, local)
+	path, err := g.recordPath(abs, untrustedHead)
 	if err != nil {
 		return nil, err
 	}
@@ -168,30 +156,14 @@ func (g *Guard) Watch(ctx context.Context, repoDir string, untrustedHead bool) (
 			tools = append(tools, tool)
 		}
 	}
-	rec, err := snapshot(abs, untrustedHead, local, g.dirs(), tools)
+	rec, err := snapshot(abs, untrustedHead, g.dirs(), tools)
 	if err != nil {
 		return nil, err
 	}
 	if err := rec.write(path); err != nil {
 		return nil, err
 	}
-	w := &watch{rec: rec, path: path, log: g.log()}
-	if local {
-		if w.hostPath, err = g.recordPath(abs, untrustedHead, false); err != nil {
-			return nil, err
-		}
-	}
-	return w, nil
-}
-
-// local reports that a record for repo is kept to it: the guard is a run
-// outside every box, and repo is that run's own directory.
-func (g *Guard) local(repo string) bool {
-	if g.Local == "" {
-		return false
-	}
-	own, err := filepath.Abs(g.Local)
-	return err == nil && own == repo
+	return &watch{rec: rec, path: path, log: g.log()}, nil
 }
 
 func (g *Guard) log() ports.Logger {
@@ -218,11 +190,11 @@ func (r record) write(path string) error {
 // Verify implements ports.ToolGuard.
 //
 // Every box's record is read, not only this one's: the directories are the
-// user's, so one box's fork reaches every other box's trusted runs. A run
-// outside a box also reads the records kept to its own directory. Every
-// record that shows a change is named, not only the first.
+// user's, so one box's fork reaches every other box's trusted runs, and so
+// does an untrusted run outside every box. Every record that shows a change
+// is named, not only the first.
 func (g *Guard) Verify(context.Context) error {
-	paths, err := g.records(false)
+	paths, err := g.records()
 	if err != nil {
 		return err
 	}
@@ -273,8 +245,8 @@ func refusal(held []heldRecord) error {
 	fmt.Fprintf(&b, "%s, in a directory the box user can write, is new or different since an untrusted run "+
 		"recorded it, and a trusted run would execute it with its secrets.", strings.Join(all, ", "))
 	for _, h := range held {
-		fmt.Fprintf(&b, " Record %s: the untrusted run in %s (%s) started at %s", h.path, h.rec.Repo,
-			h.rec.where(), h.rec.Started.Format(time.RFC3339))
+		fmt.Fprintf(&b, " Record %s: the untrusted run in %s started at %s", h.path, h.rec.Repo,
+			h.rec.Started.Format(time.RFC3339))
 		if !h.rec.Finished.IsZero() {
 			fmt.Fprintf(&b, " and finished at %s", h.rec.Finished.Format(time.RFC3339))
 		}
@@ -290,13 +262,6 @@ func refusal(held []heldRecord) error {
 		"Otherwise treat the box as compromised: remove it and rotate the credentials the box holds, then acknowledge. " +
 		"A box PATH without user-writable directories (it is captured by kiln box install) avoids this")
 	return fmt.Errorf("%w: %s", ports.ErrToolTampered, b.String())
-}
-
-func (r record) where() string {
-	if r.Local {
-		return "a run outside every box"
-	}
-	return "a box"
 }
 
 // when says whether a change came while the run was going or after it.
@@ -317,10 +282,7 @@ func (r record) when(at time.Time) string {
 type watch struct {
 	rec  record
 	path string
-	// hostPath is where the record of a run outside every box goes when it
-	// shows a change: what changed is the user's, so every box refuses.
-	hostPath string
-	log      ports.Logger
+	log  ports.Logger
 }
 
 // Finish implements ports.ToolWatch. A fork's record stays: it is the
@@ -335,7 +297,7 @@ func (w *watch) Finish() ([]string, error) {
 	logRelinks(w.log, w.rec, w.path, relinks)
 	w.rec.Finished = time.Now().UTC()
 	if len(changes) > 0 {
-		return pathsOf(changes), w.keep()
+		return pathsOf(changes), w.rec.write(w.path)
 	}
 	if !w.rec.Lasting {
 		if err := os.Remove(w.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -344,21 +306,6 @@ func (w *watch) Finish() ([]string, error) {
 		return nil, nil
 	}
 	return nil, w.rec.write(w.path)
-}
-
-// keep keeps the record of a run that changed something, host-wide.
-func (w *watch) keep() error {
-	if w.hostPath == "" {
-		return w.rec.write(w.path)
-	}
-	w.rec.Local = false
-	if err := w.rec.write(w.hostPath); err != nil {
-		return err
-	}
-	if err := os.Remove(w.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("toolguard: %w", err)
-	}
-	return nil
 }
 
 // Acked is one record an acknowledgement settled.
@@ -371,8 +318,7 @@ type Acked struct {
 
 // Ack accepts what appeared or changed since the records were taken: the
 // operator's answer to a refusal, `kiln box ack-tools`. repoDir selects
-// one box's records; empty selects every box's, and those of runs outside
-// a box. A record that shows no change is left alone, so a run in flight
+// one box's records; empty selects every box's. A record that shows no change is left alone, so a run in flight
 // keeps its watch. A fork's record is taken again, so it goes on watching
 // from what is there now; any other run's is removed.
 func (g *Guard) Ack(_ context.Context, repoDir string) ([]Acked, error) {
@@ -384,7 +330,7 @@ func (g *Guard) Ack(_ context.Context, repoDir string) ([]Acked, error) {
 		}
 		want = abs
 	}
-	paths, err := g.records(true)
+	paths, err := g.records()
 	if err != nil {
 		return nil, err
 	}
@@ -419,7 +365,7 @@ func settle(rec record, path string) error {
 		}
 		return nil
 	}
-	fresh, err := snapshot(rec.Repo, true, rec.Local, rec.Dirs, rec.Tools)
+	fresh, err := snapshot(rec.Repo, true, rec.Dirs, rec.Tools)
 	if err != nil {
 		return err
 	}
@@ -427,9 +373,9 @@ func settle(rec record, path string) error {
 	return fresh.write(path)
 }
 
-func snapshot(repo string, lasting, local bool, dirs, tools []string) (record, error) {
+func snapshot(repo string, lasting bool, dirs, tools []string) (record, error) {
 	rec := record{
-		Repo: repo, Started: time.Now().UTC(), Lasting: lasting, Local: local,
+		Repo: repo, Started: time.Now().UTC(), Lasting: lasting,
 		Dirs: dirs, Tools: tools, Files: map[string]fingerprint{},
 	}
 	for _, dir := range dirs {
@@ -663,9 +609,8 @@ func (g *Guard) stateDir() (string, error) {
 	return filepath.Join(base, "kiln", "toolguard"), nil
 }
 
-// records are the record files Verify reads (every box's, and those kept
-// to this guard's own directory), or with all, every record on the host.
-func (g *Guard) records(all bool) ([]string, error) {
+// records are every box's record files.
+func (g *Guard) records() ([]string, error) {
 	dir, err := g.stateDir()
 	if err != nil {
 		return nil, err
@@ -674,51 +619,24 @@ func (g *Guard) records(all bool) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("toolguard: %w", err)
 	}
-	pattern := ""
-	switch {
-	case all:
-		pattern = filepath.Join(dir, localDir, "*.json")
-	case g.Local != "":
-		own, err := filepath.Abs(g.Local)
-		if err != nil {
-			return nil, fmt.Errorf("toolguard: %w", err)
-		}
-		pattern = filepath.Join(dir, localDir, name(own)+"*.json")
-	default:
-		return paths, nil
-	}
-	local, err := filepath.Glob(pattern)
-	if err != nil {
-		return nil, fmt.Errorf("toolguard: %w", err)
-	}
-	return append(paths, local...), nil
+	return paths, nil
 }
-
-// localDir holds the records of runs outside every box, which Verify reads
-// only for a guard of the same directory.
-const localDir = "local"
 
 // recordPath is a box's record: one for its last fork run, which lasts, and
 // one for the run without secrets in flight, so a same-repo run's clean
-// finish never clears the fork's baseline. A run outside every box keeps
-// its records in localDir.
-func (g *Guard) recordPath(abs string, untrustedHead, local bool) (string, error) {
+// finish never clears the fork's baseline. It is written when the run
+// starts, where every box reads it: a run outside every box is no
+// exception, or a box's trusted run while it runs, or after it was killed,
+// would not see what it planted (#175 review).
+func (g *Guard) recordPath(abs string, untrustedHead bool) (string, error) {
 	dir, err := g.stateDir()
 	if err != nil {
 		return "", err
 	}
-	if local {
-		dir = filepath.Join(dir, localDir)
-	}
-	n := name(abs)
-	if !untrustedHead {
-		n += "-run"
-	}
-	return filepath.Join(dir, n+".json"), nil
-}
-
-// name is a directory's record name.
-func name(abs string) string {
 	sum := sha256.Sum256([]byte(abs))
-	return hex.EncodeToString(sum[:8])
+	name := hex.EncodeToString(sum[:8])
+	if !untrustedHead {
+		name += "-run"
+	}
+	return filepath.Join(dir, name+".json"), nil
 }

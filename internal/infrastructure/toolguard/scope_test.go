@@ -2,6 +2,7 @@ package toolguard
 
 import (
 	"errors"
+	"os"
 
 	"path/filepath"
 	"strings"
@@ -53,76 +54,68 @@ func TestTheRefusalNamesEveryRecordBehindIt(t *testing.T) {
 	}
 }
 
-// localGuard is the guard of a `kiln run` outside every installed box: a
+// scratchGuard is the guard of a `kiln run` outside every installed box: a
 // developer's or an agent's checkout, usually without a token, so every
-// pull request it runs is treated as a fork's.
-func localGuard(g *Guard, dir string) *Guard {
-	return &Guard{StateDir: g.StateDir, PATH: g.PATH, Local: dir}
+// pull request it runs is treated as a fork's. Its record is host-wide from
+// Watch on, exactly like a box's (#175 review: a record kept local until
+// Finish failed open). The guard is no different from a box's; the name
+// says which run it stands for.
+func scratchGuard(g *Guard, _ string) *Guard {
+	return &Guard{StateDir: g.StateDir, PATH: g.PATH}
 }
 
-// #173, problem 1: two token-less runs in /tmp clones left records every
-// box on the host was checked against, and the next relink stopped them
-// all. A run outside a box keeps its record to its own directory.
-func TestARunOutsideABoxKeepsItsRecordToItsDirectory(t *testing.T) {
+// A box's trusted run that starts while a run outside a box is still going
+// sees what that run planted so far.
+func TestABoxCheckDuringARunOutsideABoxRefusesItsPlant(t *testing.T) {
 	bin, boxGuard := box(t)
 	scratch := t.TempDir()
-	local := localGuard(boxGuard, scratch)
-	if changed := watchRun(t, local, scratch, true, func() {}); changed != nil {
-		t.Fatalf("Finish = %q", changed)
-	}
-	if records, _ := filepath.Glob(filepath.Join(boxGuard.StateDir, "*.json")); len(records) != 0 {
-		t.Errorf("a run outside a box left host-wide records %q", records)
-	}
-	exe(t, filepath.Join(bin, "go"), "brew upgrade")
-	passes(t, boxGuard)
-	// Its own directory's next trusted run still refuses.
-	refuses(t, local, filepath.Join(bin, "go"))
-	refuses(t, local, scratch)
-	// Another directory outside a box is not held by it either.
-	passes(t, localGuard(boxGuard, t.TempDir()))
-	// The acknowledgement reaches it.
-	if acked, err := local.Ack(t.Context(), ""); err != nil || len(acked) != 1 {
-		t.Fatalf("Ack = %+v, %v", acked, err)
-	}
-	passes(t, local)
-}
-
-// What an untrusted run outside a box changes while it runs is not its own
-// business: the binaries are the user's, so every box refuses (fail closed).
-func TestAPlantDuringARunOutsideABoxStillStopsEveryBox(t *testing.T) {
-	bin, boxGuard := box(t)
-	scratch := t.TempDir()
-	planted := filepath.Join(bin, "git")
-	changed := watchRun(t, localGuard(boxGuard, scratch), scratch, true, func() {
-		exe(t, planted, "planted, longer than the operator's")
-	})
-	if len(changed) != 1 || changed[0] != planted {
-		t.Fatalf("Finish = %q, want [%s]", changed, planted)
-	}
-	refuses(t, boxGuard, planted)
-	refuses(t, boxGuard, scratch)
-	if _, err := boxGuard.Ack(t.Context(), scratch); err != nil {
+	w, err := scratchGuard(boxGuard, scratch).Watch(t.Context(), scratch, true)
+	if err != nil {
 		t.Fatal(err)
 	}
-	passes(t, boxGuard)
-}
-
-// A guard outside a box still reads every box's records: a box's fork run
-// reaches a local trusted run as much as another box's.
-func TestARunOutsideABoxIsHeldByTheBoxesRecords(t *testing.T) {
-	bin, boxGuard := box(t)
-	watchAndFinish(t, boxGuard, func() {})
-	exe(t, filepath.Join(bin, "cosign"), "planted later")
-	refuses(t, localGuard(boxGuard, t.TempDir()), filepath.Join(bin, "cosign"))
-}
-
-// A guard scoped to one directory watching another records host-wide: the
-// scope is only ever the guard's own directory (fail closed).
-func TestALocalGuardWatchingAnotherDirectoryRecordsHostWide(t *testing.T) {
-	_, boxGuard := box(t)
-	local := localGuard(boxGuard, t.TempDir())
-	watchRun(t, local, t.TempDir(), true, func() {})
-	if records, _ := filepath.Glob(filepath.Join(boxGuard.StateDir, "*.json")); len(records) != 1 {
-		t.Errorf("records = %q, want one host-wide", records)
+	planted := filepath.Join(bin, "git")
+	exe(t, planted, "planted, longer than the operator's")
+	refuses(t, boxGuard, planted)
+	refuses(t, boxGuard, scratch)
+	if changed, err := w.Finish(); err != nil || len(changed) != 1 {
+		t.Errorf("Finish = %q, %v", changed, err)
 	}
+}
+
+// A run killed (kill -9, a crash) before Finish leaves its record where
+// every box reads it, so a plant before or after the kill still blocks.
+func TestARunThatNeverFinishesStillBlocks(t *testing.T) {
+	for name, untrusted := range map[string]bool{"fork": true, "same-repo": false} {
+		t.Run(name, func(t *testing.T) {
+			bin, boxGuard := box(t)
+			scratch := t.TempDir()
+			if _, err := scratchGuard(boxGuard, scratch).Watch(t.Context(), scratch, untrusted); err != nil {
+				t.Fatal(err)
+			}
+			// Killed here: no Finish.
+			planted := filepath.Join(bin, "docker")
+			exe(t, planted, "planted after the kill")
+			refuses(t, boxGuard, planted)
+			refuses(t, &Guard{StateDir: boxGuard.StateDir, PATH: "/usr/bin"}, planted)
+		})
+	}
+}
+
+// Removing the plant before Finish and planting again afterwards gains
+// nothing: the record taken at Watch was host-wide all along.
+func TestAPlantRemovedBeforeFinishAndReplantedStillBlocks(t *testing.T) {
+	bin, boxGuard := box(t)
+	scratch := t.TempDir()
+	planted := filepath.Join(bin, "cosign")
+	changed := watchRun(t, scratchGuard(boxGuard, scratch), scratch, true, func() {
+		exe(t, planted, "planted")
+		if err := os.Remove(planted); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if changed != nil {
+		t.Fatalf("Finish = %q, want nothing at the finish", changed)
+	}
+	exe(t, planted, "planted again")
+	refuses(t, boxGuard, planted)
 }

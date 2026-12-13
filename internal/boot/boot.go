@@ -55,11 +55,6 @@ type Options struct {
 	Env *envconfig.Env
 	// Log overrides the logger.
 	Log ports.Logger
-	// InBox reports whether a directory is an installed box's clone. Given
-	// and false, the tool guard keeps the lasting record of an untrusted
-	// run there to that directory instead of holding every box on the host
-	// to it (#173). Nil, or an error, keeps records host-wide.
-	InBox func(ctx context.Context, dir string) (bool, error)
 }
 
 // Deps is the assembled graph.
@@ -136,11 +131,6 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 	runner := execx.Resolve(toolNames(env)...)
 	tools := toolguard.New(env.ToolGuardDir, runner.Resolved())
 	tools.Log = log
-	if opts.InBox != nil {
-		if in, err := opts.InBox(ctx, dir); err == nil && !in {
-			tools.Local = dir
-		}
-	}
 	if err := tools.Verify(ctx); err != nil {
 		return nil, err
 	}

@@ -42,19 +42,6 @@ var plistWorkdir = regexp.MustCompile(`<key>WorkingDirectory</key>\s*<string>([^
 // on macOS (launchd) and Linux (systemd), from their unit files. Of each
 // unit it reads the working directory and nothing else.
 func discoverBoxes(ctx context.Context) ([]boxInfo, error) {
-	boxes, err := boxUnits()
-	if err != nil {
-		return nil, err
-	}
-	for i := range boxes {
-		boxes[i].Repository = repositoryOf(ctx, boxes[i].Dir)
-	}
-	return boxes, nil
-}
-
-// boxUnits are the installed boxes as their unit files name them, without
-// starting anything: no git, so it can run before the tool guard has looked.
-func boxUnits() ([]boxInfo, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, fmt.Errorf("find the home directory: %w", err)
@@ -76,40 +63,13 @@ func boxUnits() ([]boxInfo, error) {
 			name := strings.TrimPrefix(strings.TrimSuffix(filepath.Base(unit), filepath.Ext(unit)), boxLabelPrefix)
 			boxes = append(boxes, boxInfo{
 				Name: name, Dir: dir, Unit: unit,
-				Ledger: filepath.Join(dir, envconfig.DefaultDB),
+				Repository: repositoryOf(ctx, dir),
+				Ledger:     filepath.Join(dir, envconfig.DefaultDB),
 			})
 		}
 	}
 	slices.SortFunc(boxes, func(a, b boxInfo) int { return strings.Compare(a.Name, b.Name) })
 	return boxes, nil
-}
-
-// inBox reports that dir is an installed box's clone, the same directory
-// however it is spelled. It is boot.Options.InBox for `kiln run`: a run
-// outside every box keeps its tool guard record to its own directory
-// (#173). An error leaves the record host-wide.
-func inBox(_ context.Context, dir string) (bool, error) {
-	boxes, err := boxUnits()
-	if err != nil {
-		return false, err
-	}
-	want := canonicalDir(dir)
-	for _, b := range boxes {
-		if canonicalDir(b.Dir) == want {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
-func canonicalDir(dir string) string {
-	if abs, err := filepath.Abs(dir); err == nil {
-		dir = abs
-	}
-	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
-		return resolved
-	}
-	return filepath.Clean(dir)
 }
 
 // unitWorkdir reads WorkingDirectory from a launchd plist or a systemd unit.
