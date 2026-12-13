@@ -23,14 +23,14 @@ const signingUsage = `usage:
       and print its public recipient
   kiln signing recipient --box B
       print the public recipient of the box's identity
-  kiln signing keygen --box B [--dir D] [--recipient R]... [--rotate | --reencrypt]
+  kiln signing init --box B [--dir D] [--recipient R]... [--rotate | --reencrypt]
       write D/.kiln/signing/cosign.key.sops.json (a new cosign key, encrypted to the
       box and to every --recipient) and D/.kiln/signing/cosign.pub, for a PR.
       --reencrypt keeps the key; with --recipient it encrypts to those recipients
       only, which is how a key moves to a new identity
 `
 
-// pubPath is where keygen writes the public key, beside the encrypted one.
+// pubPath is where init writes the public key, beside the encrypted one.
 var pubPath = filepath.Join(filepath.Dir(signingkey.DefaultPath), "cosign.pub")
 
 // runSigning dispatches `kiln signing <verb>` (ADR 0008).
@@ -49,8 +49,8 @@ func runSigning(ctx context.Context, args []string, io IO) error {
 		return runSigningIdentity(ctx, args[1:], io)
 	case "recipient":
 		return runSigningRecipient(ctx, args[1:], io)
-	case "keygen":
-		return runSigningKeygen(ctx, args[1:], io)
+	case "init":
+		return runSigningInit(ctx, args[1:], io)
 	default:
 		io.errf("%s", signingUsage)
 		return failWith(ExitUsage, "kiln signing: unknown subcommand %q", args[0])
@@ -99,7 +99,7 @@ func runSigningIdentity(ctx context.Context, args []string, io IO) error {
 	}
 	io.printf("stored a new age identity in the keychain item %s/%s\n", signingkey.KeychainService, *box)
 	io.printf("recipient: %s\n", recipient)
-	io.printf("next: kiln signing keygen --box %s, in the repository this box publishes\n", *box)
+	io.printf("next: kiln signing init --box %s, in the repository this box publishes\n", *box)
 	return nil
 }
 
@@ -133,8 +133,8 @@ func (r *recipientList) Set(v string) error {
 	return nil
 }
 
-func runSigningKeygen(ctx context.Context, args []string, io IO) error {
-	fs := newFlagSet("signing keygen", io)
+func runSigningInit(ctx context.Context, args []string, io IO) error {
+	fs := newFlagSet("signing init", io)
 	box := fs.String("box", "", "the box whose identity can decrypt the key (keychain account)")
 	dir := fs.String("dir", ".", "the repository")
 	var extra recipientList
@@ -145,10 +145,10 @@ func runSigningKeygen(ctx context.Context, args []string, io IO) error {
 		return wrapExit(ExitUsage, err)
 	}
 	if *rotate && *reencrypt {
-		return failWith(ExitUsage, "kiln signing keygen: --rotate makes a new key and --reencrypt keeps the old one; pick one")
+		return failWith(ExitUsage, "kiln signing init: --rotate makes a new key and --reencrypt keeps the old one; pick one")
 	}
 
-	k := keygen{dir: *dir, recipients: extra, reencrypt: *reencrypt, rotate: *rotate}
+	k := initKey{dir: *dir, recipients: extra, reencrypt: *reencrypt, rotate: *rotate}
 	if *box != "" {
 		kc, err := keychainFor(*box)
 		if err != nil {
@@ -166,7 +166,7 @@ func runSigningKeygen(ctx context.Context, args []string, io IO) error {
 	return k.run(io)
 }
 
-type keygen struct {
+type initKey struct {
 	dir        string
 	ids        []age.Identity
 	recipients []string
@@ -174,9 +174,9 @@ type keygen struct {
 	reencrypt  bool
 }
 
-func (k keygen) run(io IO) error {
+func (k initKey) run(io IO) error {
 	if len(k.recipients) == 0 {
-		return failWith(ExitUsage, "kiln signing keygen: nothing to encrypt to; give --box, --recipient, or both")
+		return failWith(ExitUsage, "kiln signing init: nothing to encrypt to; give --box, --recipient, or both")
 	}
 	keyFile := filepath.Join(k.dir, filepath.FromSlash(signingkey.DefaultPath))
 	pubFile := filepath.Join(k.dir, pubPath)
@@ -219,16 +219,16 @@ func (k keygen) run(io IO) error {
 
 // material is the cosign private key to encrypt and its public half: a new
 // pair, or the existing one for --reencrypt.
-func (k keygen) material(keyFile string) (plain, pub []byte, err error) {
+func (k initKey) material(keyFile string) (plain, pub []byte, err error) {
 	_, statErr := os.Stat(keyFile)
 	exists := statErr == nil
 	switch {
 	case k.reencrypt:
 		if !exists {
-			return nil, nil, fmt.Errorf("kiln signing keygen: --reencrypt needs %s", signingkey.DefaultPath)
+			return nil, nil, fmt.Errorf("kiln signing init: --reencrypt needs %s", signingkey.DefaultPath)
 		}
 		if len(k.ids) == 0 {
-			return nil, nil, failWith(ExitUsage, "kiln signing keygen: --reencrypt needs --box, the identity that decrypts the key today")
+			return nil, nil, failWith(ExitUsage, "kiln signing init: --reencrypt needs --box, the identity that decrypts the key today")
 		}
 		doc, err := os.ReadFile(keyFile) //nolint:gosec // the operator's own repository
 		if err != nil {
@@ -245,7 +245,7 @@ func (k keygen) material(keyFile string) (plain, pub []byte, err error) {
 		}
 		return plain, pub, nil
 	case exists && !k.rotate:
-		return nil, nil, fmt.Errorf("kiln signing keygen: %s exists; --rotate replaces it (after RollOps lists the new key), "+
+		return nil, nil, fmt.Errorf("kiln signing init: %s exists; --rotate replaces it (after RollOps lists the new key), "+
 			"--reencrypt re-encrypts it", signingkey.DefaultPath)
 	default:
 		return cosignkey.Generate()
@@ -255,7 +255,7 @@ func (k keygen) material(keyFile string) (plain, pub []byte, err error) {
 // selfCheck opens what is about to be written with the box's identity and
 // confirms it is the key whose public half goes beside it. A file that would
 // not decrypt on the box is caught here, not at the first tag.
-func (k keygen) selfCheck(doc, pub []byte) error {
+func (k initKey) selfCheck(doc, pub []byte) error {
 	if len(k.ids) == 0 {
 		return nil
 	}
@@ -266,7 +266,7 @@ func (k keygen) selfCheck(doc, pub []byte) error {
 			// open it any more.
 			return nil
 		}
-		return fmt.Errorf("kiln signing keygen: the box cannot open what was written: %w", err)
+		return fmt.Errorf("kiln signing init: the box cannot open what was written: %w", err)
 	}
 	defer sopsage.Zero(plain)
 	got, err := publicOf(plain)
@@ -274,7 +274,7 @@ func (k keygen) selfCheck(doc, pub []byte) error {
 		return err
 	}
 	if string(got) != string(pub) {
-		return errors.New("kiln signing keygen: the encrypted key does not match its public key")
+		return errors.New("kiln signing init: the encrypted key does not match its public key")
 	}
 	return nil
 }

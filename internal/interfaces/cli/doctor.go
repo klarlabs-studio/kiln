@@ -411,7 +411,7 @@ func (r *doctorReport) checkSigningMode(ctx context.Context, deps *boot.Deps) {
 			// step inherits it (ADR 0008, S1).
 			r.warn("k8s:// means this box holds a credential to the cluster the secret is in, "+
 				"which every push and tag build step inherits: sign with a repository key instead "+
-				"(KILN_COSIGN_KEY=sops://%s, `kiln signing keygen`)", signingkey.DefaultPath)
+				"(KILN_COSIGN_KEY=sops://%s, `kiln signing init`)", signingkey.DefaultPath)
 			return
 		default:
 			r.ok("keyed signing: %s, so the private key never sits on this box", scheme+"://")

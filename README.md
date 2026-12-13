@@ -372,7 +372,7 @@ Set up once per box, in the repository it publishes:
 
 ```sh
 kiln signing identity --box armada   # age identity into the keychain; prints the recipient
-kiln signing keygen --box armada     # writes .kiln/signing/cosign.key.sops.json and cosign.pub
+kiln signing init --box armada     # writes .kiln/signing/cosign.key.sops.json and cosign.pub
 ```
 
 Neither command prints, logs or writes key material: the identity goes from
