@@ -1,32 +1,25 @@
 package arch
 
 import (
+	"maps"
 	"os"
+	"slices"
+	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
 )
 
-// The release workflow grants id-token: write so cosign can sign keylessly,
-// and a permission granted at the workflow level reaches every job in it. That
-// sets ACTIONS_ID_TOKEN_REQUEST_URL, which CI never sets — so a test that
-// reads the ambient environment passes everywhere a developer or a pull
-// request would look, and fails only once a tag is pushed.
-//
-// That is the worst moment to find out, and it cost two tags: v0.3.0 and
-// v0.3.1 are tagged with no release attached. The job that runs the suite must
-// therefore override permissions down to what CI has, and this is here because
-// the alternative is a comment in a YAML file that nothing reads.
-func TestTheReleaseSuiteRunsInTheEnvironmentCIRunsIn(t *testing.T) {
+func TestReleaseWorkflowUsesTagPushesAndJobScopedPermissions(t *testing.T) {
 	raw, err := os.ReadFile("../../.github/workflows/release.yml")
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	var wf struct {
-		Permissions map[string]string `yaml:"permissions"`
+		On          map[string]map[string][]string `yaml:"on"`
+		Permissions map[string]string              `yaml:"permissions"`
 		Jobs        map[string]struct {
-			Needs       any               `yaml:"needs"`
 			Permissions map[string]string `yaml:"permissions"`
 			Steps       []struct {
 				Run string `yaml:"run"`
@@ -36,46 +29,41 @@ func TestTheReleaseSuiteRunsInTheEnvironmentCIRunsIn(t *testing.T) {
 	if err := yaml.Unmarshal(raw, &wf); err != nil {
 		t.Fatal(err)
 	}
+	push := wf.On["push"]
+	if len(wf.On) != 1 || len(push) != 1 || !slices.Equal(push["tags"], []string{"v*"}) {
+		t.Errorf("release triggers = %v, want only pushes of v* tags", wf.On)
+	}
+	if wf.Permissions == nil || len(wf.Permissions) != 0 {
+		t.Errorf("workflow permissions = %v, want an explicit empty permissions map", wf.Permissions)
+	}
+	releasePermissions := map[string]string{"contents": "write", "id-token": "write"}
+	if got := wf.Jobs["release"].Permissions; !maps.Equal(got, releasePermissions) {
+		t.Errorf("release job permissions = %v, want %v", got, releasePermissions)
+	}
 
-	// Find whichever job runs the suite, rather than assuming its name.
-	var testJob string
+	// OIDC changes the test environment by setting ACTIONS_ID_TOKEN_REQUEST_URL.
+	// That difference caused the suites for v0.3.0 and v0.3.1 to fail on tags.
+	var foundTests bool
+	testPermissions := map[string]string{"contents": "read"}
 	for name, job := range wf.Jobs {
+		if name != "release" {
+			for permission, access := range job.Permissions {
+				if access == "write" {
+					t.Errorf("job %q grants %s: write, want write permissions scoped to the release job", name, permission)
+				}
+			}
+		}
 		for _, s := range job.Steps {
-			if s.Run != "" && contains(s.Run, "go test") {
-				testJob = name
+			if strings.Contains(s.Run, "go test") {
+				foundTests = true
+				if !maps.Equal(job.Permissions, testPermissions) {
+					t.Errorf("test job %q permissions = %v, want %v", name, job.Permissions, testPermissions)
+				}
 			}
 		}
 	}
-	if testJob == "" {
+	if !foundTests {
 		t.Fatal("no job in release.yml runs the test suite; a tag can be moved, " +
 			"so this is the last check before artifacts exist that anyone will trust")
 	}
-
-	job := wf.Jobs[testJob]
-	if job.Permissions == nil {
-		t.Fatalf("job %q inherits the workflow's permissions, which include %v:\n"+
-			"\tid-token sets ACTIONS_ID_TOKEN_REQUEST_URL, which CI does not set,\n"+
-			"\tso a test reading the environment fails only once a tag is pushed",
-			testJob, keys(wf.Permissions))
-	}
-	if _, granted := job.Permissions["id-token"]; granted {
-		t.Errorf("job %q grants id-token, so it does not run in CI's environment", testJob)
-	}
-}
-
-func contains(s, sub string) bool {
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return true
-		}
-	}
-	return false
-}
-
-func keys(m map[string]string) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	return out
 }
