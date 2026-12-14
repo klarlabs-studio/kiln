@@ -5,33 +5,54 @@ import (
 	"crypto/ecdsa"
 	"crypto/rand"
 	"crypto/sha256"
-	"os"
-	"path/filepath"
+	"encoding/json"
+	"encoding/pem"
 	"testing"
 )
 
-// The fixtures were written by `cosign generate-key-pair` (v3.1.6) with an
-// empty password, for these tests only.
-func fixture(t *testing.T, name string) []byte {
-	t.Helper()
-	b, err := os.ReadFile(filepath.Join("testdata", name)) //nolint:gosec // test fixture
+// TestGeneratedKeysUseCosignsFormat pins the envelope cosign writes, as read
+// from `cosign generate-key-pair` (v3.1.6): scrypt N=65536, r=8, p=1 with a
+// 32-byte salt, NaCl secretbox with a 24-byte nonce, inside an "ENCRYPTED
+// SIGSTORE PRIVATE KEY" block. No cosign-written private key is committed:
+// even a throwaway one is a private key in the tree. That cosign derives the
+// same public key from a generated key, and signs with it, was checked by
+// hand against cosign v3.1.6 (kiln #185).
+func TestGeneratedKeysUseCosignsFormat(t *testing.T) {
+	privPEM, _, err := Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return b
-}
-
-func TestReadsAKeyCosignWrote(t *testing.T) {
-	priv, err := Decrypt(fixture(t, "test-only-cosign.key"), nil)
-	if err != nil {
-		t.Fatalf("Decrypt: %v", err)
+	block, _ := pem.Decode(privPEM)
+	if block == nil || block.Type != privateType {
+		t.Fatalf("block type = %v", block)
 	}
-	pub, err := PublicPEM(priv)
-	if err != nil {
+	var s sealed
+	if err := json.Unmarshal(block.Bytes, &s); err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(bytes.TrimSpace(pub), bytes.TrimSpace(fixture(t, "test-only-cosign.pub"))) {
-		t.Fatalf("derived public key differs from cosign's:\n%s", pub)
+	p := s.KDF.Params
+	if s.KDF.Name != "scrypt" || p.N != 65536 || p.R != 8 || p.P != 1 || len(s.KDF.Salt) != 32 {
+		t.Errorf("kdf = %+v", s.KDF)
+	}
+	if s.Cipher.Name != "nacl/secretbox" || len(s.Cipher.Nonce) != 24 {
+		t.Errorf("cipher = %+v", s.Cipher)
+	}
+	// The JSON field names are cosign's; a rename here breaks cosign.
+	var raw map[string]any
+	if err := json.Unmarshal(block.Bytes, &raw); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"kdf", "cipher", "ciphertext"} {
+		if raw[k] == nil {
+			t.Errorf("no %q field", k)
+		}
+	}
+	kdf, _ := raw["kdf"].(map[string]any)
+	params, _ := kdf["params"].(map[string]any)
+	for _, k := range []string{"N", "r", "p"} {
+		if _, ok := params[k]; !ok {
+			t.Errorf("kdf.params has no %q", k)
+		}
 	}
 }
 
@@ -61,10 +82,13 @@ func TestGenerateRoundTripsAndSigns(t *testing.T) {
 }
 
 func TestAWrongPasswordOrTamperingIsRefused(t *testing.T) {
-	if _, err := Decrypt(fixture(t, "test-only-cosign.key"), []byte("not-empty")); err == nil {
+	key, _, err := Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Decrypt(key, []byte("not-empty")); err == nil {
 		t.Error("decrypted with the wrong password")
 	}
-	key := fixture(t, "test-only-cosign.key")
 	// Inside the base64 body, past the header and any preamble.
 	key[bytes.Index(key, []byte("-----\n"))+60] ^= 1
 	if _, err := Decrypt(key, nil); err == nil {
@@ -76,7 +100,10 @@ func TestAWrongPasswordOrTamperingIsRefused(t *testing.T) {
 }
 
 func TestFingerprintIsStable(t *testing.T) {
-	pub := fixture(t, "test-only-cosign.pub")
+	_, pub, err := Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
 	a, err := Fingerprint(pub)
 	if err != nil {
 		t.Fatal(err)
