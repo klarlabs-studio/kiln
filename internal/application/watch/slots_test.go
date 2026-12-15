@@ -33,6 +33,16 @@ func (s *fakeSlots) TryAcquire(string) (ports.BuildSlot, error) {
 	return s.take()
 }
 
+func (s *fakeSlots) Probe() error {
+	if s.failWith != nil {
+		return s.failWith
+	}
+	if s.free == 0 {
+		return ports.ErrNoBuildSlot
+	}
+	return nil
+}
+
 func (s *fakeSlots) take() (ports.BuildSlot, error) {
 	if s.failWith != nil {
 		return nil, s.failWith
@@ -178,6 +188,8 @@ func (c *cancellingSlots) TryAcquire(string) (ports.BuildSlot, error) {
 	c.cancel()
 	return nil, ports.ErrNoBuildSlot
 }
+
+func (*cancellingSlots) Probe() error { return ports.ErrNoBuildSlot }
 
 func TestNoSlotsMeansNoLimit(t *testing.T) {
 	f := newFixture(t)

@@ -15,7 +15,9 @@ All notable changes to kiln are documented here. The format follows
   process of the user (`<slot dir>/queue`). The build at the head reads the
   load and takes a slot only when it can start at once. While it waits for
   the load it keeps its place and holds no slot. A box with a backlog rejoins
-  at the back after each job, so boxes take turns. `kiln run` and MCP
+  at the back after each job, so boxes take turns. A high load while a
+  slot is held counts as waiting for the slot, since the running build
+  causes it. `kiln run` and MCP
   `kiln_run` use the same admission and now also wait for the load
   (`KILN_ADMIT_LOAD`, `KILN_ADMIT_WAIT`). A run still held at the end exits
   75 (#182).

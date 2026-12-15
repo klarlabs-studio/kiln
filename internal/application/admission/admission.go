@@ -62,9 +62,15 @@ type Gate struct {
 // so neither a build that joined later nor one that polled at the right
 // moment starts ahead of it.
 //
-// It returns ports.ErrNoBuildSlot when SlotWait runs out, ports.ErrMachineLoaded
-// when LoadWait runs out, and ctx's error when it is cancelled. Neither of the
-// first two judges the commit: nothing ran.
+// Each look names what the build is waiting for, and the time until the next
+// look is charged to that reason's bound. A busy slot is the reason whenever
+// one is held — including when the load is high, because a running build
+// loads the machine itself, and a wait behind it is a wait for its slot, not
+// for somebody else's work to stop. The load is the reason when it is high
+// and a slot is free. So a build is deferred with ports.ErrNoBuildSlot when
+// SlotWait runs out, with ports.ErrMachineLoaded when LoadWait runs out, and
+// ends with ctx's error when it is cancelled. Neither deferral judges the
+// commit: nothing ran.
 //
 // kv is logged with every line, to say which build is waiting.
 func (g Gate) Admit(ctx context.Context, holder string, kv ...any) (ports.BuildSlot, error) {
@@ -77,6 +83,11 @@ func (g Gate) Admit(ctx context.Context, holder string, kv ...any) (ports.BuildS
 	w := waiter{gate: g, holder: holder, log: g.logger().With(kv...)}
 	last := time.Now()
 	for {
+		// Before every look, the first included: a cancelled call never
+		// takes a slot it would only have to give back.
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		slot, done, err := w.look(ticket)
 		if done {
 			return slot, err
@@ -91,6 +102,18 @@ func (g Gate) Admit(ctx context.Context, holder string, kv ...any) (ports.BuildS
 	}
 }
 
+// reason is what a waiting build is waiting for.
+type reason int
+
+const (
+	// forSlot: a slot is held, or builds ahead in line are about to take
+	// the free one. Charged to SlotWait.
+	forSlot reason = iota + 1
+	// forLoad: the load is high and a slot is free, so only something
+	// besides kiln's own builds holds the line. Charged to LoadWait.
+	forLoad
+)
+
 // waiter is one build's wait: what it is waiting for and how long it has
 // waited for each.
 type waiter struct {
@@ -98,26 +121,26 @@ type waiter struct {
 	holder string
 	log    ports.Logger
 
-	// forLoad is true while the build is first in line and held only by
-	// the load. The time it spends so counts against LoadWait; any other
-	// waiting counts against SlotWait.
-	forLoad    bool
+	why        reason
 	loadWaited time.Duration
 	slotWaited time.Duration
-	// Each reason is said once when the wait for it begins, not every poll.
-	saidQueue, saidLoad, saidSlot bool
+	// The last line logged, so each reason is said when the wait for it
+	// begins and not every poll.
+	said string
 	// What the last look saw, for the error a wait that runs out ends with.
-	lastBusy  error
-	lastAhead []string
+	load  float64
+	busy  error
+	ahead []string
 }
 
 // spent charges d to whatever the build was waiting for.
 func (w *waiter) spent(d time.Duration) {
-	if w.forLoad {
+	switch w.why {
+	case forLoad:
 		w.loadWaited += d
-		return
+	case forSlot:
+		w.slotWaited += d
 	}
-	w.slotWaited += d
 }
 
 // look is one pass: done reports that the wait is over, with a slot or an
@@ -128,64 +151,112 @@ func (w *waiter) look(ticket ports.QueueTicket) (ports.BuildSlot, bool, error) {
 	if err != nil {
 		return nil, true, err
 	}
-	if len(ahead) > 0 {
-		w.forLoad = false
-		w.lastAhead = ahead
-		if !w.saidQueue {
-			w.saidQueue = true
-			w.log.Info("waiting for a build slot", "queued_ahead", len(ahead), "first", ahead[0])
+	w.ahead = ahead
+	load, high := g.loaded(w.log)
+	w.load = load
+
+	if len(ahead) == 0 && !high {
+		slot, err := g.trySlot(w.holder)
+		if err == nil && w.loadWaited > 0 {
+			w.log.Info("machine load dropped; starting", "waited", w.loadWaited.Round(time.Second))
 		}
-		return nil, w.slotTimeUp(), w.noSlot()
+		if !errors.Is(err, ports.ErrNoBuildSlot) {
+			return slot, true, err
+		}
+		w.busy = err
+		return w.waitFor(forSlot)
 	}
 
-	if load, held := g.loaded(w.log); held {
-		w.forLoad = true
-		if !w.saidLoad {
-			// Said before the wait, so a box that sits quiet explains
-			// itself.
-			w.saidLoad = true
-			w.log.Info("waiting for the machine load to drop",
-				"load_per_core", round(load), "start_below", g.Below, "wait", g.LoadWait)
-		}
+	if !high {
+		// Load is fine; the builds ahead go first.
+		w.busy = nil
+		return w.waitFor(forSlot)
+	}
+
+	// The load is high. If a slot is held, the build holding it is most
+	// likely what loads the machine: wait for the slot.
+	switch err := g.probeSlot(); {
+	case errors.Is(err, ports.ErrNoBuildSlot):
+		w.busy = err
+		return w.waitFor(forSlot)
+	case err != nil:
+		return nil, true, err
+	}
+	w.busy = nil
+	return w.waitFor(forLoad)
+}
+
+const (
+	saidLoad = "waiting for the machine load to drop"
+	saidSlot = "waiting for a build slot"
+)
+
+// waitFor records why the build waits, says so when the reason changes, and
+// ends the wait when that reason's bound has run out.
+func (w *waiter) waitFor(why reason) (ports.BuildSlot, bool, error) {
+	g := w.gate
+	w.why = why
+	msg, kv := saidSlot, w.slotDetail()
+	if why == forLoad {
+		msg = saidLoad
+		kv = []any{"load_per_core", round(w.load), "start_below", g.Below, "wait", g.LoadWait,
+			"queued_ahead", len(w.ahead)}
+	}
+	// Said before the wait, so a box that sits quiet explains itself.
+	if msg != w.said {
+		w.said = msg
+		w.log.Info(msg, kv...)
+	}
+
+	if why == forLoad {
 		if w.loadWaited >= g.LoadWait {
-			return nil, true, loadedErr(load, g.Below, w.loadWaited)
+			return nil, true, w.loadedErr()
 		}
 		return nil, false, nil
 	}
-	if w.saidLoad {
-		w.log.Info("machine load dropped; starting", "waited", w.loadWaited.Round(time.Second))
-		w.saidLoad = false
+	if w.slotWaited >= g.SlotWait {
+		return nil, true, w.noSlot()
 	}
-	w.forLoad = false
-
-	slot, err := g.trySlot(w.holder)
-	if !errors.Is(err, ports.ErrNoBuildSlot) {
-		return slot, true, err
-	}
-	w.lastBusy = err
-	if !w.saidSlot {
-		w.saidSlot = true
-		w.log.Info("waiting for a build slot", "busy", err)
-	}
-	return nil, w.slotTimeUp(), w.noSlot()
+	return nil, false, nil
 }
 
-func (w *waiter) slotTimeUp() bool {
-	return w.slotWaited >= w.gate.SlotWait
+// slotDetail says what holds the slot: its holders when they are known, the
+// line ahead otherwise.
+func (w *waiter) slotDetail() []any {
+	kv := []any{"queued_ahead", len(w.ahead)}
+	if len(w.ahead) > 0 {
+		kv = append(kv, "first", w.ahead[0])
+	}
+	if w.busy != nil {
+		kv = append(kv, "busy", w.busy)
+	}
+	return kv
 }
 
 // noSlot is the error a wait that ran out of SlotWait ends with: the slots'
-// own answer naming who holds them when the build got as far as asking, the
-// queue ahead of it when it did not.
+// own answer naming who holds them when that is what held the build, the
+// line ahead of it when it was not.
 func (w *waiter) noSlot() error {
-	if w.lastBusy != nil {
-		return w.lastBusy
+	if w.busy != nil {
+		return w.busy
 	}
-	if len(w.lastAhead) > 0 {
+	if len(w.ahead) > 0 {
 		return fmt.Errorf("%w: %d build(s) queued ahead, first %s",
-			ports.ErrNoBuildSlot, len(w.lastAhead), w.lastAhead[0])
+			ports.ErrNoBuildSlot, len(w.ahead), w.ahead[0])
 	}
 	return ports.ErrNoBuildSlot
+}
+
+// loadedErr is the error a wait that ran out of LoadWait ends with, naming
+// the line ahead when the build was not yet first in it.
+func (w *waiter) loadedErr() error {
+	g := w.gate
+	err := fmt.Errorf("%w: %.2f per core, start below %.2f (KILN_ADMIT_LOAD), waited %s (KILN_ADMIT_WAIT)",
+		ports.ErrMachineLoaded, w.load, g.Below, w.loadWaited.Round(time.Millisecond))
+	if len(w.ahead) > 0 {
+		err = fmt.Errorf("%w, %d build(s) queued ahead", err, len(w.ahead))
+	}
+	return err
 }
 
 // loaded reads the load and reports whether it holds the build back. A load
@@ -201,6 +272,13 @@ func (g Gate) loaded(log ports.Logger) (float64, bool) {
 		return 0, false
 	}
 	return load, load >= g.Below
+}
+
+func (g Gate) probeSlot() error {
+	if g.Slots == nil {
+		return nil
+	}
+	return g.Slots.Probe()
 }
 
 func (g Gate) trySlot(holder string) (ports.BuildSlot, error) {
@@ -233,11 +311,6 @@ func (g Gate) logger() ports.Logger {
 		return ports.DiscardLogger()
 	}
 	return g.Log
-}
-
-func loadedErr(load, threshold float64, waited time.Duration) error {
-	return fmt.Errorf("%w: %.2f per core, start below %.2f (KILN_ADMIT_LOAD), waited %s (KILN_ADMIT_WAIT)",
-		ports.ErrMachineLoaded, load, threshold, waited.Round(time.Millisecond))
 }
 
 // round keeps a load readable in the log: two decimals say all there is.

@@ -70,6 +70,15 @@ func (m *machine) TryAcquire(holder string) (ports.BuildSlot, error) {
 	return &slot{m: m, holder: holder}, nil
 }
 
+func (m *machine) Probe() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.free == 0 {
+		return fmt.Errorf("%w: in use by %s", ports.ErrNoBuildSlot, strings.Join(m.holders, "; "))
+	}
+	return nil
+}
+
 func (m *machine) Join(holder string) (ports.QueueTicket, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -291,8 +300,10 @@ func TestTheHeadOfTheLineTakesTheFreedSlot(t *testing.T) {
 	if err := <-b; err != nil {
 		t.Errorf("box-b: %v", err)
 	}
-	if err := <-c; !errors.Is(err, context.Canceled) {
-		t.Errorf("box-c: %v, want it still waiting in line when cancelled", err)
+	// c was still in line; the cancel may land before or just after b's
+	// release frees the slot for it.
+	if err := <-c; err != nil && !errors.Is(err, context.Canceled) {
+		t.Errorf("box-c: %v", err)
 	}
 }
 
@@ -342,7 +353,7 @@ func TestAFullMachineDefersAfterTheSlotWaitAndNamesTheHolder(t *testing.T) {
 }
 
 func TestAWaitBehindTheLineDefersNamingTheFirstInLine(t *testing.T) {
-	m := newMachine(6)
+	m := newMachine(0.5)
 	g := m.gate(nil)
 	first, _ := m.Join("kiln watch /boxes/first")
 	defer func() { _ = first.Leave() }()
@@ -403,6 +414,108 @@ func (brokenSlots) TryAcquire(string) (ports.BuildSlot, error) {
 	return nil, errors.New("permission denied")
 }
 
+func (brokenSlots) Probe() error { return errors.New("permission denied") }
+
 type loadFunc func() (float64, error)
 
 func (f loadFunc) PerCore() (float64, error) { return f() }
+
+// A running build loads the machine itself. The build next in line waits for
+// its slot, charged to the slot wait, and does not give up after the load
+// wait for a "machine load" that is the running build's own.
+func TestABuildBehindARunningOneWaitsForTheSlotNotTheLoad(t *testing.T) {
+	m := newMachine(6)
+	running, _ := m.TryAcquire("kiln watch /boxes/running")
+	var logs syncBuffer
+	g := m.gate(obs.NewTo(&logs, "info"))
+	g.LoadWait = 10 * time.Millisecond
+
+	done := build(t.Context(), g, "box-a", closed())
+	time.Sleep(100 * time.Millisecond) // ten load waits
+	select {
+	case err := <-done:
+		t.Fatalf("gave up behind a running build: %v", err)
+	default:
+	}
+	if !strings.Contains(logs.String(), "waiting for a build slot") ||
+		strings.Contains(logs.String(), "waiting for the machine load") {
+		t.Errorf("the log should name the busy slot, not the load:\n%s", logs.String())
+	}
+
+	// The build ends and takes its load with it.
+	m.setLoad(0.5)
+	_ = running.Release()
+	if err := <-done; err != nil {
+		t.Fatalf("box-a: %v", err)
+	}
+}
+
+func TestABusySlotOnALoadedMachineDefersAsAFullMachine(t *testing.T) {
+	m := newMachine(6)
+	running, _ := m.TryAcquire("kiln watch /boxes/running")
+	defer func() { _ = running.Release() }()
+	g := m.gate(nil)
+	g.LoadWait = time.Hour
+	g.SlotWait = 10 * time.Millisecond
+
+	_, err := g.Admit(t.Context(), "box-a")
+	if !errors.Is(err, ports.ErrNoBuildSlot) || !strings.Contains(err.Error(), "/boxes/running") {
+		t.Fatalf("err = %v, want ErrNoBuildSlot naming the running build", err)
+	}
+}
+
+// Behind the head, a high load with a free slot is what holds the whole
+// line, and the waiter says so rather than "no build slot free".
+func TestALineHeldByTheLoadSaysTheLoad(t *testing.T) {
+	m := newMachine(6)
+	first, _ := m.Join("kiln watch /boxes/first")
+	defer func() { _ = first.Leave() }()
+	var logs bytes.Buffer
+	g := m.gate(obs.NewTo(&logs, "info"))
+	g.LoadWait = 10 * time.Millisecond
+
+	_, err := g.Admit(t.Context(), "box-a")
+	if !errors.Is(err, ports.ErrMachineLoaded) || !strings.Contains(err.Error(), "queued ahead") {
+		t.Fatalf("err = %v, want ErrMachineLoaded naming the line ahead", err)
+	}
+	if !strings.Contains(logs.String(), "waiting for the machine load to drop") {
+		t.Errorf("the log should name the load:\n%s", logs.String())
+	}
+}
+
+func TestACancelledCallTakesNoSlot(t *testing.T) {
+	m := newMachine(0.5)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if _, err := m.gate(nil).Admit(ctx, "box-a"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if got := m.order(); len(got) != 0 {
+		t.Errorf("a cancelled call took a slot: %v", got)
+	}
+}
+
+func closed() chan struct{} {
+	c := make(chan struct{})
+	close(c)
+	return c
+}
+
+// syncBuffer is a log a test can read while a waiting build writes to it.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}

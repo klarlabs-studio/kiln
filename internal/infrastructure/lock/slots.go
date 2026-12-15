@@ -3,6 +3,7 @@ package lock
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -64,6 +65,48 @@ func (s *Slots) TryAcquire(holder string) (ports.BuildSlot, error) {
 	}
 	return nil, fmt.Errorf("%w: %d of %d in use by %s",
 		ports.ErrNoBuildSlot, s.n, s.n, s.holders())
+}
+
+// Probe reports whether a slot is free without keeping one. It takes each
+// slot's lock for as long as one flock call and its release, writing nothing,
+// so a holder record is never touched. A TryAcquire elsewhere that lands in
+// that instant finds the slot busy and looks again at its next poll.
+func (s *Slots) Probe() error {
+	if s.n <= 0 {
+		return nil
+	}
+	for i := range s.n {
+		free, err := probe(s.path(i))
+		if err != nil {
+			return err
+		}
+		if free {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: %d of %d in use by %s",
+		ports.ErrNoBuildSlot, s.n, s.n, s.holders())
+}
+
+// probe reports whether the lock at path is free. A slot never taken has no
+// file yet, and is free.
+func probe(path string) (bool, error) {
+	f, err := os.OpenFile(path, os.O_RDWR, 0) //nolint:gosec // a slot path kiln names itself
+	if errors.Is(err, fs.ErrNotExist) {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("slots: open %s: %w", path, err)
+	}
+	defer func() { _ = f.Close() }()
+	switch err := tryFlock(f); {
+	case errors.Is(err, errWouldBlock):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("slots: %s: %w", path, err)
+	}
+	_ = unflock(f)
+	return true, nil
 }
 
 func (s *Slots) path(i int) string {

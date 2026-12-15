@@ -67,8 +67,11 @@ func TestTheQueueIsFirstComeFirstServed(t *testing.T) {
 	for _, tk := range []interface{ Leave() error }{b, c, again} {
 		_ = tk.Leave()
 	}
-	if entries, _ := os.ReadDir(q.dir); len(entries) != 0 {
-		t.Errorf("the line left %d file(s) behind", len(entries))
+	entries, _ := os.ReadDir(q.dir)
+	for _, e := range entries {
+		if e.Name() != seqFile {
+			t.Errorf("the line left %s behind", e.Name())
+		}
 	}
 }
 
@@ -78,9 +81,9 @@ func TestATicketWhoseOwnerDiedLeavesTheLine(t *testing.T) {
 	dir := t.TempDir()
 	q := NewQueue(dir)
 
-	// A ticket named as Join names one, joined long ago, held by another
+	// A ticket named as Join names one, first in line, held by another
 	// process.
-	path := filepath.Join(dir, fmt.Sprintf("%020d-%010d-%010d", 1, 1, 1))
+	path := filepath.Join(dir, fmt.Sprintf("%020d", 1))
 	held := make(chan struct{})
 	cmd := holderSubprocess(t, path)
 	if err := cmd.Start(); err != nil {
@@ -141,5 +144,42 @@ func TestTicketsJoinedInOneProcessKeepTheirOrder(t *testing.T) {
 	}
 	for _, tk := range tickets {
 		_ = tk.Leave()
+	}
+}
+
+// The line is numbered by a counter, not the clock: a clock stepped back
+// cannot put a newcomer ahead, and a number is not handed out twice.
+func TestTheLineIsNumberedByACounterNotTheClock(t *testing.T) {
+	dir := t.TempDir()
+	q := NewQueue(dir)
+
+	a, err := q.Join("kiln watch /boxes/a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := a.(*Ticket).name
+	_ = a.Leave()
+
+	// The line is empty again; the next ticket still comes after.
+	b, err := q.Join("kiln watch /boxes/b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Leave() }()
+	if b.(*Ticket).name <= first {
+		t.Errorf("ticket %s after %s: a number was reused or went backwards", b.(*Ticket).name, first)
+	}
+
+	// A lost counter does not hand out a number already in line.
+	if err := os.Remove(filepath.Join(dir, seqFile)); err != nil {
+		t.Fatal(err)
+	}
+	c, err := q.Join("kiln watch /boxes/c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Leave() }()
+	if got := aheadOf(t, c); len(got) != 1 || !strings.Contains(got[0], "/boxes/b") {
+		t.Errorf("after the counter was lost, c has %v ahead, want b", got)
 	}
 }

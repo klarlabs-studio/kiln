@@ -3,13 +3,13 @@ package lock
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
-	"sync/atomic"
-	"time"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
 )
@@ -18,11 +18,14 @@ import (
 // locked file per waiting build, in a directory every kiln process of the
 // user shares.
 //
-// A ticket's name is the time it joined, then the process and a counter, all
-// zero-padded, so the directory listing sorted by name is the line. The file
-// is held with the same flock as a slot, for the same reason: a box agent
-// killed while it waits leaves the line with its process. A ticket whose lock
-// can be taken has no living owner, and whoever finds it removes it.
+// A ticket's name is its number in line, zero-padded, so the directory
+// listing sorted by name is the line. Numbers come from a counter kept in the
+// directory and taken under a lock, not from the clock: a clock stepped back
+// by NTP or a sleeping laptop would otherwise let a newcomer join ahead of a
+// build that had waited. The file is held with the same flock as a slot, for
+// the same reason: a box agent killed while it waits leaves the line with its
+// process. A ticket whose lock can be taken has no living owner, and whoever
+// finds it removes it.
 type Queue struct {
 	dir string
 }
@@ -40,19 +43,36 @@ func QueueDirFor(slotDir string) string {
 	return filepath.Join(slotDir, "queue")
 }
 
-// joined numbers this process's tickets, so two joins in the same clock tick
-// still get distinct names in the order they were made.
-var joined atomic.Uint64
+// seqFile holds the last number handed out. Hidden, so it is never mistaken
+// for a ticket.
+const seqFile = ".seq"
 
 // Join puts holder at the back of the line.
 //
-// The ticket is locked under a hidden name and only then renamed into the
-// line. A ticket visible in the line is always locked by its owner, so a
-// sweeper can never mistake one that is being created for one whose owner
+// Under the counter's lock, so numbers are handed out and tickets appear in
+// the same order. The ticket is locked under a hidden name and only then
+// renamed into the line: a ticket visible in the line is always locked by its
+// owner, so a sweeper can never mistake one being created for one whose owner
 // died.
 func (q *Queue) Join(holder string) (ports.QueueTicket, error) {
-	n := joined.Add(1)
-	name := fmt.Sprintf("%020d-%010d-%010d", time.Now().UnixNano(), os.Getpid(), n)
+	if err := os.MkdirAll(q.dir, 0o750); err != nil {
+		return nil, fmt.Errorf("queue: %w", err)
+	}
+	seq, err := os.OpenFile(filepath.Join(q.dir, seqFile), os.O_RDWR|os.O_CREATE, 0o600) //nolint:gosec // kiln's own queue directory
+	if err != nil {
+		return nil, fmt.Errorf("queue: %w", err)
+	}
+	defer func() { _ = seq.Close() }()
+	if err := flock(seq); err != nil {
+		return nil, fmt.Errorf("queue: lock the counter: %w", err)
+	}
+	defer func() { _ = unflock(seq) }()
+
+	n, err := q.next(seq)
+	if err != nil {
+		return nil, err
+	}
+	name := fmt.Sprintf("%020d", n)
 	hidden := filepath.Join(q.dir, "."+name)
 	l, err := TryAcquire(hidden, holder)
 	if err != nil {
@@ -66,6 +86,35 @@ func (q *Queue) Join(holder string) (ports.QueueTicket, error) {
 	}
 	l.path = final
 	return &Ticket{lock: l, name: name, dir: q.dir}, nil
+}
+
+// next advances the counter in seq, which the caller holds locked. Past the
+// largest ticket in the directory too, so a lost or reset counter never hands
+// out a number already in line, and a number is never reused while a file
+// still carries it.
+func (q *Queue) next(seq *os.File) (uint64, error) {
+	raw, err := io.ReadAll(seq)
+	if err != nil {
+		return 0, fmt.Errorf("queue: read the counter: %w", err)
+	}
+	last, _ := strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 64)
+	entries, err := os.ReadDir(q.dir)
+	if err != nil {
+		return 0, fmt.Errorf("queue: %w", err)
+	}
+	for _, e := range entries {
+		if n, err := strconv.ParseUint(e.Name(), 10, 64); err == nil {
+			last = max(last, n)
+		}
+	}
+	n := last + 1
+	if err := seq.Truncate(0); err != nil {
+		return 0, fmt.Errorf("queue: write the counter: %w", err)
+	}
+	if _, err := seq.WriteAt([]byte(strconv.FormatUint(n, 10)), 0); err != nil {
+		return 0, fmt.Errorf("queue: write the counter: %w", err)
+	}
+	return n, nil
 }
 
 // Ticket is one held place in the Queue.
@@ -123,8 +172,8 @@ func sweep(path string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("queue: %s: %w", path, err)
 	}
-	// Ours now, so its owner is gone. Names are never reused, so the name
-	// still means this file.
+	// Ours now, so its owner is gone. A number is not handed out again while
+	// a file carries it, so the name still means this file.
 	_ = os.Remove(path)
 	_ = unflock(f)
 	return false, nil

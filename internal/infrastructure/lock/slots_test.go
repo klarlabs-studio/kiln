@@ -52,6 +52,34 @@ func TestABusyMachineNamesWhoHoldsTheSlots(t *testing.T) {
 	}
 }
 
+func TestProbeSaysWhetherASlotIsFreeAndKeepsNone(t *testing.T) {
+	s := newTestSlots(t, 1)
+	if err := s.Probe(); err != nil {
+		t.Fatalf("a never-used machine probed busy: %v", err)
+	}
+	held, err := s.TryAcquire("kiln watch /boxes/api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Probe(); !errors.Is(err, ports.ErrNoBuildSlot) || !strings.Contains(err.Error(), "/boxes/api") {
+		t.Errorf("Probe on a full machine = %v, want ErrNoBuildSlot naming the holder", err)
+	}
+	// The probe left the holder record alone.
+	if h := ReadHolder(filepath.Join(s.dir, "0")); !strings.Contains(h.Command, "/boxes/api") {
+		t.Errorf("holder after a probe = %+v", h)
+	}
+	_ = held.Release()
+	if err := s.Probe(); err != nil {
+		t.Errorf("a released slot probed busy: %v", err)
+	}
+	// And kept nothing: the slot is still there to take.
+	again, err := s.TryAcquire("kiln watch /boxes/web")
+	if err != nil {
+		t.Fatalf("a probe kept the slot: %v", err)
+	}
+	_ = again.Release()
+}
+
 func TestZeroSlotsMeansUnlimited(t *testing.T) {
 	s := newTestSlots(t, 0)
 

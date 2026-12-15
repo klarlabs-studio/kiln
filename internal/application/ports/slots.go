@@ -29,6 +29,11 @@ var ErrNoBuildSlot = errors.New("no build slot free on this machine")
 type BuildSlots interface {
 	// TryAcquire takes a free slot without waiting, or returns ErrNoBuildSlot.
 	TryAcquire(holder string) (BuildSlot, error)
+	// Probe reports whether a slot is free without keeping one: nil when one
+	// is, ErrNoBuildSlot naming the holders when none is. A build that may
+	// not start yet asks this to tell a machine loaded by the build holding
+	// the slot from a machine loaded by something else.
+	Probe() error
 }
 
 // BuildQueue orders the builds on one machine that are waiting to start,

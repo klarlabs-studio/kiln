@@ -242,7 +242,8 @@ dies. A slot is held around the build only — fetching and discovery are free.
 
 Builds waiting to start wait **in line**, first come first served, across every
 repository and process of the user: one `flock`ed ticket per waiting build in
-`<slot dir>/queue`, named by the time it joined. Only the build at the head of
+`<slot dir>/queue`, numbered by a counter kept there (not the clock, so a clock
+stepped back cannot let a newcomer in ahead). Only the build at the head of
 the line takes a slot; a build that joins later, or happens to look the moment
 a slot frees, does not start ahead of one that has waited. A box with a backlog
 gives its slot back after each job and rejoins at the back, so the boxes on a
@@ -281,6 +282,11 @@ If the load is still high at the end, the build leaves the line and is
 nothing in the ledger, the rest of the tick deferred without waiting again,
 and the next tick tries again; `kiln run` exits 75. The 10-minute bound plus
 the 15-minute wait for a turn keeps a tick inside the half-hour box interval.
+
+A high load while a slot is held counts as waiting for the slot, not for the
+load: the running build is most likely what loads the machine. Only a high load
+with a slot free counts against `KILN_ADMIT_WAIT`, and a build deferred for it
+says `machine load`. That holds for the builds further back in line too.
 
 The waiting build holds its turn, not a slot. Before #182 it waited with the
 slot in hand, and one box waiting out load from work that was not kiln's held
