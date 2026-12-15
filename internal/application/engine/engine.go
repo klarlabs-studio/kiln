@@ -68,6 +68,10 @@ type Engine struct {
 	Publisher        ports.Publisher
 	ReleasePublisher ports.Publisher
 	Provenance       ports.ProvenanceVerifier
+	// Republisher publishes, with kiln's own git and token, the note warden
+	// wrote in this run when warden's own push failed (#193). Nil leaves
+	// the run to fail as a provenance failure, as before.
+	Republisher ports.NoteRepublisher
 	// Notes confirms that a passing gate's note reached the remote. Nil skips
 	// the confirmation, which is what a test that is not about it should get.
 	// See ports.NotePublication.
@@ -440,6 +444,9 @@ func (e *Engine) doProve(
 	}
 	if err == nil && !confirmed && e.expectsPublishedNote(req, policy) {
 		err = e.confirmPublished(ctx, req, log)
+		if errors.Is(err, ports.ErrProvenanceUnpublished) && !r.Skipped {
+			err = e.publishNote(ctx, req, err, log)
+		}
 	}
 
 	conclusion, title, summary := ports.ProveSummary(r.Skipped, verdict.Reason, err)
@@ -452,6 +459,45 @@ func (e *Engine) doProve(
 		return verdict, err
 	}
 	return verdict, nil
+}
+
+// notePushTimeout bounds kiln's own push of a note and the read of the
+// remote's that confirms it.
+const notePushTimeout = 2 * time.Minute
+
+// publishNote pushes the note warden wrote in this run, which warden could
+// not push itself, and confirms the remote holds that same note (#193).
+//
+// Warden pushes from inside the gate, whose environment holds no kiln
+// token, so on a box whose remote is HTTPS with kiln's token its push fails.
+// Kiln's own git holds the token and pushes instead. Not where warden posts
+// its own status: warden posts it only from a run in which it pushed the note,
+// so a note kiln pushed would leave it missing, and unpublished is returned.
+func (e *Engine) publishNote(ctx context.Context, req Request, unpublished error, log ports.Logger) error {
+	if e.Republisher == nil {
+		return unpublished
+	}
+	if posts, err := e.Republisher.WardenPostsStatus(ctx, req.Dir, req.SHA); err != nil || posts {
+		return unpublished
+	}
+	ctx, cancel := context.WithTimeout(ctx, notePushTimeout)
+	defer cancel()
+	remote := remoteOf(req)
+	log.Info("warden could not push its note; kiln publishes it", "remote", remote)
+	if err := e.Republisher.PushNote(ctx, req.Dir, remote, req.SHA); err != nil {
+		return fmt.Errorf("%w: kiln could not push the note for %s to %s either: %w",
+			ports.ErrProvenanceUnpublished, run.ShortSHA(req.SHA), remote, err)
+	}
+	same, err := e.Republisher.RemoteNoteMatches(ctx, req.Dir, remote, req.SHA)
+	switch {
+	case err != nil:
+		return fmt.Errorf("%w: could not confirm the note for %s is on %s: %w",
+			ports.ErrProvenanceUnpublished, run.ShortSHA(req.SHA), remote, err)
+	case !same:
+		return fmt.Errorf("%w: %s does not hold this box's note for %s after the push",
+			ports.ErrProvenanceUnpublished, remote, run.ShortSHA(req.SHA))
+	}
+	return nil
 }
 
 // expectsPublishedNote says whether this run's gate is one whose note must

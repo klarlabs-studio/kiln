@@ -26,6 +26,22 @@ All notable changes to kiln are documented here. The format follows
   whichever is first. A build that gives up still stops holding its place
   (#205).
 
+- **A box publishes its proof notes without an SSH agent (#193).** A box
+  whose remote was `git@github.com:` passed its gate and could not push
+  `refs/notes/warden` under launchd ("Permission denied (publickey)") because
+  the login agent did not hold its passphrase-protected key, and each failure
+  reran the whole gate. `kiln box install` now moves a github.com SSH remote
+  (fetch and push URL) to HTTPS, and refuses when git rewrites it back.
+  Kiln's own git reaches it with kiln's token (stored, `GITHUB_TOKEN`, or a
+  GitHub App installation token), given only to those commands and never to
+  the gate. When warden's push fails, kiln pushes the note warden wrote in
+  that run, on top of the remote's notes and never forced, unless warden posts
+  its own status. `--keep-ssh` keeps SSH for a key that needs no agent.
+  `kiln doctor` dry-runs the push with no terminal and no agent, flags a
+  remote only the agent gets through, and never prints a URL's credentials.
+  Existing boxes are not changed: see "Moving an existing box off SSH" in
+  `docs/operating.md`. A personal token now needs Contents: write.
+
 - **A box waiting for the machine's load no longer holds the build slot.**
   A build took the slot first and then waited for the load to drop, so one
   box held a 10-core Mac's only slot for 2h29m while fourteen others waited

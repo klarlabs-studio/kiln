@@ -65,6 +65,26 @@ type NotePublication interface {
 	Published(ctx context.Context, repoDir, remote, sha string) (bool, error)
 }
 
+// NoteRepublisher publishes a warden note the box already holds, for a gate
+// that passed and whose note did not reach the remote (#193, #188).
+//
+// None of it decides whether the note deserves publishing: the engine asks
+// the ProvenanceVerifier that first, and only for the exact commit.
+type NoteRepublisher interface {
+	// PushNote publishes the box's note for sha on remote, on top of the
+	// notes the remote already holds for other commits, never forced. A
+	// remote holding another note for sha is a conflict, returned as an
+	// error; a remote already holding this note is success.
+	PushNote(ctx context.Context, repoDir, remote, sha string) error
+	// RemoteNoteMatches reports whether remote holds, for sha, the very
+	// note the box holds. Present-but-different is false.
+	RemoteNoteMatches(ctx context.Context, repoDir, remote, sha string) (bool, error)
+	// WardenPostsStatus reports whether the commit's warden configuration
+	// publishes warden's own commit status, which only a warden run that
+	// pushed the note itself posts. Unknown is reported as true.
+	WardenPostsStatus(ctx context.Context, repoDir, sha string) (bool, error)
+}
+
 // ErrProvenanceUnpublished reports a gate that passed but whose note is not on
 // the remote, or could not be confirmed there.
 //
