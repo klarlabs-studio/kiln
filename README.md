@@ -303,7 +303,7 @@ See [`examples/pipeline.example.yaml`](examples/pipeline.example.yaml) for the G
 | `KILN_GOCACHE_MAX_SIZE` | Cap on that cache after dropping entries unused for 24h (default `10GiB`; `0` keeps only the 24h sweep) |
 | `KILN_MAX_PARALLEL` | Builds that may run at once on this machine, across every repository and process (default `1`; `0` disables). See [operating](docs/operating.md#concurrency). |
 | `KILN_OVERSUBSCRIBED_LOAD` | Load per core at or above which a gate failure is inconclusive and retried rather than held against the commit (default `3`; `0` disables). See [operating](docs/operating.md#inconclusive-the-machine-was-oversubscribed). |
-| `KILN_ADMIT_LOAD` | Load per core at or above which a `watch` / `poll` build waits before its gate starts (default `2`; `0` disables). See [operating](docs/operating.md#admission-waiting-for-the-machines-load). |
+| `KILN_ADMIT_LOAD` | Load per core at or above which a `watch` / `poll` build or a `kiln run` waits, in line and without a slot, before its gate starts (default `2`; `0` disables). See [operating](docs/operating.md#admission-waiting-for-the-machines-load). |
 | `KILN_ADMIT_WAIT` | How long such a build waits for the load to drop before it is deferred to the next tick (default `10m`; `0` defers at once). |
 | `KILN_SLOT_DIR` | Where the machine's build slots live (default `<user cache dir>/kiln/slots`). Every kiln meant to share the limit must use the same one. |
 | `KILN_TOOLGUARD_DIR` | Where the tool guard keeps the record of the binaries on `PATH` taken when each box's last fork run (and any run without secrets in flight) started (default `<user cache dir>/kiln/toolguard`). Every box of one user must use the same one. See [threat model](docs/threat-model.md) B2-E6. |

@@ -200,7 +200,7 @@ Runs nothing, prints the job list. Safe even on a box with no gate installed.
 | 3 | configuration or toolchain — a broken machine |
 | 64 | usage |
 | 69 | the box cannot build right now — too little free disk |
-| 75 | another kiln holds this repository, or every build slot stayed taken (`kiln run`) |
+| 75 | another kiln holds this repository, or the machine did not admit the build within the wait: every build slot stayed taken, or the load stayed high (`kiln run`) |
 
 2 and 3 are separated on purpose: 2 needs a developer to fix their code, 3
 needs an operator to fix a machine. Alert on 3 and 69.
@@ -240,11 +240,20 @@ So builds also take a **machine build slot**. `KILN_MAX_PARALLEL` (default
 repository lock it is released by the kernel when a build dies however it
 dies. A slot is held around the build only — fetching and discovery are free.
 
+Builds waiting to start wait **in line**, first come first served, across every
+repository and process of the user: one `flock`ed ticket per waiting build in
+`<slot dir>/queue`, numbered by a counter kept there (not the clock, so a clock
+stepped back cannot let a newcomer in ahead). Only the build at the head of
+the line takes a slot; a build that joins later, or happens to look the moment
+a slot frees, does not start ahead of one that has waited. A box with a backlog
+gives its slot back after each job and rejoins at the back, so the boxes on a
+machine take turns. A ticket whose process dies leaves the line with it.
+
 | Caller | Every slot taken |
 |---|---|
-| `kiln watch` / `poll` | waits up to 15 minutes for one, then **defers** the job: exit 0, `defer` in the output, nothing written to the ledger, so the commit is neither blamed nor backed off and the next tick builds it. Remaining jobs in the tick are deferred without waiting again. |
-| `kiln run` | waits up to 15 minutes, then refuses, exit 75, naming the holders |
-| `kilnd`, MCP | not limited |
+| `kiln watch` / `poll` | waits in line up to 15 minutes, then **defers** the job: exit 0, `defer` in the output, nothing written to the ledger, so the commit is neither blamed nor backed off and the next tick builds it. Remaining jobs in the tick are deferred without waiting again. |
+| `kiln run`, MCP `kiln_run` | waits in line up to 15 minutes, then refuses, exit 75, naming the holders or the build first in line |
+| `kilnd` | not limited |
 
 Every process sharing the limit must agree on `KILN_MAX_PARALLEL` and the slot
 directory: a kiln with `KILN_MAX_PARALLEL=2` uses slots 0 and 1, one with `1`
@@ -259,24 +268,32 @@ competes with the gate. Admission and the inconclusive verdict are for that.
 
 ### Admission: waiting for the machine's load
 
-With its slot in hand, a `kiln watch` / `poll` build reads the machine's
-one-minute load per core before the gate starts. At or above
-`KILN_ADMIT_LOAD` (default `2`; `0` turns admission off) it waits, reading the
-load every 15 seconds, for up to `KILN_ADMIT_WAIT` (default `10m`; `0` defers
-at once). The box log says so before it waits (`waiting for the machine load to
-drop`, with the load, the threshold and the bound) and again when it starts
-(`machine load dropped; starting`, with how long it waited).
+At the head of the line and **before it takes a slot**, a `kiln watch` /
+`poll` build, a `kiln run` and an MCP `kiln_run` read the machine's one-minute
+load per core. At or above `KILN_ADMIT_LOAD` (default `2`; `0` turns admission
+off) the build waits, keeping its place in line and holding no slot, for up to
+`KILN_ADMIT_WAIT` (default `10m`; `0` defers at once). The log says so before it
+waits (`waiting for the machine load to drop`, with the load, the threshold and
+the bound) and again when it starts (`machine load dropped; starting`, with how
+long it waited).
 
-If the load is still high at the end, the build gives back its slot and is
+If the load is still high at the end, the build leaves the line and is
 **deferred** exactly like a full machine: exit 0, `defer` in the output,
 nothing in the ledger, the rest of the tick deferred without waiting again,
-and the next tick tries again. The 10-minute bound plus the 15-minute slot
-wait keeps a tick inside the half-hour box interval.
+and the next tick tries again; `kiln run` exits 75. The 10-minute bound plus
+the 15-minute wait for a turn keeps a tick inside the half-hour box interval.
 
-The box waits holding its slot, so the boxes on a machine do not all queue for
-the same dip in load and start together. A load kiln cannot read (a platform
-other than macOS or Linux) admits the build. `kiln run`, `kilnd`, MCP and
-scheduled tasks are not held: an operator who asked for a run by name gets it.
+A high load while a slot is held counts as waiting for the slot, not for the
+load: the running build is most likely what loads the machine. Only a high load
+with a slot free counts against `KILN_ADMIT_WAIT`, and a build deferred for it
+says `machine load`. That holds for the builds further back in line too.
+
+The waiting build holds its turn, not a slot. Before #182 it waited with the
+slot in hand, and one box waiting out load from work that was not kiln's held
+the machine's only slot for 2h29m while fourteen boxes waited behind it. The
+line is what keeps the boxes from all starting together on the same dip in
+load: only its head may start. A load kiln cannot read (a platform other than
+macOS or Linux) admits the build. `kilnd` and scheduled tasks are not held.
 
 The start threshold sits below `KILN_OVERSUBSCRIBED_LOAD` (default `3`), so a
 gate that starts has headroom before its result would stop counting. Admission

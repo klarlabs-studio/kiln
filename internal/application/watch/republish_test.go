@@ -52,7 +52,7 @@ func TestAnUnpublishedProofIsRepublishedOnTheNextTickWithoutASlot(t *testing.T) 
 	notes := &proofBox{}
 	slots := &fakeSlots{free: 1}
 	proved := 0
-	f.watcher.Slots = slots
+	f.watcher.Admission.Slots = slots
 	f.watcher.Engine.Notes = notes
 	f.watcher.Engine.Republisher = notes
 	f.watcher.Engine.Prover = ports.ProveFunc(func(context.Context, ports.ProveRequest) error {
@@ -97,7 +97,7 @@ func TestAnUnpublishedProofIsRepublishedOnTheNextTickWithoutASlot(t *testing.T) 
 // A run that went through the slot records how long it queued for it.
 func TestAGateRunRecordsItsQueueTime(t *testing.T) {
 	f := newFixture(t)
-	f.watcher.Slots = &fakeSlots{free: 1}
+	f.watcher.Admission.Slots = &fakeSlots{free: 1}
 	res, err := f.watcher.Once(t.Context(), false)
 	if err != nil {
 		t.Fatal(err)

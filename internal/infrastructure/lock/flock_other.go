@@ -19,3 +19,7 @@ func tryFlock(*os.File) error {
 }
 
 func unflock(*os.File) error { return nil }
+
+func flock(*os.File) error {
+	return errors.New("locking is not implemented on this platform")
+}
