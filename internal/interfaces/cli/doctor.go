@@ -53,7 +53,7 @@ func runDoctor(ctx context.Context, args []string, io IO) error {
 		return checkPolicy(io, *policyPath)
 	}
 
-	deps, err := boot.Build(ctx, boot.Options{Dir: *dir, PipelinePath: *pipelinePath, GitCredential: !*configOnly})
+	deps, err := boot.Build(ctx, boot.Options{Dir: *dir, PipelinePath: *pipelinePath})
 	if err != nil {
 		return wrapExit(ExitConfig, err)
 	}
@@ -538,7 +538,7 @@ func (r *doctorReport) checkNotesPush(ctx context.Context, deps *boot.Deps) {
 	if remote == "" {
 		remote = "origin"
 	}
-	res := gitcred.Probe(ctx, deps.Runner, deps.Dir, remote)
+	res := gitcred.Probe(ctx, deps.GitRunner, deps.Dir, remote)
 	const remedy = "`kiln box install` moves a github.com SSH remote to HTTPS with kiln's token; " +
 		"or give the box a deploy key without a passphrase (core.sshCommand)"
 	switch res.Verdict {
@@ -550,10 +550,10 @@ func (r *doctorReport) checkNotesPush(ctx context.Context, deps *boot.Deps) {
 	case gitcred.ProbeNeedsAgent:
 		r.warn("%s (%s) accepts a push of %s only through this shell's SSH agent: a scheduled box "+
 			"may not have it, and then passes its gate and cannot publish the proof. %s",
-			remote, res.URL, provenance.NotesRef, remedy)
+			remote, gitcred.RedactURL(res.URL), provenance.NotesRef, remedy)
 	default:
 		r.fail("%s (%s) refused a dry-run push of %s with no terminal and no SSH agent: %s. %s",
-			remote, res.URL, provenance.NotesRef, res.Detail, remedy)
+			remote, gitcred.RedactURL(res.URL), provenance.NotesRef, res.Detail, remedy)
 	}
 }
 

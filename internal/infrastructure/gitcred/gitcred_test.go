@@ -1,9 +1,12 @@
 package gitcred
 
 import (
+	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -87,20 +90,89 @@ func TestGitHubHTTPS(t *testing.T) {
 	}
 }
 
-// fill asks git for the credential it would use for github.com.
-func fill(t *testing.T, dir string, env ...string) string {
+// fill asks git, through r, for the credential it would use for github.com.
+func fill(t *testing.T, r execx.Runner, dir string) string {
 	t.Helper()
-	cmd := exec.Command("git", "credential", "fill")
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), append([]string{"GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=", "SSH_ASKPASS="}, env...)...)
-	cmd.Stdin = strings.NewReader("protocol=https\nhost=github.com\n\n")
-	out, _ := cmd.Output()
-	return string(out)
+	env := append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=", "SSH_ASKPASS=")
+	res, _ := r.Run(t.Context(), execx.Cmd{Name: "git", Args: []string{"credential", "fill"}, Dir: dir, Env: env,
+		Stdin: strings.NewReader("protocol=https\nhost=github.com\n\n")})
+	return res.Stdout
 }
 
-// A fresh install moves a GitHub SSH remote to HTTPS, and git then finds the
-// password in kiln's variable and nowhere else: no agent, no prompt.
-func TestInstallSwitchesAGitHubSSHRemoteToTheTokenHelper(t *testing.T) {
+// shown is fill's output fit for a failure message: a developer's machine
+// can answer with its real credential, which must not reach a test log.
+func shown(out string) string {
+	return regexp.MustCompile(`(?m)^password=.*$`).ReplaceAllString(out, "password=<redacted>")
+}
+
+func tokenIs(tok string) func(context.Context) (string, error) {
+	return func(context.Context) (string, error) { return tok, nil }
+}
+
+// Review of #198: the token reaches kiln's own git and nothing else. Not the
+// process environment, which every trusted gate step inherits, and not any
+// command that is not git.
+func TestOnlyKilnsOwnGitSeesTheToken(t *testing.T) {
+	hermetic(t)
+	repo := gittest.New(t)
+	r := WithToken(execx.NewSystem(), tokenIs("tok-198"))
+
+	if out := fill(t, r, repo.Dir); !strings.Contains(out, "username=x-access-token\n") ||
+		!strings.Contains(out, "password=tok-198\n") {
+		t.Errorf("kiln's git got %q", shown(out))
+	}
+	if v, ok := os.LookupEnv(TokenEnv); ok && v != "" {
+		t.Errorf("%s is in kiln's process environment", TokenEnv)
+	}
+	res, err := r.Run(t.Context(), execx.Cmd{Name: "sh", Args: []string{"-c", "env"}, Dir: repo.Dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(res.Stdout, "tok-198") {
+		t.Error("a command that is not git got the token")
+	}
+	// git run without the wrapper — warden's, a gate step's — does not get
+	// kiln's token (it may get the operator's own, as it always could).
+	if out := fill(t, execx.NewSystem(), repo.Dir); strings.Contains(out, "tok-198") {
+		t.Error("unwrapped git got kiln's token")
+	}
+}
+
+// Fleet mode builds box after box in one process. A box with no token, or
+// whose App token could not be minted, must not answer with another's.
+func TestABoxWithoutATokenDoesNotUseAnInheritedOne(t *testing.T) {
+	hermetic(t)
+	t.Setenv(TokenEnv, "box-a-token")
+	repo := gittest.New(t)
+
+	for name, src := range map[string]func(context.Context) (string, error){
+		"no token":     tokenIs(""),
+		"renew failed": func(context.Context) (string, error) { return "", errors.New("app: 401") },
+	} {
+		if out := fill(t, WithToken(execx.NewSystem(), src), repo.Dir); strings.Contains(out, "box-a-token") {
+			t.Errorf("%s: kiln's git got the inherited token: %q", name, shown(out))
+		}
+	}
+}
+
+// A helper configured globally — osxkeychain holding a stale password — does
+// not answer kiln's git before kiln's token.
+func TestKilnsGitIgnoresAnInheritedHelper(t *testing.T) {
+	hermetic(t)
+	global := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(global, []byte("[credential]\n\thelper = \"!f() { echo username=u; echo password=stale; }; f\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	repo := gittest.New(t)
+
+	if out := fill(t, WithToken(execx.NewSystem(), tokenIs("fresh")), repo.Dir); !strings.Contains(out, "password=fresh\n") {
+		t.Errorf("credential fill = %q", shown(out))
+	}
+}
+
+// A fresh install moves a GitHub SSH remote to HTTPS: fetch and push.
+func TestInstallSwitchesAGitHubSSHRemoteToHTTPS(t *testing.T) {
 	hermetic(t)
 	repo := gittest.New(t)
 	repo.Git("remote", "add", "origin", "git@github.com:o/r.git")
@@ -109,53 +181,53 @@ func TestInstallSwitchesAGitHubSSHRemoteToTheTokenHelper(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.From != "git@github.com:o/r.git" || got.To != "https://github.com/o/r.git" || !got.Helper {
+	if got.From != "git@github.com:o/r.git" || got.To != "https://github.com/o/r.git" || got.Transport != TransportHTTPS {
 		t.Errorf("Install = %+v", got)
 	}
-	if url := repo.Git("remote", "get-url", "origin"); url != "https://github.com/o/r.git" {
-		t.Errorf("remote = %s", url)
+	for _, args := range [][]string{{"remote", "get-url", "origin"}, {"remote", "get-url", "--push", "origin"}} {
+		if url := repo.Git(args...); url != "https://github.com/o/r.git" {
+			t.Errorf("%v = %s", args, url)
+		}
 	}
-	if out := fill(t, repo.Dir, TokenEnv+"=tok-123"); !strings.Contains(out, "username=x-access-token\n") ||
-		!strings.Contains(out, "password=tok-123\n") {
-		t.Errorf("credential fill with the token = %q", out)
-	}
-	// Without the variable — a fork's scrubbed gate — the helper says
-	// nothing, and with prompts off git gives up rather than asking.
-	if out := fill(t, repo.Dir); strings.Contains(out, "password=") {
-		t.Errorf("credential fill without the token = %q", out)
-	}
-
-	// Installing twice leaves one helper, not two.
-	if _, err := Install(t.Context(), execx.NewSystem(), repo.Dir, "origin", false); err != nil {
-		t.Fatal(err)
-	}
-	helpers := repo.Git("config", "--local", "--get-regexp", `^credential\.`)
-	if n := len(strings.Split(helpers, "\n")); n != 2 || strings.Count(helpers, "!f()") != 1 { // the reset and kiln's
-		t.Errorf("helpers after two installs = %q", helpers)
+	// Installing again is a no-op.
+	if got, err := Install(t.Context(), execx.NewSystem(), repo.Dir, "origin", false); err != nil || got.From != "" {
+		t.Errorf("second Install = %+v, %v", got, err)
 	}
 }
 
-// Another helper configured globally — osxkeychain holding a stale password —
-// must not answer before kiln's.
-func TestInstallOverridesAnInheritedHelper(t *testing.T) {
+// A pushurl of its own would keep pushes on SSH after set-url moved the
+// fetch URL: it moves too.
+func TestInstallMovesASeparatePushURL(t *testing.T) {
 	hermetic(t)
-	global := filepath.Join(t.TempDir(), "gitconfig")
-	if err := os.WriteFile(global, []byte("[credential]\n\thelper = \"!f() { echo password=stale; }; f\"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("GIT_CONFIG_GLOBAL", global)
 	repo := gittest.New(t)
 	repo.Git("remote", "add", "origin", "https://github.com/o/r.git")
+	repo.Git("remote", "set-url", "--push", "origin", "git@github.com:o/r.git")
 
 	got, err := Install(t.Context(), execx.NewSystem(), repo.Dir, "origin", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.From != "" || !got.Helper {
-		t.Errorf("Install = %+v, want the helper and no remote change", got)
+	if url := repo.Git("remote", "get-url", "--push", "origin"); url != "https://github.com/o/r.git" {
+		t.Errorf("push url = %s (Install = %+v)", url, got)
 	}
-	if out := fill(t, repo.Dir, TokenEnv+"=fresh"); !strings.Contains(out, "password=fresh\n") {
-		t.Errorf("credential fill = %q", out)
+}
+
+// A global url.<ssh>.insteadOf rewrites the new HTTPS URL straight back to
+// SSH. Install cannot undo the operator's global config, and must not report
+// success over it.
+func TestInstallRefusesWhenGitRewritesHTTPSBackToSSH(t *testing.T) {
+	hermetic(t)
+	global := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(global, []byte("[url \"git@github.com:\"]\n\tinsteadOf = https://github.com/\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	repo := gittest.New(t)
+	repo.Git("remote", "add", "origin", "git@github.com:o/r.git")
+
+	_, err := Install(t.Context(), execx.NewSystem(), repo.Dir, "origin", false)
+	if err == nil || !strings.Contains(err.Error(), "insteadOf") {
+		t.Errorf("Install = %v, want a refusal naming insteadOf", err)
 	}
 }
 
@@ -168,7 +240,7 @@ func TestInstallKeepsSSHWhenAsked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.From != "" || got.Helper || got.Transport != TransportSSH {
+	if got.From != "" || got.Transport != TransportSSH {
 		t.Errorf("Install = %+v", got)
 	}
 	if url := repo.Git("remote", "get-url", "origin"); url != "git@github.com:o/r.git" {
@@ -185,7 +257,7 @@ func TestInstallLeavesAnotherForgeAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.From != "" || got.Helper {
+	if got.From != "" {
 		t.Errorf("Install = %+v", got)
 	}
 	if url := repo.Git("remote", "get-url", "origin"); url != "git@gitlab.com:o/r.git" {
@@ -299,6 +371,18 @@ func TestProbeAcceptsAnSSHKeyThatNeedsNoAgent(t *testing.T) {
 	body, _ := os.ReadFile(log)
 	if !strings.Contains(string(body), "-i /keys/deploy") || !strings.Contains(string(body), "BatchMode=yes") {
 		t.Errorf("ssh ran as %q", body)
+	}
+}
+
+func TestRedactURL(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://x-access-token:ghs_SECRET@github.com/o/r.git": "https://REDACTED@github.com/o/r.git",
+		"https://github.com/o/r.git":                           "https://github.com/o/r.git",
+		"git@github.com:o/r.git":                               "git@github.com:o/r.git",
+	} {
+		if got := RedactURL(in); got != want {
+			t.Errorf("RedactURL(%q) = %q", in, got)
+		}
 	}
 }
 

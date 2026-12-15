@@ -338,14 +338,20 @@ Three things the installer handles that are easy to get wrong on your own:
   reruns the whole gate to try again
   ([#193](https://github.com/klarlabs-studio/kiln/issues/193)). So
   `box install` moves a `git@github.com:` remote (the pipeline's
-  `watch.remote`, `origin` by default) to HTTPS and adds a repository-local
-  credential helper that answers github.com with kiln's own token: the one
-  `kiln login` stored, `GITHUB_TOKEN`, or a GitHub App installation token.
-  Kiln puts that token in `KILN_GIT_TOKEN` for its own git and warden; the
-  helper reads it from there and nowhere else, and a fork's gate runs with it
-  scrubbed. `--keep-ssh` leaves an SSH remote alone, for a deploy key without
-  a passphrase. `kiln doctor` dry-runs the push with no terminal and no agent,
-  and flags a remote that only the agent gets through.
+  `watch.remote`, `origin` by default; fetch and push URL) to HTTPS, and fails
+  if git still pushes over SSH afterwards (a global `url.….insteadOf`).
+  Kiln's own git reaches it with kiln's token: the one `kiln login` stored,
+  `GITHUB_TOKEN`, or a GitHub App installation token. The token is given to
+  those git commands only, in their own environment with a credential helper;
+  it is never in kiln's process environment, so no gate step, dependency
+  script or task sees it. Warden's push keeps using your own credentials; when
+  it fails, kiln pushes the note warden wrote in that run itself, on top of the
+  remote's notes and never forced, and confirms the remote holds it. Not where
+  the commit's `.warden.yaml` turns on warden's own `status:`, which warden
+  posts only after pushing the note itself. `--keep-ssh` leaves an SSH remote
+  alone, for a deploy key without a passphrase. `kiln doctor` dry-runs kiln's
+  push with no terminal and no agent, and flags a remote only the agent gets
+  through.
 
 ### Is a box worth it?
 
@@ -1016,7 +1022,7 @@ and move it once, from its own clone:
 
 ```sh
 kiln doctor                    # "proof publication" dry-runs the notes push
-kiln box install               # moves git@github.com: to HTTPS, adds the helper
+kiln box install               # moves git@github.com: to HTTPS
 kiln doctor                    # the push now needs no agent
 ```
 

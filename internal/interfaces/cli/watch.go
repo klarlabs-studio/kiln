@@ -69,10 +69,9 @@ func runWatch(ctx context.Context, args []string, io IO, branchesOnly bool) erro
 	}
 
 	deps, err := boot.Build(ctx, boot.Options{
-		Dir:           *dir,
-		PipelinePath:  *pipelinePath,
-		Output:        quietOr(*quiet, os.Stderr),
-		GitCredential: true,
+		Dir:          *dir,
+		PipelinePath: *pipelinePath,
+		Output:       quietOr(*quiet, os.Stderr),
 	})
 	if err != nil {
 		return wrapExit(ExitConfig, err)
@@ -233,10 +232,9 @@ func fleetTick(ctx context.Context, io IO, dirs []string, opts watchOptions) err
 // two repositories share nothing but the binary.
 func watchOne(ctx context.Context, io IO, dir string, opts watchOptions) error {
 	deps, err := boot.Build(ctx, boot.Options{
-		Dir:           dir,
-		PipelinePath:  opts.pipelinePath,
-		Output:        quietOr(opts.quiet, os.Stderr),
-		GitCredential: true,
+		Dir:          dir,
+		PipelinePath: opts.pipelinePath,
+		Output:       quietOr(opts.quiet, os.Stderr),
 	})
 	if err != nil {
 		return err
@@ -261,7 +259,7 @@ func newWatcher(deps *boot.Deps, branchesOnly bool) *watch.Watcher {
 	return &watch.Watcher{
 		Engine:       deps.Engine,
 		Store:        deps.Store,
-		Git:          gitcli.New(deps.Runner),
+		Git:          gitcli.New(deps.GitRunner),
 		Forge:        deps.GitHub,
 		Log:          deps.Log,
 		Output:       deps.Output(),

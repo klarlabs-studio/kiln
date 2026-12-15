@@ -39,7 +39,7 @@ func repoWith(t *testing.T, pipeline string) *gittest.Repo {
 	// not change what these tests observe.
 	for _, k := range []string{
 		"GITHUB_TOKEN", "GH_TOKEN", "KILN_TRUSTED_KEYS", "KILN_DRY",
-		"KILN_DB", "KILN_DIR", "GITHUB_REPOSITORY", "KILN_MCP_ALLOW_RUN", "KILN_GIT_TOKEN",
+		"KILN_DB", "KILN_DIR", "GITHUB_REPOSITORY", "KILN_MCP_ALLOW_RUN",
 	} {
 		t.Setenv(k, "")
 	}
@@ -690,12 +690,15 @@ func TestWatchOnceOnAFreshClone(t *testing.T) {
 }
 
 // #79 through the real stack: warden passes and writes its note, its notes
-// push fails, and it exits 0. The tick must fail the job and say why — not
-// print "built" and then "already built" forever.
+// push fails, and it exits 0. Kiln's own push fails too: the remote cannot
+// be pushed to. The tick must
+// fail the job and say why — not print "built" and then "already built"
+// forever.
 func TestWatchOnceFailsAPassingGateWhoseNoteStayedOnTheBox(t *testing.T) {
 	upstream := gittest.New(t)
 	upstream.Commit("first", "app.txt", "one\n")
 	local := upstream.Clone(t)
+	local.Git("remote", "set-url", "--push", "origin", filepath.Join(t.TempDir(), "gone.git"))
 	t.Chdir(local.Dir)
 	for _, k := range []string{"GITHUB_TOKEN", "GH_TOKEN", "KILN_DB", "KILN_DIR"} {
 		t.Setenv(k, "")
@@ -719,6 +722,33 @@ exit 0`))
 	out, _, _ = capture(t, "watch", "--once")
 	if strings.Contains(out, "already built") || !strings.Contains(out, "wait") {
 		t.Errorf("second tick must report a wait, not a build:\n%s", out)
+	}
+}
+
+// #193: warden's push holds no kiln token and fails on an HTTPS box; kiln
+// publishes the note warden wrote with its own git, and the commit is built.
+func TestWatchPublishesTheNoteWardenCouldNotPush(t *testing.T) {
+	upstream := gittest.New(t)
+	sha := upstream.Commit("first", "app.txt", "one\n")
+	local := upstream.Clone(t)
+	t.Chdir(local.Dir)
+	for _, k := range []string{"GITHUB_TOKEN", "GH_TOKEN", "KILN_DB", "KILN_DIR"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("KILN_LOG_LEVEL", "fatal")
+	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-nopush", `if [ "$1" = run ]; then
+  git -c user.name=warden -c user.email=warden@test.local notes --ref=warden add -f -m 'gate passed' HEAD >/dev/null 2>&1
+  echo "provenance note written locally but NOT published: exit status 128" >&2
+fi
+exit 0`))
+
+	out, _, code := capture(t, "watch", "--once")
+
+	if code != 0 || !strings.Contains(out, "built") {
+		t.Fatalf("code = %d\n%s", code, out)
+	}
+	if got := upstream.Git("notes", "--ref=warden", "show", sha); got != "gate passed" {
+		t.Errorf("remote note = %q", got)
 	}
 }
 

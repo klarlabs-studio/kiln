@@ -9,7 +9,6 @@ import (
 
 	"go.klarlabs.de/kiln/internal/gittest"
 	"go.klarlabs.de/kiln/internal/infrastructure/envconfig"
-	"go.klarlabs.de/kiln/internal/infrastructure/gitcred"
 	"go.klarlabs.de/kiln/internal/infrastructure/gocache"
 	"go.klarlabs.de/kiln/internal/infrastructure/obs"
 	"go.klarlabs.de/kiln/internal/infrastructure/publish"
@@ -28,8 +27,6 @@ publish:
 
 func env(t *testing.T) envconfig.Env {
 	t.Helper()
-	// Build exports a token it holds into the process (#193); restore it.
-	t.Setenv(gitcred.TokenEnv, "")
 	return envconfig.Env{
 		DB:       ".kiln/state.json",
 		Warden:   "warden",

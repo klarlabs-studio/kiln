@@ -3,7 +3,6 @@ package cli
 import (
 	"bytes"
 	"os"
-	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -19,8 +18,8 @@ func boxCredentials(t *testing.T, a *agent) string {
 }
 
 // A fresh install yields a box whose notes push needs no TTY and no agent
-// (#193): its github.com SSH remote moves to HTTPS, and git takes the
-// password from kiln's token.
+// (#193): its github.com SSH remote moves to HTTPS, which kiln's own git
+// reaches with kiln's token.
 func TestBoxInstallGivesTheBoxAnUnattendedPush(t *testing.T) {
 	repo := repoWith(t, "")
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
@@ -36,12 +35,8 @@ func TestBoxInstallGivesTheBoxAnUnattendedPush(t *testing.T) {
 			t.Errorf("install output is missing %q:\n%s", want, out)
 		}
 	}
-	fill := exec.Command("git", "credential", "fill")
-	fill.Dir = repo.Dir
-	fill.Env = append(os.Environ(), "KILN_GIT_TOKEN=tok", "GIT_TERMINAL_PROMPT=0")
-	fill.Stdin = strings.NewReader("protocol=https\nhost=github.com\n\n")
-	if got, _ := fill.Output(); !strings.Contains(string(got), "password=tok\n") {
-		t.Errorf("credential fill = %q", got)
+	if url := repo.Git("remote", "get-url", "--push", "origin"); url != "https://github.com/o/r.git" {
+		t.Errorf("push url = %s", url)
 	}
 }
 
@@ -80,6 +75,24 @@ func TestBoxInstallKeepsSSHWhenAsked(t *testing.T) {
 	}
 	if !strings.Contains(out, "passphrase") {
 		t.Errorf("install should say what a kept SSH remote needs:\n%s", out)
+	}
+}
+
+// git rewriting the new URL back to SSH fails the install rather than
+// reporting a push path that is not there.
+func TestBoxInstallFailsWhenGitRewritesTheURLBackToSSH(t *testing.T) {
+	repo := repoWith(t, "")
+	global := t.TempDir() + "/gitconfig"
+	if err := os.WriteFile(global, []byte("[url \"git@github.com:\"]\n\tinsteadOf = https://github.com/\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	repo.Git("remote", "add", "origin", "git@github.com:o/r.git")
+
+	var out bytes.Buffer
+	err := (&agent{repo: repo.Dir, every: 5 * time.Minute}).setUpPush(t.Context(), IO{Out: &out, Err: &out})
+	if err == nil || !strings.Contains(err.Error(), "insteadOf") {
+		t.Errorf("setUpPush = %v", err)
 	}
 }
 

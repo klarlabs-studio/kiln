@@ -9,12 +9,16 @@
 // with a token helper and published at once.
 //
 // So a box pushes over HTTPS with the token kiln already holds (`kiln login`,
-// GITHUB_TOKEN or a GitHub App). Kiln puts that token in TokenEnv for its own
-// process, and the repository's credential helper reads it from there and
-// nowhere else. The helper therefore holds nothing: a fork's gate runs with a
-// scrubbed environment, TokenEnv is not in it, and the helper answers it with
-// nothing. A helper that read the keychain itself would hand the token to any
-// process that asked.
+// GITHUB_TOKEN or a GitHub App), and kiln publishes the note itself when
+// warden's own push fails.
+//
+// The token reaches git commands kiln runs itself, and nothing else: WithToken
+// puts it in the environment of those commands only, beside a credential
+// helper given through GIT_CONFIG_*. It is never in kiln's process
+// environment, because every trusted gate step inherits that, and the gate
+// runs repository and dependency code that must not hold a token able to post
+// statuses or push. Warden's push therefore uses only the operator's own
+// credentials, as before.
 package gitcred
 
 import (
@@ -22,6 +26,8 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -108,57 +114,128 @@ func GitHubHTTPS(raw string) (string, bool) {
 type Setup struct {
 	// Remote is the remote's name.
 	Remote string
-	// Transport is how the remote is reached after Install.
+	// Transport is how the remote is pushed to after Install.
 	Transport Transport
-	// From and To are the remote's URL before and after, when Install moved
-	// it from SSH to HTTPS. Both empty when it did not.
+	// From and To are the remote's push URL before and after, when Install
+	// moved it from SSH to HTTPS. Both empty when it did not.
 	From, To string
-	// Helper reports that kiln's credential helper is configured.
-	Helper bool
 }
 
-// Install gives the repository's remote a path to GitHub that needs no agent
-// and no prompt: a github.com SSH remote moves to HTTPS (unless keepSSH), and
-// a github.com HTTPS remote gets kiln's credential helper ahead of any other.
-// Another forge, or SSH kept on purpose, is left as it is; Probe says whether
-// it works.
+// Install moves a github.com SSH remote to HTTPS, fetch and push URL both,
+// unless keepSSH. Another forge, or SSH kept on purpose, is left as it is;
+// Probe says whether it works. It reads the URLs back as git resolves them
+// and fails when git still pushes over SSH, which a global
+// url.<ssh>.insteadOf does to any https://github.com/ URL.
 func Install(ctx context.Context, r execx.Runner, dir, remote string, keepSSH bool) (Setup, error) {
 	s := Setup{Remote: remote}
-	current, err := remoteURL(ctx, r, dir, remote)
+	push, err := remoteURL(ctx, r, dir, remote)
 	if err != nil {
 		return s, err
 	}
-	s.Transport = Classify(current)
-
-	if s.Transport == TransportSSH && !keepSSH {
-		if https, ok := GitHubHTTPS(current); ok {
-			if _, err := git(ctx, r, dir, nil, "remote", "set-url", remote, https); err != nil {
-				return s, fmt.Errorf("gitcred: move %s to HTTPS: %w", remote, err)
-			}
-			s.From, s.To, s.Transport = current, https, TransportHTTPS
-			current = https
-		}
-	}
-	if s.Transport != TransportHTTPS || !isGitHubHTTPS(current) {
+	s.Transport = Classify(push)
+	if s.Transport != TransportSSH || keepSSH {
 		return s, nil
 	}
+	fetch, err := git(ctx, r, dir, nil, "remote", "get-url", remote)
+	if err != nil {
+		return s, fmt.Errorf("gitcred: read %s: %w", remote, err)
+	}
+	https, ok := GitHubHTTPS(push)
+	if !ok {
+		return s, nil
+	}
+	if fetchHTTPS, ok := GitHubHTTPS(fetch.Output()); ok {
+		if _, err := git(ctx, r, dir, nil, "remote", "set-url", remote, fetchHTTPS); err != nil {
+			return s, fmt.Errorf("gitcred: move %s to HTTPS: %w", remote, err)
+		}
+	}
+	if _, err := git(ctx, r, dir, nil, "config", "--local", "--get", "remote."+remote+".pushurl"); err == nil {
+		if _, err := git(ctx, r, dir, nil, "remote", "set-url", "--push", remote, https); err != nil {
+			return s, fmt.Errorf("gitcred: move %s's push URL to HTTPS: %w", remote, err)
+		}
+	}
 
-	// An empty value first resets the list a global or system config built,
-	// so a keychain helper holding a stale password is not asked first.
-	// replace-all then add keeps a second install from stacking helpers.
-	if _, err := git(ctx, r, dir, nil, "config", "--local", "--replace-all", helperKey, ""); err != nil {
-		return s, fmt.Errorf("gitcred: configure the credential helper: %w", err)
+	now, err := remoteURL(ctx, r, dir, remote)
+	if err != nil {
+		return s, err
 	}
-	if _, err := git(ctx, r, dir, nil, "config", "--local", "--add", helperKey, helper); err != nil {
-		return s, fmt.Errorf("gitcred: configure the credential helper: %w", err)
+	if Classify(now) != TransportHTTPS {
+		return s, fmt.Errorf("gitcred: %s still pushes to %s after moving it to %s: git rewrites the URL, "+
+			"most likely with a url.<ssh>.insteadOf or pushInsteadOf in your git config "+
+			"(git config --show-origin --get-regexp '^url\\.'); remove it, or install with --keep-ssh",
+			remote, now, https)
 	}
-	s.Helper = true
+	s.From, s.To, s.Transport = push, now, TransportHTTPS
 	return s, nil
 }
 
-func isGitHubHTTPS(raw string) bool {
+// WithToken returns a runner that gives git commands kiln itself runs the
+// box's GitHub token, through the environment of that one command: TokenEnv,
+// and a credential helper for https://github.com that answers from it, ahead
+// of any helper the operator's config lists. Every other command, and every
+// git a gate starts, never sees it.
+//
+// token is asked on every git command, so an App token renewed in between is
+// the one used, and a box with none — or one whose renewal failed — gets no
+// token, never one left over from another box built in the same process.
+func WithToken(inner execx.Runner, token func(context.Context) (string, error)) execx.Runner {
+	return tokenRunner{inner: inner, token: token}
+}
+
+type tokenRunner struct {
+	inner execx.Runner
+	token func(context.Context) (string, error)
+}
+
+func (t tokenRunner) LookPath(name string) (string, error) { return t.inner.LookPath(name) }
+
+func (t tokenRunner) Run(ctx context.Context, c execx.Cmd) (execx.Result, error) {
+	if c.Name != "git" || c.Confine != nil {
+		return t.inner.Run(ctx, c)
+	}
+	env := c.Env
+	if env == nil {
+		env = os.Environ()
+	}
+	out := make([]string, 0, len(env)+5)
+	count := 0
+	for _, kv := range env {
+		if strings.HasPrefix(kv, TokenEnv+"=") {
+			continue
+		}
+		if v, ok := strings.CutPrefix(kv, "GIT_CONFIG_COUNT="); ok {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				count = n
+			}
+			continue
+		}
+		out = append(out, kv)
+	}
+	if tok, err := t.token(ctx); err == nil && tok != "" {
+		// The empty value resets the helper list the operator's config
+		// built, so a keychain helper holding a stale password is not
+		// asked first.
+		out = append(out, TokenEnv+"="+tok,
+			fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", count, helperKey), fmt.Sprintf("GIT_CONFIG_VALUE_%d=", count),
+			fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", count+1, helperKey), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", count+1, helper))
+		count += 2
+	}
+	if count > 0 {
+		out = append(out, fmt.Sprintf("GIT_CONFIG_COUNT=%d", count))
+	}
+	c.Env = out
+	return t.inner.Run(ctx, c)
+}
+
+// RedactURL drops the user information from a URL before it is printed: a
+// remote configured as https://user:TOKEN@github.com/… holds a credential.
+func RedactURL(raw string) string {
 	u, err := url.Parse(raw)
-	return err == nil && u.Scheme == "https" && strings.EqualFold(u.Hostname(), "github.com")
+	if err != nil || u.User == nil || u.Scheme == "" {
+		return raw
+	}
+	u.User = url.User("REDACTED")
+	return u.String()
 }
 
 // ProbeVerdict is what a dry-run notes push established.
@@ -296,7 +373,14 @@ func git(ctx context.Context, r execx.Runner, dir string, env []string, args ...
 	return r.Run(ctx, execx.Cmd{Name: "git", Args: args, Dir: dir, Env: env})
 }
 
+// userinfo matches the credentials part of any URL git quotes in an error.
+var userinfo = regexp.MustCompile(`://[^/@\s'"]+@`)
+
 func lastLine(stderr string, err error) string {
+	return userinfo.ReplaceAllString(lastLineRaw(stderr, err), "://REDACTED@")
+}
+
+func lastLineRaw(stderr string, err error) string {
 	lines := strings.Split(strings.TrimSpace(stderr), "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
 		if l := strings.TrimSpace(lines[i]); l != "" && !strings.HasPrefix(l, "fatal: Could not read from remote") &&

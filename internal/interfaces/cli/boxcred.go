@@ -17,8 +17,8 @@ import (
 // A box that passed its gate and could not push refs/notes/warden reruns the
 // whole gate to try again. Under launchd the usual cause is an SSH key whose
 // passphrase lives in the login agent, which a scheduled job cannot count on.
-// So install moves a github.com SSH remote to HTTPS, with kiln's own token
-// behind a credential helper, unless --keep-ssh says the operator has a key
+// So install moves a github.com SSH remote to HTTPS, which kiln's own git
+// reaches with kiln's token, unless --keep-ssh says the operator has a key
 // that needs no agent. Done before the schedule loads, because RunAtLoad
 // starts the first tick at once.
 func (a *agent) setUpPush(ctx context.Context, io IO) error {
@@ -38,14 +38,15 @@ func (a *agent) setUpPush(ctx context.Context, io IO) error {
 
 	switch {
 	case s.From != "":
-		io.printf("  push  %s moved from %s to %s: the box publishes its proof notes with kiln's "+
-			"token, not an SSH agent\n", remote, s.From, s.To)
-	case s.Helper:
-		io.printf("  push  %s publishes its proof notes with kiln's token\n", remote)
+		io.printf("  push  %s moved from %s to %s: kiln publishes the box's proof notes with its "+
+			"own token when warden's push cannot, not through an SSH agent\n",
+			remote, gitcred.RedactURL(s.From), gitcred.RedactURL(s.To))
+	case s.Transport == gitcred.TransportHTTPS:
+		io.printf("  push  %s is HTTPS: kiln publishes the box's proof notes with its own token\n", remote)
 	case s.Transport == gitcred.TransportSSH:
 		io.printf("  push  %s stays on SSH: the box's key must work without a passphrase or an agent\n", remote)
 	default:
-		io.printf("  push  %s is not github.com: kiln's token is not offered to it\n", remote)
+		io.printf("  push  %s is not github.com over SSH or HTTPS: kiln's token is not offered to it\n", remote)
 	}
 	io.print("        `kiln doctor` dry-runs the push the way the schedule makes it\n")
 	return nil

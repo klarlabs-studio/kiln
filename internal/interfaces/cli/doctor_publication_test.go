@@ -87,3 +87,18 @@ func TestDoctorConfigOnlyDoesNotProbeThePush(t *testing.T) {
 		t.Error("config-only ran ssh")
 	}
 }
+
+// A remote URL can carry a credential; doctor never prints it.
+func TestDoctorRedactsARemotesCredentials(t *testing.T) {
+	repo := repoWith(t, "")
+	repo.Git("remote", "add", "origin", "https://x-access-token:SECRET-198@127.0.0.1:1/o/r.git")
+
+	out, _, _ := capture(t, "doctor")
+
+	if strings.Contains(out, "SECRET-198") {
+		t.Error("doctor printed the remote's credential")
+	}
+	if !strings.Contains(out, "proof publication") {
+		t.Errorf("no proof publication section:\n%s", out)
+	}
+}

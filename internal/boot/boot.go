@@ -56,10 +56,6 @@ type Options struct {
 	Env *envconfig.Env
 	// Log overrides the logger.
 	Log ports.Logger
-	// GitCredential exports the box's GitHub token for git before Build
-	// returns (#193), for a command that fetches or gates: watch, run,
-	// kilnd, doctor. The engine renews it before each gate either way.
-	GitCredential bool
 }
 
 // Deps is the assembled graph.
@@ -81,11 +77,16 @@ type Deps struct {
 	Source string
 
 	Runner execx.Runner
-	Store  *store.File
-	GitHub *github.Client
-	Checks ports.Reporter
-	Engine *engine.Engine
-	Log    ports.Logger
+	// GitRunner is Runner for git commands kiln itself runs against the
+	// remote: it gives them, and only them, the box's GitHub token (#193).
+	// Never handed to the prover or tasks: the gate runs repository and
+	// dependency code, which must not hold a token.
+	GitRunner execx.Runner
+	Store     *store.File
+	GitHub    *github.Client
+	Checks    ports.Reporter
+	Engine    *engine.Engine
+	Log       ports.Logger
 
 	// output is where subprocess output goes for requests built from this
 	// graph. Unexported so surfaces read it through Output() rather than
@@ -185,6 +186,8 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		deps.Source = discoverSource(ctx, runner, dir, pipeline.Watch.Remote)
 	}
 	deps.GitHub = buildClient(env, deps.Repo, app, log)
+	deps.GitRunner = gitcred.WithToken(runner, gitToken(env, app))
+	notes := provenance.NewNotes(deps.GitRunner)
 	deps.Checks = buildReporter(deps.GitHub, log)
 
 	// One warden binding serves both roles: deciding whether a re-prove can be
@@ -203,13 +206,15 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		Load:             loadavg.System{},
 		OversubscribedAt: env.OversubscribedLoad,
 		Provenance:       wardenProvenance,
-		GitCredential:    gitCredential(env, app),
 		SourceAttester:   wardenProvenance,
 		// A passing gate counts once its note is on the remote: warden exits 0
 		// when its notes push fails, and never posts its status then (#79).
-		Notes:     provenance.NewNotes(runner),
-		Tasks:     buildTasks(env, runner),
-		Worktrees: worktree.NewTrees(runner),
+		Notes: notes,
+		// Kiln publishes the note itself when warden's push, which holds no
+		// kiln token, fails (#193).
+		Republisher: notes,
+		Tasks:       buildTasks(env, runner),
+		Worktrees:   worktree.NewTrees(runner),
 		// A run without secrets is watched for git configuration it plants
 		// in the shared clone or the user's config; a trusted run refuses
 		// to start on any it left (#141).
@@ -238,40 +243,18 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 	// request. Recording it here keeps the plumbing in one place.
 	deps.output = opts.Output
 
-	if opts.GitCredential && deps.Engine.GitCredential != nil {
-		// The fetch that starts a tick needs it before any gate does. Not
-		// fatal: a public repository fetches without it, and doctor's
-		// dry-run push says plainly when a push cannot.
-		if err := deps.Engine.GitCredential(ctx); err != nil {
-			log.Warn("could not export the github token for git", "err", err)
-		}
-	}
-
 	return deps, nil
 }
 
-// gitCredential puts the box's GitHub token where kiln's credential helper
-// reads it (#193): the stored or exported token as it is, or a GitHub App
-// installation token, renewed as it nears its hour. Nil when the box holds
-// neither. The variable is in the process environment, so every trusted git
-// kiln and warden start inherits it, and execx.Scrub keeps it from a run
-// without secrets.
-func gitCredential(env envconfig.Env, app *github.AppTokens) func(context.Context) error {
-	switch {
-	case app != nil:
-		return func(ctx context.Context) error {
-			token, err := app.Token(ctx)
-			if err != nil {
-				return err
-			}
-			return os.Setenv(gitcred.TokenEnv, token)
-		}
-	case env.Token != "":
-		token := env.Token
-		return func(context.Context) error { return os.Setenv(gitcred.TokenEnv, token) }
-	default:
-		return nil
+// gitToken is the box's GitHub token for kiln's own git (#193): a GitHub App
+// installation token, renewed as it nears its hour, or the stored or
+// exported token. Empty when the box holds neither.
+func gitToken(env envconfig.Env, app *github.AppTokens) func(context.Context) (string, error) {
+	if app != nil {
+		return app.Token
 	}
+	token := env.Token
+	return func(context.Context) (string, error) { return token, nil }
 }
 
 // Output is where subprocess output should be streamed for requests built

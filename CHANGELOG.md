@@ -13,12 +13,14 @@ All notable changes to kiln are documented here. The format follows
   `refs/notes/warden` under launchd ("Permission denied (publickey)") because
   the login agent did not hold its passphrase-protected key, and each failure
   reran the whole gate. `kiln box install` now moves a github.com SSH remote
-  to HTTPS and adds a repository-local credential helper that answers with
-  kiln's own token (stored, `GITHUB_TOKEN`, or a GitHub App installation
-  token, renewed before each gate). The token reaches git as
-  `KILN_GIT_TOKEN`, which a fork's gate never sees. `--keep-ssh` keeps SSH
-  for a key that needs no agent. `kiln doctor` dry-runs the notes push with no
-  terminal and no agent, and flags a remote only the agent gets through.
+  (fetch and push URL) to HTTPS, and refuses when git rewrites it back.
+  Kiln's own git reaches it with kiln's token (stored, `GITHUB_TOKEN`, or a
+  GitHub App installation token), given only to those commands and never to
+  the gate. When warden's push fails, kiln pushes the note warden wrote in
+  that run, on top of the remote's notes and never forced, unless warden posts
+  its own status. `--keep-ssh` keeps SSH for a key that needs no agent.
+  `kiln doctor` dry-runs the push with no terminal and no agent, flags a
+  remote only the agent gets through, and never prints a URL's credentials.
   Existing boxes are not changed: see "Moving an existing box off SSH" in
   `docs/operating.md`. A personal token now needs Contents: write.
 
