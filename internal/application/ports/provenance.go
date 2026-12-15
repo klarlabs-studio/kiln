@@ -71,8 +71,10 @@ type NotePublication interface {
 // None of it decides whether the note deserves publishing: the engine asks
 // the ProvenanceVerifier that first, and only for the exact commit.
 type NoteRepublisher interface {
-	// LocalNote is the object id of the box's note for sha: what a gate's
-	// run records, so that a later republish pushes that note and no other.
+	// LocalNote is the object id of the box's note for sha, "" when the box
+	// holds none: what a gate's run records, so that a later republish
+	// pushes that note and no other, and what binds a trusted skip to the
+	// note warden verified (#199, #206). An error means it could not be read.
 	LocalNote(ctx context.Context, repoDir, sha string) (string, error)
 	// PushNote publishes note, the box's note for sha, on remote, on top of
 	// the notes the remote already holds for other commits, never forced.

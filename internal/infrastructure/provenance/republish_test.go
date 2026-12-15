@@ -145,3 +145,21 @@ func TestARepublishKeepsTheNotesOthersPublishedMeanwhile(t *testing.T) {
 		t.Errorf("box notes = %q", out)
 	}
 }
+
+// #206: no note for the commit is an answer, "", not an error: the gate run
+// compares the box's note before and after, and must tell "none" from "could
+// not read".
+func TestNoLocalNoteIsEmptyNotAnError(t *testing.T) {
+	_, box, sha := noteFixture(t)
+	note, err := NewNotes(execx.NewSystem()).LocalNote(t.Context(), box.Dir, sha)
+	if err != nil || note != "" {
+		t.Errorf("LocalNote = %q, %v", note, err)
+	}
+}
+
+func TestALocalNoteForAnUnknownCommitIsAnError(t *testing.T) {
+	_, box, _ := noteFixture(t)
+	if _, err := NewNotes(execx.NewSystem()).LocalNote(t.Context(), box.Dir, "deadbeef"); err == nil {
+		t.Error("an unresolvable commit read as having no note")
+	}
+}

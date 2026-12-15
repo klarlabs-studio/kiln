@@ -3,6 +3,7 @@ package watch
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -10,11 +11,35 @@ import (
 	"go.klarlabs.de/kiln/internal/application/ports"
 )
 
-// boxNotes stands in for the remote's refs/notes/warden.
-type boxNotes struct{ published bool }
+// boxNotes stands in for the box's refs/notes/warden and the remote's:
+// published means the remote holds the box's note. Each gate writes a new
+// note, and warden posts its own status, so kiln does not push one itself.
+type boxNotes struct {
+	published bool
+	gates     int
+}
 
 func (n *boxNotes) Published(context.Context, string, string, string) (bool, error) {
 	return n.published, nil
+}
+
+func (n *boxNotes) LocalNote(context.Context, string, string) (string, error) {
+	if n.gates == 0 {
+		return "", nil
+	}
+	return fmt.Sprintf("note-%d", n.gates), nil
+}
+
+func (n *boxNotes) PushNote(context.Context, string, string, string, string) error {
+	return errors.New("boxNotes: kiln does not push where warden posts its status")
+}
+
+func (n *boxNotes) RemoteNoteMatches(context.Context, string, string, string, string) (bool, error) {
+	return n.published, nil
+}
+
+func (n *boxNotes) WardenPostsStatus(context.Context, string, string) (bool, error) {
+	return true, nil
 }
 
 // #79, end to end over a real clone: the gate passes, warden cannot push its
@@ -24,9 +49,10 @@ func TestAnUnpublishedNoteIsRetriedUntilItIsPublishedThenSettles(t *testing.T) {
 	f := newFixture(t)
 	notes := &boxNotes{}
 	proved := 0
-	f.watcher.Engine.Notes = notes
+	f.watcher.Engine.Notes, f.watcher.Engine.Republisher = notes, notes
 	f.watcher.Engine.Prover = ports.ProveFunc(func(context.Context, ports.ProveRequest) error {
 		proved++
+		notes.gates++
 		return nil
 	})
 

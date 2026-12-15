@@ -13,12 +13,16 @@ import (
 	"go.klarlabs.de/kiln/internal/domain/run"
 )
 
-// remoteNotes is a scripted answer to "has the note reached the remote".
+// remoteNotes is a scripted answer to "has the note reached the remote":
+// published means the remote holds the box's note, whichever gate wrote it.
+// Each gate writes a new note, and warden posts its own status, so kiln never
+// pushes one itself.
 type remoteNotes struct {
 	published bool
 	err       error
 	asked     int
 	remote    string
+	gates     int
 }
 
 func (n *remoteNotes) Published(_ context.Context, _, remote, _ string) (bool, error) {
@@ -27,8 +31,28 @@ func (n *remoteNotes) Published(_ context.Context, _, remote, _ string) (bool, e
 	return n.published, n.err
 }
 
+func (n *remoteNotes) LocalNote(context.Context, string, string) (string, error) {
+	if n.gates == 0 {
+		return "", nil
+	}
+	return fmt.Sprintf("note-of-gate-%d", n.gates), nil
+}
+
+func (n *remoteNotes) PushNote(context.Context, string, string, string, string) error {
+	return errors.New("remoteNotes: kiln does not push where warden posts its status")
+}
+
+func (n *remoteNotes) RemoteNoteMatches(context.Context, string, string, string, string) (bool, error) {
+	return n.published, n.err
+}
+
+func (n *remoteNotes) WardenPostsStatus(context.Context, string, string) (bool, error) {
+	return true, nil
+}
+
 func withNotes(h *harness, n *remoteNotes) *harness {
-	h.engine.Notes = n
+	h.engine.Notes, h.engine.Republisher = n, n
+	h.onProve = func() { n.gates++ }
 	return h
 }
 
@@ -135,6 +159,7 @@ func TestATrustedNoteThatIsOnlyLocalDoesNotSkipTheGate(t *testing.T) {
 	// The re-prove is what publishes it: warden pushes the note it writes.
 	h.engine.Prover = ports.ProveFunc(func(context.Context, ports.ProveRequest) error {
 		h.proved++
+		notes.gates++
 		notes.published = true
 		return nil
 	})
@@ -149,7 +174,7 @@ func TestATrustedNoteThatIsOnlyLocalDoesNotSkipTheGate(t *testing.T) {
 }
 
 func TestATrustedPublishedNoteStillSkipsTheGate(t *testing.T) {
-	h := withNotes(newHarness(t), &remoteNotes{published: true})
+	h := withNotes(newHarness(t), &remoteNotes{published: true, gates: 1})
 	h.verdict = ports.ProvenanceResult{Decision: ports.DecisionSkipped, Reason: "signed by a trusted key"}
 
 	r, err := h.engine.Execute(t.Context(), req(t, isolation.EventPush, false, "refs/heads/main"))

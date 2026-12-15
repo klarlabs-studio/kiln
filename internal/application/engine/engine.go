@@ -410,14 +410,22 @@ func (e *Engine) doProve(
 	e.persist(r, log)
 	e.report(ctx, func() error { return e.Checks.Start(ctx, ports.NameProve, req.SHA) }, log, ports.NameProve)
 
+	// The box's note before warden reads or writes it: the object a skip
+	// verifies, and the one a gate that writes no note of its own leaves
+	// behind (#199, #206).
+	expects := e.expectsPublishedNote(req, policy)
+	var prior priorNote
+	if expects {
+		prior = e.readPriorNote(ctx, req)
+	}
 	verdict := e.Provenance.Verify(ctx, req.Dir, req.SHA, policy)
 	// A note only this box holds is no reason to skip: nobody else can verify
 	// it, and skipping keeps warden from running again to publish it and post
 	// its status. Asked before the skip rather than after, so the run that
 	// can fix it is this one rather than the next retry.
 	confirmed := false
-	if verdict.Skip() && e.expectsPublishedNote(req, policy) {
-		verdict, confirmed = e.confirmSkip(ctx, req, verdict, log)
+	if verdict.Skip() && expects {
+		verdict, confirmed = e.confirmSkip(ctx, req, verdict, prior, log)
 	}
 	log.Info("provenance", "decision", string(verdict.Decision), "reason", verdict.Reason)
 
@@ -451,12 +459,9 @@ func (e *Engine) doProve(
 		log.Warn("gate passed but warden could not publish its note", "err", err)
 		err = nil
 	}
-	if err == nil && !confirmed && e.expectsPublishedNote(req, policy) {
+	if err == nil && !confirmed && expects {
 		started := time.Now()
-		err = e.confirmPublished(ctx, req, log)
-		if errors.Is(err, ports.ErrProvenanceUnpublished) && !r.Skipped {
-			err = e.publishNote(ctx, req, r, err, log)
-		}
+		err = e.confirmGateNote(ctx, req, r, prior, log)
 		timing(r).Publication = time.Since(started).Round(time.Millisecond).String()
 	}
 
@@ -472,50 +477,146 @@ func (e *Engine) doProve(
 	return verdict, nil
 }
 
+// priorNote is the box's note for the commit as it stood before warden ran
+// in this run: "" for none. err is set when it could not be read, and then
+// nothing this run trusts or publishes may rest on it.
+type priorNote struct {
+	id  string
+	err error
+}
+
+func (e *Engine) readPriorNote(ctx context.Context, req Request) priorNote {
+	if e.Republisher == nil {
+		return priorNote{err: errors.New("kiln cannot read the box's notes: no note republisher is configured")}
+	}
+	id, err := e.Republisher.LocalNote(ctx, req.Dir, req.SHA)
+	return priorNote{id: id, err: err}
+}
+
+// confirmGateNote binds a passing gate to the note it wrote, and that note to
+// the remote (#206).
+//
+// The note is the box's note after the gate, and only when the gate changed
+// it: every warden note carries its own run id and time, so a note that is
+// the same object as before the gate is an older gate's — older tools, older
+// policy — left behind by a warden that wrote none this time. That note is
+// neither recorded nor pushed as this run's proof. The remote must then hold
+// that same object; a remote holding another note for the commit is a
+// conflict shown, never forced over.
+func (e *Engine) confirmGateNote(ctx context.Context, req Request, r *run.Run, prior priorNote, log ports.Logger) error {
+	note, noteErr := e.thisRunsNote(ctx, req, prior)
+	held, err := e.remoteHolds(ctx, req, note)
+	switch {
+	case err == nil && held == noteNoRemote:
+		// A local checkout with no remote: there was never anywhere to
+		// publish to, and nobody else to verify against. Said, not failed —
+		// the first `kiln run` on a new repository must not trip over it.
+		log.Warn("no remote to confirm the provenance note on; it stays local", "remote", remoteOf(req))
+		return nil
+	case noteErr != nil:
+		return noteErr
+	case err != nil:
+		return err
+	case held == noteSame:
+		return nil
+	case held == noteOther:
+		return fmt.Errorf("%w: %s holds a different note for %s than the one this run's gate wrote",
+			ports.ErrProvenanceUnpublished, remoteOf(req), run.ShortSHA(req.SHA))
+	default:
+		return e.publishNote(ctx, req, r, note, fmt.Errorf("%w: the note for %s is not on %s "+
+			"(warden could not push refs/notes/warden; its own warning is in the run's output)",
+			ports.ErrProvenanceUnpublished, run.ShortSHA(req.SHA), remoteOf(req)), log)
+	}
+}
+
+// thisRunsNote is the object id of the note this run's gate wrote, or
+// ErrProvenanceUnpublished when there is none kiln can tell apart from an
+// older one.
+func (e *Engine) thisRunsNote(ctx context.Context, req Request, prior priorNote) (string, error) {
+	if prior.err != nil {
+		return "", fmt.Errorf("%w: could not read the box's note for %s before the gate, "+
+			"so cannot tell the note this run wrote: %w", ports.ErrProvenanceUnpublished, run.ShortSHA(req.SHA), prior.err)
+	}
+	note, err := e.Republisher.LocalNote(ctx, req.Dir, req.SHA)
+	switch {
+	case err != nil:
+		return "", fmt.Errorf("%w: could not read the note the gate wrote for %s: %w",
+			ports.ErrProvenanceUnpublished, run.ShortSHA(req.SHA), err)
+	case note == "":
+		return "", fmt.Errorf("%w: warden wrote no note for %s in this run",
+			ports.ErrProvenanceUnpublished, run.ShortSHA(req.SHA))
+	case note == prior.id:
+		return "", fmt.Errorf("%w: warden wrote no new note for %s in this run; "+
+			"the box's note is an earlier gate's and is not published as this run's",
+			ports.ErrProvenanceUnpublished, run.ShortSHA(req.SHA))
+	}
+	return note, nil
+}
+
+// noteOnRemote is what the remote holds for a commit, compared with a note.
+type noteOnRemote int
+
+const (
+	noteAbsent   noteOnRemote = iota // no note for the commit
+	noteSame                         // exactly the note
+	noteOther                        // a different note for the commit
+	noteNoRemote                     // no such remote: a local checkout
+)
+
+// remoteHolds compares the remote's note for the commit with note. An error
+// is ErrProvenanceUnpublished: a remote that could not be asked is not an
+// answer either way.
+func (e *Engine) remoteHolds(ctx context.Context, req Request, note string) (noteOnRemote, error) {
+	remote := remoteOf(req)
+	unconfirmed := func(err error) (noteOnRemote, error) {
+		return noteAbsent, fmt.Errorf("%w: could not confirm the note for %s is on %s: %w",
+			ports.ErrProvenanceUnpublished, run.ShortSHA(req.SHA), remote, err)
+	}
+	published, err := e.Notes.Published(ctx, req.Dir, remote, req.SHA)
+	switch {
+	case errors.Is(err, ports.ErrNoRemote):
+		return noteNoRemote, nil
+	case err != nil:
+		return unconfirmed(err)
+	case !published:
+		return noteAbsent, nil
+	case note == "":
+		return noteOther, nil
+	}
+	same, err := e.Republisher.RemoteNoteMatches(ctx, req.Dir, remote, req.SHA, note)
+	switch {
+	case err != nil:
+		return unconfirmed(err)
+	case same:
+		return noteSame, nil
+	default:
+		return noteOther, nil
+	}
+}
+
 // notePushTimeout bounds kiln's own push of a note and the read of the
 // remote's that confirms it.
 const notePushTimeout = 2 * time.Minute
 
-// publishNote pushes the note warden wrote in this run, which warden could
-// not push itself, and confirms the remote holds that same note (#193).
+// publishNote pushes note, the one warden wrote in this run and could not
+// push itself, and confirms the remote holds that same note (#193).
 //
 // Warden pushes from inside the gate, whose environment holds no kiln
 // token, so on a box whose remote is HTTPS with kiln's token its push fails.
 // Kiln's own git holds the token and pushes instead. Not where warden posts
 // its own status: warden posts it only from a run in which it pushed the note,
 // so a note kiln pushed would leave it missing, and unpublished is returned.
-func (e *Engine) publishNote(ctx context.Context, req Request, r *run.Run, unpublished error, log ports.Logger) error {
-	if e.Republisher == nil {
-		return unpublished
-	}
+func (e *Engine) publishNote(
+	ctx context.Context, req Request, r *run.Run, note string, unpublished error, log ports.Logger,
+) error {
 	if posts, err := e.Republisher.WardenPostsStatus(ctx, req.Dir, req.SHA); err != nil || posts {
 		return unpublished
 	}
-	// The note this run's gate wrote. Recorded whatever happens next, so a
-	// republish of a run that fails here pushes this note and no other.
-	note, err := e.Republisher.LocalNote(ctx, req.Dir, req.SHA)
-	if err != nil {
-		return unpublished
-	}
+	// Recorded whatever happens next, so a republish of a run that fails here
+	// pushes this note and no other.
 	r.Note = note
-	ctx, cancel := context.WithTimeout(ctx, notePushTimeout)
-	defer cancel()
-	remote := remoteOf(req)
-	log.Info("warden could not push its note; kiln publishes it", "remote", remote)
-	if err := e.Republisher.PushNote(ctx, req.Dir, remote, req.SHA, note); err != nil {
-		return fmt.Errorf("%w: kiln could not push the note for %s to %s either: %w",
-			ports.ErrProvenanceUnpublished, run.ShortSHA(req.SHA), remote, err)
-	}
-	same, err := e.Republisher.RemoteNoteMatches(ctx, req.Dir, remote, req.SHA, note)
-	switch {
-	case err != nil:
-		return fmt.Errorf("%w: could not confirm the note for %s is on %s: %w",
-			ports.ErrProvenanceUnpublished, run.ShortSHA(req.SHA), remote, err)
-	case !same:
-		return fmt.Errorf("%w: %s does not hold this box's note for %s after the push",
-			ports.ErrProvenanceUnpublished, remote, run.ShortSHA(req.SHA))
-	}
-	return nil
+	log.Info("warden could not push its note; kiln publishes it", "remote", remoteOf(req), "note", note)
+	return e.pushNote(ctx, req, note, notePushTimeout)
 }
 
 // expectsPublishedNote says whether this run's gate is one whose note must
@@ -531,9 +632,18 @@ func (e *Engine) expectsPublishedNote(req Request, policy isolation.Policy) bool
 
 // confirmSkip decides whether a trusted note may still stand in for the gate,
 // reporting whether the note is already confirmed on the remote.
+//
+// The skip rests on one note object (#199): the one the box held before
+// warden verified it, still held after, and held by the remote too. A note
+// replaced on the box during verify, or a remote holding any other note for
+// the commit — another signer's, an unsigned or partial one — is not what was
+// verified, and the gate runs instead.
 func (e *Engine) confirmSkip(
-	ctx context.Context, req Request, verdict ports.ProvenanceResult, log ports.Logger,
+	ctx context.Context, req Request, verdict ports.ProvenanceResult, prior priorNote, log ports.Logger,
 ) (ports.ProvenanceResult, bool) {
+	reprove := func(why string) (ports.ProvenanceResult, bool) {
+		return ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: verdict.Reason + ", but " + why}, false
+	}
 	if e.lastFailedOnPublication(req) {
 		// The note may well be on the remote by now — #607's was, published as
 		// a side effect of a later run — but warden posts its status only from
@@ -542,35 +652,30 @@ func (e *Engine) confirmSkip(
 		return ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: "the last run's note did not reach " +
 			remoteOf(req) + ": re-proving so warden publishes it and posts the gate's status"}, false
 	}
-	if err := e.confirmPublished(ctx, req, log); err != nil {
-		return ports.ProvenanceResult{Decision: ports.DecisionReprove,
-			Reason: verdict.Reason + ", but " + strings.TrimPrefix(err.Error(), ports.ErrProvenanceUnpublished.Error()+": ") +
-				": re-proving so warden publishes it"}, false
+	if prior.err != nil {
+		return reprove("kiln could not read which note it verified: " + prior.err.Error() + ": re-proving")
+	}
+	if prior.id == "" {
+		return reprove("the box holds no note for " + run.ShortSHA(req.SHA) + " to stand in for the gate: re-proving")
+	}
+	if now, err := e.Republisher.LocalNote(ctx, req.Dir, req.SHA); err != nil || now != prior.id {
+		return reprove("the box's note changed while it was verified: re-proving")
+	}
+	held, err := e.remoteHolds(ctx, req, prior.id)
+	switch {
+	case err != nil:
+		return reprove(strings.TrimPrefix(err.Error(), ports.ErrProvenanceUnpublished.Error()+": ") +
+			": re-proving so warden publishes it")
+	case held == noteNoRemote:
+		log.Warn("no remote to confirm the provenance note on; it stays local", "remote", remoteOf(req))
+	case held == noteAbsent:
+		return reprove("the note for " + run.ShortSHA(req.SHA) + " is not on " + remoteOf(req) +
+			": re-proving so warden publishes it")
+	case held == noteOther:
+		return reprove(remoteOf(req) + " holds a different note for " + run.ShortSHA(req.SHA) +
+			" than the one this box verified: re-proving")
 	}
 	return verdict, true
-}
-
-// confirmPublished returns nil when the remote holds the commit's note, and
-// ErrProvenanceUnpublished saying why not otherwise.
-func (e *Engine) confirmPublished(ctx context.Context, req Request, log ports.Logger) error {
-	remote := remoteOf(req)
-	published, err := e.Notes.Published(ctx, req.Dir, remote, req.SHA)
-	switch {
-	case errors.Is(err, ports.ErrNoRemote):
-		// A local checkout with no remote: there was never anywhere to
-		// publish to, and nobody else to verify against. Said, not failed —
-		// the first `kiln run` on a new repository must not trip over it.
-		log.Warn("no remote to confirm the provenance note on; it stays local", "remote", remote)
-		return nil
-	case err != nil:
-		return fmt.Errorf("%w: could not confirm the note for %s is on %s: %w",
-			ports.ErrProvenanceUnpublished, run.ShortSHA(req.SHA), remote, err)
-	case !published:
-		return fmt.Errorf("%w: the note for %s is not on %s (warden could not push refs/notes/warden; its own warning is in the run's output)",
-			ports.ErrProvenanceUnpublished, run.ShortSHA(req.SHA), remote)
-	default:
-		return nil
-	}
 }
 
 // lastFailedOnPublication reports whether the latest failed run of this

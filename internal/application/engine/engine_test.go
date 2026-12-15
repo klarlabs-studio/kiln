@@ -38,6 +38,9 @@ type harness struct {
 	lastPub     ports.PublishRequest
 	lastRelease ports.PublishRequest
 	verdict     ports.ProvenanceResult
+	// onProve is what the gate leaves on the box besides its verdict: a
+	// warden note, for the fakes that model one.
+	onProve func()
 }
 
 func newHarness(t *testing.T) *harness {
@@ -51,6 +54,9 @@ func newHarness(t *testing.T) *harness {
 		Prover: ports.ProveFunc(func(_ context.Context, req ports.ProveRequest) error {
 			h.proved++
 			h.lastProve = req
+			if h.onProve != nil {
+				h.onProve()
+			}
 			return h.proveErr
 		}),
 		Publisher: ports.PublishFunc(func(_ context.Context, req ports.PublishRequest) (ports.PublishResult, error) {
