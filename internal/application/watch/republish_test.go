@@ -10,18 +10,27 @@ import (
 )
 
 // proofBox is a box whose note did not reach the remote until republished.
+// Its first push — kiln's, in the gate's own run (#193) — fails, as a
+// network blip would.
 type proofBox struct {
 	boxNotes
 	pushes int
 }
 
-func (b *proofBox) PushNote(context.Context, string, string, string) error {
+func (b *proofBox) LocalNote(context.Context, string, string) (string, error) {
+	return "note-1", nil
+}
+
+func (b *proofBox) PushNote(context.Context, string, string, string, string) error {
 	b.pushes++
+	if b.pushes == 1 {
+		return errors.New("Could not resolve host: github.com")
+	}
 	b.published = true
 	return nil
 }
 
-func (b *proofBox) RemoteNoteMatches(context.Context, string, string, string) (bool, error) {
+func (b *proofBox) RemoteNoteMatches(context.Context, string, string, string, string) (bool, error) {
 	return b.published, nil
 }
 
@@ -69,7 +78,7 @@ func TestAnUnpublishedProofIsRepublishedOnTheNextTickWithoutASlot(t *testing.T) 
 	if len(res.Executed) != 1 || res.Executed[0].Err != nil || !res.Executed[0].Run.Republished {
 		t.Fatalf("tick 2 = %+v, want one republished run", res.Executed)
 	}
-	if proved != 1 || notes.pushes != 1 {
+	if proved != 1 || notes.pushes != 2 {
 		t.Errorf("proved = %d, pushes = %d", proved, notes.pushes)
 	}
 	if slots.tries != tries {

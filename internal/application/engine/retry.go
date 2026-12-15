@@ -104,7 +104,8 @@ func decideRetry(s ports.Ledger, sha, ref string, now time.Time, inputs string, 
 	// A proof that only failed to publish is retried at once, by publishing
 	// it: no gate. A republish that itself failed waits out the backoff like
 	// any other attempt, so a remote that keeps refusing is not hammered.
-	republish := mayRepublish && latest.Cause == run.CauseProvenance && latest.Inputs != "" && latest.Inputs == inputs
+	republish := mayRepublish && latest.Cause == run.CauseProvenance && latest.Inputs != "" &&
+		latest.Inputs == inputs && latest.Note != "" && latest.RepublishRefused == ""
 	if republish && !latest.Republished {
 		return Republish, 0
 	}

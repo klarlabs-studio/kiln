@@ -15,18 +15,22 @@ func TestARepublishedNoteIsTheOneOnTheRemote(t *testing.T) {
 	_, box, sha := noteFixture(t)
 	box.Git("notes", "--ref=warden", "add", "-m", "gate passed", sha)
 	n := NewNotes(execx.NewSystem())
+	note, err := n.LocalNote(t.Context(), box.Dir, sha)
+	if err != nil || note == "" {
+		t.Fatalf("LocalNote = %q, %v", note, err)
+	}
 
-	if same, err := n.RemoteNoteMatches(t.Context(), box.Dir, "origin", sha); err != nil || same {
+	if same, err := n.RemoteNoteMatches(t.Context(), box.Dir, "origin", sha, note); err != nil || same {
 		t.Fatalf("before the push: %v, %v", same, err)
 	}
-	if err := n.PushNote(t.Context(), box.Dir, "origin", sha); err != nil {
+	if err := n.PushNote(t.Context(), box.Dir, "origin", sha, note); err != nil {
 		t.Fatalf("PushNote: %v", err)
 	}
-	if same, err := n.RemoteNoteMatches(t.Context(), box.Dir, "origin", sha); err != nil || !same {
+	if same, err := n.RemoteNoteMatches(t.Context(), box.Dir, "origin", sha, note); err != nil || !same {
 		t.Errorf("after the push: %v, %v", same, err)
 	}
 	// Pushing again — the attempt after a crash — changes nothing and is fine.
-	if err := n.PushNote(t.Context(), box.Dir, "origin", sha); err != nil {
+	if err := n.PushNote(t.Context(), box.Dir, "origin", sha, note); err != nil {
 		t.Errorf("second PushNote: %v", err)
 	}
 }
@@ -38,15 +42,34 @@ func TestARemoteWithAnotherNoteIsNeitherOverwrittenNorAMatch(t *testing.T) {
 	upstream.Git("notes", "--ref=warden", "add", "-m", "someone else's note", sha)
 	box.Git("notes", "--ref=warden", "add", "-m", "gate passed", sha)
 	n := NewNotes(execx.NewSystem())
+	note, _ := n.LocalNote(t.Context(), box.Dir, sha)
 
-	if err := n.PushNote(t.Context(), box.Dir, "origin", sha); err == nil {
+	if err := n.PushNote(t.Context(), box.Dir, "origin", sha, note); err == nil {
 		t.Error("a push over another note succeeded")
 	}
 	if got := upstream.Git("notes", "--ref=warden", "show", sha); got != "someone else's note" {
 		t.Errorf("remote note = %q, it was overwritten", got)
 	}
-	if same, err := n.RemoteNoteMatches(t.Context(), box.Dir, "origin", sha); err != nil || same {
+	if same, err := n.RemoteNoteMatches(t.Context(), box.Dir, "origin", sha, note); err != nil || same {
 		t.Errorf("RemoteNoteMatches = %v, %v", same, err)
+	}
+}
+
+// Review of #202: the note pushed is the one the failed run recorded. A note
+// rewritten on the box since — another gate's — is refused, and nothing is
+// pushed.
+func TestAPushOfANoteTheBoxNoLongerHoldsIsRefused(t *testing.T) {
+	upstream, box, sha := noteFixture(t)
+	box.Git("notes", "--ref=warden", "add", "-m", "the failed run's gate", sha)
+	n := NewNotes(execx.NewSystem())
+	recorded, _ := n.LocalNote(t.Context(), box.Dir, sha)
+	box.Git("notes", "--ref=warden", "add", "-f", "-m", "an older gate's note", sha)
+
+	if err := n.PushNote(t.Context(), box.Dir, "origin", sha, recorded); err == nil {
+		t.Error("pushed a note other than the recorded one")
+	}
+	if out := upstream.Git("for-each-ref", "refs/notes/"); out != "" {
+		t.Errorf("remote notes = %s", out)
 	}
 }
 
@@ -54,7 +77,7 @@ func TestARemoteWithAnotherNoteIsNeitherOverwrittenNorAMatch(t *testing.T) {
 func TestNoLocalNoteMatchesNothing(t *testing.T) {
 	upstream, box, sha := noteFixture(t)
 	upstream.Git("notes", "--ref=warden", "add", "-m", "gate passed", sha)
-	if same, err := NewNotes(execx.NewSystem()).RemoteNoteMatches(t.Context(), box.Dir, "origin", sha); err != nil || same {
+	if same, err := NewNotes(execx.NewSystem()).RemoteNoteMatches(t.Context(), box.Dir, "origin", sha, ""); err != nil || same {
 		t.Errorf("RemoteNoteMatches = %v, %v", same, err)
 	}
 }
@@ -103,8 +126,9 @@ func TestARepublishKeepsTheNotesOthersPublishedMeanwhile(t *testing.T) {
 	upstream.Git("notes", "--ref=warden", "add", "-m", "their note", second)
 	box.Git("notes", "--ref=warden", "add", "-m", "gate passed", first)
 	n := NewNotes(execx.NewSystem())
+	note, _ := n.LocalNote(t.Context(), box.Dir, first)
 
-	if err := n.PushNote(t.Context(), box.Dir, "origin", first); err != nil {
+	if err := n.PushNote(t.Context(), box.Dir, "origin", first, note); err != nil {
 		t.Fatalf("PushNote: %v", err)
 	}
 	if got := upstream.Git("notes", "--ref=warden", "show", second); got != "their note" {
@@ -113,7 +137,7 @@ func TestARepublishKeepsTheNotesOthersPublishedMeanwhile(t *testing.T) {
 	if got := upstream.Git("notes", "--ref=warden", "show", first); got != "gate passed" {
 		t.Errorf("this box's note = %q", got)
 	}
-	if same, err := n.RemoteNoteMatches(t.Context(), box.Dir, "origin", first); err != nil || !same {
+	if same, err := n.RemoteNoteMatches(t.Context(), box.Dir, "origin", first, note); err != nil || !same {
 		t.Errorf("RemoteNoteMatches = %v, %v", same, err)
 	}
 	// The box's own ref, warden's namespace, is not rewritten.

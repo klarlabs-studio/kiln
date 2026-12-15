@@ -194,7 +194,7 @@ func TestTheRetryAfterAPublicationFailureReprovesEvenIfTheNoteArrived(t *testing
 // republishing the proof (#188); the gate is the fallback, on the backoff,
 // once the inputs have changed.
 func TestAPublicationFailureIsRetriedByRepublishing(t *testing.T) {
-	h := withNotes(newHarness(t), &remoteNotes{published: false})
+	h := withNoteBox(t, &noteBox{pushErr: errors.New("could not resolve host")})
 	ref := "refs/pull/605/head"
 	if _, err := h.engine.Execute(t.Context(), req(t, isolation.EventPullRequest, false, ref)); err == nil {
 		t.Fatal("want the publication failure")
@@ -203,6 +203,15 @@ func TestAPublicationFailureIsRetriedByRepublishing(t *testing.T) {
 
 	if v, _ := Decide(h.store, sha, ref, time.Now(), inputs); v != Republish {
 		t.Errorf("immediately after: verdict = %v, want Republish", v)
+	}
+	// Without the note's id recorded there is nothing to republish: the
+	// gate, on the backoff.
+	h2 := withNotes(newHarness(t), &remoteNotes{published: false})
+	if _, err := h2.engine.Execute(t.Context(), req(t, isolation.EventPullRequest, false, ref)); err == nil {
+		t.Fatal("want the publication failure")
+	}
+	if v, _ := Decide(h2.store, sha, ref, time.Now(), inputs); v != Backoff {
+		t.Errorf("no recorded note: verdict = %v, want Backoff", v)
 	}
 	if v, _ := Decide(h.store, sha, ref, time.Now(), "changed"); v != Backoff {
 		t.Errorf("changed inputs, immediately after: verdict = %v, want Backoff", v)

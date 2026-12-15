@@ -22,51 +22,69 @@ type box struct {
 	postsStatus   bool
 	pushes        int
 	matched       int
+	gitCalls      int
 }
 
 func (b *box) Published(context.Context, string, string, string) (bool, error) {
 	return b.remote != "", nil
 }
 
-func (b *box) PushNote(context.Context, string, string, string) error {
+func (b *box) LocalNote(context.Context, string, string) (string, error) {
+	b.gitCalls++
+	if b.local == "" {
+		return "", errors.New("no note")
+	}
+	return b.local, nil
+}
+
+func (b *box) PushNote(_ context.Context, _, _, _, note string) error {
+	b.gitCalls++
 	b.pushes++
 	if b.pushErr != nil {
 		return b.pushErr
 	}
+	if note != b.local {
+		return errors.New("the box's note is not the one asked for")
+	}
 	if b.remote == "" {
-		b.remote = b.local
+		b.remote = note
 	}
 	return nil
 }
 
-func (b *box) RemoteNoteMatches(context.Context, string, string, string) (bool, error) {
+func (b *box) RemoteNoteMatches(_ context.Context, _, _, _, note string) (bool, error) {
+	b.gitCalls++
 	b.matched++
 	if b.matchErr != nil {
 		return false, b.matchErr
 	}
-	return b.local != "" && b.remote == b.local, nil
+	return note != "" && b.remote == note, nil
 }
 
 func (b *box) WardenPostsStatus(context.Context, string, string) (bool, error) {
+	b.gitCalls++
 	return b.postsStatus, nil
 }
 
 const prRef = "refs/pull/118/head"
 
-// unpublished runs a gate that passes and whose note does not reach the
-// remote: the state #188 starts from, one expensive gate already spent.
+// unpublished runs a gate that passes and whose note reaches the remote
+// neither through warden nor through kiln's own push in the same run: the
+// state #188 starts from, one expensive gate already spent.
 func unpublished(t *testing.T) (*harness, *box) {
 	t.Helper()
 	h := newHarness(t)
-	b := &box{local: "note-777240e"}
+	b := &box{local: "note-777240e", pushErr: errors.New("could not read Username for 'https://github.com'")}
 	h.engine.Notes = b
 	h.engine.Republisher = b
-	if _, err := h.engine.Execute(t.Context(), req(t, isolation.EventPullRequest, false, prRef)); !errors.Is(err, ports.ErrProvenanceUnpublished) {
+	r, err := h.engine.Execute(t.Context(), req(t, isolation.EventPullRequest, false, prRef))
+	if !errors.Is(err, ports.ErrProvenanceUnpublished) {
 		t.Fatalf("first run: %v, want ErrProvenanceUnpublished", err)
 	}
-	if h.proved != 1 {
-		t.Fatalf("proved = %d", h.proved)
+	if h.proved != 1 || r.Note != "note-777240e" {
+		t.Fatalf("proved = %d, recorded note = %q", h.proved, r.Note)
 	}
+	b.pushErr, b.pushes, b.gitCalls = nil, 0, 0
 	// The box's note is now verifiable: signed, trusted, full scope.
 	h.verdict = ports.ProvenanceResult{Decision: ports.DecisionSkipped, Reason: "warden note is signed by a trusted key"}
 	return h, b
@@ -161,6 +179,7 @@ func TestARemoteWithAnotherNoteIsAVisibleFailure(t *testing.T) {
 func TestACrashAfterTheProofLandedCompletesOnTheNextAttempt(t *testing.T) {
 	h, b := unpublished(t)
 	b.remote = b.local // the note is on the remote
+	b.pushes = 0
 	crashed := run.New(sha, prRef, "pull_request", false, "")
 	crashed.Phase = run.PhaseProving
 	crashed.Republished = true
@@ -261,5 +280,78 @@ func TestAGateRunReportsItsTimesSeparately(t *testing.T) {
 	}
 	if r.Timing == nil || r.Timing.Queue != "3m0s" || r.Timing.Gate == "" || r.Timing.Publication == "" {
 		t.Errorf("timing = %+v", r.Timing)
+	}
+}
+
+// countingVerifier counts how often warden verify would have run.
+type countingVerifier struct {
+	calls  int
+	result ports.ProvenanceResult
+}
+
+func (v *countingVerifier) Verify(context.Context, string, string, isolation.Policy) ports.ProvenanceResult {
+	v.calls++
+	return v.result
+}
+
+// Review of #202: warden verify and git run with the box's credentials. A
+// binary or git configuration an untrusted run planted must stop the
+// republish before either runs, as it stops Execute.
+func TestARepublishChecksTheGuardsBeforeRunningAnything(t *testing.T) {
+	for name, set := range map[string]func(*harness){
+		"tool guard": func(h *harness) { h.engine.ToolGuard = &tools{verifyErr: errPlanted} },
+		"git guard":  func(h *harness) { h.engine.GitGuard = &guard{cleanErr: ports.ErrGitTampered} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, b := unpublished(t)
+			v := &countingVerifier{result: h.verdict}
+			h.engine.Provenance = v
+			set(h)
+
+			_, err := h.engine.Republish(t.Context(), req(t, isolation.EventPullRequest, false, prRef))
+			if err == nil {
+				t.Fatal("republished past a refusing guard")
+			}
+			if v.calls != 0 || b.gitCalls != 0 {
+				t.Errorf("before the guard: %d verify, %d git calls", v.calls, b.gitCalls)
+			}
+		})
+	}
+}
+
+// The note pushed is the very note the failed run's gate wrote under the
+// checked inputs. A note rewritten since — an older or newer gate's, another
+// policy's — is not republished, even if warden verify accepts it.
+func TestANoteChangedSinceTheFailedRunIsNotRepublished(t *testing.T) {
+	h, b := unpublished(t)
+	b.local = "note-from-another-gate"
+
+	_, err := h.engine.Republish(t.Context(), req(t, isolation.EventPullRequest, false, prRef))
+	if !errors.Is(err, ErrNotRepublishable) {
+		t.Fatalf("err = %v", err)
+	}
+	if b.pushes != 0 {
+		t.Errorf("pushed %d times", b.pushes)
+	}
+}
+
+// A refusal is recorded on the failed run, so the next tick goes to the gate
+// rather than asking warden verify the same question again.
+func TestARefusalIsRememberedUntilTheGateRunsAgain(t *testing.T) {
+	h, _ := unpublished(t)
+	v := &countingVerifier{result: ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: "untrusted signer"}}
+	h.engine.Provenance = v
+
+	if _, err := h.engine.Republish(t.Context(), req(t, isolation.EventPullRequest, false, prRef)); !errors.Is(err, ErrNotRepublishable) {
+		t.Fatalf("err = %v", err)
+	}
+	if got := decide(t, h, pipeline(t)); got == Republish {
+		t.Error("Decide still says Republish after a recorded refusal")
+	}
+	if _, err := h.engine.Republish(t.Context(), req(t, isolation.EventPullRequest, false, prRef)); !errors.Is(err, ErrNotRepublishable) {
+		t.Fatalf("second err = %v", err)
+	}
+	if v.calls != 1 {
+		t.Errorf("warden verify ran %d times, want once", v.calls)
 	}
 }

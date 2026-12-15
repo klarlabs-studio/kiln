@@ -35,11 +35,17 @@ const RepublishTimeout = 2 * time.Minute
 //     only: an event that also publishes artifacts or runs tasks needs the
 //     slot anyway, and goes through Execute;
 //   - the latest failed run of this commit on this ref was a provenance
-//     failure under the same inputs (kiln, tools, pipeline);
+//     failure under the same inputs (kiln, tools, pipeline), and recorded the
+//     object id of the note its gate wrote, which is still the box's note;
 //   - the note verifies for this exact commit as signed by a pinned key and
 //     covering the full scope (`warden verify --require-signed --key`);
 //   - the commit's warden configuration does not publish warden's own
 //     status, which only a warden run that pushed the note itself posts.
+//
+// The ledger checks come first, then the tool and git guards, and only then
+// anything that runs warden or git. A refusal found by those is recorded on
+// the failed run, so the next attempt is the gate rather than the same
+// question.
 //
 // It then pushes the note, never forced, and confirms the remote holds that
 // same note before it posts success. A refused push or an unconfirmed remote
@@ -52,28 +58,38 @@ func (e *Engine) Republish(ctx context.Context, req Request) (*run.Run, error) {
 	}
 	req.Pipeline = pipeline
 	policy := isolation.For(req.Event, req.Fork)
-	if err := e.mayRepublish(ctx, req, policy); err != nil {
+	failed, err := e.republishCandidate(req, policy)
+	if err != nil {
 		return nil, err
 	}
 
 	r := run.New(req.SHA, req.Ref, req.Event.String(), req.Fork, req.Repo)
 	r.Inputs = e.Inputs(req.Pipeline)
-	r.Skipped, r.Republished = true, true
+	r.Skipped, r.Republished, r.Note = true, true, failed.Note
 	log := e.Log.With("run", r.ID, "sha", run.ShortSHA(req.SHA), "event", req.Event.String())
-	log.Info("republishing the proof an earlier run left on the box; the gate does not run again", "ref", req.Ref)
 
-	// Pushing runs git with the box's credentials, so the same guard as any
-	// trusted run: nothing an untrusted run planted may be executed by it.
+	// warden verify and git run with the box's credentials from here on, so
+	// the guards come first, as in Execute: nothing an untrusted run
+	// planted — a binary on PATH, git configuration — runs before them.
 	if err := e.trustedMayStart(ctx, req.Dir); err != nil {
 		return e.failed(r, err, log)
 	}
+	if why := e.proofRefusal(ctx, req, policy, failed.Note); why != "" {
+		// Recorded on the failed run, so the next tick goes to the gate
+		// instead of asking warden the same question again.
+		failed.RepublishRefused = why
+		e.persist(failed, log)
+		return nil, fmt.Errorf("%w: %s", ErrNotRepublishable, why)
+	}
+	log.Info("republishing the proof an earlier run left on the box; the gate does not run again",
+		"ref", req.Ref, "note", failed.Note)
 
 	r.Phase = run.PhaseProving
 	e.persist(r, log)
 	e.report(ctx, func() error { return e.Checks.Start(ctx, ports.NameProve, req.SHA) }, log, ports.NameProve)
 
 	started := time.Now()
-	err = e.republishNote(ctx, req)
+	err = e.republishNote(ctx, req, failed.Note)
 	timing(r).Publication = time.Since(started).Round(time.Millisecond).String()
 
 	reason := "the gate passed in an earlier run; its signed note is now on " + remoteOf(req)
@@ -92,10 +108,11 @@ func (e *Engine) Republish(ctx context.Context, req Request) (*run.Run, error) {
 	return r, nil
 }
 
-// mayRepublish checks every precondition, in order of cost, before anything
-// is written anywhere.
-func (e *Engine) mayRepublish(ctx context.Context, req Request, policy isolation.Policy) error {
-	refuse := func(why string) error { return fmt.Errorf("%w: %s", ErrNotRepublishable, why) }
+// republishCandidate is the failed run whose note may be republished, judged
+// from the request and the ledger alone: nothing runs. It returns
+// ErrNotRepublishable when there is none.
+func (e *Engine) republishCandidate(req Request, policy isolation.Policy) (*run.Run, error) {
+	refuse := func(why string) (*run.Run, error) { return nil, fmt.Errorf("%w: %s", ErrNotRepublishable, why) }
 
 	if e.Republisher == nil {
 		return refuse("republishing is not configured")
@@ -116,23 +133,36 @@ func (e *Engine) mayRepublish(ctx context.Context, req Request, policy isolation
 		return refuse("the commit is already built")
 	}
 	_, _, latest := failureHistory(e.Store, req.SHA, req.Ref)
-	if latest == nil || latest.Cause != run.CauseProvenance {
+	switch {
+	case latest == nil || latest.Cause != run.CauseProvenance:
 		return refuse("the last run of this commit was not a provenance failure")
-	}
-	if latest.Inputs == "" || latest.Inputs != e.Inputs(req.Pipeline) {
+	case latest.Inputs == "" || latest.Inputs != e.Inputs(req.Pipeline):
 		return refuse("kiln, its tools or the pipeline changed since the gate ran")
+	case latest.Note == "":
+		return refuse("the failed run recorded no note")
+	case latest.RepublishRefused != "":
+		return refuse(latest.RepublishRefused)
 	}
+	return latest, nil
+}
 
+// proofRefusal says why the box's note may not stand in for the gate, or ""
+// when it may. These checks run warden and git, so only after the guards.
+func (e *Engine) proofRefusal(ctx context.Context, req Request, policy isolation.Policy, note string) string {
 	verdict := e.Provenance.Verify(ctx, req.Dir, req.SHA, policy)
 	if !verdict.Skip() {
-		return refuse("the note on this box is not an exact, trusted, full-scope proof: " + verdict.Reason)
+		return "the note on this box is not an exact, trusted, full-scope proof: " + verdict.Reason
 	}
-
-	posts, err := e.Republisher.WardenPostsStatus(ctx, req.Dir, req.SHA)
-	if err != nil || posts {
-		return refuse("warden posts its own status for this commit, and only a gate run posts it")
+	if posts, err := e.Republisher.WardenPostsStatus(ctx, req.Dir, req.SHA); err != nil || posts {
+		return "warden posts its own status for this commit, and only a gate run posts it"
 	}
-	return nil
+	// warden verify checks the signer and the commit, not which gate wrote
+	// the note. The note must be the very one the failed run's gate wrote
+	// under the inputs checked above.
+	if local, err := e.Republisher.LocalNote(ctx, req.Dir, req.SHA); err != nil || local != note {
+		return "the box's note for this commit is not the one the failed run's gate wrote"
+	}
+	return ""
 }
 
 // provesOnly reports whether the event routes to prove and nothing else that
@@ -147,16 +177,16 @@ func provesOnly(p config.Pipeline, event string, policy isolation.Policy) bool {
 	return len(p.TasksFor(event)) == 0
 }
 
-// republishNote pushes the note and confirms the remote holds the same one.
-func (e *Engine) republishNote(ctx context.Context, req Request) error {
+// republishNote pushes the note and confirms the remote holds that note.
+func (e *Engine) republishNote(ctx context.Context, req Request, note string) error {
 	ctx, cancel := context.WithTimeout(ctx, RepublishTimeout)
 	defer cancel()
 	remote := remoteOf(req)
-	if err := e.Republisher.PushNote(ctx, req.Dir, remote, req.SHA); err != nil {
+	if err := e.Republisher.PushNote(ctx, req.Dir, remote, req.SHA, note); err != nil {
 		return fmt.Errorf("%w: could not push the note for %s to %s: %w",
 			ports.ErrProvenanceUnpublished, run.ShortSHA(req.SHA), remote, err)
 	}
-	same, err := e.Republisher.RemoteNoteMatches(ctx, req.Dir, remote, req.SHA)
+	same, err := e.Republisher.RemoteNoteMatches(ctx, req.Dir, remote, req.SHA, note)
 	switch {
 	case err != nil:
 		return fmt.Errorf("%w: could not confirm the note for %s is on %s: %w",

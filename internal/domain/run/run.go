@@ -80,6 +80,15 @@ type Run struct {
 	// (#188). Skipped is set beside it: the checks were inherited.
 	Republished bool `json:"republished,omitempty"`
 
+	// Note is the object id of the warden note this run's gate wrote, when
+	// the note did not reach the remote: a republish pushes this note and no
+	// other (#188).
+	Note string `json:"note,omitempty"`
+
+	// RepublishRefused says why this failed run's note may not be
+	// republished, once Republish has found it so. Its retry is a gate.
+	RepublishRefused string `json:"republish_refused,omitempty"`
+
 	// Timing splits the run's wall time, so a slow result can be read as a
 	// queue, a gate or a publication problem (#188). Nil on older runs.
 	Timing *Timing `json:"timing,omitempty"`

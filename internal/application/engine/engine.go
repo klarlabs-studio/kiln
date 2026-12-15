@@ -455,7 +455,7 @@ func (e *Engine) doProve(
 		started := time.Now()
 		err = e.confirmPublished(ctx, req, log)
 		if errors.Is(err, ports.ErrProvenanceUnpublished) && !r.Skipped {
-			err = e.publishNote(ctx, req, err, log)
+			err = e.publishNote(ctx, req, r, err, log)
 		}
 		timing(r).Publication = time.Since(started).Round(time.Millisecond).String()
 	}
@@ -484,22 +484,29 @@ const notePushTimeout = 2 * time.Minute
 // Kiln's own git holds the token and pushes instead. Not where warden posts
 // its own status: warden posts it only from a run in which it pushed the note,
 // so a note kiln pushed would leave it missing, and unpublished is returned.
-func (e *Engine) publishNote(ctx context.Context, req Request, unpublished error, log ports.Logger) error {
+func (e *Engine) publishNote(ctx context.Context, req Request, r *run.Run, unpublished error, log ports.Logger) error {
 	if e.Republisher == nil {
 		return unpublished
 	}
 	if posts, err := e.Republisher.WardenPostsStatus(ctx, req.Dir, req.SHA); err != nil || posts {
 		return unpublished
 	}
+	// The note this run's gate wrote. Recorded whatever happens next, so a
+	// republish of a run that fails here pushes this note and no other.
+	note, err := e.Republisher.LocalNote(ctx, req.Dir, req.SHA)
+	if err != nil {
+		return unpublished
+	}
+	r.Note = note
 	ctx, cancel := context.WithTimeout(ctx, notePushTimeout)
 	defer cancel()
 	remote := remoteOf(req)
 	log.Info("warden could not push its note; kiln publishes it", "remote", remote)
-	if err := e.Republisher.PushNote(ctx, req.Dir, remote, req.SHA); err != nil {
+	if err := e.Republisher.PushNote(ctx, req.Dir, remote, req.SHA, note); err != nil {
 		return fmt.Errorf("%w: kiln could not push the note for %s to %s either: %w",
 			ports.ErrProvenanceUnpublished, run.ShortSHA(req.SHA), remote, err)
 	}
-	same, err := e.Republisher.RemoteNoteMatches(ctx, req.Dir, remote, req.SHA)
+	same, err := e.Republisher.RemoteNoteMatches(ctx, req.Dir, remote, req.SHA, note)
 	switch {
 	case err != nil:
 		return fmt.Errorf("%w: could not confirm the note for %s is on %s: %w",

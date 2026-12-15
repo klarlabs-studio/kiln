@@ -995,6 +995,9 @@ doubling to hourly):
 
 - the run is trusted and proves only (no artifacts or tasks on that event);
 - kiln, its tools and the pipeline are unchanged since the gate ran;
+- the failed run recorded the object id of the note its gate wrote, and the
+  box still holds exactly that note: a note rewritten since, by an older or
+  newer gate, is not pushed;
 - `warden verify --require-signed --key <KILN_TRUSTED_KEYS>` accepts the box's
   note for that exact commit: signed by a pinned key, full scope, not an
   external or affected-scope note;
@@ -1002,7 +1005,10 @@ doubling to hourly):
   warden posts only from a run in which it published the note itself. A config
   that `extends:` another without saying is treated as posting.
 
-The republish takes no build slot and is bounded to two minutes. It fetches the
+The tool and git guards run before any of the checks that execute warden or
+git, as for a gate. A refusal is recorded on the failed run
+(`republish_refused`), so the next tick runs the gate on its backoff instead of
+asking again. The republish takes no build slot and is bounded to two minutes. It fetches the
 remote's notes, adds this commit's note on top in a scratch ref
 (`refs/notes/kiln-republish`) and pushes that as a fast-forward, never forced.
 The box's own `refs/notes/warden` is not rewritten. It then reads the remote's
