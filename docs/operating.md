@@ -266,6 +266,11 @@ The line is ordered by priority first, then by place:
     supersedes nothing.
   - A revision older than the one in line yields to it at once. This covers a
     box that fetched before a push, or `kiln run --sha` of an older commit.
+  - A box's tick is authoritative about the ref it just fetched. If nobody is
+    waiting in the ref's place, and it is only a reservation, the fetched head
+    takes it even when it is older. That way a pull request rewound with
+    `reset --hard HEAD~1` and force-pushed is built at once instead of after
+    the reservation's 24 hours.
   - A box's tick settles a force-push in favour of the head it just fetched,
     unless the revision in line is one its checkout has never fetched.
   - A run asked for by hand never displaces an unrelated revision.

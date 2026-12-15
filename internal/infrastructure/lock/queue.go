@@ -248,8 +248,14 @@ func (q *Queue) Reserve(ctx context.Context, entry ports.QueueEntry) (int, error
 			n = view.Place
 			return err
 		}
-		if head, ok := headOf(me, places); ok && !supersedes(entry, head.sha) {
-			return ports.ErrSuperseded
+		if head, ok := headOf(me, places); ok {
+			takes, err := q.supersedes(entry, head)
+			if err != nil {
+				return err
+			}
+			if !takes {
+				return ports.ErrSuperseded
+			}
 		}
 		if waiting, ok, err := q.waitingFor(me, places); err != nil || ok {
 			if err == nil {
@@ -314,7 +320,11 @@ func (q *Queue) claim(me *place, entry ports.QueueEntry, places []place) (bool, 
 	if !ok {
 		return false, nil
 	}
-	if !supersedes(entry, head.sha) {
+	takes, err := q.supersedes(entry, head)
+	if err != nil {
+		return false, err
+	}
+	if !takes {
 		return false, ports.ErrSuperseded
 	}
 	inherited := false
@@ -335,14 +345,27 @@ func (q *Queue) claim(me *place, entry ports.QueueEntry, places []place) (bool, 
 	return inherited, nil
 }
 
-// supersedes reports whether entry may take the place of head, the revision
-// its ref's place is for. The same revision may: it is itself. A file that
-// names no revision is not one entry could be older than.
-func supersedes(entry ports.QueueEntry, head string) bool {
-	if head == entry.SHA || head == "" {
-		return true
+// supersedes reports whether entry may take the place of head, the place
+// of the revision its ref's place is for. The same revision may: it is
+// itself. A file that names no revision is not one entry could be older
+// than. A revision a box's tick just fetched may take a reservation nobody
+// waits in: the tick knows the ref's head, and the ref may have been
+// rewound to an ancestor of the one reserved. Otherwise entry.Supersedes
+// decides.
+func (q *Queue) supersedes(entry ports.QueueEntry, head place) (bool, error) {
+	if head.sha == entry.SHA || head.sha == "" {
+		return true, nil
 	}
-	return entry.Supersedes != nil && entry.Supersedes(head)
+	if entry.Fetched {
+		held, _, err := q.probe(filepath.Join(q.dir, head.String()))
+		if err != nil {
+			return false, err
+		}
+		if !held {
+			return true, nil
+		}
+	}
+	return entry.Supersedes != nil && entry.Supersedes(head.sha), nil
 }
 
 // headOf is the place of me's ref that joined last: the revision the ref's

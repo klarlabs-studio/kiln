@@ -387,6 +387,7 @@ func (w *Watcher) queueEntry(ctx context.Context, job Job) ports.QueueEntry {
 		Ref:        job.Ref,
 		SHA:        job.SHA,
 		Priority:   admission.PriorityFor(job.Event),
+		Fetched:    true,
 		Supersedes: admission.Supersedes(ctx, w.ancestry(), w.Dir, job.SHA, true),
 	}
 }

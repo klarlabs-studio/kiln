@@ -88,6 +88,11 @@ type QueueEntry struct {
 	// SHA is the revision of Ref waiting.
 	SHA      string
 	Priority QueuePriority
+	// Fetched means SHA is the ref's head as the caller just fetched it: a
+	// box's tick, which is authoritative about the ref. A fetched revision
+	// takes the ref's place from a reservation, which nobody waits in,
+	// whatever Supersedes says: the ref may have been rewound.
+	Fetched bool
 	// Supersedes reports whether SHA takes the place of waiting, another
 	// revision of Ref already in line: whether the ref has moved on from
 	// waiting to SHA. Nil never does, so the entry yields to any other

@@ -16,8 +16,9 @@ All notable changes to kiln are documented here. The format follows
   that holds nobody up. The default branch and release tags go ahead of pull
   requests. A newer head of a ref, newer by the ref's history, takes over the
   older one's place, and the older one is not built. The same revision asking
-  again supersedes nothing, an older one yields, and a tick that only reserves
-  never displaces a build waiting. A repository whose build starts sends its other
+  again supersedes nothing, an older one yields (unless a tick just fetched it
+  and nobody waits in the place, as after a rewind), and a tick that only
+  reserves never displaces a build waiting. A repository whose build starts sends its other
   reservations behind the boxes already waiting, so boxes take turns. Ticks
   report `queued` with the places ahead (#180).
 - **Joining the build queue no longer waits blindly on its lock.** A stopped
