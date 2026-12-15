@@ -24,7 +24,11 @@ func (b *noteBox) Published(context.Context, string, string, string) (bool, erro
 	return b.onRemote, nil
 }
 
-func (b *noteBox) PushNote(context.Context, string, string, string) error {
+func (b *noteBox) LocalNote(context.Context, string, string) (string, error) {
+	return "note-this-gate", nil
+}
+
+func (b *noteBox) PushNote(context.Context, string, string, string, string) error {
 	b.pushes++
 	if b.pushErr != nil {
 		return b.pushErr
@@ -33,7 +37,7 @@ func (b *noteBox) PushNote(context.Context, string, string, string) error {
 	return nil
 }
 
-func (b *noteBox) RemoteNoteMatches(context.Context, string, string, string) (bool, error) {
+func (b *noteBox) RemoteNoteMatches(context.Context, string, string, string, string) (bool, error) {
 	return b.onRemote, nil
 }
 

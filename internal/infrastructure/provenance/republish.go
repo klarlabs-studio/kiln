@@ -30,10 +30,14 @@ var ErrNoteConflict = errors.New("the remote holds a different note for this com
 // are fetched, this one note is added on top, and the result is pushed as a
 // fast-forward. Never forced: a push that races another is refused, and
 // retried later.
-func (n *Notes) PushNote(ctx context.Context, repoDir, remote, sha string) error {
-	local, err := n.localNote(ctx, repoDir, sha)
+func (n *Notes) PushNote(ctx context.Context, repoDir, remote, sha, note string) error {
+	local, err := n.LocalNote(ctx, repoDir, sha)
 	if err != nil {
 		return err
+	}
+	if note == "" || local != note {
+		return fmt.Errorf("provenance: the box's note for %s is not the recorded one (%s): "+
+			"another gate has written it since", shortSHA(sha), note)
 	}
 	theirs, hasRef, err := n.fetchRemoteNotes(ctx, repoDir, remote, republishRef)
 	if err != nil {
@@ -63,23 +67,22 @@ func (n *Notes) PushNote(ctx context.Context, repoDir, remote, sha string) error
 	return nil
 }
 
-// RemoteNoteMatches reports whether remote holds, for sha, the very note this
-// box holds: the same object, so the same signed content.
-func (n *Notes) RemoteNoteMatches(ctx context.Context, repoDir, remote, sha string) (bool, error) {
-	local, err := n.localNote(ctx, repoDir, sha)
-	if err != nil {
-		return false, nil //nolint:nilerr // no note on the box matches nothing
+// RemoteNoteMatches reports whether remote holds note for sha: the same
+// object, so the same signed content.
+func (n *Notes) RemoteNoteMatches(ctx context.Context, repoDir, remote, sha, note string) (bool, error) {
+	if note == "" {
+		return false, nil
 	}
 	theirs, _, err := n.fetchRemoteNotes(ctx, repoDir, remote, scratchRef)
 	if err != nil {
 		return false, err
 	}
 	defer n.drop(ctx, repoDir, scratchRef)
-	return theirs[sha] == local, nil
+	return theirs[sha] == note, nil
 }
 
-// localNote is the object id of the box's note for sha.
-func (n *Notes) localNote(ctx context.Context, repoDir, sha string) (string, error) {
+// LocalNote is the object id of the box's note for sha.
+func (n *Notes) LocalNote(ctx context.Context, repoDir, sha string) (string, error) {
 	res, err := n.git(ctx, repoDir, "notes", "--ref="+NotesRef, "list", sha)
 	if err != nil {
 		return "", fmt.Errorf("provenance: this box holds no note for %s: %w", shortSHA(sha), err)

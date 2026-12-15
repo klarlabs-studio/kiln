@@ -211,7 +211,8 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		// when its notes push fails, and never posts its status then (#79).
 		Notes: notes,
 		// Kiln publishes the note itself when warden's push, which holds no
-		// kiln token, fails (#193).
+		// kiln token, fails (#193), and republishes one whose push failed
+		// without running its gate again (#188).
 		Republisher: notes,
 		Tasks:       buildTasks(env, runner),
 		Worktrees:   worktree.NewTrees(runner),

@@ -190,20 +190,34 @@ func TestTheRetryAfterAPublicationFailureReprovesEvenIfTheNoteArrived(t *testing
 }
 
 // Recovery has to come back on its own, and not spin: a publication failure is
-// not the commit's fault, so it is retried on the box's backoff, not settled.
-func TestAPublicationFailureIsRetriedOnTheBackoff(t *testing.T) {
-	h := withNotes(newHarness(t), &remoteNotes{published: false})
+// not the commit's fault. Under the same inputs it is retried at once by
+// republishing the proof (#188); the gate is the fallback, on the backoff,
+// once the inputs have changed.
+func TestAPublicationFailureIsRetriedByRepublishing(t *testing.T) {
+	h := withNoteBox(t, &noteBox{pushErr: errors.New("could not resolve host")})
 	ref := "refs/pull/605/head"
 	if _, err := h.engine.Execute(t.Context(), req(t, isolation.EventPullRequest, false, ref)); err == nil {
 		t.Fatal("want the publication failure")
 	}
 	inputs := h.engine.Inputs(pipeline(t))
 
-	if v, _ := Decide(h.store, sha, ref, time.Now(), inputs); v != Backoff {
-		t.Errorf("immediately after: verdict = %v, want Backoff", v)
+	if v, _ := Decide(h.store, sha, ref, time.Now(), inputs); v != Republish {
+		t.Errorf("immediately after: verdict = %v, want Republish", v)
 	}
-	if v, _ := Decide(h.store, sha, ref, time.Now().Add(RetryBase+time.Minute), inputs); v != Build {
-		t.Errorf("after the first backoff: verdict = %v, want Build", v)
+	// Without the note's id recorded there is nothing to republish: the
+	// gate, on the backoff.
+	h2 := withNotes(newHarness(t), &remoteNotes{published: false})
+	if _, err := h2.engine.Execute(t.Context(), req(t, isolation.EventPullRequest, false, ref)); err == nil {
+		t.Fatal("want the publication failure")
+	}
+	if v, _ := Decide(h2.store, sha, ref, time.Now(), inputs); v != Backoff {
+		t.Errorf("no recorded note: verdict = %v, want Backoff", v)
+	}
+	if v, _ := Decide(h.store, sha, ref, time.Now(), "changed"); v != Backoff {
+		t.Errorf("changed inputs, immediately after: verdict = %v, want Backoff", v)
+	}
+	if v, _ := Decide(h.store, sha, ref, time.Now().Add(RetryBase+time.Minute), "changed"); v != Build {
+		t.Errorf("changed inputs, after the first backoff: verdict = %v, want Build", v)
 	}
 }
 

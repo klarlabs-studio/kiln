@@ -262,6 +262,19 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 	docker := w.dockerProbe(ctx)
 	for _, job := range jobs {
 		verdict, wait := w.coverage(job)
+		if verdict == engine.Republish && !dryRun {
+			// A proof that only failed to publish is published without the
+			// gate, and without a build slot: it is a push, not a build
+			// (#188). Refused, it is a gate again, on the usual backoff.
+			if outcome, ok := w.republish(ctx, job); ok {
+				result.Executed = append(result.Executed, outcome)
+				if ctx.Err() != nil {
+					return result, ctx.Err()
+				}
+				continue
+			}
+			verdict, wait = engine.DecideGate(w.Store, job.SHA, job.Ref, w.now(), w.Engine.Inputs(w.Pipeline))
+		}
 		switch {
 		case verdict == engine.Built:
 			result.Skipped = append(result.Skipped, job)
@@ -288,7 +301,9 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 
 		// Admission: a gate started on a loaded machine fails on deadlines
 		// that have nothing to do with the change (ADR 0003). The wait for
-		// the load holds a place in the queue and no slot (#182).
+		// the load holds a place in the queue and no slot (#182). The time
+		// spent here is the run's queue time.
+		queued := time.Now()
 		slot, err := w.admit(ctx, job)
 		switch {
 		case errors.Is(err, ports.ErrNoBuildSlot):
@@ -311,7 +326,7 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 			return result, err
 		}
 
-		outcome := w.execute(ctx, job)
+		outcome := w.execute(ctx, job, time.Since(queued))
 		_ = slot.Release()
 		result.Executed = append(result.Executed, outcome)
 
@@ -435,7 +450,7 @@ func (w *Watcher) reserve(ctx context.Context, job Job, result *Result) {
 }
 
 // execute builds one job.
-func (w *Watcher) execute(ctx context.Context, job Job) Outcome {
+func (w *Watcher) execute(ctx context.Context, job Job, queued time.Duration) Outcome {
 	log := w.logger()
 	log.Info("building", "ref", job.Ref, "sha", run.ShortSHA(job.SHA),
 		"event", job.Event.String(), "fork", job.Fork)
@@ -449,11 +464,32 @@ func (w *Watcher) execute(ctx context.Context, job Job) Outcome {
 		Dir:      w.Dir,
 		Pipeline: w.Pipeline,
 		Output:   w.Output,
+		Queued:   queued,
 	})
 	if runErr != nil {
 		log.Error("job failed", "ref", job.Ref, "sha", run.ShortSHA(job.SHA), "err", runErr)
 	}
 	return Outcome{Job: job, Run: r, Err: runErr}
+}
+
+// republish publishes the proof an earlier run of the job left on the box.
+// ok is false when the engine refused before doing anything, and the job
+// goes back to the gate.
+func (w *Watcher) republish(ctx context.Context, job Job) (Outcome, bool) {
+	log := w.logger()
+	r, err := w.Engine.Republish(ctx, engine.Request{
+		SHA: job.SHA, Event: job.Event, Fork: job.Fork, Ref: job.Ref,
+		Repo: w.Repo, Dir: w.Dir, Pipeline: w.Pipeline, Output: w.Output,
+	})
+	if errors.Is(err, engine.ErrNotRepublishable) {
+		log.Info("proof not republishable; the gate runs instead", "ref", job.Ref,
+			"sha", run.ShortSHA(job.SHA), "why", err)
+		return Outcome{}, false
+	}
+	if err != nil {
+		log.Error("republish failed", "ref", job.Ref, "sha", run.ShortSHA(job.SHA), "err", err)
+	}
+	return Outcome{Job: job, Run: r, Err: err}, true
 }
 
 // Every loops Once until the context is cancelled. The first tick runs

@@ -1049,11 +1049,40 @@ as built and the pull request waited forever on a status nobody would post
 
 Kiln now confirms the note is on the remote before a trusted run counts —
 branch pushes, tags and same-repository pull requests; forks publish nothing.
-When it is not, the run fails with the reason, `kiln watch` prints `wait` with
-the retry time, and the box retries on its usual backoff (15 minutes, doubling
-to hourly). The retry re-runs the gate rather than trusting the local note,
-because warden posts `warden/gate` only from a run in which it published the
-note itself. Nothing needs posting by hand.
+When it is not, the run fails with the reason, and the next tick retries it.
+
+**The retry publishes the proof the box already holds, without the gate
+([#188](https://github.com/klarlabs-studio/kiln/issues/188)),** when all of
+these hold. Otherwise the gate runs again on the usual backoff (15 minutes,
+doubling to hourly):
+
+- the run is trusted and proves only (no artifacts or tasks on that event);
+- kiln, its tools and the pipeline are unchanged since the gate ran;
+- the failed run recorded the object id of the note its gate wrote, and the
+  box still holds exactly that note: a note rewritten since, by an older or
+  newer gate, is not pushed;
+- `warden verify --require-signed --key <KILN_TRUSTED_KEYS>` accepts the box's
+  note for that exact commit: signed by a pinned key, full scope, not an
+  external or affected-scope note;
+- the commit's `.warden.yaml` does not turn on warden's own `status:`, which
+  warden posts only from a run in which it published the note itself. A config
+  that `extends:` another without saying is treated as posting.
+
+The tool and git guards run before any of the checks that execute warden or
+git, as for a gate. A refusal is recorded on the failed run
+(`republish_refused`), so the next tick runs the gate on its backoff instead of
+asking again. The republish takes no build slot and is bounded to two minutes. It fetches the
+remote's notes, adds this commit's note on top in a scratch ref
+(`refs/notes/kiln-republish`) and pushes that as a fast-forward, never forced.
+The box's own `refs/notes/warden` is not rewritten. It then reads the remote's
+notes again and posts `Kiln / Prove` only once the remote holds the very note
+the box verified. `kiln watch` prints `publish` for it, and the run is recorded
+with `"republished": true`. A remote holding a different note for the commit
+fails the run visibly (see below). If the box dies after the push and before
+the status, the next tick finds the note already there and posts.
+
+Every run records `timing` in the ledger: `queue` (waiting for a build slot and
+the machine's load), `gate`, and `publication` (pushing or confirming the note).
 
 A transient failure (a network blip, an SSH host-key prompt) heals on the next
 retry. `Permission denied (publickey)` that comes and goes is the SSH agent: see
