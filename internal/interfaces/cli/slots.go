@@ -4,40 +4,55 @@ import (
 	"context"
 	"errors"
 
+	"go.klarlabs.de/kiln/internal/application/admission"
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/boot"
+	"go.klarlabs.de/kiln/internal/infrastructure/loadavg"
 	"go.klarlabs.de/kiln/internal/infrastructure/lock"
 )
 
-// slotWait bounds how long a build waits for a machine slot. A variable so a
-// test can make a full machine give up in milliseconds rather than minutes.
+// slotWait bounds how long a build waits for its turn and a machine slot. A
+// variable so a test can make a full machine give up in milliseconds rather
+// than minutes.
 var slotWait = lock.DefaultSlotWait
 
-// buildSlots is the machine's build capacity as the environment configures it.
-// One place, so `kiln run` and every watch path count against the same slots.
-func buildSlots(deps *boot.Deps) *lock.Slots {
+// machineLoad reads the machine's load for admission. A variable so a test
+// can state the load rather than depend on the machine running the suite.
+var machineLoad ports.MachineLoad = loadavg.System{}
+
+// admissionGate is the machine's admission as the environment configures it:
+// its build slots, the line of builds waiting for them, and the load a build
+// waits to fall below. One place, so `kiln run`, an agent's run and every
+// watch path wait in the same line by the same rules.
+func admissionGate(deps *boot.Deps) admission.Gate {
 	dir := deps.Env.SlotDir
 	if dir == "" {
 		dir = lock.DefaultSlotDir()
 	}
-	return lock.NewSlots(dir, deps.Env.MaxParallel, slotWait)
+	return admission.Gate{
+		Slots: lock.NewSlots(dir, deps.Env.MaxParallel),
+		Queue: lock.NewQueue(lock.QueueDirFor(dir)),
+		// Before a gate starts, wait for the machine's load to fall below
+		// the start threshold (ADR 0003).
+		Load:     machineLoad,
+		Below:    deps.Env.AdmitLoad,
+		LoadWait: deps.Env.AdmitWait,
+		SlotWait: slotWait,
+		Log:      deps.Log,
+	}
 }
 
-// withBuildSlot runs fn holding one of the machine's build slots.
+// withBuildSlot runs fn once the machine admits it, holding one of its build
+// slots.
 //
 // For `kiln run`, which an operator asked for by name: it waits its bounded
-// turn rather than skipping, and a machine still full at the end is ExitBusy —
-// the same "not now" as a held repository, and deliberately not a failure,
-// because nothing about the commit has been judged.
+// turn rather than skipping, and a machine still full or loaded at the end is
+// ExitBusy — the same "not now" as a held repository, and deliberately not a
+// failure, because nothing about the commit has been judged.
 func withBuildSlot(ctx context.Context, deps *boot.Deps, holder string, fn func() error) error {
-	slots := buildSlots(deps)
-	slot, err := slots.TryAcquire(holder)
-	if errors.Is(err, ports.ErrNoBuildSlot) {
-		deps.Log.Info("waiting for a build slot", "busy", err, "wait", slotWait)
-		slot, err = slots.Acquire(ctx, holder)
-	}
+	slot, err := admissionGate(deps).Admit(ctx, holder)
 	switch {
-	case errors.Is(err, ports.ErrNoBuildSlot):
+	case errors.Is(err, ports.ErrNoBuildSlot), errors.Is(err, ports.ErrMachineLoaded):
 		return wrapExit(ExitBusy, err)
 	case err != nil:
 		return wrapExit(ExitConfig, err)

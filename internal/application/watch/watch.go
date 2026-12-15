@@ -27,6 +27,7 @@ import (
 
 	"go.klarlabs.de/fortify/retry"
 
+	"go.klarlabs.de/kiln/internal/application/admission"
 	"go.klarlabs.de/kiln/internal/application/engine"
 	"go.klarlabs.de/kiln/internal/domain/config"
 	"go.klarlabs.de/kiln/internal/domain/forge"
@@ -123,21 +124,12 @@ type Watcher struct {
 	// disables it — kiln manages no cache when the operator set GOCACHE or
 	// KILN_GOCACHE=off.
 	GoCache ports.CacheTrimmer
-	// Slots bounds concurrent builds across every repository on the machine.
-	// Nil means no limit, which is what a test should get.
-	Slots ports.BuildSlots
-	// Load reads the machine's load per core for admission. Nil admits every
-	// build, which is what a test that is not about load should get.
-	Load ports.MachineLoad
-	// AdmitBelow is the load per core a build waits to fall below before it
-	// starts (KILN_ADMIT_LOAD). Zero turns admission off.
-	AdmitBelow float64
-	// AdmitWait bounds that wait; a build still held at the end is deferred
-	// to the next tick (KILN_ADMIT_WAIT). Zero defers at once.
-	AdmitWait time.Duration
-	// AdmitPoll is how often a waiting build reads the load. Zero uses
-	// DefaultAdmitPoll.
-	AdmitPoll time.Duration
+	// Admission decides when each build may start: its place in the
+	// machine's queue, the machine's load and a build slot. The same gate
+	// `kiln run` asks, so a build started by hand and a box's tick wait in
+	// one line. The zero Gate admits every build at once, which is what a
+	// test that is not about admission should get.
+	Admission admission.Gate
 	// Health answers whether the box can build at all. Nil skips the checks,
 	// which is what a test that is not about them should get.
 	Health ports.BoxHealth
@@ -277,29 +269,24 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 			continue
 		}
 
-		slot, err := w.acquireSlot(ctx, job)
-		if errors.Is(err, ports.ErrNoBuildSlot) {
+		// Admission: a gate started on a loaded machine fails on deadlines
+		// that have nothing to do with the change (ADR 0003). The wait for
+		// the load holds a place in the queue and no slot (#182).
+		slot, err := w.admit(ctx, job)
+		switch {
+		case errors.Is(err, ports.ErrNoBuildSlot):
 			full = true
 			w.logger().Info("deferring to the next tick: no build slot free",
 				"ref", job.Ref, "sha", run.ShortSHA(job.SHA), "busy", err)
 			result.Deferred = append(result.Deferred, job)
 			continue
-		}
-		if err != nil {
-			return result, err
-		}
-
-		// Admission: a gate started on a loaded machine fails on deadlines
-		// that have nothing to do with the change (ADR 0003).
-		if err := w.admit(ctx, job); err != nil {
-			_ = slot.Release()
-			if errors.Is(err, ports.ErrMachineLoaded) {
-				loaded = true
-				w.logger().Info("deferring to the next tick: machine load",
-					"ref", job.Ref, "sha", run.ShortSHA(job.SHA), "busy", err)
-				result.Deferred = append(result.Deferred, job)
-				continue
-			}
+		case errors.Is(err, ports.ErrMachineLoaded):
+			loaded = true
+			w.logger().Info("deferring to the next tick: machine load",
+				"ref", job.Ref, "sha", run.ShortSHA(job.SHA), "busy", err)
+			result.Deferred = append(result.Deferred, job)
+			continue
+		case err != nil:
 			return result, err
 		}
 
@@ -342,30 +329,23 @@ func (w *Watcher) coverage(job Job) (engine.Verdict, time.Duration) {
 	return verdict, wait
 }
 
-// acquireSlot claims one of the machine's build slots for job.
+// admit waits for job's turn on the machine and returns a held build slot.
 //
 // Per job, and only around the build: discovery and a fetch cost the machine
 // nothing worth limiting, and a tick holding a slot across several jobs would
-// starve every other box for as long as it ran.
+// starve every other box for as long as it ran. Each job joins the back of
+// the line, so a box with a backlog takes turns with the others.
 //
-// No free slot is ErrNoBuildSlot, which the caller turns into a deferral — not
-// a failure. Nothing is recorded, so the commit is neither blamed nor backed
-// off, and the next tick finds it unbuilt. Any other error is the machine's
-// fault and fails the tick loudly: building anyway would quietly remove the
-// limit, and recording it would blame the commit.
-func (w *Watcher) acquireSlot(ctx context.Context, job Job) (ports.BuildSlot, error) {
-	if w.Slots == nil {
-		return noSlot{}, nil
-	}
+// ErrNoBuildSlot and ErrMachineLoaded are deferrals, not failures: nothing is
+// recorded, so the commit is neither blamed nor backed off and the next tick
+// finds it unbuilt. Any other error is the machine's fault and fails the tick
+// loudly: building anyway would quietly remove the limit, and recording it
+// would blame the commit.
+func (w *Watcher) admit(ctx context.Context, job Job) (ports.BuildSlot, error) {
+	gate := w.Admission
+	gate.Log = w.logger()
 	holder := "kiln watch " + w.Dir + " " + job.Label
-	slot, err := w.Slots.TryAcquire(holder)
-	if !errors.Is(err, ports.ErrNoBuildSlot) {
-		return slot, err
-	}
-	// Said before the wait, so a tick that sits quiet for minutes explains
-	// itself while it does.
-	w.logger().Info("waiting for a build slot", "ref", job.Ref, "busy", err)
-	return w.Slots.Acquire(ctx, holder)
+	return gate.Admit(ctx, holder, "ref", job.Ref, "sha", run.ShortSHA(job.SHA))
 }
 
 // execute builds one job.
@@ -389,11 +369,6 @@ func (w *Watcher) execute(ctx context.Context, job Job) Outcome {
 	}
 	return Outcome{Job: job, Run: r, Err: runErr}
 }
-
-// noSlot stands in when no limit is configured.
-type noSlot struct{}
-
-func (noSlot) Release() error { return nil }
 
 // Every loops Once until the context is cancelled. The first tick runs
 // immediately: an operator who starts a watcher wants to know now whether it
