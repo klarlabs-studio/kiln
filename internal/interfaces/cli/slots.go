@@ -7,6 +7,8 @@ import (
 	"go.klarlabs.de/kiln/internal/application/admission"
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/boot"
+	"go.klarlabs.de/kiln/internal/domain/isolation"
+	"go.klarlabs.de/kiln/internal/infrastructure/gitcli"
 	"go.klarlabs.de/kiln/internal/infrastructure/loadavg"
 	"go.klarlabs.de/kiln/internal/infrastructure/lock"
 )
@@ -39,6 +41,18 @@ func admissionGate(deps *boot.Deps) admission.Gate {
 		LoadWait: deps.Env.AdmitWait,
 		SlotWait: slotWait,
 		Log:      deps.Log,
+	}
+}
+
+// handEntry is the place in line of a build asked for by hand, `kiln run` or
+// an agent's run: sha of ref in the checkout. Nobody fetched sha as the ref's
+// head just now, so it takes the place of another revision in line only when
+// the ref's history says it is newer (#209 review).
+func handEntry(ctx context.Context, deps *boot.Deps, holder, ref, sha string, event isolation.Event) ports.QueueEntry {
+	return ports.QueueEntry{
+		Holder: holder, Repo: repoName(deps), Ref: ref, SHA: sha,
+		Priority:   admission.PriorityFor(event),
+		Supersedes: admission.Supersedes(ctx, gitcli.New(deps.Runner), deps.Dir, sha, false),
 	}
 }
 

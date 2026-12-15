@@ -87,6 +87,12 @@ func (m *machine) Join(_ context.Context, e ports.QueueEntry) (ports.QueueTicket
 	return t, nil
 }
 
+// Reserve keeps nothing: the in-memory line has no reservations. It counts
+// the builds waiting.
+func (m *machine) Reserve(context.Context, ports.QueueEntry) (int, error) {
+	return m.queued(), nil
+}
+
 // queued is how many builds wait in line.
 func (m *machine) queued() int {
 	m.mu.Lock()

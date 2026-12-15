@@ -63,7 +63,8 @@ type Gate struct {
 // it takes the place up again instead of joining at the back. A deferral is
 // a *Deferral saying whether the place was kept and how far back it is. A
 // newer revision of the ref joining while this one waits takes the place
-// over: this one returns ports.ErrSuperseded and is not built.
+// over: this one returns ports.ErrSuperseded and is not built. So does one
+// older than the revision already in line, at once.
 //
 // While it waits it holds a place in the queue and no slot: an ineligible
 // build never sits on capacity another could use, and it keeps its place,
@@ -83,6 +84,9 @@ type Gate struct {
 // kv is logged with every line, to say which build is waiting.
 func (g Gate) Admit(ctx context.Context, entry ports.QueueEntry, kv ...any) (ports.BuildSlot, error) {
 	ticket, err := g.join(ctx, entry)
+	if errors.Is(err, ports.ErrSuperseded) {
+		g.logger().With(kv...).Info("superseded: a newer revision of this ref is already in line; not building")
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -114,25 +118,61 @@ func (g Gate) Admit(ctx context.Context, entry ports.QueueEntry, kv ...any) (por
 
 // Reserve keeps entry's place in line without waiting in it, for a build a
 // tick defers without asking: the machine was already found full or loaded.
-// It returns how many places are ahead.
+// It returns how many places are ahead. A revision older than the one in
+// line for its ref yields with ports.ErrSuperseded; a build waiting in line
+// for the ref keeps the place, whichever revision it is for.
 func (g Gate) Reserve(ctx context.Context, entry ports.QueueEntry) (int, error) {
-	ticket, err := g.join(ctx, entry)
-	if err != nil {
-		return 0, err
+	if g.Queue == nil {
+		return 0, nil
 	}
-	view, err := ticket.Look(ctx)
-	if err != nil {
-		_ = ticket.Leave()
-		return 0, err
-	}
-	if !entry.Keyed() {
-		_ = ticket.Leave()
-		return view.Place, nil
-	}
-	if err := ticket.Keep(); err != nil {
+	n, err := g.Queue.Reserve(ctx, entry)
+	if err != nil && !errors.Is(err, ports.ErrSuperseded) {
 		return 0, fmt.Errorf("keep a place in the build queue: %w", err)
 	}
-	return view.Place, nil
+	return n, err
+}
+
+// Ancestry says whether one commit is an ancestor of another in a checkout,
+// as ports.Git does.
+type Ancestry interface {
+	Contains(ctx context.Context, dir, sha, tip string) (bool, error)
+}
+
+// Supersedes is the judgment a build of sha, in the checkout at dir, gives
+// the queue for ports.QueueEntry.Supersedes: whether its ref has moved on to
+// sha from waiting, the revision in line.
+//
+//   - A revision this checkout has never fetched was fetched by somebody
+//     after it: sha does not take its place.
+//   - Otherwise history decides: sha takes the place of its ancestors, never
+//     of its descendants.
+//   - When history does not order them, as after a force-push, sha takes the
+//     place only if fetched: a box's tick just fetched it as the ref's head.
+//     A revision asked for by hand yields to the one in line.
+//
+// Nil when there is no git to ask: then the build yields to any other
+// revision of its ref in line.
+func Supersedes(ctx context.Context, git Ancestry, dir, sha string, fetched bool) func(waiting string) bool {
+	if git == nil {
+		return nil
+	}
+	ancestor := func(older, newer string) bool {
+		ok, err := git.Contains(ctx, dir, older, newer)
+		return err == nil && ok
+	}
+	return func(waiting string) bool {
+		// Every commit is its own ancestor; one the checkout lacks is not.
+		if !ancestor(waiting, waiting) {
+			return false
+		}
+		if ancestor(waiting, sha) {
+			return true
+		}
+		if ancestor(sha, waiting) {
+			return false
+		}
+		return fetched
+	}
 }
 
 // Deferral is a build Admit did not start within its wait. It wraps

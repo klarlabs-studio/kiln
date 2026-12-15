@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 
-	"go.klarlabs.de/kiln/internal/application/admission"
 	"go.klarlabs.de/kiln/internal/application/engine"
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/boot"
@@ -72,10 +71,7 @@ func runRun(ctx context.Context, args []string, io IO) error {
 	holder := "kiln run " + deps.Dir + " --sha " + run.ShortSHA(resolved)
 	return withRepoLock(deps.Dir, "kiln run --sha "+run.ShortSHA(resolved), busyRefusal,
 		func() error {
-			entry := ports.QueueEntry{
-				Holder: holder, Repo: repoName(deps), Ref: defaultRef(*ref, parsedEvent, prNum),
-				SHA: resolved, Priority: admission.PriorityFor(parsedEvent),
-			}
+			entry := handEntry(ctx, deps, holder, defaultRef(*ref, parsedEvent, prNum), resolved, parsedEvent)
 			return withBuildSlot(ctx, deps, entry, func() error {
 				return executeRun(ctx, deps, io, parsedEvent, resolved,
 					resolveFork(ctx, deps, parsedEvent, *fork, prNum),

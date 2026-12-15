@@ -7,9 +7,7 @@ import (
 	"slices"
 	"strconv"
 
-	"go.klarlabs.de/kiln/internal/application/admission"
 	"go.klarlabs.de/kiln/internal/application/engine"
-	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/boot"
 	"go.klarlabs.de/kiln/internal/domain/config"
 	"go.klarlabs.de/kiln/internal/domain/isolation"
@@ -222,10 +220,7 @@ func (f *facade) Run(ctx context.Context, in mcpsrv.RunRequest) (mcpsrv.RunOutpu
 	err = withRepoLock(d.Dir, "kiln mcp run --sha "+run.ShortSHA(sha),
 		func(h lock.Holder) error { return fmt.Errorf("%w: %s", lock.ErrBusy, h) },
 		func() error {
-			entry := ports.QueueEntry{
-				Holder: holder, Repo: repoName(d), Ref: ref,
-				SHA: sha, Priority: admission.PriorityFor(in.Event),
-			}
+			entry := handEntry(ctx, d, holder, ref, sha, in.Event)
 			return withBuildSlot(ctx, d, entry, func() error {
 				r, execErr := d.Engine.Execute(ctx, engine.Request{
 					SHA:      sha,

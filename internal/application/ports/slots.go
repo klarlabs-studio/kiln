@@ -51,10 +51,19 @@ type BuildSlots interface {
 // restarted, keeps its place as a reservation: nobody waits behind a
 // reservation, and the revision that comes back for it takes it up again
 // instead of joining at the back.
+//
+// A ref's place goes to its newest revision, never to whichever joined last:
+// the same revision asking again never displaces itself, and a revision older
+// than the one in line yields to it with ErrSuperseded.
 type BuildQueue interface {
-	// Join takes entry's place in line: the place its ref already holds,
-	// or a new one at the back of its priority.
+	// Join takes entry's place in line, to wait in it: the place its ref
+	// already holds, or a new one at the back of its priority.
 	Join(ctx context.Context, entry QueueEntry) (QueueTicket, error)
+	// Reserve keeps entry's place without waiting in it, for a build a
+	// tick defers without asking. It returns how many places are ahead.
+	// A reservation never takes the place of a build waiting for its ref:
+	// that build is the one that starts.
+	Reserve(ctx context.Context, entry QueueEntry) (int, error)
 }
 
 // QueuePriority orders the line before arrival does. Lower goes first.
@@ -79,6 +88,11 @@ type QueueEntry struct {
 	// SHA is the revision of Ref waiting.
 	SHA      string
 	Priority QueuePriority
+	// Supersedes reports whether SHA takes the place of waiting, another
+	// revision of Ref already in line: whether the ref has moved on from
+	// waiting to SHA. Nil never does, so the entry yields to any other
+	// revision in line. Asked under the queue's lock: it must be quick.
+	Supersedes func(waiting string) bool
 }
 
 // Keyed reports whether the entry's place outlives its wait.
@@ -95,7 +109,8 @@ type QueueView struct {
 	// the reservations of builds that will come back for theirs.
 	Place int
 	// Superseded means a newer revision of the same ref joined after
-	// this one and holds its place now.
+	// this one and holds its place now. The same revision asking again
+	// never supersedes it.
 	Superseded bool
 }
 

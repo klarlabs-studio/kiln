@@ -10,6 +10,7 @@ import (
 
 	"go.klarlabs.de/kiln/internal/application/admission"
 	"go.klarlabs.de/kiln/internal/application/ports"
+	"go.klarlabs.de/kiln/internal/gittest"
 	"go.klarlabs.de/kiln/internal/infrastructure/lock"
 	"go.klarlabs.de/kiln/internal/infrastructure/obs"
 )
@@ -51,7 +52,18 @@ func (r *sharedRunner) order() []string {
 // checkout, ledger and engine, recording each build it starts.
 func (r *sharedRunner) watcher(t *testing.T, repo string) (*fixture, *syncLog) {
 	t.Helper()
-	f := newFixture(t)
+	return r.box(t, repo, newFixture(t))
+}
+
+// checkout is another box of upstream's repository, org/same, on the
+// runner: its own clone, ledger and engine.
+func (r *sharedRunner) checkout(t *testing.T, upstream *gittest.Repo) (*fixture, *syncLog) {
+	t.Helper()
+	return r.box(t, "org/same", newFixtureOf(t, upstream))
+}
+
+func (r *sharedRunner) box(t *testing.T, repo string, f *fixture) (*fixture, *syncLog) {
+	t.Helper()
 	f.watcher.Repo = repo
 	logs := &syncLog{}
 	f.watcher.Log = obs.NewTo(logs, "info")
@@ -196,8 +208,10 @@ func TestAPlaceInLineDoesNotBypassTheLoad(t *testing.T) {
 // one takes its place in line.
 func TestAStaleHeadWaitingInLineIsSuperseded(t *testing.T) {
 	r := newSharedRunner(t)
-	old, oldLog := r.watcher(t, "org/same")
-	cur, curLog := r.watcher(t, "org/same")
+	upstream := gittest.New(t)
+	upstream.Commit("first", "app.txt", "one\n")
+	old, oldLog := r.checkout(t, upstream)
+	cur, curLog := r.checkout(t, upstream)
 
 	outside, err := lock.NewSlots(r.dir, 1).TryAcquire("kiln run /elsewhere")
 	if err != nil {
@@ -205,6 +219,8 @@ func TestAStaleHeadWaitingInLineIsSuperseded(t *testing.T) {
 	}
 	long := r.gate(time.Minute)
 
+	// The old box fetched the first head and waits for it; then the
+	// branch moves on, and the other box fetches the second.
 	var oldRes Result
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -213,6 +229,7 @@ func TestAStaleHeadWaitingInLineIsSuperseded(t *testing.T) {
 		oldRes = tickWith(t, old, long)
 	}()
 	waitForLog(t, oldLog, "waiting for a build slot")
+	upstream.Commit("second", "app.txt", "two\n")
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -233,6 +250,81 @@ func TestAStaleHeadWaitingInLineIsSuperseded(t *testing.T) {
 	// Nothing recorded for the stale head: it was not judged.
 	if runs, _ := old.store.List(); len(runs) != 0 {
 		t.Errorf("ledger has %d run(s) for a superseded head", len(runs))
+	}
+}
+
+// Two checkouts of a repository at the same head: the second box asking for
+// the revision the first already waits for does not supersede it, and both
+// build in turn, one at a time (#209 review).
+func TestTheSameHeadFromTwoCheckoutsSupersedesNeither(t *testing.T) {
+	r := newSharedRunner(t)
+	upstream := gittest.New(t)
+	upstream.Commit("first", "app.txt", "one\n")
+	one, oneLog := r.checkout(t, upstream)
+	two, twoLog := r.checkout(t, upstream)
+
+	outside, err := lock.NewSlots(r.dir, 1).TryAcquire("kiln run /elsewhere")
+	if err != nil {
+		t.Fatal(err)
+	}
+	long := r.gate(time.Minute)
+	results := make([]Result, 2)
+	var wg sync.WaitGroup
+	for i, f := range []*fixture{one, two} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results[i] = tickWith(t, f, long)
+		}()
+		waitForLog(t, []*syncLog{oneLog, twoLog}[i], "waiting for a build slot")
+	}
+	time.Sleep(20 * time.Millisecond) // several looks each
+	_ = outside.Release()
+	wg.Wait()
+
+	for i, res := range results {
+		if len(res.Superseded) != 0 || len(res.Executed) != 1 {
+			t.Errorf("box %d: superseded %d, executed %d; want 0 and 1",
+				i+1, len(res.Superseded), len(res.Executed))
+		}
+	}
+	if n := r.most.Load(); n != 1 {
+		t.Errorf("%d builds held the one slot at once", n)
+	}
+}
+
+// The handoff itself: the slot is released and, in the same instant, a new
+// box arrives and looks before the build waiting has looked again. The new
+// box finds the waiting build ahead of it and does not take the slot.
+func TestABoxArrivingAtTheReleaseDoesNotTakeTheSlotFromTheOneWaiting(t *testing.T) {
+	r := newSharedRunner(t)
+	a, alog := r.watcher(t, "org/a")
+	c, _ := r.watcher(t, "org/c")
+
+	outside, err := lock.NewSlots(r.dir, 1).TryAcquire("kiln run /elsewhere")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A looks rarely, so C, arriving at the release, looks first.
+	slow := r.gate(time.Minute)
+	slow.Poll = 300 * time.Millisecond
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		tickWith(t, a, slow)
+	}()
+	waitForLog(t, alog, "waiting for a build slot")
+
+	_ = outside.Release()
+	tickWith(t, c, r.gate(time.Minute))
+	wg.Wait()
+
+	if got := r.order(); len(got) != 2 || got[0] != "org/a" || got[1] != "org/c" {
+		t.Errorf("built %v, want org/a, which was waiting, before org/c", got)
+	}
+	if n := r.most.Load(); n != 1 {
+		t.Errorf("%d builds held the one slot at once", n)
 	}
 }
 

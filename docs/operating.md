@@ -261,6 +261,16 @@ The line is ordered by priority first, then by place:
   over the older one's place. If the older one is still waiting, for example
   in a second checkout of the same repository, it leaves the line unbuilt.
   Nothing is recorded for it (`skip ... superseded` in the tick's output).
+  "Newer" is the ref's history, never the order processes asked in:
+  - The same revision asking again, from another checkout or another tick,
+    supersedes nothing.
+  - A revision older than the one in line yields to it at once. This covers a
+    box that fetched before a push, or `kiln run --sha` of an older commit.
+  - A box's tick settles a force-push in favour of the head it just fetched,
+    unless the revision in line is one its checkout has never fetched.
+  - A run asked for by hand never displaces an unrelated revision.
+  - A tick that only reserves, because the machine was already full, never
+    displaces a build waiting in line. That build starts.
 - **Boxes take turns.** When one of a repository's builds starts, that
   repository's other reservations move behind the boxes already in line, so a
   box with a backlog of pull requests does not run all of it ahead of the
@@ -268,6 +278,17 @@ The line is ordered by priority first, then by place:
 
 A tick reports each deferred job that kept its place as `queued`, with how many
 places are ahead of it. A job that could not keep one is reported as `defer`.
+
+Every operation on the line holds its lock for a directory read and a few
+renames. A process stopped while holding it (`SIGSTOP`, a suspended laptop)
+delays the others by at most 10 seconds: a join then fails the tick loudly. A
+build that already has its slot starts anyway, and a box that gives its place
+up stops waiting in it either way.
+
+Upgrade every box sharing a slot directory together. The release before this
+one names its places by bare number and does not see this release's places.
+While both run, a box not yet upgraded can start ahead of the upgraded ones,
+which still wait behind it. Neither removes the other's places.
 
 | Caller | Every slot taken |
 |---|---|

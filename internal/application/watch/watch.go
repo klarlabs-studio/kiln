@@ -363,7 +363,7 @@ func (w *Watcher) coverage(job Job) (engine.Verdict, time.Duration) {
 // loudly: building anyway would quietly remove the limit, and recording it
 // would blame the commit.
 func (w *Watcher) admit(ctx context.Context, job Job) (ports.BuildSlot, error) {
-	return w.gate().Admit(ctx, w.queueEntry(job), "ref", job.Ref, "sha", run.ShortSHA(job.SHA))
+	return w.gate().Admit(ctx, w.queueEntry(ctx, job), "ref", job.Ref, "sha", run.ShortSHA(job.SHA))
 }
 
 func (w *Watcher) gate() admission.Gate {
@@ -374,19 +374,29 @@ func (w *Watcher) gate() admission.Gate {
 
 // queueEntry is job's place in the machine's line: its repository and ref,
 // so the place is the ref's across ticks and restarts, and a newer head of
-// the ref takes it over (#180).
-func (w *Watcher) queueEntry(job Job) ports.QueueEntry {
+// the ref takes it over (#180). The tick just fetched job's revision as the
+// ref's head, which settles a force-push the history cannot.
+func (w *Watcher) queueEntry(ctx context.Context, job Job) ports.QueueEntry {
 	repo := w.Repo
 	if repo == "" {
 		repo = w.Dir
 	}
 	return ports.QueueEntry{
-		Holder:   "kiln watch " + w.Dir + " " + job.Label,
-		Repo:     repo,
-		Ref:      job.Ref,
-		SHA:      job.SHA,
-		Priority: admission.PriorityFor(job.Event),
+		Holder:     "kiln watch " + w.Dir + " " + job.Label,
+		Repo:       repo,
+		Ref:        job.Ref,
+		SHA:        job.SHA,
+		Priority:   admission.PriorityFor(job.Event),
+		Supersedes: admission.Supersedes(ctx, w.ancestry(), w.Dir, job.SHA, true),
 	}
+}
+
+// ancestry is the watcher's git, or nil without one.
+func (w *Watcher) ancestry() admission.Ancestry {
+	if w.Git == nil {
+		return nil
+	}
+	return w.Git
 }
 
 // deferred records a job whose wait ran out, with its place in line when it
@@ -401,16 +411,25 @@ func (w *Watcher) deferred(job Job, err error, result *Result) {
 
 // reserve defers a job without waiting, keeping its place in line. A place
 // that cannot be kept is logged, not fatal: the job is deferred either way.
+// A job whose ref has a newer revision in line is stale, not deferred.
 func (w *Watcher) reserve(ctx context.Context, job Job, result *Result) {
-	result.Deferred = append(result.Deferred, job)
 	if w.Admission.Queue == nil {
+		result.Deferred = append(result.Deferred, job)
 		return
 	}
-	place, err := w.gate().Reserve(ctx, w.queueEntry(job))
-	if err != nil {
+	place, err := w.gate().Reserve(ctx, w.queueEntry(ctx, job))
+	switch {
+	case errors.Is(err, ports.ErrSuperseded):
+		w.logger().Info("superseded: a newer revision of this ref is already in line; not building",
+			"ref", job.Ref, "sha", run.ShortSHA(job.SHA))
+		result.Superseded = append(result.Superseded, job)
+		return
+	case err != nil:
 		w.logger().Warn("could not keep a place in the build queue", "ref", job.Ref, "err", err)
+		result.Deferred = append(result.Deferred, job)
 		return
 	}
+	result.Deferred = append(result.Deferred, job)
 	result.Queued = append(result.Queued, Queued{Job: job, Place: place})
 }
 

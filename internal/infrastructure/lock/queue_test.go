@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -27,12 +28,40 @@ func unkeyedEntry(holder string) ports.QueueEntry {
 	return ports.QueueEntry{Holder: holder}
 }
 
-// pull is a pull request head of repo waiting in line.
+// pull is a pull request head of repo waiting in line, the newest revision
+// of its ref whoever asks: it supersedes any other revision in line.
 func pull(repo string, n int, sha string) ports.QueueEntry {
 	return ports.QueueEntry{
 		Holder: "kiln watch /boxes/" + repo + " pr#" + fmt.Sprint(n), Repo: "org/" + repo,
 		Ref: fmt.Sprintf("refs/pull/%d/head", n), SHA: sha, Priority: ports.PriorityChange,
+		Supersedes: func(string) bool { return true },
 	}
+}
+
+// stalePull is a pull request head older than any other revision of its ref.
+func stalePull(repo string, n int, sha string) ports.QueueEntry {
+	e := pull(repo, n, sha)
+	e.Supersedes = func(string) bool { return false }
+	return e
+}
+
+func reserve(t *testing.T, q *Queue, e ports.QueueEntry) int {
+	t.Helper()
+	n, err := q.Reserve(t.Context(), e)
+	if err != nil {
+		t.Fatalf("Reserve %s: %v", e.Holder, err)
+	}
+	return n
+}
+
+// held reports whether a process holds the ticket's place.
+func held(t *testing.T, tk *Ticket) bool {
+	t.Helper()
+	h, _, err := tk.q.probe(filepath.Join(tk.q.dir, tk.me.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
 }
 
 func look(t *testing.T, tk *Ticket) ports.QueueView {
@@ -334,5 +363,235 @@ func TestAJoinBehindAWedgedLockEndsWithItsContext(t *testing.T) {
 	}
 	if waited := time.Since(start); waited > 5*time.Second {
 		t.Errorf("Join waited %s", waited)
+	}
+}
+
+// The same revision asking again never displaces itself: a second checkout
+// of the repository reserving, or waiting for, the revision a build already
+// waits for leaves that build waiting (#209 review).
+func TestTheSameRevisionAskingAgainDoesNotSupersedeIt(t *testing.T) {
+	q := NewQueue(t.TempDir())
+	waiting := join(t, q, pull("a", 5, "x"))
+
+	if n := reserve(t, q, pull("a", 5, "x")); n != 0 {
+		t.Errorf("the reservation is %d in line, want the waiting build's place", n)
+	}
+	if v := look(t, waiting); v.Superseded {
+		t.Fatal("a reservation of the same revision superseded the build waiting for it")
+	}
+	twin := join(t, q, pull("a", 5, "x"))
+	if v := look(t, waiting); v.Superseded {
+		t.Error("a second wait for the same revision superseded the first")
+	}
+	if v := look(t, twin); v.Superseded {
+		t.Error("the second wait for the same revision was superseded")
+	}
+	_ = twin.Leave()
+	_ = waiting.Leave()
+}
+
+// A tick that only reserves never takes the place of a build waiting for the
+// ref: that build is the one that starts. Once nobody waits, the newer
+// revision's reservation takes the place over.
+func TestAReservationNeverSupersedesABuildWaitingInLine(t *testing.T) {
+	q := NewQueue(t.TempDir())
+	other := join(t, q, pull("b", 1, "b1"))
+	waiting := join(t, q, pull("a", 5, "x"))
+
+	if n := reserve(t, q, pull("a", 5, "y")); n != 1 {
+		t.Errorf("the reservation is %d in line, want the ref's place behind b", n)
+	}
+	if v := look(t, waiting); v.Superseded {
+		t.Fatal("a reservation superseded the build waiting in line")
+	}
+	if n := len(places(t, q.dir)); n != 2 {
+		t.Errorf("%d places in line, want one per ref", n)
+	}
+
+	// The waiting build is deferred: now the newer revision takes over.
+	_ = waiting.Keep()
+	if n := reserve(t, q, pull("a", 5, "y")); n != 1 {
+		t.Errorf("the newer revision is %d in line, want the ref's place", n)
+	}
+	if got := places(t, q.dir); len(got) != 2 {
+		t.Errorf("places in line %v, want the old revision's reservation replaced", got)
+	}
+	_ = other.Leave()
+}
+
+// A revision older than the one in line yields to it, whether it comes to
+// wait or to reserve, and whether the newer one waits or is reserved (#209
+// review): a box that fetched before a push, or a run of an older --sha,
+// does not take the place of the ref's head.
+func TestAnOlderRevisionYieldsToTheNewerOneInLine(t *testing.T) {
+	q := NewQueue(t.TempDir())
+	current := join(t, q, pull("a", 5, "new"))
+
+	if _, err := q.Join(t.Context(), stalePull("a", 5, "old")); !errors.Is(err, ports.ErrSuperseded) {
+		t.Fatalf("an older revision joining = %v, want ErrSuperseded", err)
+	}
+	if _, err := q.Reserve(t.Context(), stalePull("a", 5, "old")); !errors.Is(err, ports.ErrSuperseded) {
+		t.Fatalf("an older revision reserving = %v, want ErrSuperseded", err)
+	}
+	if v := look(t, current); v.Superseded {
+		t.Fatal("an older revision superseded the newer one")
+	}
+
+	_ = current.Keep()
+	if _, err := q.Join(t.Context(), stalePull("a", 5, "old")); !errors.Is(err, ports.ErrSuperseded) {
+		t.Fatalf("an older revision joining a reserved ref = %v, want ErrSuperseded", err)
+	}
+	if got := places(t, q.dir); len(got) != 1 {
+		t.Errorf("places in line %v, want the newer revision's reservation alone", got)
+	}
+	// A revision no newer than the one in line, but no older either, with
+	// no judgment at all, yields too.
+	none := pull("a", 5, "other")
+	none.Supersedes = nil
+	if _, err := q.Join(t.Context(), none); !errors.Is(err, ports.ErrSuperseded) {
+		t.Errorf("a revision that cannot say it is newer = %v, want ErrSuperseded", err)
+	}
+}
+
+// A real process killed while it waits leaves its place as a reservation:
+// nobody waits behind it, and its ref takes it up again at the front.
+func TestAProcessKilledInItsPlaceLeavesAReservation(t *testing.T) {
+	dir := t.TempDir()
+	q := NewQueue(dir)
+	cmd := exec.Command(os.Args[0], "-test.run=TestSubprocessLockHelper")
+	cmd.Env = append(os.Environ(), "KILN_LOCK_HELPER=join", "KILN_LOCK_PATH="+dir)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(exited) }()
+	defer func() { _ = cmd.Process.Kill(); <-exited }()
+
+	behind := waitForAPlaceHeldBySomeoneElse(t, q)
+	if v := look(t, behind); len(v.Ahead) != 1 {
+		t.Fatalf("the live process's place was not counted: %+v", v)
+	}
+
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	<-exited
+
+	if v := look(t, behind); len(v.Ahead) != 0 || v.Place != 1 {
+		t.Errorf("behind a killed process's place: %+v, want nobody waiting and its reservation counted", v)
+	}
+	back := join(t, q, pull("dead", 1, "d1"))
+	if v := look(t, back); v.Place != 0 || v.Superseded {
+		t.Errorf("the ref coming back sees %+v, want its place at the front", v)
+	}
+	_ = back.Leave()
+	_ = behind.Leave()
+}
+
+// waitForAPlaceHeldBySomeoneElse joins behind the helper process once its
+// place is in line.
+func waitForAPlaceHeldBySomeoneElse(t *testing.T, q *Queue) *Ticket {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(places(t, q.dir)) == 1 {
+			return join(t, q, pull("alive", 1, "a1"))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("the helper process never took its place")
+	return nil
+}
+
+// helperJoin is the helper process's body in join mode: it waits in a place
+// until it is killed.
+func helperJoin(t *testing.T, dir string) {
+	t.Helper()
+	if _, err := NewQueue(dir).Join(context.Background(), pull("dead", 1, "d1")); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	time.Sleep(10 * time.Minute)
+}
+
+// The waits a caller does not bound are bounded all the same: a stopped
+// process holding the queue's lock fails a join, a look and a start within
+// the queue's bound, not never (#209 review of #205).
+func TestEveryQueueOperationBehindAWedgedLockIsBounded(t *testing.T) {
+	dir := t.TempDir()
+	q := NewQueue(dir)
+	q.lockWait = 30 * time.Millisecond
+	tk := join(t, q, pull("a", 1, "a1"))
+	kept := join(t, q, pull("b", 1, "b1"))
+	left := join(t, q, pull("c", 1, "c1"))
+	wedge(t, dir)
+
+	start := time.Now()
+	if _, err := q.Join(context.Background(), pull("d", 1, "d1")); err == nil {
+		t.Error("Join behind a wedged lock succeeded")
+	}
+	if _, err := tk.Look(context.Background()); err == nil {
+		t.Error("Look behind a wedged lock succeeded")
+	}
+	if err := tk.Start(context.Background()); err == nil {
+		t.Error("Start behind a wedged lock succeeded")
+	}
+	if err := kept.Keep(); err == nil {
+		t.Error("Keep behind a wedged lock succeeded")
+	}
+	if err := left.Leave(); err == nil {
+		t.Error("Leave behind a wedged lock succeeded")
+	}
+	if waited := time.Since(start); waited > 5*time.Second {
+		t.Errorf("the operations waited %s", waited)
+	}
+	// Each still stopped waiting in its place: none shows as a live waiter.
+	for _, x := range []*Ticket{tk, kept, left} {
+		if x.file != nil || held(t, x) {
+			t.Errorf("%s is still held", x.me)
+		}
+	}
+}
+
+// wedge holds the queue's lock the way a stopped process would.
+func wedge(t *testing.T, dir string) {
+	t.Helper()
+	f, err := os.OpenFile(filepath.Join(dir, seqFile), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.Close() })
+	if err := tryFlock(f); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Places are named so the release before them (#197), whose places are bare
+// numbers and which counts every name sorting before its own as ahead and
+// removes those nobody holds, never sees them: a box not yet upgraded
+// cannot delete a reservation it does not understand. Its own places still
+// count for the boxes that are.
+func TestPlacesOfTheReleaseBeforeStillCountAndNeverSeeTheNewOnes(t *testing.T) {
+	dir := t.TempDir()
+	q := NewQueue(dir)
+	mine := join(t, q, pull("a", 1, "a1"))
+	defer func() { _ = mine.Leave() }()
+	if name := mine.me.String(); name <= strings.Repeat("9", 20) {
+		t.Errorf("place %q sorts among the old release's numbers", name)
+	}
+
+	// An old box waits, in the old format, with a number from the shared
+	// counter.
+	old, err := TryAcquire(filepath.Join(dir, fmt.Sprintf("%020d", 1)), "kiln watch /boxes/old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	newcomer := join(t, q, pull("b", 1, "b1"))
+	defer func() { _ = newcomer.Leave() }()
+	if got := commands(look(t, newcomer).Ahead); !slices.Contains(got, "kiln watch /boxes/old") {
+		t.Errorf("an old box's waiting place is not counted: ahead %v", got)
+	}
+	_ = old.Release()
+	if v := look(t, newcomer); slices.Contains(commands(v.Ahead), "kiln watch /boxes/old") {
+		t.Errorf("an old box's dead place still counts: %+v", v)
 	}
 }

@@ -14,13 +14,16 @@ All notable changes to kiln are documented here. The format follows
   while other boxes took the only slot. A place now belongs to the revision
   of a ref and survives deferral, restart and a killed box as a reservation
   that holds nobody up. The default branch and release tags go ahead of pull
-  requests. A newer head of a ref takes over the older one's place, and the
-  older one is not built. A repository whose build starts sends its other
+  requests. A newer head of a ref, newer by the ref's history, takes over the
+  older one's place, and the older one is not built. The same revision asking
+  again supersedes nothing, an older one yields, and a tick that only reserves
+  never displaces a build waiting. A repository whose build starts sends its other
   reservations behind the boxes already waiting, so boxes take turns. Ticks
   report `queued` with the places ahead (#180).
 - **Joining the build queue no longer waits blindly on its lock.** A stopped
   process holding it delayed every join on the machine indefinitely. Every
-  queue operation now gives up with its caller's context, or after a bound
+  queue operation now gives up with its caller's context or after 10 seconds,
+  whichever is first. A build that gives up still stops holding its place
   (#205).
 
 - **A box waiting for the machine's load no longer holds the build slot.**
