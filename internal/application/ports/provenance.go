@@ -65,14 +65,36 @@ type NotePublication interface {
 	Published(ctx context.Context, repoDir, remote, sha string) (bool, error)
 }
 
+// NoteRepublisher publishes a warden note the box already holds, for a gate
+// that passed and whose note did not reach the remote (#188).
+//
+// None of it decides whether the note deserves publishing: the engine asks
+// the ProvenanceVerifier that first, and only for the exact commit.
+type NoteRepublisher interface {
+	// PushNote publishes the box's note for sha on remote, on top of the
+	// notes the remote already holds for other commits, never forced. A
+	// remote holding another note for sha is a conflict, returned as an
+	// error; a remote already holding this note is success.
+	PushNote(ctx context.Context, repoDir, remote, sha string) error
+	// RemoteNoteMatches reports whether remote holds, for sha, the very
+	// note the box holds. Present-but-different is false.
+	RemoteNoteMatches(ctx context.Context, repoDir, remote, sha string) (bool, error)
+	// WardenPostsStatus reports whether the commit's warden configuration
+	// publishes warden's own commit status, which only a warden run that
+	// pushed the note itself posts. Unknown is reported as true.
+	WardenPostsStatus(ctx context.Context, repoDir, sha string) (bool, error)
+}
+
 // ErrProvenanceUnpublished reports a gate that passed but whose note is not on
 // the remote, or could not be confirmed there.
 //
 // Neither the commit's fault nor proof of anything: the change passed, but
 // nobody except this box can verify that it did, and the gate's status was
-// never posted. The run fails so the ledger keeps retrying it, and the retry
-// re-runs the gate, because warden posts its status only from a run in which
-// it published the note.
+// never posted. The run fails so the ledger keeps retrying it. The retry
+// publishes the note the box holds when it is an exact, trusted, full-scope
+// proof under the same inputs (#188); otherwise it re-runs the gate, which is
+// also the only way when warden posts its own status, since warden posts it
+// only from a run in which it published the note.
 var ErrProvenanceUnpublished = errors.New("gate passed, but its provenance note is not on the remote")
 
 // ErrNoRemote reports that the repository has no such remote at all: a local

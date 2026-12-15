@@ -8,6 +8,18 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **A proof that could not be published is published, not re-gated (#188).**
+  When a gate passed and only the push of its signed note failed, the next
+  attempt ran the whole gate again; on netrun that was about 20 minutes per
+  retry. The next tick now publishes the note the box holds, without a build
+  slot. It does so only for a trusted, prove-only run under unchanged inputs
+  whose note `warden verify` accepts as signed by a pinned key and full scope,
+  and only where the commit's `.warden.yaml` does not have warden post its
+  own status. The note is added on top of the remote's notes and pushed
+  without force. `Kiln / Prove` is posted only after the remote holds that
+  same note. Anything else runs the gate on the usual backoff. Runs record
+  `timing` (queue, gate, publication) in the ledger.
+
 - **A tool re-linked to the same, untouched file no longer stops every box.**
   Codex's app-server daemon re-creates `~/.local/bin/codex` now and then,
   pointing at the same release. Each time, trusted runs on every box

@@ -185,6 +185,7 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 	// One warden binding serves both roles: deciding whether a re-prove can be
 	// skipped, and carrying warden's verdict onto the artifact.
 	wardenProvenance := provenance.NewWarden(runner, env.Warden, env.TrustedKeys)
+	notes := provenance.NewNotes(runner)
 
 	deps.Engine = engine.New(engine.Engine{
 		Prover:           buildProver(env, runner),
@@ -201,9 +202,12 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		SourceAttester:   wardenProvenance,
 		// A passing gate counts once its note is on the remote: warden exits 0
 		// when its notes push fails, and never posts its status then (#79).
-		Notes:     provenance.NewNotes(runner),
-		Tasks:     buildTasks(env, runner),
-		Worktrees: worktree.NewTrees(runner),
+		Notes: notes,
+		// The same notes, for publishing a proof whose push failed without
+		// running its gate again (#188).
+		Republisher: notes,
+		Tasks:       buildTasks(env, runner),
+		Worktrees:   worktree.NewTrees(runner),
 		// A run without secrets is watched for git configuration it plants
 		// in the shared clone or the user's config; a trusted run refuses
 		// to start on any it left (#141).

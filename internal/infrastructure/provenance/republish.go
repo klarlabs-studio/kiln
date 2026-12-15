@@ -1,0 +1,154 @@
+package provenance
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+
+	"go.klarlabs.de/kiln/internal/infrastructure/execx"
+)
+
+// republishRef is where a republish builds the notes commit it pushes: the
+// remote's notes plus this box's note for one commit. Removed after every
+// push, for the same reason as scratchRef. The box's own refs/notes/warden,
+// warden's, is never written.
+const republishRef = "refs/notes/kiln-republish"
+
+// ErrNoteConflict reports a remote that holds a different note for the
+// commit. Warden refuses to pick one, and so does kiln: it is shown, never
+// forced over.
+var ErrNoteConflict = errors.New("the remote holds a different note for this commit")
+
+// PushNote publishes the box's note for sha on remote (#188).
+//
+// Not a push of the box's notes ref: that ref is shared by every commit, and
+// by the time a box retries, others have pushed notes for other commits that
+// the box's ref lacks, so a plain push is refused. Instead the remote's notes
+// are fetched, this one note is added on top, and the result is pushed as a
+// fast-forward. Never forced: a push that races another is refused, and
+// retried later.
+func (n *Notes) PushNote(ctx context.Context, repoDir, remote, sha string) error {
+	local, err := n.localNote(ctx, repoDir, sha)
+	if err != nil {
+		return err
+	}
+	theirs, hasRef, err := n.fetchRemoteNotes(ctx, repoDir, remote, republishRef)
+	if err != nil {
+		return err
+	}
+	defer n.drop(ctx, repoDir, republishRef)
+
+	if hasRef {
+		switch {
+		case theirs[sha] == local:
+			return nil // already there: the attempt after a crash
+		case theirs[sha] != "":
+			return fmt.Errorf("provenance: %w %s on %s", ErrNoteConflict, shortSHA(sha), remote)
+		}
+	}
+
+	// The notes commit is kiln's: warden signed the note's content, which is
+	// copied byte for byte (-C), not the commit that carries it.
+	if _, err := n.git(ctx, repoDir, "-c", "user.name=kiln", "-c", "user.email=kiln@localhost",
+		"notes", "--ref="+republishRef, "add", "-C", local, sha); err != nil {
+		return fmt.Errorf("provenance: stage the note for %s: %w", shortSHA(sha), err)
+	}
+	if _, err := n.git(ctx, repoDir, "push", "--quiet", "--no-verify", remote,
+		republishRef+":"+NotesRef); err != nil {
+		return fmt.Errorf("provenance: push the note for %s to %s: %w", shortSHA(sha), remote, err)
+	}
+	return nil
+}
+
+// RemoteNoteMatches reports whether remote holds, for sha, the very note this
+// box holds: the same object, so the same signed content.
+func (n *Notes) RemoteNoteMatches(ctx context.Context, repoDir, remote, sha string) (bool, error) {
+	local, err := n.localNote(ctx, repoDir, sha)
+	if err != nil {
+		return false, nil //nolint:nilerr // no note on the box matches nothing
+	}
+	theirs, _, err := n.fetchRemoteNotes(ctx, repoDir, remote, scratchRef)
+	if err != nil {
+		return false, err
+	}
+	defer n.drop(ctx, repoDir, scratchRef)
+	return theirs[sha] == local, nil
+}
+
+// localNote is the object id of the box's note for sha.
+func (n *Notes) localNote(ctx context.Context, repoDir, sha string) (string, error) {
+	res, err := n.git(ctx, repoDir, "notes", "--ref="+NotesRef, "list", sha)
+	if err != nil {
+		return "", fmt.Errorf("provenance: this box holds no note for %s: %w", shortSHA(sha), err)
+	}
+	return res.Output(), nil
+}
+
+// fetchRemoteNotes copies remote's notes into ref and lists them as commit
+// to note object. hasRef is false when the remote has no notes at all.
+func (n *Notes) fetchRemoteNotes(ctx context.Context, repoDir, remote, ref string) (map[string]string, bool, error) {
+	listed, err := n.git(ctx, repoDir, "ls-remote", "--refs", remote, NotesRef)
+	if err != nil {
+		return nil, false, fmt.Errorf("provenance: read %s on %s: %w", NotesRef, remote, err)
+	}
+	if strings.TrimSpace(listed.Stdout) == "" {
+		n.drop(ctx, repoDir, ref)
+		return map[string]string{}, false, nil
+	}
+	if _, err := n.git(ctx, repoDir, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head",
+		remote, "+"+NotesRef+":"+ref); err != nil {
+		return nil, false, fmt.Errorf("provenance: fetch %s from %s: %w", NotesRef, remote, err)
+	}
+	res, err := n.git(ctx, repoDir, "notes", "--ref="+ref, "list")
+	if err != nil {
+		return nil, true, fmt.Errorf("provenance: list %s from %s: %w", NotesRef, remote, err)
+	}
+	out := map[string]string{}
+	for line := range strings.SplitSeq(res.Output(), "\n") {
+		if note, commit, ok := strings.Cut(strings.TrimSpace(line), " "); ok {
+			out[commit] = note
+		}
+	}
+	return out, true, nil
+}
+
+func (n *Notes) drop(ctx context.Context, repoDir, ref string) {
+	_, _ = n.git(context.WithoutCancel(ctx), repoDir, "update-ref", "-d", ref)
+}
+
+// WardenPostsStatus reports whether the commit's warden configuration
+// publishes warden's own commit status (`status: enabled: true`).
+//
+// It matters because warden posts that status only from a run in which it
+// pushed the note itself: a republished note would leave a repository that
+// requires it waiting forever. Anything kiln cannot settle — a config that
+// extends another, or one it cannot parse — is reported as true, which sends
+// the commit back to the gate.
+func (n *Notes) WardenPostsStatus(ctx context.Context, repoDir, sha string) (bool, error) {
+	for _, name := range []string{".warden.yaml", ".warden.yml"} {
+		res, err := n.git(ctx, repoDir, "show", sha+":"+name)
+		if err != nil {
+			if _, isExit := execx.ExitCode(err); isExit {
+				continue // not in the commit
+			}
+			return true, err
+		}
+		var cfg struct {
+			Extends string `yaml:"extends"`
+			Status  struct {
+				Enabled *bool `yaml:"enabled"`
+			} `yaml:"status"`
+		}
+		if err := yaml.Unmarshal([]byte(res.Stdout), &cfg); err != nil {
+			return true, nil //nolint:nilerr // unreadable: assume it posts, and gate
+		}
+		if cfg.Status.Enabled != nil {
+			return *cfg.Status.Enabled, nil
+		}
+		return cfg.Extends != "", nil
+	}
+	return false, nil
+}

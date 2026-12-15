@@ -190,8 +190,10 @@ func TestTheRetryAfterAPublicationFailureReprovesEvenIfTheNoteArrived(t *testing
 }
 
 // Recovery has to come back on its own, and not spin: a publication failure is
-// not the commit's fault, so it is retried on the box's backoff, not settled.
-func TestAPublicationFailureIsRetriedOnTheBackoff(t *testing.T) {
+// not the commit's fault. Under the same inputs it is retried at once by
+// republishing the proof (#188); the gate is the fallback, on the backoff,
+// once the inputs have changed.
+func TestAPublicationFailureIsRetriedByRepublishing(t *testing.T) {
 	h := withNotes(newHarness(t), &remoteNotes{published: false})
 	ref := "refs/pull/605/head"
 	if _, err := h.engine.Execute(t.Context(), req(t, isolation.EventPullRequest, false, ref)); err == nil {
@@ -199,11 +201,14 @@ func TestAPublicationFailureIsRetriedOnTheBackoff(t *testing.T) {
 	}
 	inputs := h.engine.Inputs(pipeline(t))
 
-	if v, _ := Decide(h.store, sha, ref, time.Now(), inputs); v != Backoff {
-		t.Errorf("immediately after: verdict = %v, want Backoff", v)
+	if v, _ := Decide(h.store, sha, ref, time.Now(), inputs); v != Republish {
+		t.Errorf("immediately after: verdict = %v, want Republish", v)
 	}
-	if v, _ := Decide(h.store, sha, ref, time.Now().Add(RetryBase+time.Minute), inputs); v != Build {
-		t.Errorf("after the first backoff: verdict = %v, want Build", v)
+	if v, _ := Decide(h.store, sha, ref, time.Now(), "changed"); v != Backoff {
+		t.Errorf("changed inputs, immediately after: verdict = %v, want Backoff", v)
+	}
+	if v, _ := Decide(h.store, sha, ref, time.Now().Add(RetryBase+time.Minute), "changed"); v != Build {
+		t.Errorf("changed inputs, after the first backoff: verdict = %v, want Build", v)
 	}
 }
 

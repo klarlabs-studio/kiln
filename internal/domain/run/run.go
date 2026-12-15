@@ -50,9 +50,9 @@ const (
 	CauseEnvironment Cause = "environment"
 	// CauseProvenance means the gate passed but its note did not reach the
 	// remote, so nobody else can verify the commit and the gate's status was
-	// never posted. Retried like an environment failure; the retry re-runs the
-	// gate rather than trusting the note, because only a run in which warden
-	// publishes the note posts its status.
+	// never posted. Retried at once by publishing the note the box holds, when
+	// that note is a trusted proof of this commit under the same inputs
+	// (#188); otherwise like an environment failure, by re-running the gate.
 	CauseProvenance Cause = "provenance"
 )
 
@@ -74,6 +74,15 @@ type Run struct {
 	// reading the ledger needs to know which runs executed the checks and
 	// which inherited them.
 	Skipped bool `json:"skipped"`
+
+	// Republished records a run that ran no gate and published the signed
+	// note an earlier run of the same commit and inputs had left on the box
+	// (#188). Skipped is set beside it: the checks were inherited.
+	Republished bool `json:"republished,omitempty"`
+
+	// Timing splits the run's wall time, so a slow result can be read as a
+	// queue, a gate or a publication problem (#188). Nil on older runs.
+	Timing *Timing `json:"timing,omitempty"`
 
 	// Artifacts are what the run published. A single commit routinely yields
 	// several — an image RollOps deploys and the release binaries a human
@@ -107,6 +116,18 @@ type Run struct {
 
 	StartedAt  time.Time `json:"started_at"`
 	FinishedAt time.Time `json:"finished_at,omitzero"`
+}
+
+// Timing is where a run's time went, as Go durations. A phase the run did
+// not reach is empty.
+type Timing struct {
+	// Queue is the wait for a build slot and the machine's load before the
+	// run started.
+	Queue string `json:"queue,omitempty"`
+	// Gate is the gate itself.
+	Gate string `json:"gate,omitempty"`
+	// Publication is pushing the proof note and confirming it on the remote.
+	Publication string `json:"publication,omitempty"`
 }
 
 // Task is one automation the run executed.

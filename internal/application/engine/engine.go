@@ -47,6 +47,9 @@ type Request struct {
 	// ServiceEnv is the addresses of the running service containers, exported
 	// to the gate and to tasks. Set by the engine, not by callers.
 	ServiceEnv []string
+	// Queued is how long the request waited for a build slot and the
+	// machine's load before it reached the engine, for the run's Timing.
+	Queued time.Duration
 }
 
 // SourceAttester produces the source gate's own attestation for a commit.
@@ -68,6 +71,9 @@ type Engine struct {
 	Publisher        ports.Publisher
 	ReleasePublisher ports.Publisher
 	Provenance       ports.ProvenanceVerifier
+	// Republisher publishes a note an earlier run left on the box, for
+	// Republish (#188). Nil disables republishing: every retry runs the gate.
+	Republisher ports.NoteRepublisher
 	// Notes confirms that a passing gate's note reached the remote. Nil skips
 	// the confirmation, which is what a test that is not about it should get.
 	// See ports.NotePublication.
@@ -172,6 +178,9 @@ func (e *Engine) Execute(ctx context.Context, req Request) (*run.Run, error) {
 	}
 	req.Pipeline = pipeline
 	r.Inputs = e.Inputs(req.Pipeline)
+	if req.Queued > 0 {
+		r.Timing = &run.Timing{Queue: req.Queued.Round(time.Second).String()}
+	}
 
 	if err := validate(req); err != nil {
 		return e.failed(r, err, log)
@@ -415,6 +424,7 @@ func (e *Engine) doProve(
 		r.Skipped = true
 	} else {
 		load := e.watchLoad(ctx)
+		gateStarted := time.Now()
 		err = e.withPhaseTimeout(ctx, "prove", func(ctx context.Context) error {
 			return e.Prover.Prove(ctx, ports.ProveRequest{
 				RepoDir:     req.Dir,
@@ -427,6 +437,7 @@ func (e *Engine) doProve(
 				ServiceEnv:  req.ServiceEnv,
 			})
 		})
+		timing(r).Gate = time.Since(gateStarted).Round(time.Second).String()
 		peak, seen := load.finish(e.Load)
 		err = e.attributeLoad(err, peak, seen)
 	}
@@ -439,7 +450,9 @@ func (e *Engine) doProve(
 		err = nil
 	}
 	if err == nil && !confirmed && e.expectsPublishedNote(req, policy) {
+		started := time.Now()
 		err = e.confirmPublished(ctx, req, log)
+		timing(r).Publication = time.Since(started).Round(time.Millisecond).String()
 	}
 
 	conclusion, title, summary := ports.ProveSummary(r.Skipped, verdict.Reason, err)
