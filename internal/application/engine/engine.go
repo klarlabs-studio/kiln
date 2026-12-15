@@ -47,6 +47,9 @@ type Request struct {
 	// ServiceEnv is the addresses of the running service containers, exported
 	// to the gate and to tasks. Set by the engine, not by callers.
 	ServiceEnv []string
+	// Queued is how long the request waited for a build slot and the
+	// machine's load before it reached the engine, for the run's Timing.
+	Queued time.Duration
 }
 
 // SourceAttester produces the source gate's own attestation for a commit.
@@ -68,9 +71,10 @@ type Engine struct {
 	Publisher        ports.Publisher
 	ReleasePublisher ports.Publisher
 	Provenance       ports.ProvenanceVerifier
-	// Republisher publishes, with kiln's own git and token, the note warden
-	// wrote in this run when warden's own push failed (#193). Nil leaves
-	// the run to fail as a provenance failure, as before.
+	// Republisher publishes a note the box holds with kiln's own git and
+	// token: the one warden wrote in this run when warden's push failed
+	// (#193), and one an earlier run left, for Republish (#188). Nil leaves
+	// a publication failure to fail the run, and every retry runs the gate.
 	Republisher ports.NoteRepublisher
 	// Notes confirms that a passing gate's note reached the remote. Nil skips
 	// the confirmation, which is what a test that is not about it should get.
@@ -176,6 +180,9 @@ func (e *Engine) Execute(ctx context.Context, req Request) (*run.Run, error) {
 	}
 	req.Pipeline = pipeline
 	r.Inputs = e.Inputs(req.Pipeline)
+	if req.Queued > 0 {
+		r.Timing = &run.Timing{Queue: req.Queued.Round(time.Second).String()}
+	}
 
 	if err := validate(req); err != nil {
 		return e.failed(r, err, log)
@@ -419,6 +426,7 @@ func (e *Engine) doProve(
 		r.Skipped = true
 	} else {
 		load := e.watchLoad(ctx)
+		gateStarted := time.Now()
 		err = e.withPhaseTimeout(ctx, "prove", func(ctx context.Context) error {
 			return e.Prover.Prove(ctx, ports.ProveRequest{
 				RepoDir:     req.Dir,
@@ -431,6 +439,7 @@ func (e *Engine) doProve(
 				ServiceEnv:  req.ServiceEnv,
 			})
 		})
+		timing(r).Gate = time.Since(gateStarted).Round(time.Second).String()
 		peak, seen := load.finish(e.Load)
 		err = e.attributeLoad(err, peak, seen)
 	}
@@ -443,10 +452,12 @@ func (e *Engine) doProve(
 		err = nil
 	}
 	if err == nil && !confirmed && e.expectsPublishedNote(req, policy) {
+		started := time.Now()
 		err = e.confirmPublished(ctx, req, log)
 		if errors.Is(err, ports.ErrProvenanceUnpublished) && !r.Skipped {
-			err = e.publishNote(ctx, req, err, log)
+			err = e.publishNote(ctx, req, r, err, log)
 		}
+		timing(r).Publication = time.Since(started).Round(time.Millisecond).String()
 	}
 
 	conclusion, title, summary := ports.ProveSummary(r.Skipped, verdict.Reason, err)
@@ -473,22 +484,29 @@ const notePushTimeout = 2 * time.Minute
 // Kiln's own git holds the token and pushes instead. Not where warden posts
 // its own status: warden posts it only from a run in which it pushed the note,
 // so a note kiln pushed would leave it missing, and unpublished is returned.
-func (e *Engine) publishNote(ctx context.Context, req Request, unpublished error, log ports.Logger) error {
+func (e *Engine) publishNote(ctx context.Context, req Request, r *run.Run, unpublished error, log ports.Logger) error {
 	if e.Republisher == nil {
 		return unpublished
 	}
 	if posts, err := e.Republisher.WardenPostsStatus(ctx, req.Dir, req.SHA); err != nil || posts {
 		return unpublished
 	}
+	// The note this run's gate wrote. Recorded whatever happens next, so a
+	// republish of a run that fails here pushes this note and no other.
+	note, err := e.Republisher.LocalNote(ctx, req.Dir, req.SHA)
+	if err != nil {
+		return unpublished
+	}
+	r.Note = note
 	ctx, cancel := context.WithTimeout(ctx, notePushTimeout)
 	defer cancel()
 	remote := remoteOf(req)
 	log.Info("warden could not push its note; kiln publishes it", "remote", remote)
-	if err := e.Republisher.PushNote(ctx, req.Dir, remote, req.SHA); err != nil {
+	if err := e.Republisher.PushNote(ctx, req.Dir, remote, req.SHA, note); err != nil {
 		return fmt.Errorf("%w: kiln could not push the note for %s to %s either: %w",
 			ports.ErrProvenanceUnpublished, run.ShortSHA(req.SHA), remote, err)
 	}
-	same, err := e.Republisher.RemoteNoteMatches(ctx, req.Dir, remote, req.SHA)
+	same, err := e.Republisher.RemoteNoteMatches(ctx, req.Dir, remote, req.SHA, note)
 	switch {
 	case err != nil:
 		return fmt.Errorf("%w: could not confirm the note for %s is on %s: %w",

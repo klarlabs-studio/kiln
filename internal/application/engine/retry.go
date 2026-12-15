@@ -28,6 +28,10 @@ const (
 	// Settled means the commit itself failed and nothing that could change
 	// the outcome has changed since.
 	Settled
+	// Republish means the gate passed and only its note's publication
+	// failed, under the same inputs: try Engine.Republish, which needs no
+	// build slot, before the gate (#188).
+	Republish
 )
 
 // SettledRetry is how long a commit that failed on its own merits waits when
@@ -65,6 +69,16 @@ const RetryCap = time.Hour
 // work. So a failure the commit caused waits for its inputs — the fingerprint
 // from Engine.Inputs — to change, and rechecks daily in case it was misread.
 func Decide(s ports.Ledger, sha, ref string, now time.Time, inputs string) (Verdict, time.Duration) {
+	return decideRetry(s, sha, ref, now, inputs, true)
+}
+
+// DecideGate is Decide for a commit whose proof Republish refused: the gate
+// is the only way left, on the backoff a provenance failure always had.
+func DecideGate(s ports.Ledger, sha, ref string, now time.Time, inputs string) (Verdict, time.Duration) {
+	return decideRetry(s, sha, ref, now, inputs, false)
+}
+
+func decideRetry(s ports.Ledger, sha, ref string, now time.Time, inputs string, mayRepublish bool) (Verdict, time.Duration) {
 	if s == nil {
 		return Build, 0
 	}
@@ -87,9 +101,21 @@ func Decide(s ports.Ledger, sha, ref string, now time.Time, inputs string) (Verd
 		return Build, 0
 	}
 
+	// A proof that only failed to publish is retried at once, by publishing
+	// it: no gate. A republish that itself failed waits out the backoff like
+	// any other attempt, so a remote that keeps refusing is not hammered.
+	republish := mayRepublish && latest.Cause == run.CauseProvenance && latest.Inputs != "" &&
+		latest.Inputs == inputs && latest.Note != "" && latest.RepublishRefused == ""
+	if republish && !latest.Republished {
+		return Republish, 0
+	}
+
 	delay := backoff(failures)
 	if due := last.Add(delay); now.Before(due) {
 		return Backoff, due.Sub(now)
+	}
+	if republish {
+		return Republish, 0
 	}
 	return Build, 0
 }

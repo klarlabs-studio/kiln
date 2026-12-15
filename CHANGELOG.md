@@ -8,6 +8,21 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **A proof that could not be published is published, not re-gated (#188).**
+  When a gate passed and only the push of its signed note failed, the next
+  attempt ran the whole gate again; on netrun that was about 20 minutes per
+  retry. The next tick now publishes the note the box holds, without a build
+  slot. It does so only for a trusted, prove-only run under unchanged inputs
+  whose recorded note (by object id) the box still holds and `warden verify`
+  accepts as signed by a pinned key and full scope, after the tool and git
+  guards,
+  and only where the commit's `.warden.yaml` does not have warden post its
+  own status. The note is added on top of the remote's notes and pushed
+  without force. `Kiln / Prove` is posted only after the remote holds that
+  same note. Anything else runs the gate on the usual backoff, and a refusal
+  is recorded so it is not asked again. Runs record
+  `timing` (queue, gate, publication) in the ledger.
+
 - **A box publishes its proof notes without an SSH agent (#193).** A box
   whose remote was `git@github.com:` passed its gate and could not push
   `refs/notes/warden` under launchd ("Permission denied (publickey)") because
