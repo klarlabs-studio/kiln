@@ -39,7 +39,7 @@ func repoWith(t *testing.T, pipeline string) *gittest.Repo {
 	// not change what these tests observe.
 	for _, k := range []string{
 		"GITHUB_TOKEN", "GH_TOKEN", "KILN_TRUSTED_KEYS", "KILN_DRY",
-		"KILN_DB", "KILN_DIR", "GITHUB_REPOSITORY", "KILN_MCP_ALLOW_RUN",
+		"KILN_DB", "KILN_DIR", "GITHUB_REPOSITORY", "KILN_MCP_ALLOW_RUN", "KILN_GIT_TOKEN",
 	} {
 		t.Setenv(k, "")
 	}

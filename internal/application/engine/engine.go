@@ -68,6 +68,11 @@ type Engine struct {
 	Publisher        ports.Publisher
 	ReleasePublisher ports.Publisher
 	Provenance       ports.ProvenanceVerifier
+	// GitCredential renews the credential a trusted gate's git pushes the
+	// note with (#193), before each gate: a GitHub App token lasts an hour,
+	// and a daemon outlives many. Nil, or a failure, leaves the gate to run
+	// with what it has; confirmPublished reports a push that needed more.
+	GitCredential func(context.Context) error
 	// Notes confirms that a passing gate's note reached the remote. Nil skips
 	// the confirmation, which is what a test that is not about it should get.
 	// See ports.NotePublication.
@@ -414,6 +419,7 @@ func (e *Engine) doProve(
 	if verdict.Skip() {
 		r.Skipped = true
 	} else {
+		e.renewGitCredential(ctx, policy, log)
 		load := e.watchLoad(ctx)
 		err = e.withPhaseTimeout(ctx, "prove", func(ctx context.Context) error {
 			return e.Prover.Prove(ctx, ports.ProveRequest{
@@ -452,6 +458,17 @@ func (e *Engine) doProve(
 		return verdict, err
 	}
 	return verdict, nil
+}
+
+// renewGitCredential refreshes the token a trusted gate pushes its note with.
+// A run without secrets never receives it, so it is not asked for one.
+func (e *Engine) renewGitCredential(ctx context.Context, policy isolation.Policy, log ports.Logger) {
+	if e.GitCredential == nil || !policy.Secrets {
+		return
+	}
+	if err := e.GitCredential(ctx); err != nil {
+		log.Warn("could not renew the git credential the gate pushes its note with", "err", err)
+	}
 }
 
 // expectsPublishedNote says whether this run's gate is one whose note must

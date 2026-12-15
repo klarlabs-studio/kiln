@@ -332,6 +332,20 @@ Three things the installer handles that are easy to get wrong on your own:
   dialog unless the reading binary is on the item's access list. `kiln login`
   puts it there, so the tick does not hang behind a window nobody is looking
   at.
+- **The proof push.** After a passing gate, warden pushes its signed note to
+  `refs/notes/warden`. Under launchd an SSH remote whose key has a passphrase
+  works only while the login agent holds the key, and a box whose push fails
+  reruns the whole gate to try again
+  ([#193](https://github.com/klarlabs-studio/kiln/issues/193)). So
+  `box install` moves a `git@github.com:` remote (the pipeline's
+  `watch.remote`, `origin` by default) to HTTPS and adds a repository-local
+  credential helper that answers github.com with kiln's own token: the one
+  `kiln login` stored, `GITHUB_TOKEN`, or a GitHub App installation token.
+  Kiln puts that token in `KILN_GIT_TOKEN` for its own git and warden; the
+  helper reads it from there and nowhere else, and a fork's gate runs with it
+  scrubbed. `--keep-ssh` leaves an SSH remote alone, for a deploy key without
+  a passphrase. `kiln doctor` dry-runs the push with no terminal and no agent,
+  and flags a remote that only the agent gets through.
 
 ### Is a box worth it?
 
@@ -438,9 +452,9 @@ runs in one afternoon, the first time this ran for real.
 ### What the token needs
 
 `kiln login` prints this and links a pre-filled form, so it is here only for
-reference: **Commit statuses: write**, **Contents: read** (write if a task
-opens pull requests), **Pull requests: write** for the same, **Metadata:
-read**. Scope it to the repositories kiln watches, and give kiln its own token
+reference: **Commit statuses: write**, **Contents: write** (the proof note is
+a git push over HTTPS, and a task's pull request a branch push), **Pull
+requests: write** for tasks, **Metadata: read**. Scope it to the repositories kiln watches, and give kiln its own token
 rather than your personal one — it runs unattended and executes
 repository-authored commands.
 
@@ -973,7 +987,8 @@ because warden posts `warden/gate` only from a run in which it published the
 note itself. Nothing needs posting by hand.
 
 A transient failure (a network blip, an SSH host-key prompt) heals on the next
-retry. One that keeps failing with a non-fast-forward or "the remote holds a
+retry. `Permission denied (publickey)` that comes and goes is the SSH agent: see
+[Moving an existing box off SSH](#moving-an-existing-box-off-ssh). One that keeps failing with a non-fast-forward or "the remote holds a
 different note for a commit this run also attested" means the box and the
 remote hold two notes for the same commit — a developer's push and a box
 re-prove, say. warden deliberately refuses to pick one. Reconcile in the box's
@@ -993,6 +1008,22 @@ git update-ref -d refs/notes/warden-incoming
 The next retry completes; `kiln run --ref refs/pull/N/head` does it now. A
 `kiln run` in a checkout with no remote at all is not affected: there is
 nowhere to publish to, and kiln logs that the note stays local.
+
+### Moving an existing box off SSH
+
+A box installed before #193 keeps the remote it was cloned with. Check it,
+and move it once, from its own clone:
+
+```sh
+kiln doctor                    # "proof publication" dry-runs the notes push
+kiln box install               # moves git@github.com: to HTTPS, adds the helper
+kiln doctor                    # the push now needs no agent
+```
+
+Install with the same flags and shell environment the box was installed with:
+it rewrites the unit as well. To stay on SSH, give the box a key without a
+passphrase (`git config core.sshCommand "ssh -i ~/.ssh/kiln-box"`, a deploy key
+with write access) and install with `--keep-ssh`.
 
 ## Troubleshooting
 

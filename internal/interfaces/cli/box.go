@@ -34,6 +34,8 @@ func runBox(ctx context.Context, args []string, io IO) error {
 	// works. Go's flag package stops at the first non-flag argument, which
 	// meant every flag written after the verb — the natural way to write it —
 	// was silently ignored, defaults applied, and nothing said so.
+	keepSSH := fs.Bool("keep-ssh", false,
+		"install: leave a github.com SSH remote on SSH (its key must need no passphrase or agent)")
 	asJSON := fs.Bool("json", false, "list: emit the boxes as JSON")
 	box := fs.String("box", "", "log, ack-tools: the box, by name, or auto for the box watching --dir")
 	all := fs.Bool("all", false, "ack-tools: acknowledge for every box")
@@ -67,6 +69,7 @@ func runBox(ctx context.Context, args []string, io IO) error {
 	if err != nil {
 		return wrapExit(ExitConfig, err)
 	}
+	agent.keepSSH = *keepSSH
 
 	switch action {
 	case "install":
@@ -76,7 +79,7 @@ func runBox(ctx context.Context, args []string, io IO) error {
 	case "uninstall":
 		return agent.uninstall(ctx, io)
 	default:
-		return failWith(ExitUsage, "usage: kiln box install|status|uninstall [--every 5m] | list [--json] | log [--box name|auto] [--lines N] | ack-tools [--box name|auto | --all]")
+		return failWith(ExitUsage, "usage: kiln box install|status|uninstall [--every 5m] [--keep-ssh] | list [--json] | log [--box name|auto] [--lines N] | ack-tools [--box name|auto | --all]")
 	}
 }
 
@@ -120,6 +123,8 @@ type agent struct {
 	// env is kiln's operator configuration, captured from the installing
 	// shell. See carried.
 	env map[string]string
+	// keepSSH leaves a github.com SSH remote as it is (#193).
+	keepSSH bool
 }
 
 // command is what the schedule runs.
@@ -174,6 +179,9 @@ func (a *agent) install(ctx context.Context, io IO) error {
 	if err := os.MkdirAll(filepath.Dir(a.unit), 0o750); err != nil {
 		return wrapExit(ExitError, err)
 	}
+	if err := a.setUpPush(ctx, io); err != nil {
+		return wrapExit(ExitConfig, err)
+	}
 
 	var body string
 	switch a.goos {
@@ -209,7 +217,8 @@ func (a *agent) install(ctx context.Context, io IO) error {
 			"key, or an unencrypted key file with COSIGN_PASSWORD set and empty.\n")
 	}
 	io.print("\n")
-	io.print("It ticks as you, with your toolchain, and reads the token from `kiln login`.\n")
+	io.print("It ticks as you, with your toolchain, and reads the token from `kiln login`\n" +
+		"or the GitHub App; its git pushes with that token, not your SSH agent.\n")
 	io.print("Stop it with: kiln box uninstall\n")
 	return nil
 }

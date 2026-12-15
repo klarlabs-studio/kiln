@@ -26,6 +26,7 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/envconfig"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 	"go.klarlabs.de/kiln/internal/infrastructure/gitcli"
+	"go.klarlabs.de/kiln/internal/infrastructure/gitcred"
 	"go.klarlabs.de/kiln/internal/infrastructure/gitguard"
 	"go.klarlabs.de/kiln/internal/infrastructure/github"
 	"go.klarlabs.de/kiln/internal/infrastructure/gocache"
@@ -55,6 +56,10 @@ type Options struct {
 	Env *envconfig.Env
 	// Log overrides the logger.
 	Log ports.Logger
+	// GitCredential exports the box's GitHub token for git before Build
+	// returns (#193), for a command that fetches or gates: watch, run,
+	// kilnd, doctor. The engine renews it before each gate either way.
+	GitCredential bool
 }
 
 // Deps is the assembled graph.
@@ -198,6 +203,7 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		Load:             loadavg.System{},
 		OversubscribedAt: env.OversubscribedLoad,
 		Provenance:       wardenProvenance,
+		GitCredential:    gitCredential(env, app),
 		SourceAttester:   wardenProvenance,
 		// A passing gate counts once its note is on the remote: warden exits 0
 		// when its notes push fails, and never posts its status then (#79).
@@ -232,7 +238,40 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 	// request. Recording it here keeps the plumbing in one place.
 	deps.output = opts.Output
 
+	if opts.GitCredential && deps.Engine.GitCredential != nil {
+		// The fetch that starts a tick needs it before any gate does. Not
+		// fatal: a public repository fetches without it, and doctor's
+		// dry-run push says plainly when a push cannot.
+		if err := deps.Engine.GitCredential(ctx); err != nil {
+			log.Warn("could not export the github token for git", "err", err)
+		}
+	}
+
 	return deps, nil
+}
+
+// gitCredential puts the box's GitHub token where kiln's credential helper
+// reads it (#193): the stored or exported token as it is, or a GitHub App
+// installation token, renewed as it nears its hour. Nil when the box holds
+// neither. The variable is in the process environment, so every trusted git
+// kiln and warden start inherits it, and execx.Scrub keeps it from a run
+// without secrets.
+func gitCredential(env envconfig.Env, app *github.AppTokens) func(context.Context) error {
+	switch {
+	case app != nil:
+		return func(ctx context.Context) error {
+			token, err := app.Token(ctx)
+			if err != nil {
+				return err
+			}
+			return os.Setenv(gitcred.TokenEnv, token)
+		}
+	case env.Token != "":
+		token := env.Token
+		return func(context.Context) error { return os.Setenv(gitcred.TokenEnv, token) }
+	default:
+		return nil
+	}
 }
 
 // Output is where subprocess output should be streamed for requests built

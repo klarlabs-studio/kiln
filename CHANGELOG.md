@@ -8,6 +8,20 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **A box publishes its proof notes without an SSH agent (#193).** A box
+  whose remote was `git@github.com:` passed its gate and could not push
+  `refs/notes/warden` under launchd ("Permission denied (publickey)") because
+  the login agent did not hold its passphrase-protected key, and each failure
+  reran the whole gate. `kiln box install` now moves a github.com SSH remote
+  to HTTPS and adds a repository-local credential helper that answers with
+  kiln's own token (stored, `GITHUB_TOKEN`, or a GitHub App installation
+  token, renewed before each gate). The token reaches git as
+  `KILN_GIT_TOKEN`, which a fork's gate never sees. `--keep-ssh` keeps SSH
+  for a key that needs no agent. `kiln doctor` dry-runs the notes push with no
+  terminal and no agent, and flags a remote only the agent gets through.
+  Existing boxes are not changed: see "Moving an existing box off SSH" in
+  `docs/operating.md`. A personal token now needs Contents: write.
+
 - **A tool re-linked to the same, untouched file no longer stops every box.**
   Codex's app-server daemon re-creates `~/.local/bin/codex` now and then,
   pointing at the same release. Each time, trusted runs on every box

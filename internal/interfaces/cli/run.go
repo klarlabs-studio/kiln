@@ -48,9 +48,10 @@ func runRun(ctx context.Context, args []string, io IO) error {
 	}
 
 	deps, err := boot.Build(ctx, boot.Options{
-		Dir:          *dir,
-		PipelinePath: *pipelinePath,
-		Output:       quietOr(*quiet, os.Stderr),
+		Dir:           *dir,
+		PipelinePath:  *pipelinePath,
+		Output:        quietOr(*quiet, os.Stderr),
+		GitCredential: true,
 	})
 	if err != nil {
 		return wrapExit(ExitConfig, err)
