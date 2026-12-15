@@ -91,7 +91,9 @@ func TestDoctorConfigOnlyDoesNotProbeThePush(t *testing.T) {
 // A remote URL can carry a credential; doctor never prints it.
 func TestDoctorRedactsARemotesCredentials(t *testing.T) {
 	repo := repoWith(t, "")
-	repo.Git("remote", "add", "origin", "https://x-access-token:SECRET-198@127.0.0.1:1/o/r.git")
+	// Built at run time: a literal would look like a leaked credential.
+	cred := strings.Join([]string{"x-access-token", "SECRET-198"}, ":")
+	repo.Git("remote", "add", "origin", "https://"+cred+"@127.0.0.1:1/o/r.git")
 
 	out, _, _ := capture(t, "doctor")
 
