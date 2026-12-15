@@ -57,7 +57,7 @@ func reserve(t *testing.T, q *Queue, e ports.QueueEntry) int {
 // held reports whether a process holds the ticket's place.
 func held(t *testing.T, tk *Ticket) bool {
 	t.Helper()
-	h, _, err := tk.q.probe(filepath.Join(tk.q.dir, tk.me.String()))
+	h, _, err := tk.q.probe(tk.me.String())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -593,5 +593,50 @@ func TestPlacesOfTheReleaseBeforeStillCountAndNeverSeeTheNewOnes(t *testing.T) {
 	_ = old.Release()
 	if v := look(t, newcomer); slices.Contains(commands(v.Ahead), "kiln watch /boxes/old") {
 		t.Errorf("an old box's dead place still counts: %+v", v)
+	}
+}
+
+// Every file the queue opens, renames or removes is named by validName: a
+// place, a place of the release before, a place being made or the counter,
+// and nothing that could reach outside the queue's directory.
+func TestOnlyTheQueuesOwnNamesAreFilesInIt(t *testing.T) {
+	keyed := place{priority: 1, number: 7, repo: hash12("org/a"), ref: hash12("org/a\x00main"), seq: 9}
+	cases := []struct {
+		name string
+		want bool
+	}{
+		{keyed.String(), true},
+		{place{number: 3, repo: unkeyed, ref: unkeyed, seq: 3}.String(), true},
+		{place{number: 3, legacy: true}.String(), true},
+		{joinPrefix + "42", true},
+		{seqFile, true},
+		{"", false},
+		{".", false},
+		{"..", false},
+		{"../x", false},
+		{"a/b", false},
+		{"/etc/passwd", false},
+		{"../" + keyed.String(), false},
+		{keyed.String() + "/x", false},
+		{"q1-00000000000000000007-ORG000000000-000000000000-00000000000000000009", false},
+		{"q1-7-" + keyed.repo + "-" + keyed.ref + "-9", false},
+		{"x1-00000000000000000007-" + keyed.repo + "-" + keyed.ref + "-00000000000000000009", false},
+		{"0000000000000000000", false},
+		{".join-", false},
+		{".join-../x", false},
+		{".seq2", false},
+	}
+	for _, c := range cases {
+		if got := validName(c.name); got != c.want {
+			t.Errorf("validName(%q) = %v, want %v", c.name, got, c.want)
+		}
+	}
+
+	q := NewQueue(t.TempDir())
+	if _, err := q.path("../x"); err == nil {
+		t.Error("the queue made a path of ../x")
+	}
+	if p, err := q.path(keyed.String()); err != nil || filepath.Dir(p) != q.dir {
+		t.Errorf("path(%s) = %q, %v; want a file in %s", keyed, p, err, q.dir)
 	}
 }

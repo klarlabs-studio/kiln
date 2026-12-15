@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -178,6 +179,36 @@ func readSHA(path string) string {
 	return ""
 }
 
+// The names of the files in the queue's directory. Each part of a place's
+// name is a number or a hash kiln computed, never text from the repository
+// or the caller; these patterns hold the queue to that.
+var (
+	placeName  = regexp.MustCompile(`^` + placePrefix + `[0-9]{1,3}-[0-9]{20}-[0-9a-f]{12}-[0-9a-f]{12}-[0-9]{20}$`)
+	legacyName = regexp.MustCompile(`^[0-9]{20}$`)
+	joinName   = regexp.MustCompile(`^` + regexp.QuoteMeta(joinPrefix) + `[0-9]{1,20}$`)
+)
+
+// validName reports whether name is one of the queue's own files: a place,
+// a place of the release before, a place being made, or the counter. A name
+// with a separator or a dot-dot is none of them, so no path built from a
+// valid name leaves the queue's directory.
+func validName(name string) bool {
+	if name == "" || filepath.Base(name) != name {
+		return false
+	}
+	return name == seqFile || placeName.MatchString(name) ||
+		legacyName.MatchString(name) || joinName.MatchString(name)
+}
+
+// path is the file name in the queue's directory, or an error when name is
+// not one of the queue's own.
+func (q *Queue) path(name string) (string, error) {
+	if !validName(name) {
+		return "", fmt.Errorf("queue: %q is not a name in the build queue", name)
+	}
+	return filepath.Join(q.dir, name), nil
+}
+
 func hash12(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:6])
@@ -268,8 +299,12 @@ func (q *Queue) Reserve(ctx context.Context, entry ports.QueueEntry) (int, error
 		if head, ok := headOf(me, places); ok && head.sha == entry.SHA {
 			// Already reserved for this revision: dated now, so its TTL
 			// runs from the last time the ref asked.
+			path, err := q.path(head.String())
+			if err != nil {
+				return err
+			}
 			now := q.now()
-			_ = os.Chtimes(filepath.Join(q.dir, head.String()), now, now)
+			_ = os.Chtimes(path, now, now)
 			view, err := q.view(places, head)
 			n = view.Place
 			return err
@@ -357,7 +392,7 @@ func (q *Queue) supersedes(entry ports.QueueEntry, head place) (bool, error) {
 		return true, nil
 	}
 	if entry.Fetched {
-		held, _, err := q.probe(filepath.Join(q.dir, head.String()))
+		held, _, err := q.probe(head.String())
 		if err != nil {
 			return false, err
 		}
@@ -395,7 +430,7 @@ func (q *Queue) waitingFor(me place, places []place) (place, bool, error) {
 		if !me.sameRef(p) || p.sha != head.sha {
 			continue
 		}
-		held, _, err := q.probe(filepath.Join(q.dir, p.String()))
+		held, _, err := q.probe(p.String())
 		if err != nil {
 			return place{}, false, err
 		}
@@ -409,8 +444,15 @@ func (q *Queue) waitingFor(me place, places []place) (place, bool, error) {
 // create makes the place's file, locked, and only then renames it into the
 // line: a place in the line is never one being made.
 func (q *Queue) create(p place, e ports.QueueEntry) (*Ticket, error) {
-	hidden := filepath.Join(q.dir, joinPrefix+strconv.FormatUint(p.seq, 10))
-	f, err := os.OpenFile(hidden, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // kiln's own queue directory
+	hidden, err := q.path(joinPrefix + strconv.FormatUint(p.seq, 10))
+	if err != nil {
+		return nil, err
+	}
+	final, err := q.path(p.String())
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(hidden, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // a name validName accepted, in kiln's own queue directory
 	if err != nil {
 		return nil, fmt.Errorf("queue: %w", err)
 	}
@@ -426,7 +468,7 @@ func (q *Queue) create(p place, e ports.QueueEntry) (*Ticket, error) {
 		_ = os.Remove(hidden)
 		return nil, fmt.Errorf("queue: %w", err)
 	}
-	if err := os.Rename(hidden, filepath.Join(q.dir, p.String())); err != nil {
+	if err := os.Rename(hidden, final); err != nil {
 		_ = f.Close()
 		_ = os.Remove(hidden)
 		return nil, fmt.Errorf("queue: %w", err)
@@ -466,12 +508,15 @@ func (q *Queue) view(places []place, me place) (ports.QueueView, error) {
 			continue
 		}
 		view.Place++
-		path := filepath.Join(q.dir, p.String())
-		held, _, err := q.probe(path)
+		held, _, err := q.probe(p.String())
 		if err != nil {
 			return ports.QueueView{}, err
 		}
 		if held {
+			path, err := q.path(p.String())
+			if err != nil {
+				return ports.QueueView{}, err
+			}
 			view.Ahead = append(view.Ahead, ReadHolder(path).String())
 		}
 	}
@@ -508,7 +553,11 @@ func (q *Queue) locked(ctx context.Context, fn func(seq *os.File) error) error {
 	if err := os.MkdirAll(q.dir, 0o750); err != nil {
 		return fmt.Errorf("queue: %w", err)
 	}
-	seq, err := os.OpenFile(filepath.Join(q.dir, seqFile), os.O_RDWR|os.O_CREATE, 0o600) //nolint:gosec // kiln's own queue directory
+	seqPath, err := q.path(seqFile)
+	if err != nil {
+		return err
+	}
+	seq, err := os.OpenFile(seqPath, os.O_RDWR|os.O_CREATE, 0o600) //nolint:gosec // a name validName accepted, in kiln's own queue directory
 	if err != nil {
 		return fmt.Errorf("queue: %w", err)
 	}
@@ -548,6 +597,9 @@ func (q *Queue) sweep() ([]place, error) {
 	var places []place
 	for _, e := range entries {
 		name := e.Name()
+		if !validName(name) {
+			continue // not the queue's: never touched
+		}
 		if strings.HasPrefix(name, joinPrefix) {
 			_, _ = q.removeIfFree(name, func(os.FileInfo) bool { return true })
 			continue
@@ -564,7 +616,11 @@ func (q *Queue) sweep() ([]place, error) {
 			return nil, err
 		}
 		if !removed {
-			p.sha = readSHA(filepath.Join(q.dir, name))
+			path, err := q.path(name)
+			if err != nil {
+				return nil, err
+			}
+			p.sha = readSHA(path)
 			places = append(places, p)
 		}
 	}
@@ -574,8 +630,11 @@ func (q *Queue) sweep() ([]place, error) {
 
 // removeIfFree removes the file name when nobody holds it and drop says so.
 func (q *Queue) removeIfFree(name string, drop func(os.FileInfo) bool) (bool, error) {
-	path := filepath.Join(q.dir, name)
-	held, info, err := q.probe(path)
+	path, err := q.path(name)
+	if err != nil {
+		return false, err
+	}
+	held, info, err := q.probe(name)
 	if err != nil || held || info == nil || !drop(info) {
 		return false, err
 	}
@@ -585,10 +644,14 @@ func (q *Queue) removeIfFree(name string, drop func(os.FileInfo) bool) (bool, er
 	return true, nil
 }
 
-// probe reports whether a process holds the file at path. A file gone since
-// the listing is neither held nor there (nil info).
-func (q *Queue) probe(path string) (bool, os.FileInfo, error) {
-	f, err := os.OpenFile(path, os.O_RDWR, 0) //nolint:gosec // a name read from kiln's own queue directory
+// probe reports whether a process holds the queue's file name. A file gone
+// since the listing is neither held nor there (nil info).
+func (q *Queue) probe(name string) (bool, os.FileInfo, error) {
+	path, err := q.path(name)
+	if err != nil {
+		return false, nil, err
+	}
+	f, err := os.OpenFile(path, os.O_RDWR, 0) //nolint:gosec // a name validName accepted, in kiln's own queue directory
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil, nil
 	}
@@ -657,7 +720,7 @@ func (t *Ticket) Start(ctx context.Context) error {
 			if !p.keyed() || p.repo != t.me.repo {
 				continue
 			}
-			held, info, err := t.q.probe(filepath.Join(t.q.dir, p.String()))
+			held, info, err := t.q.probe(p.String())
 			if err != nil {
 				return err
 			}
@@ -668,7 +731,15 @@ func (t *Ticket) Start(ctx context.Context) error {
 			if moved.number, err = t.q.next(seq, places); err != nil {
 				return err
 			}
-			if err := os.Rename(filepath.Join(t.q.dir, p.String()), filepath.Join(t.q.dir, moved.String())); err != nil {
+			from, err := t.q.path(p.String())
+			if err != nil {
+				return err
+			}
+			to, err := t.q.path(moved.String())
+			if err != nil {
+				return err
+			}
+			if err := os.Rename(from, to); err != nil {
 				return fmt.Errorf("queue: %w", err)
 			}
 		}
@@ -689,8 +760,12 @@ func (t *Ticket) Keep() error {
 	}
 	defer t.release()
 	return t.q.locked(context.Background(), func(*os.File) error {
+		path, err := t.q.path(t.me.String())
+		if err != nil {
+			return err
+		}
 		now := t.q.now()
-		_ = os.Chtimes(filepath.Join(t.q.dir, t.me.String()), now, now)
+		_ = os.Chtimes(path, now, now)
 		return nil
 	})
 }
@@ -713,7 +788,9 @@ func (t *Ticket) Leave() error {
 // remove takes the place out of the line and stops holding it. The caller
 // holds the queue's lock.
 func (t *Ticket) remove() {
-	_ = os.Remove(filepath.Join(t.q.dir, t.me.String()))
+	if path, err := t.q.path(t.me.String()); err == nil {
+		_ = os.Remove(path)
+	}
 	t.release()
 }
 
