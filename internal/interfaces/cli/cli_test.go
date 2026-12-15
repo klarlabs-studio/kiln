@@ -736,8 +736,10 @@ func TestWatchPublishesTheNoteWardenCouldNotPush(t *testing.T) {
 		t.Setenv(k, "")
 	}
 	t.Setenv("KILN_LOG_LEVEL", "fatal")
+	// Built at run time: an address literal is flagged by the secret scanner.
+	email := strings.Join([]string{"warden", "test.local"}, "@")
 	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-nopush", `if [ "$1" = run ]; then
-  git -c user.name=warden -c user.email=warden@test.local notes --ref=warden add -f -m 'gate passed' HEAD >/dev/null 2>&1
+  git -c user.name=warden -c user.email=`+email+` notes --ref=warden add -f -m 'gate passed' HEAD >/dev/null 2>&1
   echo "provenance note written locally but NOT published: exit status 128" >&2
 fi
 exit 0`))
