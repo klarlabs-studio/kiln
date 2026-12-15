@@ -45,10 +45,10 @@ func (l *loadSeries) count() int {
 func admitting(f *fixture, load ports.MachineLoad, wait time.Duration) *bytes.Buffer {
 	var logs bytes.Buffer
 	f.watcher.Log = obs.NewTo(&logs, "info")
-	f.watcher.Load = load
-	f.watcher.AdmitBelow = 2
-	f.watcher.AdmitWait = wait
-	f.watcher.AdmitPoll = time.Millisecond
+	f.watcher.Admission.Load = load
+	f.watcher.Admission.Below = 2
+	f.watcher.Admission.LoadWait = wait
+	f.watcher.Admission.Poll = time.Millisecond
 	return &logs
 }
 
@@ -90,7 +90,7 @@ func TestALoadThatStaysHighDefersTheBuildToTheNextTick(t *testing.T) {
 	f.alreadyWatching(t)
 	f.upstream.Tag("v1.0.0") // two jobs: the branch and the tag
 	slots := &fakeSlots{free: 1}
-	f.watcher.Slots = slots
+	f.watcher.Admission.Slots = slots
 	load := &loadSeries{values: []float64{5}}
 	logs := admitting(f, load, 20*time.Millisecond)
 
@@ -130,7 +130,7 @@ func TestALoadThatStaysHighDefersTheBuildToTheNextTick(t *testing.T) {
 	}
 
 	// The next tick on a quiet machine builds both.
-	f.watcher.Load = &loadSeries{values: []float64{0.4}}
+	f.watcher.Admission.Load = &loadSeries{values: []float64{0.4}}
 	res, err = f.watcher.Once(t.Context(), false)
 	if err != nil {
 		t.Fatalf("Once: %v", err)
@@ -140,10 +140,10 @@ func TestALoadThatStaysHighDefersTheBuildToTheNextTick(t *testing.T) {
 	}
 }
 
-func TestTheLoadWaitHoldsTheBuildSlot(t *testing.T) {
+func TestTheLoadWaitDoesNotHoldTheBuildSlot(t *testing.T) {
 	f := newFixture(t)
 	slots := &fakeSlots{free: 1}
-	f.watcher.Slots = slots
+	f.watcher.Admission.Slots = slots
 	heldWhileWaiting := []int{}
 	load := ports.MachineLoad(loadFunc(func() (float64, error) {
 		heldWhileWaiting = append(heldWhileWaiting, slots.held)
@@ -154,14 +154,19 @@ func TestTheLoadWaitHoldsTheBuildSlot(t *testing.T) {
 	}))
 	admitting(f, load, time.Minute)
 
-	if _, err := f.watcher.Once(t.Context(), false); err != nil {
+	res, err := f.watcher.Once(t.Context(), false)
+	if err != nil {
 		t.Fatalf("Once: %v", err)
 	}
-	// The box waits with its turn in hand. Giving the slot back would let
-	// every box on the machine queue for the same dip and start together.
+	if len(res.Executed) != 1 {
+		t.Fatalf("executed %d, want 1 once the load dropped", len(res.Executed))
+	}
+	// A box waiting for the load holds no slot: with the slot in hand it
+	// starved fourteen other boxes for 2h29m (#182). Its place in the queue
+	// is what keeps the turn, not the slot.
 	for i, n := range heldWhileWaiting {
-		if n != 1 {
-			t.Errorf("load reading %d taken holding %d slot(s), want 1", i, n)
+		if n != 0 {
+			t.Errorf("load reading %d taken holding %d slot(s), want 0", i, n)
 		}
 	}
 }
@@ -212,7 +217,7 @@ func TestOnlyALoadAtTheThresholdHoldsABuild(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
 			logs := admitting(f, tc.load, time.Hour)
-			f.watcher.AdmitBelow = tc.threshold
+			f.watcher.Admission.Below = tc.threshold
 
 			res, err := f.watcher.Once(t.Context(), false)
 			if err != nil {

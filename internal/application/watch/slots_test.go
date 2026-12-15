@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
 )
@@ -16,7 +17,6 @@ type fakeSlots struct {
 	held     int
 	maxHeld  int
 	tries    int
-	waits    int
 	failWith error
 }
 
@@ -33,12 +33,14 @@ func (s *fakeSlots) TryAcquire(string) (ports.BuildSlot, error) {
 	return s.take()
 }
 
-func (s *fakeSlots) Acquire(ctx context.Context, _ string) (ports.BuildSlot, error) {
-	s.waits++
-	if err := ctx.Err(); err != nil {
-		return nil, err
+func (s *fakeSlots) Probe() error {
+	if s.failWith != nil {
+		return s.failWith
 	}
-	return s.take()
+	if s.free == 0 {
+		return ports.ErrNoBuildSlot
+	}
+	return nil
 }
 
 func (s *fakeSlots) take() (ports.BuildSlot, error) {
@@ -59,7 +61,7 @@ func TestEachBuildHoldsAMachineSlotWhileItRuns(t *testing.T) {
 	f.alreadyWatching(t)
 	f.upstream.Tag("v1.0.0")
 	slots := &fakeSlots{free: 1}
-	f.watcher.Slots = slots
+	f.watcher.Admission.Slots = slots
 
 	heldDuringBuild := []int{}
 	eng := *f.watcher.Engine
@@ -91,7 +93,7 @@ func TestEachBuildHoldsAMachineSlotWhileItRuns(t *testing.T) {
 
 func TestAJobWithNoFreeSlotIsDeferredAndNotRecorded(t *testing.T) {
 	f := newFixture(t)
-	f.watcher.Slots = &fakeSlots{free: 0}
+	f.watcher.Admission.Slots = &fakeSlots{free: 0}
 
 	res, err := f.watcher.Once(t.Context(), false)
 	if err != nil {
@@ -115,7 +117,7 @@ func TestAJobWithNoFreeSlotIsDeferredAndNotRecorded(t *testing.T) {
 	}
 
 	// The next tick on a free machine builds it.
-	f.watcher.Slots = &fakeSlots{free: 1}
+	f.watcher.Admission.Slots = &fakeSlots{free: 1}
 	res, err = f.watcher.Once(t.Context(), false)
 	if err != nil {
 		t.Fatal(err)
@@ -132,7 +134,7 @@ func TestAfterOneDeferralTheRestOfTheTickDoesNotWaitAgain(t *testing.T) {
 	f.upstream.Tag("v1.0.0")
 	f.upstream.Tag("v2.0.0")
 	slots := &fakeSlots{free: 0}
-	f.watcher.Slots = slots
+	f.watcher.Admission.Slots = slots
 
 	res, err := f.watcher.Once(t.Context(), false)
 	if err != nil {
@@ -144,14 +146,14 @@ func TestAfterOneDeferralTheRestOfTheTickDoesNotWaitAgain(t *testing.T) {
 	}
 	// Waiting the full bound once per job would hold the repository lock for
 	// an hour behind a machine that was already known to be full.
-	if slots.waits != 1 {
-		t.Errorf("waited %d times, want once", slots.waits)
+	if slots.tries != 1 {
+		t.Errorf("asked for a slot %d times, want once", slots.tries)
 	}
 }
 
 func TestASlotThatCannotBeTakenFailsTheTick(t *testing.T) {
 	f := newFixture(t)
-	f.watcher.Slots = &fakeSlots{failWith: errors.New("permission denied")}
+	f.watcher.Admission.Slots = &fakeSlots{failWith: errors.New("permission denied")}
 
 	if _, err := f.watcher.Once(t.Context(), false); err == nil {
 		t.Error("a broken slot directory must fail loudly, not build unbounded")
@@ -168,7 +170,9 @@ func TestCancellationWhileWaitingForASlotStopsTheTick(t *testing.T) {
 	// Cancelled from inside the wait rather than up front: a context dead
 	// before the tick would fail the fetch and never reach the slot.
 	ctx, cancel := context.WithCancel(t.Context())
-	f.watcher.Slots = &cancellingSlots{cancel: cancel}
+	f.watcher.Admission.Slots = &cancellingSlots{cancel: cancel}
+	f.watcher.Admission.SlotWait = time.Hour
+	f.watcher.Admission.Poll = time.Millisecond
 
 	_, err := f.watcher.Once(ctx, false)
 	if !errors.Is(err, context.Canceled) {
@@ -180,18 +184,16 @@ func TestCancellationWhileWaitingForASlotStopsTheTick(t *testing.T) {
 // while the tick waits.
 type cancellingSlots struct{ cancel context.CancelFunc }
 
-func (*cancellingSlots) TryAcquire(string) (ports.BuildSlot, error) {
+func (c *cancellingSlots) TryAcquire(string) (ports.BuildSlot, error) {
+	c.cancel()
 	return nil, ports.ErrNoBuildSlot
 }
 
-func (c *cancellingSlots) Acquire(ctx context.Context, _ string) (ports.BuildSlot, error) {
-	c.cancel()
-	return nil, ctx.Err()
-}
+func (*cancellingSlots) Probe() error { return ports.ErrNoBuildSlot }
 
 func TestNoSlotsMeansNoLimit(t *testing.T) {
 	f := newFixture(t)
-	f.watcher.Slots = nil
+	f.watcher.Admission.Slots = nil
 
 	res, err := f.watcher.Once(t.Context(), false)
 	if err != nil {
