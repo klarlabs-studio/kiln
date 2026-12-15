@@ -58,6 +58,11 @@ func (b *box) RemoteNoteMatches(_ context.Context, _, _, _, note string) (bool, 
 	return note != "" && b.remote == note, nil
 }
 
+func (b *box) RemoteNote(context.Context, string, string, string) (string, error) {
+	b.gitCalls++
+	return b.remote, nil
+}
+
 func (b *box) WardenPostsStatus(context.Context, string, string) (bool, error) {
 	b.gitCalls++
 	return b.postsStatus, nil

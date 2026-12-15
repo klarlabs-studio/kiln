@@ -46,6 +46,13 @@ func (n *remoteNotes) RemoteNoteMatches(context.Context, string, string, string,
 	return n.published, n.err
 }
 
+func (n *remoteNotes) RemoteNote(context.Context, string, string, string) (string, error) {
+	if !n.published {
+		return "", n.err
+	}
+	return n.LocalNote(context.Background(), "", "")
+}
+
 func (n *remoteNotes) WardenPostsStatus(context.Context, string, string) (bool, error) {
 	return true, nil
 }

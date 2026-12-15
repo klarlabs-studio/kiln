@@ -41,14 +41,17 @@ type harness struct {
 	// onProve is what the gate leaves on the box besides its verdict: a
 	// warden note, for the fakes that model one.
 	onProve func()
+	// noteVerdict is what verifying one exact note object says.
+	noteVerdict ports.ProvenanceResult
 }
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 	h := &harness{
-		checks:  &checks.Recording{},
-		store:   store.NewMemory(),
-		verdict: ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: "no keys pinned"},
+		checks:      &checks.Recording{},
+		store:       store.NewMemory(),
+		verdict:     ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: "no keys pinned"},
+		noteVerdict: ports.ProvenanceResult{Decision: ports.DecisionSkipped, Reason: "the note is signed by a trusted key"},
 	}
 	h.engine = New(Engine{
 		Prover: ports.ProveFunc(func(_ context.Context, req ports.ProveRequest) error {
@@ -86,15 +89,23 @@ func newHarness(t *testing.T) *harness {
 				Tags:      []string{"checksums.txt", "checksums.txt.sig"}, Signed: true,
 			}, nil
 		}),
-		Provenance: verifierFunc(func() ports.ProvenanceResult { return h.verdict }),
-		Checks:     h.checks,
-		Store:      h.store,
-		Log:        obs.Discard(),
+		Provenance:   verifierFunc(func() ports.ProvenanceResult { return h.verdict }),
+		NoteVerifier: noteVerifierFunc(func(string) ports.ProvenanceResult { return h.noteVerdict }),
+		Checks:       h.checks,
+		Store:        h.store,
+		Log:          obs.Discard(),
 	})
 	return h
 }
 
 type verifierFunc func() ports.ProvenanceResult
+
+// noteVerifierFunc verifies one note object, by its id.
+type noteVerifierFunc func(note string) ports.ProvenanceResult
+
+func (f noteVerifierFunc) VerifyNote(_ context.Context, _, _, note string, _ isolation.Policy) ports.ProvenanceResult {
+	return f(note)
+}
 
 func (f verifierFunc) Verify(context.Context, string, string, isolation.Policy) ports.ProvenanceResult {
 	return f()

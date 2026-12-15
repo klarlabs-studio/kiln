@@ -16,6 +16,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
@@ -71,7 +73,79 @@ func (w *Warden) Verify(ctx context.Context, repoDir, sha string, policy isolati
 	if strings.TrimSpace(sha) == "" {
 		return ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: "no commit to verify"}
 	}
+	return w.verifyIn(ctx, repoDir, sha)
+}
 
+// VerifyNote is Verify for one exact note object: note, the object id of a
+// note for sha, wherever the box got it from — its own refs/notes/warden or a
+// remote's (#199, #206, #210).
+//
+// warden verify reads only the repository's refs/notes/warden, and that ref
+// can change under it: another gate, or code the gate ran, can write it. So
+// the note is verified in a scratch repository that borrows the box's
+// objects (read-only, through git alternates) and whose refs/notes/warden
+// holds that note and nothing else. What warden verifies is then exactly
+// that object, and the box's own refs are never written.
+func (w *Warden) VerifyNote(ctx context.Context, repoDir, sha, note string, policy isolation.Policy) ports.ProvenanceResult {
+	if !policy.Skip {
+		return ports.ProvenanceResult{Decision: ports.DecisionForbidden, Reason: "isolation policy forbids trusting a note for this event"}
+	}
+	if len(w.TrustedKeys) == 0 {
+		return ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: "no KILN_TRUSTED_KEYS pinned: kiln only trusts a note signed by a key the operator trusts"}
+	}
+	if strings.TrimSpace(sha) == "" || strings.TrimSpace(note) == "" {
+		return ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: "no commit or note to verify"}
+	}
+	scratch, err := w.noteScratch(ctx, repoDir, sha, note)
+	if scratch != "" {
+		defer func() { _ = os.RemoveAll(scratch) }()
+	}
+	if err != nil {
+		return ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: "could not stage note " + note + " to verify: " + err.Error()}
+	}
+	verdict := w.verifyIn(ctx, scratch, sha)
+	if verdict.Skip() {
+		verdict.Reason = fmt.Sprintf("warden note %s on %s is signed by a trusted key", shortSHA(note), shortSHA(sha))
+	}
+	return verdict
+}
+
+// noteScratch builds the repository VerifyNote runs warden in. The caller
+// removes the returned directory, which is set even when err is.
+func (w *Warden) noteScratch(ctx context.Context, repoDir, sha, note string) (string, error) {
+	git := func(dir string, args ...string) (execx.Result, error) {
+		return w.Runner.Run(ctx, execx.Cmd{Name: "git", Args: args, Dir: dir})
+	}
+	common, err := git(repoDir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return "", fmt.Errorf("find the box's objects: %w", err)
+	}
+	dir, err := os.MkdirTemp("", "kiln-verify-note-")
+	if err != nil {
+		return "", err
+	}
+	if _, err := git(dir, "init", "-q"); err != nil {
+		return dir, fmt.Errorf("init: %w", err)
+	}
+	alternates := filepath.Join(dir, ".git", "objects", "info", "alternates")
+	if err := os.WriteFile(alternates, []byte(filepath.Join(common.Output(), "objects")+"\n"), 0o600); err != nil {
+		return dir, err
+	}
+	if kind, err := git(dir, "cat-file", "-t", note); err != nil || kind.Output() != "blob" {
+		return dir, fmt.Errorf("%s is not a note object this box holds", note)
+	}
+	if _, err := git(dir, "update-ref", "HEAD", sha); err != nil {
+		return dir, fmt.Errorf("the box does not hold commit %s: %w", shortSHA(sha), err)
+	}
+	if _, err := git(dir, "-c", "user.name=kiln", "-c", "user.email=kiln@localhost",
+		"notes", "--ref="+NotesRef, "add", "-C", note, sha); err != nil {
+		return dir, fmt.Errorf("stage the note: %w", err)
+	}
+	return dir, nil
+}
+
+// verifyIn runs warden verify for sha in dir.
+func (w *Warden) verifyIn(ctx context.Context, repoDir, sha string) ports.ProvenanceResult {
 	res, err := w.Runner.Run(ctx, execx.Cmd{
 		Name: w.Binary,
 		Args: []string{

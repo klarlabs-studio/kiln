@@ -214,8 +214,11 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		// kiln token, fails (#193), and republishes one whose push failed
 		// without running its gate again (#188).
 		Republisher: notes,
-		Tasks:       buildTasks(env, runner),
-		Worktrees:   worktree.NewTrees(runner),
+		// Every note kiln publishes or accepts is verified as that exact
+		// object first (#206, #210).
+		NoteVerifier: wardenProvenance,
+		Tasks:        buildTasks(env, runner),
+		Worktrees:    worktree.NewTrees(runner),
 		// A run without secrets is watched for git configuration it plants
 		// in the shared clone or the user's config; a trusted run refuses
 		// to start on any it left (#141).

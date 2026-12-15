@@ -38,6 +38,13 @@ func (n *boxNotes) RemoteNoteMatches(context.Context, string, string, string, st
 	return n.published, nil
 }
 
+func (n *boxNotes) RemoteNote(ctx context.Context, _, _, _ string) (string, error) {
+	if !n.published {
+		return "", nil
+	}
+	return n.LocalNote(ctx, "", "")
+}
+
 func (n *boxNotes) WardenPostsStatus(context.Context, string, string) (bool, error) {
 	return true, nil
 }

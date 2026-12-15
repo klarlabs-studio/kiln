@@ -42,6 +42,13 @@ func (b *noteBox) RemoteNoteMatches(context.Context, string, string, string, str
 	return b.onRemote, nil
 }
 
+func (b *noteBox) RemoteNote(context.Context, string, string, string) (string, error) {
+	if !b.onRemote {
+		return "", nil
+	}
+	return b.local, nil
+}
+
 func (b *noteBox) WardenPostsStatus(context.Context, string, string) (bool, error) {
 	return b.postsStatus, nil
 }

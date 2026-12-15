@@ -50,6 +50,15 @@ func (a AlwaysProvenance) Verify(context.Context, string, string, isolation.Poli
 	return ProvenanceResult{DecisionReprove, reason}
 }
 
+// NoteVerifier verifies one exact note object for a commit: signed by a
+// trusted key, for exactly that commit, covering the full scope — what
+// ProvenanceVerifier asks of the box's note, asked of a note named by its
+// object id. Whatever else the box's refs/notes/warden holds, or comes to
+// hold while warden runs, cannot change the answer (#199, #206, #210).
+type NoteVerifier interface {
+	VerifyNote(ctx context.Context, repoDir, sha, note string, policy isolation.Policy) ProvenanceResult
+}
+
 // NotePublication answers whether a commit's warden note has reached the
 // remote everybody else verifies against.
 //
@@ -74,7 +83,9 @@ type NoteRepublisher interface {
 	// LocalNote is the object id of the box's note for sha, "" when the box
 	// holds none: what a gate's run records, so that a later republish
 	// pushes that note and no other, and what binds a trusted skip to the
-	// note warden verified (#199, #206). An error means it could not be read.
+	// note warden verified (#199, #206). A full commit id the box does not
+	// hold has no note either, so reads as "". An error means git could not
+	// answer: sha is not an object name, or the repository is unreadable.
 	LocalNote(ctx context.Context, repoDir, sha string) (string, error)
 	// PushNote publishes note, the box's note for sha, on remote, on top of
 	// the notes the remote already holds for other commits, never forced.
@@ -85,6 +96,10 @@ type NoteRepublisher interface {
 	// RemoteNoteMatches reports whether remote holds note for sha.
 	// Present-but-different is false.
 	RemoteNoteMatches(ctx context.Context, repoDir, remote, sha, note string) (bool, error)
+	// RemoteNote is the object id of remote's note for sha, "" for none.
+	// The note's object is left in the box's object store, so it can be
+	// verified by id.
+	RemoteNote(ctx context.Context, repoDir, remote, sha string) (string, error)
 	// WardenPostsStatus reports whether the commit's warden configuration
 	// publishes warden's own commit status, which only a warden run that
 	// pushed the note itself posts. Unknown is reported as true.

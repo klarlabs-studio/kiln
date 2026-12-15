@@ -157,9 +157,15 @@ func TestNoLocalNoteIsEmptyNotAnError(t *testing.T) {
 	}
 }
 
-func TestALocalNoteForAnUnknownCommitIsAnError(t *testing.T) {
+// A full commit id the box does not hold has no note: "", as git says. Only
+// a name git cannot parse is an error.
+func TestALocalNoteForAnUnknownCommit(t *testing.T) {
 	_, box, _ := noteFixture(t)
-	if _, err := NewNotes(execx.NewSystem()).LocalNote(t.Context(), box.Dir, "deadbeef"); err == nil {
-		t.Error("an unresolvable commit read as having no note")
+	n := NewNotes(execx.NewSystem())
+	if note, err := n.LocalNote(t.Context(), box.Dir, strings.Repeat("0123456789", 4)); err != nil || note != "" {
+		t.Errorf("unknown full commit id: LocalNote = %q, %v", note, err)
+	}
+	if _, err := n.LocalNote(t.Context(), box.Dir, "deadbeef"); err == nil {
+		t.Error("a name git cannot resolve read as having no note")
 	}
 }
