@@ -1,7 +1,6 @@
 package ports
 
 import (
-	"context"
 	"errors"
 )
 
@@ -24,11 +23,33 @@ var ErrNoBuildSlot = errors.New("no build slot free on this machine")
 // schedule started eight `go test -race` runs and docker builds in the same
 // minute; the machine went 11.8 GB into swap and builds failed with "no space
 // left on device" — failures that were then blamed on the commits.
+//
+// Waiting for a slot is not the slots' business: the admission gate waits,
+// in queue order, and takes a slot only when the build can start at once.
 type BuildSlots interface {
 	// TryAcquire takes a free slot without waiting, or returns ErrNoBuildSlot.
 	TryAcquire(holder string) (BuildSlot, error)
-	// Acquire waits a bounded time for a slot to free, returning
-	// ErrNoBuildSlot when the wait runs out and ctx's error when it is
-	// cancelled.
-	Acquire(ctx context.Context, holder string) (BuildSlot, error)
+}
+
+// BuildQueue orders the builds on one machine that are waiting to start,
+// across every repository and every process, first come first served.
+//
+// A slot taken by whoever polls first after a release is not a turn: a box
+// that joined last could take it from one that had waited an hour, and a box
+// waiting for the load to drop had to keep its slot to keep its turn, which
+// starved every other box on the machine (#182). The queue holds the turn so
+// that the slot does not have to.
+type BuildQueue interface {
+	// Join puts holder at the back of the queue.
+	Join(holder string) (QueueTicket, error)
+}
+
+// QueueTicket is one place in the BuildQueue, held until Leave. A ticket
+// whose process dies leaves the queue with it.
+type QueueTicket interface {
+	// Ahead names the live tickets that joined before this one, the first
+	// in line first. Empty means this ticket is at the head.
+	Ahead() ([]string, error)
+	// Leave gives the place up. Safe to call twice.
+	Leave() error
 }

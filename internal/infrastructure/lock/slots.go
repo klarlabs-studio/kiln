@@ -1,7 +1,6 @@
 package lock
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -13,18 +12,12 @@ import (
 	"go.klarlabs.de/kiln/internal/application/ports"
 )
 
-const (
-	// DefaultSlotWait bounds how long a build waits for a machine slot before
-	// it is deferred to the next tick. Half the half-hour box interval: long
-	// enough that a typical build ahead of it finishes and the job runs this
-	// tick, short enough that a box never stacks a second tick behind it.
-	DefaultSlotWait = 15 * time.Minute
-
-	// slotPoll is how often a waiting build looks for a free slot. flock has
-	// no portable "wait for any of these N", so it is a poll — cheap, since a
-	// try is one open and one syscall per slot.
-	slotPoll = 2 * time.Second
-)
+// DefaultSlotWait bounds how long a build waits for its turn and a machine
+// slot before it is deferred to the next tick. Half the half-hour box
+// interval: long enough that a typical build ahead of it finishes and the job
+// runs this tick, short enough that a box never stacks a second tick behind
+// it. The admission gate does the waiting; the slots only answer at once.
+const DefaultSlotWait = 15 * time.Minute
 
 // Slots is a machine-wide counting semaphore made of N lock files.
 //
@@ -33,17 +26,14 @@ const (
 // its capacity back without anyone deleting a file. A counter in a file would
 // leak a slot on every crash until the machine could build nothing at all.
 type Slots struct {
-	dir  string
-	n    int
-	wait time.Duration
-	poll time.Duration
+	dir string
+	n   int
 }
 
-// NewSlots returns n slots under dir that wait at most wait for one to free.
-// n <= 0 means no limit. Every process that should share the limit must use
-// the same dir.
-func NewSlots(dir string, n int, wait time.Duration) *Slots {
-	return &Slots{dir: dir, n: n, wait: wait, poll: slotPoll}
+// NewSlots returns n slots under dir. n <= 0 means no limit. Every process
+// that should share the limit must use the same dir.
+func NewSlots(dir string, n int) *Slots {
+	return &Slots{dir: dir, n: n}
 }
 
 // DefaultSlotDir is where the machine's slots live: the user's cache
@@ -74,28 +64,6 @@ func (s *Slots) TryAcquire(holder string) (ports.BuildSlot, error) {
 	}
 	return nil, fmt.Errorf("%w: %d of %d in use by %s",
 		ports.ErrNoBuildSlot, s.n, s.n, s.holders())
-}
-
-// Acquire polls for a slot until one frees, the wait runs out, or ctx ends.
-func (s *Slots) Acquire(ctx context.Context, holder string) (ports.BuildSlot, error) {
-	deadline := time.Now().Add(s.wait)
-	ticker := time.NewTicker(s.poll)
-	defer ticker.Stop()
-
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		slot, err := s.TryAcquire(holder)
-		if !errors.Is(err, ports.ErrNoBuildSlot) || !time.Now().Before(deadline) {
-			return slot, err
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-ticker.C:
-		}
-	}
 }
 
 func (s *Slots) path(i int) string {

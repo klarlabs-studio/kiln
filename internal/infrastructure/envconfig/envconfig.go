@@ -47,7 +47,7 @@ const (
 	// core. armada #251 failed at 7.0 and passed at 0.3.
 	DefaultOversubscribedLoad = 3.0
 
-	// DefaultAdmitLoad is the load per core a watch build waits to fall below
+	// DefaultAdmitLoad is the load per core a build waits to fall below
 	// before its gate starts. Below DefaultOversubscribedLoad, so a gate that
 	// starts has a core's worth of headroom before its result stops counting.
 	DefaultAdmitLoad = 2.0
@@ -167,8 +167,9 @@ type Env struct {
 	// failed is inconclusive and retried, not the commit's failure
 	// (KILN_OVERSUBSCRIBED_LOAD). Zero turns the check off.
 	OversubscribedLoad float64
-	// AdmitLoad is the load per core a watch build waits to fall below before
-	// it starts (KILN_ADMIT_LOAD). Zero turns admission off.
+	// AdmitLoad is the load per core a build waits to fall below before it
+	// starts (KILN_ADMIT_LOAD), in line and without a slot. Zero turns
+	// admission off.
 	AdmitLoad float64
 	// AdmitWait bounds that wait (KILN_ADMIT_WAIT). A build still held at the
 	// end is deferred to the next tick; zero defers at once.

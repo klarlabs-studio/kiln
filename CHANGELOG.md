@@ -8,6 +8,17 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **A box waiting for the machine's load no longer holds the build slot.**
+  A build took the slot first and then waited for the load to drop, so one
+  box held a 10-core Mac's only slot for 2h29m while fourteen others waited
+  behind it. Builds now wait in a first-come line shared by every box and
+  process of the user (`<slot dir>/queue`). The build at the head reads the
+  load and takes a slot only when it can start at once. While it waits for
+  the load it keeps its place and holds no slot. A box with a backlog rejoins
+  at the back after each job, so boxes take turns. `kiln run` and MCP
+  `kiln_run` use the same admission and now also wait for the load
+  (`KILN_ADMIT_LOAD`, `KILN_ADMIT_WAIT`). A run still held at the end exits
+  75 (#182).
 - **A tool re-linked to the same, untouched file no longer stops every box.**
   Codex's app-server daemon re-creates `~/.local/bin/codex` now and then,
   pointing at the same release. Each time, trusted runs on every box
