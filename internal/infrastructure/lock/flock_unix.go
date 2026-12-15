@@ -32,9 +32,3 @@ func tryFlock(f *os.File) error {
 func unflock(f *os.File) error {
 	return syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 }
-
-// flock takes an exclusive advisory lock, waiting for it. Only for locks held
-// for microseconds, such as the queue's sequence counter.
-func flock(f *os.File) error {
-	return syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
-}

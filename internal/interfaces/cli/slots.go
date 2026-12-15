@@ -48,11 +48,13 @@ func admissionGate(deps *boot.Deps) admission.Gate {
 // For `kiln run`, which an operator asked for by name: it waits its bounded
 // turn rather than skipping, and a machine still full or loaded at the end is
 // ExitBusy — the same "not now" as a held repository, and deliberately not a
-// failure, because nothing about the commit has been judged.
-func withBuildSlot(ctx context.Context, deps *boot.Deps, holder string, fn func() error) error {
-	slot, err := admissionGate(deps).Admit(ctx, holder)
+// failure, because nothing about the commit has been judged. So is a run whose
+// place a newer revision of the same ref took while it waited (#180).
+func withBuildSlot(ctx context.Context, deps *boot.Deps, entry ports.QueueEntry, fn func() error) error {
+	slot, err := admissionGate(deps).Admit(ctx, entry)
 	switch {
-	case errors.Is(err, ports.ErrNoBuildSlot), errors.Is(err, ports.ErrMachineLoaded):
+	case errors.Is(err, ports.ErrNoBuildSlot), errors.Is(err, ports.ErrMachineLoaded),
+		errors.Is(err, ports.ErrSuperseded):
 		return wrapExit(ExitBusy, err)
 	case err != nil:
 		return wrapExit(ExitConfig, err)

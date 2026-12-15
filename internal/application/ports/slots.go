@@ -1,6 +1,7 @@
 package ports
 
 import (
+	"context"
 	"errors"
 )
 
@@ -37,24 +38,84 @@ type BuildSlots interface {
 }
 
 // BuildQueue orders the builds on one machine that are waiting to start,
-// across every repository and every process, first come first served.
+// across every repository and every process.
 //
 // A slot taken by whoever polls first after a release is not a turn: a box
 // that joined last could take it from one that had waited an hour, and a box
 // waiting for the load to drop had to keep its slot to keep its turn, which
 // starved every other box on the machine (#182). The queue holds the turn so
 // that the slot does not have to.
+//
+// A place belongs to a revision of a ref, not to the process waiting in it
+// (#180). A build deferred at the end of its wait, or whose process is
+// restarted, keeps its place as a reservation: nobody waits behind a
+// reservation, and the revision that comes back for it takes it up again
+// instead of joining at the back.
 type BuildQueue interface {
-	// Join puts holder at the back of the queue.
-	Join(holder string) (QueueTicket, error)
+	// Join takes entry's place in line: the place its ref already holds,
+	// or a new one at the back of its priority.
+	Join(ctx context.Context, entry QueueEntry) (QueueTicket, error)
 }
 
-// QueueTicket is one place in the BuildQueue, held until Leave. A ticket
-// whose process dies leaves the queue with it.
+// QueuePriority orders the line before arrival does. Lower goes first.
+type QueuePriority int
+
+const (
+	// PriorityTrunk is the default branch and release tags: what the
+	// project ships and every pull request is measured against.
+	PriorityTrunk QueuePriority = iota
+	// PriorityChange is a proposed change: a pull request head.
+	PriorityChange
+)
+
+// QueueEntry is a build asking for a place in line.
+type QueueEntry struct {
+	// Holder names the waiting process, for whoever reads the line.
+	Holder string
+	// Repo and Ref name what the place belongs to. Either empty means the
+	// place is the process's alone: it is given up, not kept, when the
+	// wait ends.
+	Repo, Ref string
+	// SHA is the revision of Ref waiting.
+	SHA      string
+	Priority QueuePriority
+}
+
+// Keyed reports whether the entry's place outlives its wait.
+func (e QueueEntry) Keyed() bool {
+	return e.Repo != "" && e.Ref != ""
+}
+
+// QueueView is what a ticket sees of the line.
+type QueueView struct {
+	// Ahead names the builds waiting ahead of this one, first in line
+	// first. Empty means this one is next.
+	Ahead []string
+	// Place counts every place ahead of this one: the waiting builds and
+	// the reservations of builds that will come back for theirs.
+	Place int
+	// Superseded means a newer revision of the same ref joined after
+	// this one and holds its place now.
+	Superseded bool
+}
+
+// ErrSuperseded reports a build whose place a newer revision of the same ref
+// took while it waited. Not a failure and not a deferral: the revision is
+// stale, and the newer one is built in its place.
+var ErrSuperseded = errors.New("a newer revision of this ref took its place in line")
+
+// QueueTicket is one place in the BuildQueue.
 type QueueTicket interface {
-	// Ahead names the live tickets that joined before this one, the first
-	// in line first. Empty means this ticket is at the head.
-	Ahead() ([]string, error)
-	// Leave gives the place up. Safe to call twice.
+	// Look reports the line as it stands.
+	Look(ctx context.Context) (QueueView, error)
+	// Start leaves the line because the build took a slot. The same
+	// repository's other reservations move to the back, so a box with a
+	// backlog takes turns with the others rather than running it all.
+	Start(ctx context.Context) error
+	// Keep stops waiting but keeps the place, for the next time this ref
+	// asks. A place that is not keyed is given up instead.
+	Keep() error
+	// Leave gives the place up. Safe to call twice, and after Start or
+	// Keep.
 	Leave() error
 }

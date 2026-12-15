@@ -160,6 +160,21 @@ type Result struct {
 	// and the daemon is not answering. They are not failures and nothing is
 	// recorded against them, so a later tick builds them.
 	Deferred []Job
+	// Queued are the deferred jobs that kept a place in the machine's line
+	// (#180): the next tick that asks for them takes up the same place
+	// rather than joining at the back. A subset of Deferred.
+	Queued []Queued
+	// Superseded are the jobs a newer revision of the same ref took the
+	// place of while they waited. Not built and not recorded: only the
+	// current head of a ref is worth a slot.
+	Superseded []Job
+}
+
+// Queued is a deferred job holding a place in the machine's line.
+type Queued struct {
+	Job Job
+	// Place is how many places in line are ahead of it, waiting or not.
+	Place int
 }
 
 // Wait is a job held back by the retry backoff.
@@ -260,8 +275,10 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 		case full || loaded:
 			// The machine was full or loaded a moment ago. Waiting the whole
 			// bound again per job would hold this repository's lock for an
-			// hour behind a machine already known to be busy.
-			result.Deferred = append(result.Deferred, job)
+			// hour behind a machine already known to be busy. The job still
+			// takes its place in line, so the next tick does not ask from the
+			// back (#180).
+			w.reserve(ctx, job, &result)
 			continue
 		}
 		if w.Pipeline.NeedsDocker(job.Event.String(), !w.PlanImages) && docker() != nil {
@@ -278,13 +295,17 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 			full = true
 			w.logger().Info("deferring to the next tick: no build slot free",
 				"ref", job.Ref, "sha", run.ShortSHA(job.SHA), "busy", err)
-			result.Deferred = append(result.Deferred, job)
+			w.deferred(job, err, &result)
 			continue
 		case errors.Is(err, ports.ErrMachineLoaded):
 			loaded = true
 			w.logger().Info("deferring to the next tick: machine load",
 				"ref", job.Ref, "sha", run.ShortSHA(job.SHA), "busy", err)
-			result.Deferred = append(result.Deferred, job)
+			w.deferred(job, err, &result)
+			continue
+		case errors.Is(err, ports.ErrSuperseded):
+			// Not the machine's state, so the rest of the tick still asks.
+			result.Superseded = append(result.Superseded, job)
 			continue
 		case err != nil:
 			return result, err
@@ -342,10 +363,55 @@ func (w *Watcher) coverage(job Job) (engine.Verdict, time.Duration) {
 // loudly: building anyway would quietly remove the limit, and recording it
 // would blame the commit.
 func (w *Watcher) admit(ctx context.Context, job Job) (ports.BuildSlot, error) {
+	return w.gate().Admit(ctx, w.queueEntry(job), "ref", job.Ref, "sha", run.ShortSHA(job.SHA))
+}
+
+func (w *Watcher) gate() admission.Gate {
 	gate := w.Admission
 	gate.Log = w.logger()
-	holder := "kiln watch " + w.Dir + " " + job.Label
-	return gate.Admit(ctx, holder, "ref", job.Ref, "sha", run.ShortSHA(job.SHA))
+	return gate
+}
+
+// queueEntry is job's place in the machine's line: its repository and ref,
+// so the place is the ref's across ticks and restarts, and a newer head of
+// the ref takes it over (#180).
+func (w *Watcher) queueEntry(job Job) ports.QueueEntry {
+	repo := w.Repo
+	if repo == "" {
+		repo = w.Dir
+	}
+	return ports.QueueEntry{
+		Holder:   "kiln watch " + w.Dir + " " + job.Label,
+		Repo:     repo,
+		Ref:      job.Ref,
+		SHA:      job.SHA,
+		Priority: admission.PriorityFor(job.Event),
+	}
+}
+
+// deferred records a job whose wait ran out, with its place in line when it
+// kept one.
+func (w *Watcher) deferred(job Job, err error, result *Result) {
+	result.Deferred = append(result.Deferred, job)
+	var d *admission.Deferral
+	if errors.As(err, &d) && d.Kept {
+		result.Queued = append(result.Queued, Queued{Job: job, Place: d.Place})
+	}
+}
+
+// reserve defers a job without waiting, keeping its place in line. A place
+// that cannot be kept is logged, not fatal: the job is deferred either way.
+func (w *Watcher) reserve(ctx context.Context, job Job, result *Result) {
+	result.Deferred = append(result.Deferred, job)
+	if w.Admission.Queue == nil {
+		return
+	}
+	place, err := w.gate().Reserve(ctx, w.queueEntry(job))
+	if err != nil {
+		w.logger().Warn("could not keep a place in the build queue", "ref", job.Ref, "err", err)
+		return
+	}
+	result.Queued = append(result.Queued, Queued{Job: job, Place: place})
 }
 
 // execute builds one job.
