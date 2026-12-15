@@ -26,6 +26,7 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/envconfig"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 	"go.klarlabs.de/kiln/internal/infrastructure/gitcli"
+	"go.klarlabs.de/kiln/internal/infrastructure/gitcred"
 	"go.klarlabs.de/kiln/internal/infrastructure/gitguard"
 	"go.klarlabs.de/kiln/internal/infrastructure/github"
 	"go.klarlabs.de/kiln/internal/infrastructure/gocache"
@@ -76,11 +77,16 @@ type Deps struct {
 	Source string
 
 	Runner execx.Runner
-	Store  *store.File
-	GitHub *github.Client
-	Checks ports.Reporter
-	Engine *engine.Engine
-	Log    ports.Logger
+	// GitRunner is Runner for git commands kiln itself runs against the
+	// remote: it gives them, and only them, the box's GitHub token (#193).
+	// Never handed to the prover or tasks: the gate runs repository and
+	// dependency code, which must not hold a token.
+	GitRunner execx.Runner
+	Store     *store.File
+	GitHub    *github.Client
+	Checks    ports.Reporter
+	Engine    *engine.Engine
+	Log       ports.Logger
 
 	// output is where subprocess output goes for requests built from this
 	// graph. Unexported so surfaces read it through Output() rather than
@@ -180,12 +186,13 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		deps.Source = discoverSource(ctx, runner, dir, pipeline.Watch.Remote)
 	}
 	deps.GitHub = buildClient(env, deps.Repo, app, log)
+	deps.GitRunner = gitcred.WithToken(runner, gitToken(env, app))
+	notes := provenance.NewNotes(deps.GitRunner)
 	deps.Checks = buildReporter(deps.GitHub, log)
 
 	// One warden binding serves both roles: deciding whether a re-prove can be
 	// skipped, and carrying warden's verdict onto the artifact.
 	wardenProvenance := provenance.NewWarden(runner, env.Warden, env.TrustedKeys)
-	notes := provenance.NewNotes(runner)
 
 	deps.Engine = engine.New(engine.Engine{
 		Prover:           buildProver(env, runner),
@@ -203,8 +210,9 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		// A passing gate counts once its note is on the remote: warden exits 0
 		// when its notes push fails, and never posts its status then (#79).
 		Notes: notes,
-		// The same notes, for publishing a proof whose push failed without
-		// running its gate again (#188).
+		// Kiln publishes the note itself when warden's push, which holds no
+		// kiln token, fails (#193), and republishes one whose push failed
+		// without running its gate again (#188).
 		Republisher: notes,
 		Tasks:       buildTasks(env, runner),
 		Worktrees:   worktree.NewTrees(runner),
@@ -237,6 +245,17 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 	deps.output = opts.Output
 
 	return deps, nil
+}
+
+// gitToken is the box's GitHub token for kiln's own git (#193): a GitHub App
+// installation token, renewed as it nears its hour, or the stored or
+// exported token. Empty when the box holds neither.
+func gitToken(env envconfig.Env, app *github.AppTokens) func(context.Context) (string, error) {
+	if app != nil {
+		return app.Token
+	}
+	token := env.Token
+	return func(context.Context) (string, error) { return token, nil }
 }
 
 // Output is where subprocess output should be streamed for requests built

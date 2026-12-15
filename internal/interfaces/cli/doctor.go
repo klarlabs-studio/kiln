@@ -11,7 +11,9 @@ import (
 	"strings"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
+	"go.klarlabs.de/kiln/internal/infrastructure/gitcred"
 	"go.klarlabs.de/kiln/internal/infrastructure/github"
+	"go.klarlabs.de/kiln/internal/infrastructure/provenance"
 
 	"go.klarlabs.de/kiln/internal/boot"
 	"go.klarlabs.de/kiln/internal/domain/config"
@@ -24,7 +26,7 @@ import (
 // runDoctor validates without executing.
 //
 // The point of doctor is that it is safe: it runs no gate, builds no image and
-// pushes nothing, so an operator can run it on a production box at any time.
+// pushes nothing (its one push is a dry run), so an operator can run it on a production box at any time.
 // Everything it reports is something that would otherwise be discovered
 // halfway through a real run, when a worktree is already checked out and a
 // registry is already half-written.
@@ -130,6 +132,9 @@ func (r *doctorReport) collect(ctx context.Context, deps *boot.Deps, sha, ref st
 
 		r.section("credentials")
 		r.checkCredentials(ctx, deps)
+
+		r.section("proof publication")
+		r.checkNotesPush(ctx, deps)
 	}
 
 	if len(deps.Pipeline.Publish) > 0 {
@@ -517,6 +522,38 @@ func (r *doctorReport) checkCredentials(ctx context.Context, deps *boot.Deps) {
 	} else {
 		r.ok("%d trusted signing key(s) pinned: a matching warden note may skip the re-prove",
 			len(deps.Env.TrustedKeys))
+	}
+}
+
+// checkNotesPush dry-runs the push warden makes after a passing gate, the way
+// a scheduled box makes it: no terminal, no SSH agent (#193).
+//
+// The one check here that contacts a remote, because nothing short of the
+// push answers it: a passphrase-protected key works from the operator's
+// shell, where the agent holds it, and fails under launchd, where the agent
+// may not. Each such failure cost a box a full gate rerun. A dry run writes
+// nothing to the remote.
+func (r *doctorReport) checkNotesPush(ctx context.Context, deps *boot.Deps) {
+	remote := deps.Pipeline.Watch.Remote
+	if remote == "" {
+		remote = "origin"
+	}
+	res := gitcred.Probe(ctx, deps.GitRunner, deps.Dir, remote)
+	const remedy = "`kiln box install` moves a github.com SSH remote to HTTPS with kiln's token; " +
+		"or give the box a deploy key without a passphrase (core.sshCommand)"
+	switch res.Verdict {
+	case gitcred.ProbeOK:
+		r.ok("%s accepts a dry-run push of %s with no terminal and no SSH agent (%s)",
+			remote, provenance.NotesRef, res.Transport)
+	case gitcred.ProbeNoRemote:
+		r.note("no remote %q: a gate's note stays on this box", remote)
+	case gitcred.ProbeNeedsAgent:
+		r.warn("%s (%s) accepts a push of %s only through this shell's SSH agent: a scheduled box "+
+			"may not have it, and then passes its gate and cannot publish the proof. %s",
+			remote, gitcred.RedactURL(res.URL), provenance.NotesRef, remedy)
+	default:
+		r.fail("%s (%s) refused a dry-run push of %s with no terminal and no SSH agent: %s. %s",
+			remote, gitcred.RedactURL(res.URL), provenance.NotesRef, res.Detail, remedy)
 	}
 }
 

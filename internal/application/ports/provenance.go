@@ -66,7 +66,7 @@ type NotePublication interface {
 }
 
 // NoteRepublisher publishes a warden note the box already holds, for a gate
-// that passed and whose note did not reach the remote (#188).
+// that passed and whose note did not reach the remote (#193, #188).
 //
 // None of it decides whether the note deserves publishing: the engine asks
 // the ProvenanceVerifier that first, and only for the exact commit.

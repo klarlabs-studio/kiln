@@ -20,6 +20,22 @@ All notable changes to kiln are documented here. The format follows
   same note. Anything else runs the gate on the usual backoff. Runs record
   `timing` (queue, gate, publication) in the ledger.
 
+- **A box publishes its proof notes without an SSH agent (#193).** A box
+  whose remote was `git@github.com:` passed its gate and could not push
+  `refs/notes/warden` under launchd ("Permission denied (publickey)") because
+  the login agent did not hold its passphrase-protected key, and each failure
+  reran the whole gate. `kiln box install` now moves a github.com SSH remote
+  (fetch and push URL) to HTTPS, and refuses when git rewrites it back.
+  Kiln's own git reaches it with kiln's token (stored, `GITHUB_TOKEN`, or a
+  GitHub App installation token), given only to those commands and never to
+  the gate. When warden's push fails, kiln pushes the note warden wrote in
+  that run, on top of the remote's notes and never forced, unless warden posts
+  its own status. `--keep-ssh` keeps SSH for a key that needs no agent.
+  `kiln doctor` dry-runs the push with no terminal and no agent, flags a
+  remote only the agent gets through, and never prints a URL's credentials.
+  Existing boxes are not changed: see "Moving an existing box off SSH" in
+  `docs/operating.md`. A personal token now needs Contents: write.
+
 - **A tool re-linked to the same, untouched file no longer stops every box.**
   Codex's app-server daemon re-creates `~/.local/bin/codex` now and then,
   pointing at the same release. Each time, trusted runs on every box
