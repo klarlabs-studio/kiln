@@ -75,7 +75,11 @@ type TreeProofs interface {
 	// Verify asks whether a trusted, tree-scoped proof covers sha under
 	// runner. Skipped only when warden accepts one, and then ProvenCommit
 	// names the commit that was proven. Anything else is a reprove.
-	Verify(ctx context.Context, repoDir, sha, runner string) ProvenanceResult
+	//
+	// exclude names commits whose proofs the caller has ruled out (#216); the
+	// next tree-identical candidate is tried instead. A warden that cannot
+	// exclude answers a non-empty exclude with a reprove, never by ignoring it.
+	Verify(ctx context.Context, repoDir, sha, runner string, exclude []string) ProvenanceResult
 }
 
 // NoteVerifier verifies one exact note object for a commit: signed by a
