@@ -8,6 +8,13 @@ All notable changes to kiln are documented here. The format follows
 
 ### Added
 
+- **Tree-keyed reuse tries every published candidate (#216).** When several
+  commits share a tree and the proof warden lends first has no note on the
+  remote, or a different one, kiln excludes it and asks again, so a published
+  proof of the same tree stands instead of a gate run. Needs a warden with
+  `verify --exclude`; an older one keeps the first candidate deciding. Every
+  other refusal still runs the gate, and tree reuse refuses on a box with no
+  remote. See [ADR 0009](docs/adr/0009-tree-reuse-tries-every-published-candidate.md).
 - **Tree-keyed proofs, opt-in per box (#191).** `KILN_PROOF_KEY=tree` lets a
   trusted warden proof of one commit stand in for the gate of another commit
   with the identical tree, the usual case being the push to main after an

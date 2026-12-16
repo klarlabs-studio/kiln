@@ -65,6 +65,8 @@ and a guarantee that untrusted runs are never signed with a pinned key.
    warden configuration that does not post its own status, because only a
    gate run posts that status, and runs the gate while recovering from a
    run whose note did not reach the remote. Anything else runs the gate.
+   When several commits share the tree and the one warden lends is not the
+   published one, Kiln excludes it and asks again ([ADR 0009](0009-tree-reuse-tries-every-published-candidate.md), #216).
 
 6. **What it says.** The `Kiln / Prove` check succeeds with the title "gate
    satisfied by the proof of P (identical tree)". The ledger records
