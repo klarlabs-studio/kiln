@@ -3,6 +3,7 @@ package ports
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 // BuildSlot is one held claim on the machine's build capacity, released when
@@ -99,6 +100,11 @@ type QueueEntry struct {
 	// waiting to SHA. Nil never does, so the entry yields to any other
 	// revision in line. Asked under the queue's lock: it must be quick.
 	Supersedes func(waiting string) bool
+	// Due is when the entry's box asks again if this wait runs out: its
+	// tick's start plus its interval. Zero when the box does not know its
+	// interval. The box that just built waits for a deferred box's
+	// reservation until then, and not much past it (#217).
+	Due time.Time
 }
 
 // Keyed reports whether the entry's place outlives its wait.

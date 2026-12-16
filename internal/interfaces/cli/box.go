@@ -157,6 +157,9 @@ func newAgent(repo string, every time.Duration, branchesOnly bool) (*agent, erro
 		repo: repo, every: every, exe: exe, goos: runtime.GOOS, branchesOnly: branchesOnly,
 		env: carriedEnv(),
 	}
+	// The tick tells the build queue when it is back, so a box that just
+	// built waits for this one's deferred job until then (#217).
+	a.env["KILN_TICK_EVERY"] = every.String()
 	a.label = "de.klarlabs.kiln." + sanitise(filepath.Base(repo))
 
 	home, err := os.UserHomeDir()

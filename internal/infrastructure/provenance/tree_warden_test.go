@@ -19,7 +19,7 @@ import (
 const treeGate = "hooks: { pre_push: true }\nsteps: { pre_push: [lint] }\ncommands: { lint: \"true\" }\nrules: []\n"
 
 // TestTreeProofsWithARealWarden runs kiln's prover and tree verifier against
-// a real warden with tree-scoped proofs (ADR 0010), on the case #191 exists
+// a real warden with tree-scoped proofs (warden ADR 0010), on the case #191 exists
 // for: a proven pull request head, then an up-to-date merge with its tree.
 //
 // Opt-in: KILN_TEST_WARDEN names the warden binary. Unset, it skips, so the

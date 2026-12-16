@@ -96,7 +96,8 @@ func box(ctx context.Context, g Gate, jobs []ports.QueueEntry, build, gap time.D
 // s builds right after r's first build, and r still builds all four.
 func TestABoxWithABacklogTakesTurnsWithABoxThatDeferred(t *testing.T) {
 	dir := t.TempDir()
-	queue := lock.NewQueue(lock.QueueDirFor(dir)).WithHandoffGrace(5 * time.Second)
+	const grace = 20 * time.Second
+	queue := lock.NewQueue(lock.QueueDirFor(dir)).WithHandoff(grace, 0)
 	slots := lock.NewSlots(dir, 1)
 	patient := Gate{Slots: slots, Queue: queue, SlotWait: time.Minute, Poll: time.Millisecond}
 	impatient := patient
@@ -126,8 +127,10 @@ func TestABoxWithABacklogTakesTurnsWithABoxThatDeferred(t *testing.T) {
 	if got := log.order(); !slices.Equal(got, want) {
 		t.Errorf("builds started in order %v, want s right after r's first: %v", got, want)
 	}
-	// Bounded: s waited for one build of r's, not the backlog.
-	if waited := log.at[pr("s", 1).Holder].Sub(asked); waited > time.Second {
+	// Bounded: s took the slot at r's first hand-off, long before the grace
+	// for an absent box could have run out. The order above is the proof;
+	// this only says it did not get there by r giving up on it.
+	if waited := log.at[pr("s", 1).Holder].Sub(asked); waited >= grace/2 {
 		t.Errorf("s waited %s for the slot", waited)
 	}
 }
@@ -137,21 +140,23 @@ func TestABoxWithABacklogTakesTurnsWithABoxThatDeferred(t *testing.T) {
 // handoff grace, then builds on.
 func TestTheBoxThatBuiltLastWaitsForAnAbsentBoxOnlyForTheGrace(t *testing.T) {
 	dir := t.TempDir()
-	const grace = 150 * time.Millisecond
-	queue := lock.NewQueue(lock.QueueDirFor(dir)).WithHandoffGrace(grace)
+	const grace = 300 * time.Millisecond
+	queue := lock.NewQueue(lock.QueueDirFor(dir)).WithHandoff(grace, 0)
 	g := Gate{Slots: lock.NewSlots(dir, 1), Queue: queue, SlotWait: time.Minute, Poll: time.Millisecond}
 
 	first, err := g.Admit(t.Context(), pr("r", 1))
 	if err != nil {
 		t.Fatal(err)
 	}
-	// s asks once while r builds, defers and is never seen again.
+	// s asks once while r builds, defers and is never seen again. Its place
+	// is kept no earlier than this, so r's wait is measured from no later
+	// than the place's own date, however slowly the machine runs.
 	once := g
 	once.SlotWait = 0
+	kept := time.Now()
 	if _, err := once.Admit(t.Context(), pr("s", 1)); !errors.Is(err, ports.ErrNoBuildSlot) {
 		t.Fatalf("s: %v, want a deferral", err)
 	}
-	kept := time.Now()
 	_ = first.Release()
 
 	second, err := g.Admit(t.Context(), pr("r", 2))
@@ -160,10 +165,12 @@ func TestTheBoxThatBuiltLastWaitsForAnAbsentBoxOnlyForTheGrace(t *testing.T) {
 	}
 	defer func() { _ = second.Release() }()
 	waited := time.Since(kept)
-	if waited < grace*8/10 {
-		t.Errorf("r built again %s after s deferred, want it to wait for s about %s", waited, grace)
+	// A file's date and the wall clock may differ by the file system's
+	// resolution, never by more.
+	if waited < grace-10*time.Millisecond {
+		t.Errorf("r built again %s after s deferred, want it to wait for s %s", waited, grace)
 	}
-	if waited > grace+2*time.Second {
+	if waited > grace+15*time.Second {
 		t.Errorf("r waited %s for an absent box, want about %s", waited, grace)
 	}
 }

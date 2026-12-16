@@ -284,14 +284,17 @@ The line is ordered by priority first, then by place:
 - **Boxes take turns.** When one of a repository's builds starts, that
   repository becomes the box that just built. Until another repository's
   build starts, its next build goes behind every other box's place of the
-  same priority, whatever the numbers say, and also waits for another box's
-  reservation kept in the last 15 minutes: a box that found the machine full
-  and is due back at its next tick. So a box with a backlog of pull requests
-  builds one, then lets the boxes that waited during it go first, even if
-  they were between ticks when the slot freed (#217). The wait for a box that
-  does not come back is bounded by those 15 minutes from when it kept its
-  place. The default branch still goes ahead of another box's pull requests,
-  and no other build waits for a reservation. See
+  same priority, whatever the numbers say. It also waits for another box's
+  reservation while that box is due back: a box that found the machine full
+  and will ask again at its next tick. A box installed by `kiln box install`
+  knows its interval (`KILN_TICK_EVERY`), and its reservation says when its
+  next tick is due. That time and 5 minutes of slack are waited for, never
+  more than 35 minutes after the reservation was kept. A reservation from a
+  box that does not know its interval is waited for 20 minutes after it was
+  kept. So a box with a backlog of pull requests builds one, then lets the
+  boxes that waited during it go first, even if they were between ticks when
+  the slot freed (#217). The default branch still goes ahead of another box's
+  pull requests, and no other build waits for a reservation. See
   [ADR 0010](adr/0010-boxes-take-turns-for-the-build-slot.md).
 
 A tick reports each deferred job that kept its place as `queued`, with how many

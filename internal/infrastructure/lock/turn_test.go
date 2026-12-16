@@ -1,6 +1,8 @@
 package lock
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -123,5 +125,175 @@ func TestTheBoxThatJustBuiltKeepsItsDefaultBranchAhead(t *testing.T) {
 		t.Errorf("r's main sees %+v, want first, ahead of s's pull request", v)
 	}
 	_ = main.Leave()
+	_ = s.Leave()
+}
+
+// keptAt keeps tk's place as if at t: the place's date is the queue's clock.
+func keptAt(t *testing.T, q *Queue, tk *Ticket, at time.Time) {
+	t.Helper()
+	was := q.now
+	q.now = func() time.Time { return at }
+	defer func() { q.now = was }()
+	if err := tk.Keep(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// at sets the queue's clock to t.
+func at(q *Queue, t time.Time) { q.now = func() time.Time { return t } }
+
+// waitsForS reports whether r's next build waits for s's reservation.
+func waitsForS(t *testing.T, r2 *Ticket) bool {
+	t.Helper()
+	return slices.Contains(commands(look(t, r2).Ahead), pull("s", 1, "").Holder)
+}
+
+// The review of #221: a box on the half-hour interval ticks at T, waits the
+// slot wait and keeps its place at T+15m+δ, and is back at T+30m plus its
+// fetch and launchd's lateness. A grace counted from the place's date ran
+// out just as it came back. A place that says when its box is due is waited
+// for until then and the slack.
+func TestABoxDueBackAtItsNextTickIsWaitedForUntilThen(t *testing.T) {
+	q := NewQueue(t.TempDir())
+	start := time.Now()
+	startBuild(t, q, pull("r", 1, "r1"))
+	s := pull("s", 1, "s1")
+	s.Due = start.Add(30 * time.Minute)
+	keptAt(t, q, join(t, q, s), start.Add(15*time.Minute+30*time.Second))
+
+	r2 := join(t, q, pull("r", 2, "r2"))
+	at(q, start.Add(33*time.Minute)) // s's tick started late
+	if !waitsForS(t, r2) {
+		t.Error("at T+33m r2 does not wait for s, due back at T+30m")
+	}
+	at(q, s.Due.Add(HandoffSlack+time.Second))
+	if waitsForS(t, r2) {
+		t.Error("past s's due time and the slack r2 still waits for it")
+	}
+	_ = r2.Leave()
+}
+
+// A place that does not say when its box is back, from a box installed
+// before boxes knew their interval, is waited for HandoffGrace: longer than
+// the half-hour interval less the slot wait.
+func TestAPlaceWithoutADueTimeIsWaitedForTheGrace(t *testing.T) {
+	if HandoffGrace <= 30*time.Minute-DefaultSlotWait {
+		t.Fatalf("HandoffGrace %s ends before a half-hour box that waited %s is back", HandoffGrace, DefaultSlotWait)
+	}
+	q := NewQueue(t.TempDir())
+	kept := time.Now()
+	// r2 is reserved before s asks, so s is ahead of it only by the turn.
+	_ = join(t, q, pull("r", 2, "r2")).Keep()
+	startBuild(t, q, pull("r", 1, "r1"))
+	keptAt(t, q, join(t, q, pull("s", 1, "s1")), kept)
+	r2 := join(t, q, pull("r", 2, "r2"))
+
+	at(q, kept.Add(HandoffGrace-time.Minute))
+	if !waitsForS(t, r2) {
+		t.Error("within the grace r2 does not wait for s")
+	}
+	at(q, kept.Add(HandoffGrace+time.Second))
+	if waitsForS(t, r2) {
+		t.Error("past the grace r2 still waits for s")
+	}
+	if v := look(t, r2); v.Place != 0 {
+		t.Errorf("past the grace r2 is %d in line, want s's overdue reservation, ahead only by the turn, not counted", v.Place)
+	}
+	_ = r2.Leave()
+}
+
+// A due time far off, or made up, holds the slot no longer than HandoffMax
+// after the place was kept.
+func TestADueTimeIsCapped(t *testing.T) {
+	q := NewQueue(t.TempDir())
+	kept := time.Now()
+	startBuild(t, q, pull("r", 1, "r1"))
+	s := pull("s", 1, "s1")
+	s.Due = kept.Add(5 * time.Hour)
+	keptAt(t, q, join(t, q, s), kept)
+	r2 := join(t, q, pull("r", 2, "r2"))
+	at(q, kept.Add(HandoffMax+HandoffSlack+time.Second))
+	if waitsForS(t, r2) {
+		t.Error("r2 waits for s past the cap")
+	}
+	_ = r2.Leave()
+}
+
+// A tick that defers a job without waiting, Reserve, keeps a place the box
+// that built last waits for, as a wait that ran out does.
+func TestAPlaceReservedWithoutWaitingIsWaitedFor(t *testing.T) {
+	q := NewQueue(t.TempDir())
+	startBuild(t, q, pull("r", 1, "r1"))
+	reserve(t, q, pull("s", 1, "s1"))
+	r2 := join(t, q, pull("r", 2, "r2"))
+	if !waitsForS(t, r2) {
+		t.Error("r2 does not wait for s's reservation")
+	}
+	_ = r2.Leave()
+}
+
+// A clock stepped back dates a reservation in the future; it is not waited
+// for, rather than for the grace and the step.
+func TestAReservationFromTheFutureIsNotWaitedFor(t *testing.T) {
+	q := NewQueue(t.TempDir())
+	startBuild(t, q, pull("r", 1, "r1"))
+	keptAt(t, q, join(t, q, pull("s", 1, "s1")), time.Now().Add(time.Hour))
+	r2 := join(t, q, pull("r", 2, "r2"))
+	if waitsForS(t, r2) {
+		t.Error("r2 waits for a reservation dated an hour ahead")
+	}
+	_ = r2.Leave()
+}
+
+// A turn file that is not one kiln wrote names nobody: nobody yields.
+func TestAGarbledTurnNamesNobody(t *testing.T) {
+	for _, garbage := range []string{"", "zzzzzzzzzzzz", "0123", unkeyed, "../../etc/passwd"} {
+		q := NewQueue(t.TempDir())
+		startBuild(t, q, pull("r", 1, "r1"))
+		if err := os.WriteFile(filepath.Join(q.dir, turnFile), []byte(garbage), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_ = join(t, q, pull("s", 1, "s1")).Keep()
+		r2 := join(t, q, pull("r", 2, "r2"))
+		if v := look(t, r2); len(v.Ahead) != 0 {
+			t.Errorf("with .turn %q r2 waits behind %v", garbage, v.Ahead)
+		}
+		_ = r2.Leave()
+	}
+}
+
+// A build that is not keyed, `kiln run` outside a repository, takes no turn:
+// the box that built before it still yields.
+func TestAnUnkeyedBuildTakesNoTurn(t *testing.T) {
+	q := NewQueue(t.TempDir())
+	startBuild(t, q, pull("r", 1, "r1"))
+	startBuild(t, q, unkeyedEntry("kiln run"))
+	_ = join(t, q, pull("s", 1, "s1")).Keep()
+	r2 := join(t, q, pull("r", 2, "r2"))
+	if !waitsForS(t, r2) {
+		t.Error("after an unkeyed build r no longer yields to s")
+	}
+	_ = r2.Leave()
+}
+
+// The turn is advisory: when it cannot be recorded, the build still leaves
+// the line and its repository's reservations still go to the back.
+func TestATurnThatCannotBeRecordedStillMovesTheReservations(t *testing.T) {
+	q := NewQueue(t.TempDir())
+	_ = join(t, q, pull("r", 1, "r1")).Keep()
+	_ = join(t, q, pull("r", 2, "r2")).Keep()
+	s := join(t, q, pull("s", 1, "s1"))
+	if err := os.Mkdir(filepath.Join(q.dir, turnFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r1 := join(t, q, pull("r", 1, "r1"))
+	if err := r1.Start(t.Context()); err == nil {
+		t.Error("Start said nothing of the turn it could not record")
+	}
+	r2 := join(t, q, pull("r", 2, "r2"))
+	if got := commands(look(t, r2).Ahead); !slices.Equal(got, []string{pull("s", 1, "").Holder}) {
+		t.Errorf("r2 waits behind %v, want s: r's reservations were not moved back", got)
+	}
+	_ = r2.Leave()
 	_ = s.Leave()
 }

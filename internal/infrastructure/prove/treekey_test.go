@@ -51,7 +51,7 @@ func TestWithoutARunnerTheProofIsCommitKeyed(t *testing.T) {
 }
 
 func TestAForkRunNeverRecordsATreeScope(t *testing.T) {
-	// Even asked to: a fork's proof must never be reusable (ADR 0010 §6).
+	// Even asked to: a fork's proof must never be reusable (warden ADR 0010 §6).
 	fake := fakeRepo()
 	_ = NewWarden(fake, "warden", "nox").Prove(t.Context(), ports.ProveRequest{
 		RepoDir: "/repo", SHA: "abc123", Policy: untrusted, TreeRunner: runnerID,

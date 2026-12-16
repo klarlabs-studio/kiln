@@ -16,12 +16,14 @@ the kept places (#209). Upgrading them is necessary, but it is not enough.
 Main still lets the same box build back to back in two ways:
 
 1. **A deferred box is not in line when the slot frees.** A box's tick waits
-   `DefaultSlotWait` (15 min) and then keeps its place as a reservation until
-   its next tick, up to half an hour later on the default interval. A
-   reservation holds nobody up. So the box holding the slot finishes, joins
-   for its next pull request, sees nobody *waiting*, and takes the slot again
-   within milliseconds. A deferred box only gets a turn if one of its ticks
-   happens to be waiting at the moment of hand-off.
+   `DefaultSlotWait` (15 min), keeps its place as a reservation and is gone
+   until its next tick. On that machine 15 of 16 boxes tick every 30 minutes
+   (launchd `StartInterval` 1800) and one every 5 minutes, which is
+   `kiln box install`'s default `--every`. A reservation holds nobody up. So
+   the box holding the slot finishes, joins for its next pull request, sees
+   nobody *waiting*, and takes the slot again within milliseconds. A deferred
+   box only gets a turn if one of its ticks happens to be waiting at the
+   moment of hand-off.
 2. **The holder's backlog is renumbered when its build starts.** `Start`
    moves the repository's other reservations to the back at that moment. A
    box that arrives during the build lands behind the holder's next pull
@@ -31,25 +33,40 @@ Main still lets the same box build back to back in two ways:
 
 The queue remembers which repository's build started last: the box that just
 had its turn. `.turn` in the queue directory holds that repository's hash,
-written by `Start` under the queue's lock.
+written by `Start` under the queue's lock. A build that is not keyed takes no
+turn.
 
 - **Ordering.** Within a priority, every place of the box that just built goes
   behind every other box's place, whatever the numbers say. Priority still
   comes first: a box's default branch goes ahead of another box's pull
   request.
 - **Hand-off.** The box that just built also waits for another box's
-  reservation kept in the last `HandoffGrace` (15 minutes). That is a box that
-  found the machine full and is due back at its next tick. No other build
-  waits for a reservation, so the slot is held idle only to give a turn back.
+  reservation until that box is due back. No other build waits for a
+  reservation.
+  - **A box that knows its interval says when it is due back.** A tick knows
+    its interval from `KILN_TICK_EVERY`, which `kiln box install` writes into
+    the unit from `--every`, or from `kiln watch --every`. Its places carry
+    `due=`, the tick's start plus the interval. A reservation is waited for
+    until `due` plus `HandoffSlack` (5 min), which covers a slow fetch and a
+    tick launchd starts late (Background QoS, sleep). `due` is capped at
+    `HandoffMax` (30 min) after the place was kept.
+  - **Other boxes get a fixed grace.** A reservation without `due`, from a box
+    installed before this change, is waited for `HandoffGrace` after it was
+    kept: `DefaultSlotWait` plus the slack, 20 minutes. Such a box on a
+    30-minute interval that ticks at T keeps its place at about T+15m+δ (δ is
+    its fetch) and asks again at about T+30m+δ'. The time from its keep to its
+    return is 15m + (δ' − δ) plus any launchd lateness, which is a tie with a
+    15-minute grace and is covered by the 5-minute slack.
 - **No starvation.** The yield ends as soon as another box's build starts:
-  that box has the turn now. The wait for a box that does not come back is
-  bounded by `HandoffGrace`, counted from when that box kept its place, which
-  is before the slot was released. The grace is no longer than
-  `DefaultSlotWait`, so the yielding build never defers on its own wait first.
-
-`HandoffGrace` covers the gap of a box on the default half-hour interval that
-waited `DefaultSlotWait` in its tick. Boxes on shorter intervals come back
-sooner and waste less.
+  that box has the turn now. A box that never comes back holds the slot idle
+  for at most `due` + slack (≤ 35 min), or the grace (20 min), counted from
+  when that box kept its place, which is before the slot was released. If the
+  yielding build's own slot wait (15 min) runs out first, it defers like any
+  other build and keeps its place. Once the deferred box has built, the
+  yielding box is no longer the one that built last.
+- **The turn is advisory.** A `.turn` that cannot be written, or reads as
+  anything other than a repository hash, names nobody. `Start` still moves the
+  repository's reservations and reports the error, which the gate logs.
 
 ## Alternatives considered
 
@@ -57,6 +74,10 @@ sooner and waste less.
   this. The slot is per job (`watch.admit`), and the race is the re-acquire.
 - **Only reorder waiting places (fix 2 alone).** This does not help a box that
   is between ticks, which is the case that was seen.
+- **A grace counted from the reservation only (this PR's first version, 15
+  min).** For 30-minute boxes it ran out just as the deferred box came back,
+  so the holder took the slot again after up to 15 minutes of idle slot. That
+  is worse than main. The box's own due time fixes it at the source.
 - **Round-robin by least-recently-served repository for the whole line.** This
   is fairer with many boxes, but it needs per-repository history and changes
   the order every box sees. A single "who built last" rule gives two boxes
@@ -64,18 +85,24 @@ sooner and waste less.
   it with the parallel slots of #190 step 2.
 - **Make deferred ticks wait longer, or tick more often.** This changes live
   box settings, and it still leaves a gap.
-- **A configurable grace (environment variable).** Every box must agree on it,
-  so it would be one more setting to keep in step. A constant can be revisited
-  with measurements from #192.
 
 ## Consequences
 
 - A box with a backlog builds one pull request, then lets every box that
   waited, or deferred during that build, go first. With two boxes, builds
   alternate.
-- When the box that deferred does not come back, for example because its pull
-  request closed, the slot can sit idle for up to 15 minutes from that box's
-  deferral. This is the price of fairness to a box that is not in line.
-- Older kiln versions do not read `.turn`. Fairness holds once every box on
-  the machine runs a release with this change, which is the same condition as
-  #197's queue.
+- When a deferred box does not come back, for example because its pull
+  request closed or its job is now backed off, the slot can sit idle until
+  that box was due. This is the price of fairness to a box that is not in
+  line.
+- Boxes pick up `KILN_TICK_EVERY` only when they are reinstalled with
+  `kiln box install`. Until then their reservations use the 20-minute grace.
+- **A stale turn costs at most one bounded yield.** `.turn` can keep naming a
+  repository that no longer built last in two cases: `Start` could not take
+  the queue's lock (its 10-second bound or its context), or the last build
+  came from an older, queue-aware kiln that never writes `.turn`. The named
+  repository then yields for no reason, bounded as above, until a build
+  records a turn again.
+- Kiln versions before the queue (#197) do not read `.turn` or the queue.
+  Fairness holds once every box on the machine runs a release with this
+  change.
