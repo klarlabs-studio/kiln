@@ -14,6 +14,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
@@ -36,6 +37,7 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/prove"
 	"go.klarlabs.de/kiln/internal/infrastructure/provenance"
 	"go.klarlabs.de/kiln/internal/infrastructure/publish"
+	"go.klarlabs.de/kiln/internal/infrastructure/runnerid"
 	"go.klarlabs.de/kiln/internal/infrastructure/service"
 	"go.klarlabs.de/kiln/internal/infrastructure/store"
 	"go.klarlabs.de/kiln/internal/infrastructure/task"
@@ -194,8 +196,9 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 	// skipped, and carrying warden's verdict onto the artifact.
 	wardenProvenance := provenance.NewWarden(runner, env.Warden, env.TrustedKeys)
 
+	prover := buildProver(env, runner)
 	deps.Engine = engine.New(engine.Engine{
-		Prover:           buildProver(env, runner),
+		Prover:           prover,
 		Publisher:        buildPublisher(env, runner, log),
 		ReleasePublisher: buildReleasePublisher(ctx, env, runner, deps.GitHub, log),
 		KilnVersion:      version.Version,
@@ -230,6 +233,12 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		Store:     deps.Store,
 		Log:       log,
 	})
+	if env.TreeProofs() {
+		// Opt-in, per box, never per pipeline (#191, warden ADR 0010).
+		deps.Engine.TreeProofs = buildTreeProofs(env, runner, prover)
+		log.Info("KILN_PROOF_KEY=tree: a trusted proof of an identical tree, policy, toolchain and runner "+
+			"stands in for the gate", "trusted_keys", len(env.TrustedKeys))
+	}
 	if env.PipelineFromCommit() {
 		// Opt-in, per box, and said at every boot: from here on a commit
 		// that is not from a fork chooses its own routing, services, tasks
@@ -383,6 +392,21 @@ func buildProver(env envconfig.Env, runner execx.Runner) *prove.Warden {
 	p := prove.NewWarden(runner, env.Warden, env.Nox)
 	p.GoCache = env.GoCache
 	return p
+}
+
+// buildTreeProofs binds the tree key to the box: its warden, its pinned
+// keys, and a runner identity over the environment the prover gives a gate,
+// so the identity describes exactly what the gate runs with.
+func buildTreeProofs(env envconfig.Env, runner execx.Runner, prover *prove.Warden) *provenance.Tree {
+	return provenance.NewTree(runner, env.Warden, env.TrustedKeys, runnerid.Identity{
+		KilnVersion: version.Version,
+		Platform:    runtime.GOOS + "/" + runtime.GOARCH,
+		Warden:      env.Warden,
+		Nox:         env.Nox,
+		Tools:       runnerid.DefaultTools,
+		Environ:     prover.GateEnviron,
+		LookPath:    runner.LookPath,
+	})
 }
 
 func buildTasks(env envconfig.Env, runner execx.Runner) *task.Runner {

@@ -71,6 +71,10 @@ type Engine struct {
 	Publisher        ports.Publisher
 	ReleasePublisher ports.Publisher
 	Provenance       ports.ProvenanceVerifier
+	// TreeProofs is the proof key `tree`, set only on a box whose operator
+	// set KILN_PROOF_KEY=tree (#191). Nil, the default, keys every proof by
+	// its commit, as before.
+	TreeProofs ports.TreeProofs
 	// Republisher publishes a note the box holds with kiln's own git and
 	// token: the one warden wrote in this run when warden's push failed
 	// (#193), and one an earlier run left, for Republish (#188). Nil leaves
@@ -419,6 +423,18 @@ func (e *Engine) doProve(
 	if verdict.Skip() && e.expectsPublishedNote(req, policy) {
 		verdict, confirmed = e.confirmSkip(ctx, req, verdict, log)
 	}
+	// Only when the commit's own note did not stand: the exact proof always
+	// comes first, and the tree key only ever lends another commit's.
+	treeRunner := ""
+	if !verdict.Skip() {
+		verdict, treeRunner = e.treeKey(ctx, req, policy, verdict, log)
+		if verdict.Skip() {
+			// The proven commit's note was confirmed on the remote before
+			// the reuse was allowed; this commit has none of its own.
+			confirmed = true
+			r.ProvenBy = verdict.ProvenCommit
+		}
+	}
 	log.Info("provenance", "decision", string(verdict.Decision), "reason", verdict.Reason)
 
 	var err error
@@ -437,6 +453,7 @@ func (e *Engine) doProve(
 				Setup:       req.Pipeline.Prove.Setup,
 				Output:      req.Output,
 				ServiceEnv:  req.ServiceEnv,
+				TreeRunner:  treeRunner,
 			})
 		})
 		timing(r).Gate = time.Since(gateStarted).Round(time.Second).String()
@@ -461,6 +478,9 @@ func (e *Engine) doProve(
 	}
 
 	conclusion, title, summary := ports.ProveSummary(r.Skipped, verdict.Reason, err)
+	if r.ProvenBy != "" && err == nil {
+		title = ports.ReusedProofTitle(r.ProvenBy)
+	}
 	e.report(ctx, func() error {
 		return e.Checks.Complete(ctx, ports.NameProve, req.SHA, conclusion, title, summary)
 	}, log, ports.NameProve)

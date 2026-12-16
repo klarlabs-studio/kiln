@@ -80,6 +80,12 @@ type Run struct {
 	// (#188). Skipped is set beside it: the checks were inherited.
 	Republished bool `json:"republished,omitempty"`
 
+	// ProvenBy is the commit whose proof stood in for this run's gate when
+	// it is another commit with the same tree: a tree-keyed reuse (#191).
+	// Skipped is set beside it. Empty when the commit's own note did, or
+	// when the gate ran.
+	ProvenBy string `json:"proven_by,omitempty"`
+
 	// Note is the object id of the warden note this run's gate wrote, when
 	// the note did not reach the remote: a republish pushes this note and no
 	// other (#188).

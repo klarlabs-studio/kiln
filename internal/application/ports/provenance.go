@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"go.klarlabs.de/kiln/internal/domain/config"
 	"go.klarlabs.de/kiln/internal/domain/isolation"
 )
 
@@ -29,6 +30,10 @@ const (
 type ProvenanceResult struct {
 	Decision Decision
 	Reason   string
+	// ProvenCommit is the commit whose proof stands in for the gate, when it
+	// is not the commit asked about: a tree-keyed proof of a commit with the
+	// same tree (#191). Empty for a commit's own note.
+	ProvenCommit string
 }
 
 // ProvenanceVerifier answers whether a commit carries trustworthy provenance.
@@ -47,7 +52,30 @@ func (a AlwaysProvenance) Verify(context.Context, string, string, isolation.Poli
 	if reason == "" {
 		reason = "provenance skip disabled"
 	}
-	return ProvenanceResult{DecisionReprove, reason}
+	return ProvenanceResult{Decision: DecisionReprove, Reason: reason}
+}
+
+// TreeProofs is the proof key `tree`: a box's opt-in (KILN_PROOF_KEY=tree)
+// to let a trusted proof of one commit stand for another commit with the
+// same tree, under the same resolved policy, tools and runner (#191, warden
+// ADR 0010). The usual case is the push to main after an up-to-date merge,
+// whose tree is the pull request head's that the box has just proved.
+//
+// The engine asks it only for a run whose head is trusted. A fork's run never
+// records a tree-scoped proof, never has one reused for it, and is never
+// signed with the box's pinned key.
+type TreeProofs interface {
+	// RunnerID is this box's runner identity for a gate under pipeline and
+	// policy: a hash of the box's configuration, its toolchain and the
+	// environment the gate runs with, which
+	// warden binds into the proof and compares on reuse. An error says why
+	// tree proofs cannot be used for this run, a warden without them say, and
+	// the run is proved under the commit key instead.
+	RunnerID(ctx context.Context, pipeline config.Pipeline, policy isolation.Policy) (string, error)
+	// Verify asks whether a trusted, tree-scoped proof covers sha under
+	// runner. Skipped only when warden accepts one, and then ProvenCommit
+	// names the commit that was proven. Anything else is a reprove.
+	Verify(ctx context.Context, repoDir, sha, runner string) ProvenanceResult
 }
 
 // NotePublication answers whether a commit's warden note has reached the
