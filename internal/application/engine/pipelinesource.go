@@ -19,11 +19,13 @@ type PipelineSource int
 
 const (
 	// PipelineFromWatchedRef is the default (ADR 0009): a trusted push to
-	// the watched ref, whose commit is on that ref as fetched, follows its
-	// commit's pipeline. Everything else follows the checkout's.
+	// the watched ref, whose commit is on that ref's first-parent history
+	// as fetched, follows its commit's pipeline (its watch: block aside).
+	// Everything else follows the checkout's.
 	PipelineFromWatchedRef PipelineSource = iota
 	// PipelineFromCheckout pins every run to the checkout's pipeline
-	// (KILN_PIPELINE_FROM=operator, or a pipeline named with --pipeline).
+	// (KILN_PIPELINE_FROM=operator, or a pipeline named with --pipeline
+	// on a box that did not set KILN_PIPELINE_FROM=commit).
 	PipelineFromCheckout
 	// PipelineFromCommit lets every run not from a fork follow its commit's
 	// pipeline, and fails one whose commit has none (ADR 0005's opt-in).
@@ -54,12 +56,47 @@ func (e *Engine) pipelineFor(ctx context.Context, req Request, log ports.Logger)
 	remote, branch := watched(box.Pipeline)
 	e.reportLag(ctx, req, remote, branch, log)
 
+	e.reportStaleWatch(req, box, log)
+
 	g, err := e.choose(ctx, req, box, remote, branch, log)
 	if err != nil {
 		return config.Pipeline{}, err
 	}
+	// What the box watches is the box's, whichever file governs the run: a
+	// commit's watch.remote would choose where its provenance note is
+	// confirmed, and its watch.ref what the propose guard protects.
+	g.pipeline.Watch = box.Pipeline.Watch
 	log.Info("pipeline", "from", g.from, "why", g.why, "ref", req.Ref)
 	return g.pipeline, nil
+}
+
+// reportStaleWatch warns when the checkout's watch settings, read now, are
+// not the ones this process loaded at start. Discovery and admission go on
+// using the copy from start until the process restarts; this run uses the
+// current one.
+func (e *Engine) reportStaleWatch(req Request, box ports.CheckoutPipeline, log ports.Logger) {
+	if e.Checkout == nil || sameWatch(req.Pipeline.Watch, box.Pipeline.Watch) {
+		return
+	}
+	log.Warn("the checkout's watch settings changed since this process started; "+
+		"this run uses the current ones, discovery the old ones until kiln restarts",
+		"now", describeWatch(box.Pipeline.Watch), "at_start", describeWatch(req.Pipeline.Watch))
+}
+
+func sameWatch(a, b config.Watch) bool {
+	return describeWatch(a) == describeWatch(b)
+}
+
+func describeWatch(w config.Watch) string {
+	flag := func(b *bool) string {
+		if b == nil {
+			return "default"
+		}
+		return fmt.Sprint(*b)
+	}
+	remote, branch := watched(config.Pipeline{Watch: w})
+	return fmt.Sprintf("remote=%s ref=%s pull_requests=%s tags=%s superseded_tags=%t forks=%s",
+		remote, branch, flag(w.PullRequests), flag(w.Tags), w.SupersededTags, w.Forks)
 }
 
 // checkout is the box checkout's pipeline as it is now. Without a Checkout
@@ -76,13 +113,13 @@ func (e *Engine) choose(
 	ctx context.Context, req Request, box ports.CheckoutPipeline, remote, branch string, log ports.Logger,
 ) (governing, error) {
 	fromBox := func(why string) (governing, error) {
-		return governing{pipeline: box.Pipeline, from: checkoutLabel(box.Head), why: why}, nil
+		return governing{pipeline: box.Pipeline, from: checkoutLabel(box), why: why}, nil
 	}
 	switch {
 	case e.CommitPipeline == nil:
 		return fromBox("this box reads no pipeline from commits")
 	case e.PipelineFrom == PipelineFromCheckout:
-		return fromBox("pinned to the box checkout (KILN_PIPELINE_FROM=operator or --pipeline)")
+		return fromBox("pinned to the box checkout (KILN_PIPELINE_FROM=operator, or --pipeline without KILN_PIPELINE_FROM=commit)")
 	case req.Fork:
 		return fromBox("a fork never supplies its own")
 	case e.PipelineFrom == PipelineFromCommit:
@@ -119,9 +156,10 @@ func (e *Engine) optedIn(ctx context.Context, req Request, log ports.Logger) (go
 	return governing{pipeline: p, from: "commit " + req.SHA, why: "KILN_PIPELINE_FROM=commit"}, nil
 }
 
-// onWatchedRef reports whether the commit is on the watched ref as last
-// fetched. A caller asserting the ref is not enough; an answer kiln cannot
-// get is a no.
+// onWatchedRef reports whether the commit is on the watched ref's
+// first-parent history as last fetched: a commit the branch itself moved
+// to, not one that came in on the side of a merge. A caller asserting the
+// ref is not enough; an answer kiln cannot get is a no.
 func (e *Engine) onWatchedRef(ctx context.Context, req Request, remote, branch string, log ports.Logger) bool {
 	if e.Checkout == nil {
 		return false
@@ -171,9 +209,15 @@ func watched(p config.Pipeline) (remote, branch string) {
 	return remote, branch
 }
 
-func checkoutLabel(head string) string {
-	if head == "" {
-		return "box checkout"
+// checkoutLabel names the checkout's pipeline for the log. A file with
+// uncommitted edits is not the file at HEAD, and says so.
+func checkoutLabel(box ports.CheckoutPipeline) string {
+	label := "box checkout"
+	if box.Head != "" {
+		label += " at " + box.Head
 	}
-	return "box checkout at " + head
+	if box.Dirty {
+		label += "+dirty"
+	}
+	return label
 }

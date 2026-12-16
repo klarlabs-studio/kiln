@@ -38,27 +38,49 @@ func (c Checkout) Pipeline(ctx context.Context, repoDir string) (ports.CheckoutP
 	if err != nil {
 		return ports.CheckoutPipeline{}, err
 	}
+	if c.Path != "" {
+		// A file the operator named is not the checkout's file at any
+		// commit, so it names none.
+		return ports.CheckoutPipeline{Pipeline: p}, nil
+	}
 	// HEAD is for the log; a checkout whose HEAD cannot be read still has
 	// a pipeline.
 	head, _ := c.git(ctx, repoDir, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
-	return ports.CheckoutPipeline{Pipeline: p, Head: head}, nil
+	// Uncommitted or untracked: either way not the file at HEAD.
+	status, err := c.git(ctx, repoDir, "status", "--porcelain", "--untracked-files=all", "--", config.FileName)
+	dirty := err == nil && status != ""
+	return ports.CheckoutPipeline{Pipeline: p, Head: head, Dirty: dirty}, nil
 }
 
-// OnRef implements ports.BoxCheckout.
+// FirstParentDepth bounds how far back on the watched ref's first-parent
+// history OnRef looks. A push run starts after its tip may have moved on,
+// by a few commits on a busy branch; a thousand is far past any queue.
+const FirstParentDepth = 1000
+
+// OnRef implements ports.BoxCheckout: is sha a commit the watched ref was
+// itself moved to? An ancestor check would also accept every commit a merge
+// brought in from its side, a fork's included.
 func (c Checkout) OnRef(ctx context.Context, repoDir, remote, branch, sha string) (bool, error) {
 	tip, err := c.tracking(ctx, repoDir, remote, branch)
 	if err != nil {
 		return false, err
 	}
-	_, err = c.git(ctx, repoDir, "merge-base", "--is-ancestor", sha, tip)
-	if code, ok := execx.ExitCode(err); ok && code == 1 {
-		// Exit 1 is the answer "no", not a failure to answer.
+	want, err := c.git(ctx, repoDir, "rev-parse", "--verify", "--quiet", sha+"^{commit}")
+	if err != nil {
+		// Not a commit this checkout holds, so not on its ref.
 		return false, nil
 	}
+	out, err := c.git(ctx, repoDir, "rev-list", "--first-parent",
+		"--max-count="+strconv.Itoa(FirstParentDepth), tip)
 	if err != nil {
-		return false, fmt.Errorf("is %s on %s: %w", sha, tip, err)
+		return false, fmt.Errorf("list the first-parent history of %s: %w", tip, err)
 	}
-	return true, nil
+	for _, line := range strings.Split(out, "\n") {
+		if line == want {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // Behind implements ports.BoxCheckout.

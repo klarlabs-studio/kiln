@@ -21,6 +21,7 @@ type boxCheckout struct {
 	mu       sync.Mutex
 	pipeline config.Pipeline
 	head     string
+	dirty    bool
 	onRef    bool
 	onRefErr error
 	behind   int
@@ -32,7 +33,7 @@ func (b *boxCheckout) Pipeline(context.Context, string) (ports.CheckoutPipeline,
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.reads++
-	return ports.CheckoutPipeline{Pipeline: b.pipeline, Head: b.head}, nil
+	return ports.CheckoutPipeline{Pipeline: b.pipeline, Head: b.head, Dirty: b.dirty}, nil
 }
 
 func (b *boxCheckout) OnRef(_ context.Context, _, remote, branch, _ string) (bool, error) {
@@ -345,4 +346,111 @@ func containsString(list []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// A commit that governs its run still never says what the box watches:
+// its watch.remote would decide where the provenance note is confirmed,
+// and its watch.ref what the propose guard protects (review of #219).
+func TestACommitsWatchBlockNeverReachesItsRun(t *testing.T) {
+	h, _, commit, _ := watchedRefHarness(t)
+	p, err := config.Parse(strings.NewReader(`
+apiVersion: kiln.klarlabs.de/v1
+kind: Pipeline
+watch: {remote: nowhere, ref: other}
+on:
+  push: [prove, publish]
+prove: {from: warden}
+publish:
+  - kind: image
+    image: ghcr.io/example/from-commit
+    tags: [sha, latest]
+tasks:
+  announce: {on: [push], run: echo hi}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit.pipeline = p
+	notes := &remoteNotes{published: true}
+	withNotes(h, notes)
+	tasks := &recordingTasks{}
+	h.engine.Tasks = tasks
+	h.engine.Worktrees = inPlace{}
+
+	if _, err := h.engine.Execute(t.Context(), req(t, isolation.EventPush, false, "refs/heads/main")); err != nil {
+		t.Fatal(err)
+	}
+	if len(commit.asked) != 1 {
+		t.Fatal("the commit's pipeline did not govern the run")
+	}
+	if notes.remote != "origin" {
+		t.Errorf("confirmed the note on %q, want the checkout's origin", notes.remote)
+	}
+	if len(tasks.runs) != 1 || tasks.runs[0].Watched != "main" {
+		t.Errorf("tasks ran with %+v, want one that watches the checkout's main", tasks.runs)
+	}
+}
+
+// A checkout whose file is malformed when the run starts fails the run:
+// there is no older copy that would be right to use instead.
+func TestAMalformedCheckoutFileFailsTheRun(t *testing.T) {
+	h := newHarness(t)
+	h.engine.Checkout = &brokenCheckout{}
+
+	_, err := h.engine.Execute(t.Context(), req(t, isolation.EventPullRequest, false, "refs/pull/7/head"))
+	if err == nil {
+		t.Fatal("ran under a pipeline the checkout no longer holds")
+	}
+	if h.proved != 0 {
+		t.Errorf("proved %d, want nothing run", h.proved)
+	}
+}
+
+type brokenCheckout struct{ boxCheckout }
+
+var _ ports.BoxCheckout = (*brokenCheckout)(nil)
+
+func (*brokenCheckout) Pipeline(context.Context, string) (ports.CheckoutPipeline, error) {
+	return ports.CheckoutPipeline{}, errors.New(".kiln.yaml: apiVersion must be kiln.klarlabs.de/v1")
+}
+
+// A checkout file with uncommitted edits is not the file at HEAD, and the
+// source line says so.
+func TestADirtyCheckoutFileIsNamedSo(t *testing.T) {
+	h, box, _, log := watchedRefHarness(t)
+	box.dirty = true
+
+	if _, err := h.engine.Execute(t.Context(), req(t, isolation.EventPullRequest, false, "refs/pull/7/head")); err != nil {
+		t.Fatal(err)
+	}
+	if line := governed(t, log); line.kv["from"] != "box checkout at "+checkoutHead+"+dirty" {
+		t.Errorf("pipeline from %q, want it marked dirty", line.kv["from"])
+	}
+}
+
+// Discovery keeps the watch settings loaded at start; the run reads them
+// now. When the two disagree, the box says so.
+func TestChangedWatchSettingsAreReported(t *testing.T) {
+	const msg = "the checkout's watch settings changed since this process started; " +
+		"this run uses the current ones, discovery the old ones until kiln restarts"
+	h, box, _, log := watchedRefHarness(t)
+	r := req(t, isolation.EventPullRequest, false, "refs/pull/7/head")
+	r.Pipeline = box.pipeline
+
+	if _, err := h.engine.Execute(t.Context(), r); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(log.find(msg)); n != 0 {
+		t.Fatalf("%d warnings while the settings agree", n)
+	}
+
+	box.pipeline.Watch.Ref = "trunk"
+	if _, err := h.engine.Execute(t.Context(), r); err != nil {
+		t.Fatal(err)
+	}
+	lines := log.find(msg)
+	if len(lines) != 1 || !strings.Contains(lines[0].kv["now"], "ref=trunk") ||
+		!strings.Contains(lines[0].kv["at_start"], "ref=main") {
+		t.Errorf("warnings %v, want one naming both refs", lines)
+	}
 }

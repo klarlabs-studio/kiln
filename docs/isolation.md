@@ -32,19 +32,23 @@ The box's checkout, except for a trusted push to the watched ref
 [ADR 0009](adr/0009-the-watched-ref-authors-its-own-pipeline.md)). A pull
 request head, a pushed side branch or a tag cannot change the rules of its own
 run. A push to the watched ref (`watch.ref` on `watch.remote`, as the
-checkout's file names them) whose commit is on that ref as fetched follows its
-own commit's `.kiln.yaml`: whoever can put a commit there already authors the
+checkout's file names them) whose commit is on that ref's first-parent history
+as fetched follows its own commit's `.kiln.yaml`, except its `watch:` block,
+which is always the checkout's: whoever can put a commit there already authors the
 pipeline the checkout would hold, and nothing moves the checkout. If that
 commit has no `.kiln.yaml` the checkout's governs; if its file is broken, the
 run fails.
 
 The file is read when the run starts, not when the process starts, and every
 run logs which pipeline governed it (`pipeline from="commit <sha>"` or
-`from="box checkout at <sha>"`). A checkout behind the watched ref is reported
+`from="box checkout at <sha>"`, with `+dirty` when the file has uncommitted
+edits). A checkout behind the watched ref is reported
 on every run; kiln never moves it.
 
-`KILN_PIPELINE_FROM=operator` (or naming a file with `--pipeline`) pins every
-run to the checkout. `KILN_PIPELINE_FROM=commit` opts a box in to
+`KILN_PIPELINE_FROM=operator` pins every run to the checkout, and so does
+naming a file with `--pipeline`, unless the box also sets
+`KILN_PIPELINE_FROM=commit`, which wins. Branch protection on the watched ref
+is therefore the trust boundary for the pipeline its pushes run. `KILN_PIPELINE_FROM=commit` opts a box in to
 commit-authored pipelines for every run not from a fork. Even then a fork's
 head never authors its pipeline. The box logs a warning at every boot and on
 every run that follows a commit's file, and a commit without a readable

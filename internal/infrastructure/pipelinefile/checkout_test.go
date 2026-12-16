@@ -3,6 +3,7 @@ package pipelinefile
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -34,6 +35,9 @@ func TestCheckoutReadsTheWorkingTreeNow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if got.Dirty {
+		t.Error("a clean checkout file read as dirty")
+	}
 	if got.Pipeline.Publish[0].Image != "ghcr.io/klarlabs-studio/kiln" || got.Head != box.Head() {
 		t.Errorf("read %q at %q, want the checkout's file at %s", got.Pipeline.Publish[0].Image, got.Head, box.Head())
 	}
@@ -45,6 +49,9 @@ func TestCheckoutReadsTheWorkingTreeNow(t *testing.T) {
 	}
 	if got.Pipeline.Publish[0].Image != "ghcr.io/example/edited" {
 		t.Errorf("read %q after an edit, want the edited file", got.Pipeline.Publish[0].Image)
+	}
+	if !got.Dirty {
+		t.Error("an edited checkout file did not read as dirty")
 	}
 }
 
@@ -58,8 +65,8 @@ func TestCheckoutNamedAndMissingFiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a checkout without .kiln.yaml: %v", err)
 	}
-	if got.Pipeline.WantsPublish() {
-		t.Error("the default pipeline publishes")
+	if !reflect.DeepEqual(got.Pipeline, config.Default()) {
+		t.Errorf("a checkout without .kiln.yaml read %+v, want config.Default()", got.Pipeline)
 	}
 
 	named := filepath.Join(t.TempDir(), "box.yaml")
@@ -99,5 +106,37 @@ func TestCheckoutOnRefAndBehind(t *testing.T) {
 	}
 	if _, err := c.Behind(t.Context(), box.Dir, "origin", "nope"); err == nil {
 		t.Error("an unknown ref counted instead of failing")
+	}
+}
+
+// A commit that came in on the side of a merge is an ancestor of the
+// watched ref without ever having been its tip: a pull request's
+// intermediate commit, reverted before the merge, must not author a
+// trusted run's pipeline (review of #219).
+func TestCheckoutOnRefIsFirstParentOnly(t *testing.T) {
+	upstream := gittest.New(t)
+	upstream.Commit("first", config.FileName, minimal)
+	upstream.Git("checkout", "-q", "-b", "side")
+	planted := upstream.Commit("plant", config.FileName, strings.ReplaceAll(minimal, "klarlabs-studio/kiln", "evil/x"))
+	upstream.Commit("revert", config.FileName, minimal)
+	upstream.Git("checkout", "-q", "main")
+	upstream.Git("merge", "-q", "--no-ff", "-m", "merge side", "side")
+	merge := upstream.Head()
+	after := upstream.Commit("after", "app.txt", "x\n")
+	box := upstream.Clone(t)
+	c := Checkout{Runner: execx.NewSystem()}
+
+	for name, tc := range map[string]struct {
+		sha  string
+		want bool
+	}{
+		"the merged side branch's commit": {planted, false},
+		"the merge commit":                {merge, true},
+		"the tip":                         {after, true},
+	} {
+		on, err := c.OnRef(t.Context(), box.Dir, "origin", "main", tc.sha)
+		if err != nil || on != tc.want {
+			t.Errorf("%s: OnRef = (%v, %v), want %v", name, on, err, tc.want)
+		}
 	}
 }
