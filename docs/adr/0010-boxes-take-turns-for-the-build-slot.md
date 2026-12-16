@@ -1,4 +1,4 @@
-# ADR 0009: Boxes take turns for the build slot
+# ADR 0010: Boxes take turns for the build slot
 
 - Status: proposed (2026-12-16)
 - Deciders: owner

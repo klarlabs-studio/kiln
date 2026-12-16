@@ -292,7 +292,7 @@ The line is ordered by priority first, then by place:
   does not come back is bounded by those 15 minutes from when it kept its
   place. The default branch still goes ahead of another box's pull requests,
   and no other build waits for a reservation. See
-  [ADR 0009](adr/0009-boxes-take-turns-for-the-build-slot.md).
+  [ADR 0010](adr/0010-boxes-take-turns-for-the-build-slot.md).
 
 A tick reports each deferred job that kept its place as `queued`, with how many
 places are ahead of it. A job that could not keep one is reported as `defer`.
