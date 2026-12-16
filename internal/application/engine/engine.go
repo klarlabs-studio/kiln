@@ -643,12 +643,18 @@ const (
 // is ErrProvenanceUnpublished: a remote that could not be asked is not an
 // answer either way.
 func (e *Engine) remoteHolds(ctx context.Context, req Request, note string) (noteOnRemote, error) {
+	return e.remoteHoldsFor(ctx, req, req.SHA, note)
+}
+
+// remoteHoldsFor is remoteHolds for any commit's note: the run's own, or the
+// one a tree-keyed reuse lends its proof from.
+func (e *Engine) remoteHoldsFor(ctx context.Context, req Request, sha, note string) (noteOnRemote, error) {
 	remote := remoteOf(req)
 	unconfirmed := func(err error) (noteOnRemote, error) {
 		return noteAbsent, fmt.Errorf("%w: could not confirm the note for %s is on %s: %w",
-			ports.ErrProvenanceUnpublished, run.ShortSHA(req.SHA), remote, err)
+			ports.ErrProvenanceUnpublished, run.ShortSHA(sha), remote, err)
 	}
-	published, err := e.Notes.Published(ctx, req.Dir, remote, req.SHA)
+	published, err := e.Notes.Published(ctx, req.Dir, remote, sha)
 	switch {
 	case errors.Is(err, ports.ErrNoRemote):
 		return noteNoRemote, nil
@@ -659,7 +665,7 @@ func (e *Engine) remoteHolds(ctx context.Context, req Request, note string) (not
 	case note == "":
 		return noteOther, nil
 	}
-	same, err := e.Republisher.RemoteNoteMatches(ctx, req.Dir, remote, req.SHA, note)
+	same, err := e.Republisher.RemoteNoteMatches(ctx, req.Dir, remote, sha, note)
 	switch {
 	case err != nil:
 		return unconfirmed(err)

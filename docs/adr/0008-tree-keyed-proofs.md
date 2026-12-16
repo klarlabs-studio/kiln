@@ -56,10 +56,15 @@ and a guarantee that untrusted runs are never signed with a pinned key.
    branch `HEAD`; P's fingerprint was computed for it, and C's must be too.
    Kiln accepts only an answer that is validated, trusted, local, full-scope,
    reached through the tree key, names another full commit id, and lists no
-   `not_rechecked` steps (warden ADR 0011). It also requires the proven
-   commit's note on the remote and a warden configuration that does not post
-   its own status, because only a gate run posts that status. Anything else
-   runs the gate.
+   `not_rechecked` steps (warden ADR 0011). The reuse rests on one note
+   object, as a skip of a commit's own note does (#199, #210): Kiln learns P
+   from a first verify, reads P's note on the box, verifies again, and
+   requires the same P, the same note on the box after, and exactly that
+   note on the remote. A remote holding another note for P (P gated twice),
+   or a note replaced during verify, runs the gate. Kiln also requires a
+   warden configuration that does not post its own status, because only a
+   gate run posts that status, and runs the gate while recovering from a
+   run whose note did not reach the remote. Anything else runs the gate.
 
 6. **What it says.** The `Kiln / Prove` check succeeds with the title "gate
    satisfied by the proof of P (identical tree)". The ledger records

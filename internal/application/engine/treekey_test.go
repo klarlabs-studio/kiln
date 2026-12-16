@@ -25,6 +25,8 @@ type trees struct {
 	verdict        ports.ProvenanceResult
 	ids, verifies  int
 	verifiedRunner string
+	// during runs inside the given verify (1-based), as warden reads notes.
+	during func(verify int)
 }
 
 func (f *trees) RunnerID(context.Context, config.Pipeline, isolation.Policy) (string, error) {
@@ -38,6 +40,9 @@ func (f *trees) RunnerID(context.Context, config.Pipeline, isolation.Policy) (st
 func (f *trees) Verify(_ context.Context, _, _, runner string) ports.ProvenanceResult {
 	f.verifies++
 	f.verifiedRunner = runner
+	if f.during != nil {
+		f.during(f.verifies)
+	}
 	return f.verdict
 }
 
@@ -48,36 +53,40 @@ func reusable() *trees {
 	}}
 }
 
-// notesBySHA is a remote that holds notes for some commits, per commit.
+// notesBySHA is a box's and its remote's note objects, per commit.
 type notesBySHA struct {
-	published   map[string]bool
-	postsStatus bool
-	asked       []string
+	local, remote map[string]string
+	postsStatus   bool
 }
 
 func (n *notesBySHA) Published(_ context.Context, _, _, sha string) (bool, error) {
-	n.asked = append(n.asked, sha)
-	return n.published[sha], nil
+	return n.remote[sha] != "", nil
 }
-func (n *notesBySHA) LocalNote(context.Context, string, string) (string, error) {
-	return "", errors.New("no note")
+func (n *notesBySHA) LocalNote(_ context.Context, _, sha string) (string, error) {
+	return n.local[sha], nil
 }
 func (n *notesBySHA) PushNote(context.Context, string, string, string, string) error {
 	return errors.New("no push")
 }
-func (n *notesBySHA) RemoteNoteMatches(context.Context, string, string, string, string) (bool, error) {
-	return false, nil
+func (n *notesBySHA) RemoteNoteMatches(_ context.Context, _, _, sha, note string) (bool, error) {
+	return n.remote[sha] == note, nil
+}
+func (n *notesBySHA) RemoteNote(_ context.Context, _, _, sha string) (string, error) {
+	return n.remote[sha], nil
 }
 func (n *notesBySHA) WardenPostsStatus(context.Context, string, string) (bool, error) {
 	return n.postsStatus, nil
 }
 
-// treeHarness is a box with KILN_PROOF_KEY=tree whose remote holds the
-// proven commit's note.
+// treeHarness is a box with KILN_PROOF_KEY=tree that holds the proven
+// commit's note, as its remote does.
 func treeHarness(t *testing.T, tp *trees) (*harness, *notesBySHA) {
 	t.Helper()
 	h := newHarness(t)
-	notes := &notesBySHA{published: map[string]bool{provenSHA: true}}
+	notes := &notesBySHA{
+		local:  map[string]string{provenSHA: "note-p"},
+		remote: map[string]string{provenSHA: "note-p"},
+	}
 	h.engine.Notes, h.engine.Republisher = notes, notes
 	h.engine.TreeProofs = tp
 	return h, notes
@@ -165,7 +174,7 @@ func TestTheCommitsOwnNoteComesFirst(t *testing.T) {
 	tp := reusable()
 	h, notes := treeHarness(t, tp)
 	h.verdict = ports.ProvenanceResult{Decision: ports.DecisionSkipped, Reason: "own note"}
-	notes.published[sha] = true
+	notes.local[sha], notes.remote[sha] = "own", "own"
 
 	r, err := h.engine.Execute(t.Context(), proveOnly(t, isolation.EventPush, false, "refs/heads/main"))
 	if err != nil || h.proved != 0 || tp.verifies != 0 || r.ProvenBy != "" {
@@ -185,8 +194,53 @@ func TestNoTreeReuseWhereWardenPostsItsOwnStatus(t *testing.T) {
 
 func TestNoTreeReuseOfAProofNobodyElseCanVerify(t *testing.T) {
 	h, notes := treeHarness(t, reusable())
-	notes.published[provenSHA] = false
-	notes.published[sha] = true // the gate's own note, once it runs
+	delete(notes.remote, provenSHA)
+
+	r, err := h.engine.Execute(t.Context(), proveOnly(t, isolation.EventPush, false, "refs/heads/main"))
+	h.assertGated(t, r, err)
+}
+
+func TestNoTreeReuseWhenTheRemoteHoldsAnotherNoteForTheProvenCommit(t *testing.T) {
+	// The proven commit gated twice (#210): the remote holds the first,
+	// untree-scoped note; the box holds the second, which warden verified.
+	// Nobody could reproduce the reuse from the remote.
+	h, notes := treeHarness(t, reusable())
+	notes.remote[provenSHA] = "note-p-first"
+
+	r, err := h.engine.Execute(t.Context(), proveOnly(t, isolation.EventPush, false, "refs/heads/main"))
+	h.assertGated(t, r, err)
+}
+
+func TestNoTreeReuseWhenTheProvenNoteChangesDuringVerify(t *testing.T) {
+	tp := reusable()
+	h, notes := treeHarness(t, tp)
+	tp.during = func(verify int) {
+		if verify == 2 {
+			notes.local[provenSHA] = "note-p-replaced"
+		}
+	}
+
+	r, err := h.engine.Execute(t.Context(), proveOnly(t, isolation.EventPush, false, "refs/heads/main"))
+	h.assertGated(t, r, err)
+}
+
+func TestNoTreeReuseWhenTheBoxHoldsNoNoteForTheProvenCommit(t *testing.T) {
+	h, notes := treeHarness(t, reusable())
+	delete(notes.local, provenSHA)
+
+	r, err := h.engine.Execute(t.Context(), proveOnly(t, isolation.EventPush, false, "refs/heads/main"))
+	h.assertGated(t, r, err)
+}
+
+func TestNoTreeReuseWhileRecoveringFromAnUnpublishedNote(t *testing.T) {
+	// Only a gate run publishes the note and posts warden's status, as for
+	// the commit's own note (confirmSkip).
+	h, _ := treeHarness(t, reusable())
+	failed := run.New(sha, "refs/heads/main", "push", false, "")
+	failed.Phase, failed.Cause = run.PhaseFailed, run.CauseProvenance
+	if err := h.store.Save(failed); err != nil {
+		t.Fatal(err)
+	}
 
 	r, err := h.engine.Execute(t.Context(), proveOnly(t, isolation.EventPush, false, "refs/heads/main"))
 	h.assertGated(t, r, err)
