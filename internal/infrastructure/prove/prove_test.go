@@ -498,6 +498,11 @@ func TestAnUntrustedRunAsksForConfinementOfEveryCommand(t *testing.T) {
 			t.Errorf("%s: confine root %q, want the worktree %q", prefix, cmd.Confine.Root, cmd.Dir)
 		}
 		want := []string{"/var/kiln/go-build/box-untrusted"}
+		if prefix == "warden run pre-push" {
+			// Plus the throwaway warden key, which is never the box's
+			// (TestAForkRunIsNeverSignedWithThePinnedKey).
+			want = append(want, lookup(cmd.Env, "WARDEN_CONFIG_DIR"))
+		}
 		if !slices.Equal(cmd.Confine.Writable, want) {
 			t.Errorf("%s: writable %q, want only the untrusted cache %q", prefix, cmd.Confine.Writable, want)
 		}

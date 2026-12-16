@@ -160,6 +160,27 @@ merge. The check summary says how it was satisfied, and the run ledger records
 `prove_skipped: true`, so an auditor can tell which runs executed the checks
 and which inherited them.
 
+### Tree-keyed reuse (`KILN_PROOF_KEY=tree`)
+
+A box that opts in also lets a trusted proof of *another* commit with the same
+tree stand in (#191, [ADR 0008](adr/0008-tree-keyed-proofs.md)). Only after the
+commit's own note did not, only for a trusted head, and only when
+`warden verify --proof-key tree` accepts it: same tree, same resolved policy,
+warden version, tools, platform and runner identity, a pinned signer, a full
+local proof, and no commit-scoped step. The runner identity hashes the
+environment the gate runs with, so a same-repo pull request's isolated gate
+and a push's gate are different runners.
+
+A fork's run never records a tree-scoped proof, is never offered one, and is
+never signed with the box's warden key: its gate gets a fresh, empty
+`WARDEN_CONFIG_DIR`, so warden signs with a throwaway key nobody pins, which is
+what warden's tree reuse relies on to refuse a fork's proof. On a host without
+confinement (macOS) a fork's code can still read files the box user can,
+warden's key file included; that is the gap confinement closes, not this.
+
+The ledger records the reuse as `proven_by: <commit>` beside `skipped`, and the
+`Kiln / Prove` check names the proven commit.
+
 ## Worktrees
 
 Prove and publish each check the commit out into a fresh temp directory with
