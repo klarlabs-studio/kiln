@@ -357,6 +357,9 @@ func printTick(io IO, res watch.Result, dryRun bool) {
 			io.printf("plan    %-24s %s %s\n", job.Label, run.ShortSHA(job.SHA), job.Event)
 		case outcome.Err != nil:
 			io.printf("FAIL    %-24s %s: %v\n", job.Label, run.ShortSHA(job.SHA), outcome.Err)
+		case outcome.Run != nil && outcome.Run.ProvenBy != "":
+			io.printf("reused  %-24s %s (the proof of %s covers this tree; no gate ran)\n",
+				job.Label, run.ShortSHA(job.SHA), run.ShortSHA(outcome.Run.ProvenBy))
 		case outcome.Run != nil && outcome.Run.Republished:
 			io.printf("publish %-24s %s (the proof of an earlier passing gate is on the remote now; no gate ran)\n",
 				job.Label, run.ShortSHA(job.SHA))

@@ -1,0 +1,111 @@
+package provenance
+
+import (
+	"errors"
+	"os"
+	"strings"
+	"testing"
+
+	"go.klarlabs.de/kiln/internal/application/ports"
+	"go.klarlabs.de/kiln/internal/domain/isolation"
+	"go.klarlabs.de/kiln/internal/gittest"
+	"go.klarlabs.de/kiln/internal/infrastructure/execx"
+	"go.klarlabs.de/kiln/internal/infrastructure/prove"
+	"go.klarlabs.de/kiln/internal/infrastructure/runnerid"
+)
+
+// treeGate is a gate warden can reuse across an identical tree: one step
+// whose command is a direct executable that reads only the tree.
+const treeGate = "hooks: { pre_push: true }\nsteps: { pre_push: [lint] }\ncommands: { lint: \"true\" }\nrules: []\n"
+
+// TestTreeProofsWithARealWarden runs kiln's prover and tree verifier against
+// a real warden with tree-scoped proofs (ADR 0010), on the case #191 exists
+// for: a proven pull request head, then an up-to-date merge with its tree.
+//
+// Opt-in: KILN_TEST_WARDEN names the warden binary. Unset, it skips, so the
+// suite does not depend on which warden a machine has installed.
+func TestTreeProofsWithARealWarden(t *testing.T) {
+	bin := os.Getenv("KILN_TEST_WARDEN")
+	if bin == "" {
+		t.Skip("KILN_TEST_WARDEN is not set")
+	}
+	// warden's key and git's configuration are the test's own.
+	t.Setenv("WARDEN_CONFIG_DIR", t.TempDir())
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	t.Setenv("GIT_CONFIG_SYSTEM", "/dev/null")
+
+	origin := gittest.New(t)
+	origin.Write(".warden.yaml", treeGate)
+	origin.Commit("base", "README.md", "base\n")
+	box := origin.Clone(t)
+	sys := execx.NewSystem()
+	prover := prove.NewWarden(sys, bin, "nox")
+	const runner = "kiln-runner-v1:sha256:integration"
+
+	gate := func(sha string, policy isolation.Policy) {
+		t.Helper()
+		err := prover.Prove(t.Context(), ports.ProveRequest{RepoDir: box.Dir, SHA: sha, Policy: policy, TreeRunner: runner})
+		if err != nil && !errors.Is(err, ports.ErrGatePassedUnpublished) {
+			t.Fatalf("gate %s: %v", sha[:7], err)
+		}
+	}
+	merge := func(branch string) string {
+		t.Helper()
+		box.Git("checkout", "-q", "main")
+		box.Git("merge", "-q", "--no-ff", "-m", "merge "+branch, branch)
+		return box.Head()
+	}
+
+	// The pull request head, proved as a trusted head.
+	box.Git("checkout", "-q", "-b", "feature")
+	head := box.Commit("the change", "feature.txt", "change\n")
+	gate(head, isolation.For(isolation.EventPush, false))
+	key := fingerprint(t, bin)
+	merged := merge("feature")
+	if box.Git("rev-parse", merged+"^{tree}") != box.Git("rev-parse", head+"^{tree}") {
+		t.Fatal("fixture: the merge does not have the head's tree")
+	}
+
+	tree := NewTree(sys, bin, []string{key}, noIdentity)
+	if err := tree.supported(t.Context()); err != nil {
+		t.Fatalf("this warden has no tree proofs: %v", err)
+	}
+	got := tree.Verify(t.Context(), box.Dir, merged, runner)
+	if !got.Skip() || got.ProvenCommit != head {
+		t.Fatalf("the merge of a proven head was not covered: %+v", got)
+	}
+	if other := tree.Verify(t.Context(), box.Dir, merged, runner+"-changed"); other.Skip() {
+		t.Errorf("a changed runner identity still reused the proof: %+v", other)
+	}
+	if unpinned := NewTree(sys, bin, []string{"0000000000000000"}, noIdentity).Verify(t.Context(), box.Dir, merged, runner); unpinned.Skip() {
+		t.Errorf("a proof signed by an unpinned key was reused: %+v", unpinned)
+	}
+
+	// A fork's head, gated as one (and asked for a tree scope anyway): its
+	// merge must not be covered.
+	box.Git("checkout", "-q", "-b", "fork", "main")
+	forkHead := box.Commit("a fork's change", "fork.txt", "fork\n")
+	gate(forkHead, isolation.For(isolation.EventPullRequest, true))
+	if fork := tree.Verify(t.Context(), box.Dir, merge("fork"), runner); fork.Skip() {
+		t.Errorf("a fork's proof stood for its merge: %+v", fork)
+	}
+}
+
+// fingerprint is the signing key warden minted for the test.
+func fingerprint(t *testing.T, bin string) string {
+	t.Helper()
+	res, err := execx.NewSystem().Run(t.Context(), execx.Cmd{Name: bin, Args: []string{"key", "show"}})
+	if err != nil {
+		t.Fatalf("warden key show: %v", err)
+	}
+	for _, line := range strings.Split(res.Stdout, "\n") {
+		if fp, ok := strings.CutPrefix(strings.TrimSpace(line), "fingerprint:"); ok {
+			return strings.TrimSpace(fp)
+		}
+	}
+	t.Fatalf("no fingerprint in %q", res.Stdout)
+	return ""
+}
+
+// noIdentity is for calls that never derive one.
+var noIdentity = runnerid.Identity{}

@@ -141,7 +141,10 @@ func printStatus(io IO, r *run.Run) {
 	}
 	io.printf("\nphase   %s\n", phaseLabel(r))
 
-	if r.Skipped {
+	switch {
+	case r.ProvenBy != "":
+		io.printf("prove   satisfied by the trusted proof of %s (identical tree; no gate ran)\n", run.ShortSHA(r.ProvenBy))
+	case r.Skipped:
 		io.print("prove   satisfied by a trusted warden note\n")
 	}
 	if r.Digest != "" {

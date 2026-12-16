@@ -6,6 +6,29 @@ All notable changes to kiln are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Tree-keyed proofs, opt-in per box (#191).** `KILN_PROOF_KEY=tree` lets a
+  trusted warden proof of one commit stand in for the gate of another commit
+  with the identical tree, the usual case being the push to main after an
+  up-to-date merge. warden decides the match (ADR 0010): tree, resolved
+  policy, warden version, tools, platform, a pinned signer, a full local
+  proof, no commit-scoped step, and the runner identity kiln passes. That
+  identity hashes kiln's version, the gate's environment under the run's
+  isolation (secret values excluded), the warden binary, the toolchain on
+  PATH and the pipeline's prove and services sections, so a change to any of
+  them refuses the reuse. A refusal of any kind runs the gate. A warden
+  without tree proofs keeps the box on the commit key. Reuse also needs the
+  proven commit's note on the remote and a warden configuration that does
+  not post its own status. The `Kiln / Prove` check names the proven commit
+  and the ledger records it as `proven_by`. Default behaviour is unchanged.
+
+### Security
+
+- **A fork's gate is never signed with the box's warden key.** It runs with a
+  fresh, empty `WARDEN_CONFIG_DIR`, so warden signs its note with a throwaway
+  key, and it never records a tree-scoped proof (warden ADR 0010 §6).
+
 ### Fixed
 
 - **A gate that oversubscribes the machine by itself is no longer retried

@@ -1,0 +1,153 @@
+package provenance
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"go.klarlabs.de/kiln/internal/application/ports"
+	"go.klarlabs.de/kiln/internal/domain/config"
+	"go.klarlabs.de/kiln/internal/domain/isolation"
+	"go.klarlabs.de/kiln/internal/infrastructure/execx"
+	"go.klarlabs.de/kiln/internal/infrastructure/runnerid"
+)
+
+const (
+	mergeSHA  = "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+	headSHA   = "beef0000beef0000beef0000beef0000beef0000"
+	runnerKey = "kiln-runner-v1:sha256:feed"
+	// treeHelp is the line of `warden verify -h` a warden with tree proofs prints.
+	treeHelp = "  -proof-key string\n    \tcommit: accept only the commit's own note; tree: also accept ..."
+)
+
+func treeWarden(fake *execx.Fake, keys ...string) *Tree {
+	return NewTree(fake, "warden", keys, runnerid.Identity{})
+}
+
+func reused(proven string) string {
+	return `{"commit":"` + mergeSHA + `","validated":true,"trusted":true,"external":false,"scope":"full",` +
+		`"validated_workspaces":[],"proof_key":"tree","proven_commit":"` + proven + `"}`
+}
+
+func refused(reasons ...string) execx.Response {
+	return execx.Response{ExitCode: 1, Stdout: `{"commit":"` + mergeSHA + `","validated":false,"trusted":false,` +
+		`"external":false,"scope":"none","validated_workspaces":[],"failures":["no intact, trusted note attests this commit"],` +
+		`"tree_refusals":[{"commit":"` + headSHA + `","reasons":["` + strings.Join(reasons, `","`) + `"]}]}`}
+}
+
+func TestAnExactTreeAndRunnerMatchIsReused(t *testing.T) {
+	fake := execx.NewFake().On("warden verify", execx.Response{Stdout: reused(headSHA)})
+
+	got := treeWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, runnerKey)
+
+	if !got.Skip() || got.ProvenCommit != headSHA {
+		t.Fatalf("verdict = %+v, want skipped, proven by %s", got, headSHA)
+	}
+	if !strings.Contains(got.Reason, headSHA[:7]) {
+		t.Errorf("the reason does not name the proven commit: %s", got.Reason)
+	}
+	line := fake.Find("warden verify").String()
+	for _, want := range []string{
+		"--commit " + mergeSHA, "--proof-key tree", "--branch HEAD", "--runner " + runnerKey, "--key KEY1", "--json",
+	} {
+		if !strings.Contains(line, want) {
+			t.Errorf("verify missing %q: %s", want, line)
+		}
+	}
+}
+
+func TestEveryRefusalFallsBackToTheGate(t *testing.T) {
+	for name, resp := range map[string]execx.Response{
+		"runner changed":         refused("fingerprint differs: runner"),
+		"policy changed":         refused("fingerprint differs: policy_digest"),
+		"toolchain changed":      refused("fingerprint differs: tools"),
+		"commit-scoped step":     refused("step credentials is commit-scoped"),
+		"fork proof, unpinned":   refused("signer is not pinned"),
+		"no proof of the tree":   {ExitCode: 1, Stdout: `{"validated":false,"failures":["no intact, trusted note attests this commit"]}`},
+		"unreadable answer":      {Stdout: "validated c0ffee — proven by beef"},
+		"warden broke":           {ExitCode: 2, Stderr: "warden: --proof-key tree needs --runner"},
+		"no proven commit named": {Stdout: strings.Replace(reused(headSHA), headSHA, "", 1)},
+		"an external run":        {Stdout: strings.Replace(reused(headSHA), `"external":false`, `"external":true`, 1)},
+		"an affected scope":      {Stdout: strings.Replace(reused(headSHA), `"scope":"full"`, `"scope":"affected"`, 1)},
+		"untrusted":              {Stdout: strings.Replace(reused(headSHA), `"trusted":true`, `"trusted":false`, 1)},
+		// warden#436 / ADR 0011: a relocated proof whose commit-scoped steps
+		// were not re-run on this commit is not proven, whatever else the
+		// answer says.
+		"commit-scoped steps not rechecked": {Stdout: strings.Replace(reused(headSHA), `"proven_commit"`,
+			`"not_rechecked":["credentials"],"proven_commit"`, 1)},
+		"the commit's own note": {Stdout: strings.Replace(reused(mergeSHA), `"proof_key":"tree"`, `"proof_key":"commit"`, 1)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := execx.NewFake().On("warden verify", resp)
+			got := treeWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, runnerKey)
+			if got.Skip() || got.Decision != ports.DecisionReprove {
+				t.Fatalf("verdict = %+v, want reprove", got)
+			}
+			if got.Reason == "" {
+				t.Error("a refusal with no reason")
+			}
+		})
+	}
+}
+
+func TestARefusalSaysWhy(t *testing.T) {
+	fake := execx.NewFake().On("warden verify", refused("fingerprint differs: runner"))
+	got := treeWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, runnerKey)
+	if !strings.Contains(got.Reason, "runner") || !strings.Contains(got.Reason, headSHA[:7]) {
+		t.Errorf("reason %q does not say which proof was refused and why", got.Reason)
+	}
+}
+
+func TestNoPinnedKeyNoTreeReuse(t *testing.T) {
+	fake := execx.NewFake()
+	got := treeWarden(fake).Verify(t.Context(), "/repo", mergeSHA, runnerKey)
+	if got.Skip() {
+		t.Fatal("reused a proof with no pinned signer")
+	}
+	if fake.Ran("warden") {
+		t.Errorf("asked warden anyway: %s", fake.Transcript())
+	}
+}
+
+func TestNoRunnerNoTreeReuse(t *testing.T) {
+	fake := execx.NewFake().On("warden verify", execx.Response{Stdout: reused(headSHA)})
+	if got := treeWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, " "); got.Skip() {
+		t.Fatal("reused a proof under an empty runner identity")
+	}
+}
+
+func TestAWardenWithoutTreeProofsMeansTheCommitKey(t *testing.T) {
+	// warden prints its flags on -h and exits 2; an older one has no
+	// -proof-key among them.
+	fake := execx.NewFake().On("warden verify -h", execx.Response{ExitCode: 2, Stderr: "Usage of verify:\n  -commit string\n"})
+	_, err := treeWarden(fake, "KEY1").RunnerID(t.Context(), config.Default(), trusting)
+	if !errors.Is(err, ErrTreeProofsUnsupported) {
+		t.Fatalf("err = %v, want ErrTreeProofsUnsupported", err)
+	}
+}
+
+func TestAMissingWardenMeansTheCommitKey(t *testing.T) {
+	fake := execx.NewFake().Absent("warden")
+	if _, err := treeWarden(fake, "KEY1").RunnerID(t.Context(), config.Default(), trusting); err == nil {
+		t.Fatal("no warden, still a runner identity")
+	}
+}
+
+func TestAWardenWithTreeProofsGetsTheBoxIdentity(t *testing.T) {
+	fake := execx.NewFake().On("warden verify -h", execx.Response{ExitCode: 2, Stderr: treeHelp})
+	bin := filepath.Join(t.TempDir(), "warden")
+	if err := os.WriteFile(bin, []byte("warden\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tree := NewTree(fake, "warden", []string{"KEY1"}, runnerid.Identity{
+		KilnVersion: "test", Platform: "darwin/arm64", Warden: "warden",
+		Environ:  func(isolation.Policy) []string { return []string{"PATH=/usr/bin"} },
+		LookPath: func(string) (string, error) { return bin, nil },
+	})
+	id, err := tree.RunnerID(t.Context(), config.Default(), trusting)
+	if err != nil || !strings.HasPrefix(id, runnerid.Prefix) {
+		t.Fatalf("RunnerID = %q, %v; want a %s digest", id, err, runnerid.Prefix)
+	}
+}

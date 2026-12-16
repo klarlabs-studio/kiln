@@ -98,6 +98,13 @@ const selfOversubscribedRecovery = "In several runs in a row of this commit, the
 	"To retry this commit as it is, run `kiln run --ref <ref>` on the box. " +
 	"See docs/operating.md, \"Inconclusive: the gate oversubscribes the machine by itself\"."
 
+// ReusedProofTitle is the prove check's title when another commit's proof
+// stands for this one (#191): the check names the commit that was proven, so
+// nobody reads it as this commit's own gate.
+func ReusedProofTitle(proven string) string {
+	return "gate satisfied by the proof of " + run.ShortSHA(proven) + " (identical tree)"
+}
+
 // ProveSummary renders the body of the prove check.
 func ProveSummary(skipped bool, reason string, err error) (Conclusion, string, string) {
 	switch {
