@@ -81,11 +81,28 @@ func (n *Notes) RemoteNoteMatches(ctx context.Context, repoDir, remote, sha, not
 	return theirs[sha] == note, nil
 }
 
-// LocalNote is the object id of the box's note for sha.
+// RemoteNote is the object id of remote's note for sha, "" for none.
+func (n *Notes) RemoteNote(ctx context.Context, repoDir, remote, sha string) (string, error) {
+	theirs, _, err := n.fetchRemoteNotes(ctx, repoDir, remote, scratchRef)
+	if err != nil {
+		return "", err
+	}
+	defer n.drop(ctx, repoDir, scratchRef)
+	return theirs[sha], nil
+}
+
+// LocalNote is the object id of the box's note for sha, "" when the box
+// holds none, including when it does not hold the commit at all.
 func (n *Notes) LocalNote(ctx context.Context, repoDir, sha string) (string, error) {
 	res, err := n.git(ctx, repoDir, "notes", "--ref="+NotesRef, "list", sha)
 	if err != nil {
-		return "", fmt.Errorf("provenance: this box holds no note for %s: %w", shortSHA(sha), err)
+		// `git notes list <object>` exits 1 when the object has no note,
+		// which is also its answer for a full commit id the box does not
+		// hold. Anything else (128: not an object name) is not an answer.
+		if code, isExit := execx.ExitCode(err); isExit && code == 1 {
+			return "", nil
+		}
+		return "", fmt.Errorf("provenance: read the box's note for %s: %w", shortSHA(sha), err)
 	}
 	return res.Output(), nil
 }

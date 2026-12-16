@@ -31,9 +31,6 @@ func (b *box) Published(context.Context, string, string, string) (bool, error) {
 
 func (b *box) LocalNote(context.Context, string, string) (string, error) {
 	b.gitCalls++
-	if b.local == "" {
-		return "", errors.New("no note")
-	}
 	return b.local, nil
 }
 
@@ -61,6 +58,11 @@ func (b *box) RemoteNoteMatches(_ context.Context, _, _, _, note string) (bool, 
 	return note != "" && b.remote == note, nil
 }
 
+func (b *box) RemoteNote(context.Context, string, string, string) (string, error) {
+	b.gitCalls++
+	return b.remote, nil
+}
+
 func (b *box) WardenPostsStatus(context.Context, string, string) (bool, error) {
 	b.gitCalls++
 	return b.postsStatus, nil
@@ -74,9 +76,10 @@ const prRef = "refs/pull/118/head"
 func unpublished(t *testing.T) (*harness, *box) {
 	t.Helper()
 	h := newHarness(t)
-	b := &box{local: "note-777240e", pushErr: errors.New("could not read Username for 'https://github.com'")}
+	b := &box{pushErr: errors.New("could not read Username for 'https://github.com'")}
 	h.engine.Notes = b
 	h.engine.Republisher = b
+	h.onProve = func() { b.local = "note-777240e" }
 	r, err := h.engine.Execute(t.Context(), req(t, isolation.EventPullRequest, false, prRef))
 	if !errors.Is(err, ports.ErrProvenanceUnpublished) {
 		t.Fatalf("first run: %v, want ErrProvenanceUnpublished", err)

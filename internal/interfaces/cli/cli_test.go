@@ -736,13 +736,10 @@ func TestWatchPublishesTheNoteWardenCouldNotPush(t *testing.T) {
 		t.Setenv(k, "")
 	}
 	t.Setenv("KILN_LOG_LEVEL", "fatal")
-	// Built at run time: an address literal is flagged by the secret scanner.
-	email := strings.Join([]string{"warden", "test.local"}, "@")
-	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-nopush", `if [ "$1" = run ]; then
-  git -c user.name=warden -c user.email=`+email+` notes --ref=warden add -f -m 'gate passed' HEAD >/dev/null 2>&1
-  echo "provenance note written locally but NOT published: exit status 128" >&2
-fi
-exit 0`))
+	// kiln publishes only a note that verifies as signed by a pinned key
+	// (#210).
+	t.Setenv("KILN_TRUSTED_KEYS", "test-key")
+	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-nopush", noPushWarden()))
 
 	out, _, code := capture(t, "watch", "--once")
 
@@ -752,6 +749,51 @@ exit 0`))
 	if got := upstream.Git("notes", "--ref=warden", "show", sha); got != "gate passed" {
 		t.Errorf("remote note = %q", got)
 	}
+}
+
+// #210: with no key pinned, nothing can show that the note the gate left is
+// warden's, so kiln does not push it: the run fails, visibly, and the remote
+// gets nothing.
+func TestWatchPublishesNoNoteItCannotVerify(t *testing.T) {
+	upstream := gittest.New(t)
+	upstream.Commit("first", "app.txt", "one\n")
+	local := upstream.Clone(t)
+	t.Chdir(local.Dir)
+	for _, k := range []string{"GITHUB_TOKEN", "GH_TOKEN", "KILN_DB", "KILN_DIR", "KILN_TRUSTED_KEYS"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("KILN_LOG_LEVEL", "fatal")
+	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-nopush", noPushWarden()))
+
+	_, _, code := capture(t, "watch", "--once")
+
+	if code == 0 {
+		t.Fatal("an unverifiable note was published and the commit built")
+	}
+	if out := upstream.Git("for-each-ref", "refs/notes/"); out != "" {
+		t.Errorf("remote notes = %s", out)
+	}
+}
+
+// noPushWarden writes its note and cannot push it, as warden on an HTTPS box
+// does; its verify passes when the repository it runs in holds a note for
+// --commit, which is the note kiln asked it to verify.
+func noPushWarden() string {
+	// Built at run time: an address literal is flagged by the secret scanner.
+	email := strings.Join([]string{"warden", "test.local"}, "@")
+	return `if [ "$1" = run ]; then
+  git -c user.name=warden -c user.email=` + email + ` notes --ref=warden add -f -m 'gate passed' HEAD >/dev/null 2>&1
+  echo "provenance note written locally but NOT published: exit status 128" >&2
+  exit 0
+fi
+if [ "$1" = verify ]; then
+  while [ $# -gt 0 ]; do
+    if [ "$1" = --commit ]; then git notes --ref=warden show "$2" >/dev/null 2>&1; exit $?; fi
+    shift
+  done
+  exit 1
+fi
+exit 0`
 }
 
 func TestWatchDryRunRunsNothing(t *testing.T) {

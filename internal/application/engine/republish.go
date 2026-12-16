@@ -89,7 +89,7 @@ func (e *Engine) Republish(ctx context.Context, req Request) (*run.Run, error) {
 	e.report(ctx, func() error { return e.Checks.Start(ctx, ports.NameProve, req.SHA) }, log, ports.NameProve)
 
 	started := time.Now()
-	err = e.republishNote(ctx, req, failed.Note)
+	err = e.pushNote(ctx, req, failed.Note, RepublishTimeout)
 	timing(r).Publication = time.Since(started).Round(time.Millisecond).String()
 
 	reason := "the gate passed in an earlier run; its signed note is now on " + remoteOf(req)
@@ -177,9 +177,9 @@ func provesOnly(p config.Pipeline, event string, policy isolation.Policy) bool {
 	return len(p.TasksFor(event)) == 0
 }
 
-// republishNote pushes the note and confirms the remote holds that note.
-func (e *Engine) republishNote(ctx context.Context, req Request, note string) error {
-	ctx, cancel := context.WithTimeout(ctx, RepublishTimeout)
+// pushNote pushes note and confirms the remote holds that same note.
+func (e *Engine) pushNote(ctx context.Context, req Request, note string, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	remote := remoteOf(req)
 	if err := e.Republisher.PushNote(ctx, req.Dir, remote, req.SHA, note); err != nil {

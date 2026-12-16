@@ -14,6 +14,7 @@ import (
 // noteBox is a box whose warden could not push its note: kiln's own push,
 // with the box's token, is what puts it on the remote.
 type noteBox struct {
+	local       string
 	onRemote    bool
 	pushErr     error
 	postsStatus bool
@@ -25,7 +26,7 @@ func (b *noteBox) Published(context.Context, string, string, string) (bool, erro
 }
 
 func (b *noteBox) LocalNote(context.Context, string, string) (string, error) {
-	return "note-this-gate", nil
+	return b.local, nil
 }
 
 func (b *noteBox) PushNote(context.Context, string, string, string, string) error {
@@ -41,6 +42,13 @@ func (b *noteBox) RemoteNoteMatches(context.Context, string, string, string, str
 	return b.onRemote, nil
 }
 
+func (b *noteBox) RemoteNote(context.Context, string, string, string) (string, error) {
+	if !b.onRemote {
+		return "", nil
+	}
+	return b.local, nil
+}
+
 func (b *noteBox) WardenPostsStatus(context.Context, string, string) (bool, error) {
 	return b.postsStatus, nil
 }
@@ -51,6 +59,7 @@ func withNoteBox(t *testing.T, b *noteBox) *harness {
 	h.engine.Notes = b
 	h.engine.Republisher = b
 	h.proveErr = ports.ErrGatePassedUnpublished
+	h.onProve = func() { b.local = "note-this-gate" }
 	return h
 }
 

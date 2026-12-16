@@ -145,3 +145,27 @@ func TestARepublishKeepsTheNotesOthersPublishedMeanwhile(t *testing.T) {
 		t.Errorf("box notes = %q", out)
 	}
 }
+
+// #206: no note for the commit is an answer, "", not an error: the gate run
+// compares the box's note before and after, and must tell "none" from "could
+// not read".
+func TestNoLocalNoteIsEmptyNotAnError(t *testing.T) {
+	_, box, sha := noteFixture(t)
+	note, err := NewNotes(execx.NewSystem()).LocalNote(t.Context(), box.Dir, sha)
+	if err != nil || note != "" {
+		t.Errorf("LocalNote = %q, %v", note, err)
+	}
+}
+
+// A full commit id the box does not hold has no note: "", as git says. Only
+// a name git cannot parse is an error.
+func TestALocalNoteForAnUnknownCommit(t *testing.T) {
+	_, box, _ := noteFixture(t)
+	n := NewNotes(execx.NewSystem())
+	if note, err := n.LocalNote(t.Context(), box.Dir, strings.Repeat("0123456789", 4)); err != nil || note != "" {
+		t.Errorf("unknown full commit id: LocalNote = %q, %v", note, err)
+	}
+	if _, err := n.LocalNote(t.Context(), box.Dir, "deadbeef"); err == nil {
+		t.Error("a name git cannot resolve read as having no note")
+	}
+}

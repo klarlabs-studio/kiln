@@ -17,10 +17,6 @@ type proofBox struct {
 	pushes int
 }
 
-func (b *proofBox) LocalNote(context.Context, string, string) (string, error) {
-	return "note-1", nil
-}
-
 func (b *proofBox) PushNote(context.Context, string, string, string, string) error {
 	b.pushes++
 	if b.pushes == 1 {
@@ -40,6 +36,10 @@ func (b *proofBox) WardenPostsStatus(context.Context, string, string) (bool, err
 
 type trusted struct{}
 
+func (trusted) VerifyNote(context.Context, string, string, string, isolation.Policy) ports.ProvenanceResult {
+	return ports.ProvenanceResult{Decision: ports.DecisionSkipped, Reason: "signed by a trusted key"}
+}
+
 func (trusted) Verify(context.Context, string, string, isolation.Policy) ports.ProvenanceResult {
 	return ports.ProvenanceResult{Decision: ports.DecisionSkipped, Reason: "signed by a trusted key"}
 }
@@ -55,8 +55,10 @@ func TestAnUnpublishedProofIsRepublishedOnTheNextTickWithoutASlot(t *testing.T) 
 	f.watcher.Admission.Slots = slots
 	f.watcher.Engine.Notes = notes
 	f.watcher.Engine.Republisher = notes
+	f.watcher.Engine.NoteVerifier = trusted{}
 	f.watcher.Engine.Prover = ports.ProveFunc(func(context.Context, ports.ProveRequest) error {
 		proved++
+		notes.gates++
 		return nil
 	})
 
