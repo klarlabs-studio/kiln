@@ -186,8 +186,8 @@ type Wait struct {
 	// inputs to change; otherwise it is the ordinary backoff.
 	Settled bool
 	// Stopped means the gate oversubscribed the machine by itself too often
-	// for this commit, and the loop no longer retries it on its own (#211).
-	// Retry is zero: a new commit, new inputs or `kiln run` moves it.
+	// for this commit, and the loop retries it only once a day (#211). A new
+	// commit, new inputs or `kiln run` moves it sooner.
 	Stopped bool
 }
 
@@ -372,7 +372,8 @@ func (w *Watcher) coverage(job Job) (engine.Verdict, time.Duration) {
 		// gated again has to find the answer in the box log (#211).
 		log.Info("not retrying: the gate oversubscribes the machine by itself; "+
 			"cap its parallelism and push, or retry by hand with kiln run",
-			"ref", job.Ref, "sha", run.ShortSHA(job.SHA), "runs", engine.SelfOversubscribedLimit)
+			"ref", job.Ref, "sha", run.ShortSHA(job.SHA), "runs", engine.SelfOversubscribedLimit,
+			"wait", engine.DescribeBackoff(wait))
 	}
 	return verdict, wait
 }

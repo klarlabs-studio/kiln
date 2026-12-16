@@ -77,10 +77,51 @@ func (p *loadPeak) sample(load ports.MachineLoad) {
 	}
 }
 
-// loadReading is what the gate's load watch saw.
+// SelfLoadShare is the share of the machine's CPU the gate's own process
+// tree must have used, on average over the gate, for an inconclusive run to
+// count against the gate (#211). Half the cores, all the gate's, on a machine
+// past the threshold: the gate is the main source of the load. A gate that
+// ran beside other work, however heavy, gets far less: on 10 cores with 35
+// runnable processes of others, a gate running 4 gets about a tenth.
+const SelfLoadShare = 0.5
+
+// loadReading is what the gate's load watch saw, and the gate's own share of
+// the machine's CPU.
 type loadReading struct {
 	start, peak     float64
 	startSeen, seen bool
+	share           float64
+	shareSeen       bool
+}
+
+// gateCPU is the children's CPU time when a gate started.
+type gateCPU struct {
+	probe  ports.GateCPU
+	before time.Duration
+	ok     bool
+}
+
+func (e *Engine) startGateCPU() gateCPU {
+	if e.GateCPU == nil {
+		return gateCPU{}
+	}
+	before, err := e.GateCPU.ChildrenCPU()
+	return gateCPU{probe: e.GateCPU, before: before, ok: err == nil}
+}
+
+// share is the gate's CPU over the wall time it took and the machine's
+// cores: 1.0 is every core busy with the gate for the whole gate. A reading
+// that fails is no reading, and claims nothing.
+func (c gateCPU) share(took time.Duration) (float64, bool) {
+	if !c.ok || took <= 0 {
+		return 0, false
+	}
+	after, err := c.probe.ChildrenCPU()
+	cpus := c.probe.CPUs()
+	if err != nil || cpus < 1 || after < c.before {
+		return 0, false
+	}
+	return float64(after-c.before) / (float64(took) * float64(cpus)), true
 }
 
 // finish stops sampling, takes a last reading, and returns what was seen.
@@ -103,11 +144,15 @@ func (p *loadPeak) finish(load ports.MachineLoad) loadReading {
 // own meaning. A pass under load is still a pass, because load makes a sound
 // change fail on a deadline, not an unsound one pass.
 //
-// The reading also says whose load it likely was (#211). A machine already
-// at the threshold when the gate started was busy with other work, and a
-// retry on a quieter machine is the answer. A machine below it that got
-// there while the gate ran was most likely taken there by the gate, and a
-// retry recreates the load: Engine.boundSelfLoad stops that loop.
+// The reading also says whose load it was (#211). The gate drove it when the
+// machine was below the threshold as the gate started and the gate's own
+// process tree used at least SelfLoadShare of the machine's CPU: a retry
+// recreates that load, and Engine.boundSelfLoad stops the loop. Anything
+// else is other work: load already there at the start, or load that arrived
+// while a gate of modest CPU ran. A quiet start alone proves nothing, since
+// admission only starts a gate below KILN_ADMIT_LOAD. The start reading is
+// the one-minute average taken as the gate starts, so it lags; it only
+// rules runs out, and the gate's CPU decides.
 func (e *Engine) attributeLoad(err error, l loadReading) (*run.Load, error) {
 	if err == nil || !l.seen || e.OversubscribedAt <= 0 || l.peak < e.OversubscribedAt {
 		return nil, err
@@ -115,10 +160,16 @@ func (e *Engine) attributeLoad(err error, l loadReading) (*run.Load, error) {
 	if !errors.Is(err, ports.ErrGateFailed) || errors.Is(err, ErrPhaseTimeout) {
 		return nil, err
 	}
-	reading := &run.Load{Start: l.start, Peak: l.peak, GateDriven: l.startSeen && l.start < e.OversubscribedAt}
-	whose := "it was already there when the gate started"
-	if reading.GateDriven {
-		whose = fmt.Sprintf("up from %.1f when the gate started", l.start)
+	reading := &run.Load{
+		Start: l.start, Peak: l.peak,
+		GateDriven: l.startSeen && l.start < e.OversubscribedAt && l.shareSeen && l.share >= SelfLoadShare,
+	}
+	if l.shareSeen {
+		reading.GateShare = l.share
+	}
+	whose := fmt.Sprintf("%.1f when the gate started", l.start)
+	if l.shareSeen {
+		whose += fmt.Sprintf("; the gate itself used %.0f%% of the machine's CPU", 100*l.share)
 	}
 	return reading, fmt.Errorf("%w (load peaked at %.1f per core, %s; at or above %.1f is KILN_OVERSUBSCRIBED_LOAD): %w",
 		ports.ErrOversubscribed, l.peak, whose, e.OversubscribedAt, err)
@@ -136,9 +187,9 @@ func (e *Engine) boundSelfLoad(err error, r *run.Run) error {
 	if streak < SelfOversubscribedLimit {
 		return err
 	}
-	return fmt.Errorf("%w: %d gate runs in a row of this commit took a quiet machine past the threshold "+
-		"and failed, so kiln stops retrying it on its own. Cap the gate's parallelism "+
-		"(GOMAXPROCS, go test -p, a test runner's worker count, or parallel: false in the warden "+
-		"config) and push; or retry by hand with kiln run --ref %s: %w",
+	return fmt.Errorf("%w: in %d gate runs in a row of this commit, the gate's own processes used most of "+
+		"the machine's CPU while the load went past the threshold, so kiln retries it only once a day. "+
+		"Cap the gate's parallelism (GOMAXPROCS, go test -p, a test runner's worker count, or "+
+		"parallel: false in the warden config) and push; or retry by hand with kiln run --ref %s: %w",
 		ports.ErrSelfOversubscribed, streak, r.Ref, err)
 }

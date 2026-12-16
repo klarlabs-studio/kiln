@@ -88,10 +88,11 @@ const oversubscribedRecovery = "The gate failed while the build machine was runn
 // selfOversubscribedRecovery is what a reader of a check kiln stopped
 // retrying needs: that the load was the gate's own, that retrying cannot
 // help, and what can (#211).
-const selfOversubscribedRecovery = "The build machine was below the oversubscription threshold each time this " +
-	"gate started, and the gate took it past while it ran, several times in a row. The load is the " +
-	"gate's own, so a retry recreates it, and the result still says nothing about the change.\n\n" +
-	"Kiln has stopped retrying this commit on its own. Cap the gate's parallelism: GOMAXPROCS and " +
+const selfOversubscribedRecovery = "In several runs in a row of this commit, the gate's own processes used most " +
+	"of the build machine's CPU while its load went past the oversubscription threshold. The load is " +
+	"most likely the gate's own, so a retry recreates it, and the result still says nothing about the " +
+	"change.\n\n" +
+	"Kiln now retries this commit only once a day. Cap the gate's parallelism: GOMAXPROCS and " +
 	"`go test -p` for Go, a test runner's worker count, or `parallel: false` in the warden config, " +
 	"then push. A new commit, or a change to kiln, its tools or the pipeline, is gated again. " +
 	"To retry this commit as it is, run `kiln run --ref <ref>` on the box. " +

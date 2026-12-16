@@ -174,7 +174,7 @@ const inconclusiveRef = "refs/pull/62/head"
 func TestOnlyConsecutiveGateDrivenInconclusivesStopTheRetries(t *testing.T) {
 	const ref = inconclusiveRef
 	t0 := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
-	later := t0.Add(24 * time.Hour)
+	later := t0.Add(12 * time.Hour)
 
 	t.Run("at the bound", func(t *testing.T) {
 		s := store.NewMemory()
@@ -183,6 +183,16 @@ func TestOnlyConsecutiveGateDrivenInconclusivesStopTheRetries(t *testing.T) {
 		}
 		if verdict, _ := Decide(s, sha, ref, later, "inputs-a"); verdict != Stopped {
 			t.Errorf("verdict = %v, want Stopped", verdict)
+		}
+	})
+	t.Run("a day after the last run", func(t *testing.T) {
+		s := store.NewMemory()
+		for i := range SelfOversubscribedLimit {
+			saveInconclusive(t, s, sha, true, t0.Add(time.Duration(i)*time.Hour))
+		}
+		last := t0.Add(time.Duration(SelfOversubscribedLimit-1) * time.Hour)
+		if verdict, _ := Decide(s, sha, ref, last.Add(SettledRetry+time.Minute), "inputs-a"); verdict != Build {
+			t.Errorf("verdict = %v, want Build: a misread load is rechecked daily", verdict)
 		}
 	})
 	t.Run("one short of the bound", func(t *testing.T) {

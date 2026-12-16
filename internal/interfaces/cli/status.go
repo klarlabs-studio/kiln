@@ -153,11 +153,12 @@ func printStatus(io IO, r *run.Run) {
 		io.printf("error   %s\n", r.Error)
 	}
 	if r.Load != nil {
-		whose := "already there when the gate started: other work on the machine"
+		whose := "other work on the machine"
 		if r.Load.GateDriven {
-			whose = "the machine was quiet when the gate started: likely the gate's own parallelism"
+			whose = "the gate's own parallelism"
 		}
-		io.printf("load    %.1f per core at the gate's start, peaked at %.1f (%s)\n", r.Load.Start, r.Load.Peak, whose)
+		io.printf("load    %.1f per core at the gate's start, peaked at %.1f; the gate used %.0f%% of the CPU (%s)\n",
+			r.Load.Start, r.Load.Peak, 100*r.Load.GateShare, whose)
 	}
 	io.printf("started %s\n", r.StartedAt.Format(time.RFC3339))
 	if !r.FinishedAt.IsZero() {

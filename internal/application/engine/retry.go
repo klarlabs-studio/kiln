@@ -36,8 +36,9 @@ const (
 	// Stopped means the gate drove the machine past the oversubscription
 	// threshold by itself and failed SelfOversubscribedLimit times in a row
 	// for this commit under these inputs (#211). A retry would recreate the
-	// load, so the watch loop leaves it until the commit or its inputs
-	// change; the owner can still run it by hand.
+	// load, so the watch loop waits for the commit or its inputs to change,
+	// and rechecks daily like Settled in case the load was misread. The
+	// owner can still run it by hand.
 	Stopped
 )
 
@@ -106,7 +107,10 @@ func decideRetry(s ports.Ledger, sha, ref string, now time.Time, inputs string, 
 	}
 
 	if gateDrivenStreak(s, sha, ref, inputs, "") >= SelfOversubscribedLimit {
-		return Stopped, 0
+		if due := last.Add(SettledRetry); now.Before(due) {
+			return Stopped, due.Sub(now)
+		}
+		return Build, 0
 	}
 
 	if latest.Cause == run.CauseCommit && latest.Inputs != "" {
@@ -213,11 +217,14 @@ func streakIn(runs []*run.Run, sha, ref, inputs, skip string) int {
 	return n
 }
 
-// StoppedBySelfLoad lists the commits whose latest run ended a streak of
-// SelfOversubscribedLimit gate-driven inconclusives: the ones the watch loop
-// no longer retries on its own while their inputs stay the same (#211). One
-// run per commit and ref, the latest, so a reader sees the peak and the fix.
-func StoppedBySelfLoad(s ports.Ledger) []*run.Run {
+// StoppedBySelfLoad lists the refs whose current head is paused because its
+// gate oversubscribes the machine by itself: the latest run of the ref ended a
+// streak of SelfOversubscribedLimit gate-driven inconclusives under inputs,
+// the current fingerprint, less than SettledRetry before now (#211). An older
+// head of a ref, a ref the watch loop stopped seeing (a closed pull request),
+// or a commit whose inputs have changed since is not listed: none of them is
+// being held back.
+func StoppedBySelfLoad(s ports.Ledger, inputs string, now time.Time) []*run.Run {
 	if s == nil {
 		return nil
 	}
@@ -225,26 +232,27 @@ func StoppedBySelfLoad(s ports.Ledger) []*run.Run {
 	if err != nil {
 		return nil
 	}
-	type key struct{ sha, ref string }
-	latest := map[key]*run.Run{}
-	var order []key
+	latest := map[string]*run.Run{}
+	var refs []string
 	for _, r := range runs {
 		if r == nil || !r.Phase.Terminal() {
 			continue
 		}
-		k := key{r.SHA, r.Ref}
-		prev, ok := latest[k]
+		prev, ok := latest[r.Ref]
 		if !ok {
-			order = append(order, k)
+			refs = append(refs, r.Ref)
 		}
 		if !ok || finished(r).After(finished(prev)) {
-			latest[k] = r
+			latest[r.Ref] = r
 		}
 	}
 	var out []*run.Run
-	for _, k := range order {
-		r := latest[k]
-		if r.Load != nil && r.Load.GateDriven && streakIn(runs, k.sha, k.ref, r.Inputs, "") >= SelfOversubscribedLimit {
+	for _, ref := range refs {
+		r := latest[ref]
+		if r.Load == nil || !r.Load.GateDriven || !now.Before(finished(r).Add(SettledRetry)) {
+			continue
+		}
+		if streakIn(runs, r.SHA, ref, inputs, "") >= SelfOversubscribedLimit {
 			out = append(out, r)
 		}
 	}

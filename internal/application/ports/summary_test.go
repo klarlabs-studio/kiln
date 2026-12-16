@@ -48,7 +48,7 @@ func TestProveSummarySaysAnOverloadedResultIsInconclusive(t *testing.T) {
 	}
 }
 
-// A gate kiln stopped retrying because it oversubscribes the machine by itself
+// A gate kiln retries only daily because it oversubscribes the machine by itself
 // stays red and says what fixes it: the gate's parallelism, not the change
 // and not the machine (#211).
 func TestProveSummaryNamesTheGateWhenItOversubscribesTheMachineItself(t *testing.T) {
@@ -63,7 +63,7 @@ func TestProveSummaryNamesTheGateWhenItOversubscribesTheMachineItself(t *testing
 	if !strings.Contains(title, "inconclusive") || !strings.Contains(title, "by itself") {
 		t.Errorf("title = %q, want it inconclusive and caused by the gate", title)
 	}
-	for _, want := range []string{"7.0", "stopped retrying", "parallelism", "go test -p", "kiln run"} {
+	for _, want := range []string{"7.0", "only once a day", "parallelism", "go test -p", "kiln run"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("body should mention %q:\n%s", want, body)
 		}

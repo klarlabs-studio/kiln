@@ -1,6 +1,9 @@
 package ports
 
-import "errors"
+import (
+	"errors"
+	"time"
+)
 
 // MachineLoad reads how busy the machine is: the one-minute load average
 // divided by the number of CPUs. 1.0 is every core busy; 7.0 is seven
@@ -35,3 +38,17 @@ var ErrSelfOversubscribed = errors.New("gate result inconclusive: the gate overs
 // Like ErrNoBuildSlot it is not a failure of the work that asked: nothing ran
 // and nothing is recorded, so the next tick builds the commit.
 var ErrMachineLoaded = errors.New("machine load at or above the start threshold")
+
+// GateCPU reads the CPU time used by this process's finished children, and
+// the machine's CPU count. Read before and after a gate, the difference is
+// the CPU the gate's own process tree used once it has exited (#211): what
+// separates a gate that loads the machine by itself from one that ran while
+// other work did.
+//
+// A process-wide figure: work this process runs beside the gate is counted
+// with it. One build slot per machine (KILN_MAX_PARALLEL=1) keeps that to the
+// gate.
+type GateCPU interface {
+	ChildrenCPU() (time.Duration, error)
+	CPUs() int
+}

@@ -9,18 +9,19 @@ All notable changes to kiln are documented here. The format follows
 ### Fixed
 
 - **A gate that oversubscribes the machine by itself is no longer retried
-  forever.** Kiln could not tell load the gate caused from other work, so a
-  gate whose own parallelism took a quiet machine past
-  `KILN_OVERSUBSCRIBED_LOAD` came back inconclusive and was retried every
-  hour, recreating the load each time (lexora: 20 runs in 7 hours). Kiln now
-  records the load when the gate starts as well as its peak. Load that was
-  already there is other work, and the run is retried as before. After 3
-  inconclusive runs in a row of one commit, under the same inputs, that
-  started on a quiet machine, the watch loop stops retrying the commit. The
-  check then reads "gate inconclusive: the gate oversubscribes the machine by
-  itself" and names the fix: cap the gate's parallelism. It stays red. A new
-  commit or new inputs are gated again, and `kiln run` still retries by hand.
-  `kiln status` shows the load and doctor lists the stopped commits (#211).
+  every hour.** Kiln could not tell load the gate caused from other work, so a
+  gate whose own parallelism took the machine past `KILN_OVERSUBSCRIBED_LOAD`
+  came back inconclusive and was retried every hour, recreating the load each
+  time (lexora: 20 runs in 7 hours). Kiln now measures the CPU the gate's own
+  process tree used. A run counts against the gate only when the machine was
+  below the threshold at the start and the gate used at least half of its CPU.
+  Other work's load, even when it arrives mid-gate, is retried as before.
+  After 3 such runs in a row of one commit, under the same inputs, the watch
+  loop rechecks the commit only once a day. The check reads "gate
+  inconclusive: the gate oversubscribes the machine by itself", names the fix
+  (cap the gate's parallelism) and stays red. A new commit or new inputs are
+  gated again, and `kiln run` still retries by hand. `kiln status` shows the
+  load and the gate's share; doctor lists the held-back heads (#211).
 - **A deferred build keeps its place in the machine's line.** A watcher that
   waited its bound and deferred gave up its turn. Its next tick joined at the
   back, so an eligible pull request could be passed over tick after tick

@@ -338,8 +338,9 @@ func printTick(io IO, res watch.Result, dryRun bool) {
 	for _, wait := range res.Waiting {
 		if wait.Stopped {
 			io.printf("stop    %-24s %s (inconclusive %d times: the gate oversubscribes the machine by itself; "+
-				"cap its parallelism and push, or kiln run --ref %s)\n",
-				wait.Job.Label, run.ShortSHA(wait.Job.SHA), engine.SelfOversubscribedLimit, wait.Job.Ref)
+				"cap its parallelism and push, or kiln run --ref %s; %s)\n",
+				wait.Job.Label, run.ShortSHA(wait.Job.SHA), engine.SelfOversubscribedLimit, wait.Job.Ref,
+				engine.DescribeBackoff(wait.Retry))
 			continue
 		}
 		why := "failed recently"

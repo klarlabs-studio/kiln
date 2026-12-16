@@ -137,11 +137,15 @@ type Load struct {
 	Start float64 `json:"start"`
 	// Peak is the highest reading while it ran.
 	Peak float64 `json:"peak"`
-	// GateDriven says the machine was below the oversubscription threshold
-	// when the gate started and reached it while the gate ran: the gate
-	// itself is the likely source. Likely, not certain, since other work can
-	// start alongside it; so one such run is retried like any other
-	// inconclusive, and only a run of them on one commit stops the retries.
+	// GateShare is the share of the machine's CPU the gate's own process
+	// tree used over the gate: 1.0 is every core, all the gate's. Zero when
+	// it could not be read.
+	GateShare float64 `json:"gate_share,omitempty"`
+	// GateDriven says the gate itself drove the load: the machine was below
+	// the oversubscription threshold when the gate started, and the gate's
+	// own processes used at least half its CPU. One such run is retried like
+	// any other inconclusive; only a run of them on one commit pauses the
+	// retries.
 	GateDriven bool `json:"gate_driven,omitempty"`
 }
 

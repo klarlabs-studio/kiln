@@ -118,14 +118,22 @@ machine's only build slot. A retry recreated the load every time.
 
 ### Options
 
-1. **Subtract the gate's own load.** Read the CPU time of the gate's process
-   tree and judge only the rest. The load average counts runnable processes,
-   not CPU time, so the two do not subtract cleanly, and warden's tree spans
-   compilers, test binaries and npm. Precise in theory, fragile in practice.
-2. **Compare the load at the start with the peak.** The engine already reads
-   the load when the gate starts. Below the threshold then and at or above it
-   later means the load most likely came with the gate. Other work that
-   starts alongside it looks the same, so one such run proves nothing.
+1. **Compare the load at the start with the peak.** Below the threshold at
+   the start and at or above it later looks like the gate. But admission only
+   starts a gate below `KILN_ADMIT_LOAD` (2 per core), so nearly every watch
+   run starts quiet by construction. Other work arriving mid-gate (agent test
+   runs at 3.3–3.7 per core, #190's 2026-12-15 measurement) would read as the
+   gate's. Not enough on its own.
+2. **Measure the gate's own CPU.** `getrusage(RUSAGE_CHILDREN)` before and
+   after the gate gives the CPU time of the gate's process tree once it has
+   exited, since each process folds in the children it reaped. Divided by
+   the gate's wall time and the machine's cores, that is the gate's share of
+   the machine. It cannot be subtracted from the load average, which counts
+   runnable processes rather than CPU time. It does separate the two cases:
+   a gate that saturates the machine by itself has a share near 1, and a
+   modest gate beside heavy other work gets a small slice. The figure covers
+   the whole kiln process, so work kiln runs beside the gate counts with it.
+   One build slot per machine keeps that to the gate.
 3. **Bound the inconclusives per commit.** Stop after N in a row, whatever the
    load's source. Simple, but it would also stop a sound commit on a machine
    that is busy with other work for an afternoon, which is exactly the case
@@ -133,35 +141,53 @@ machine's only build slot. A retry recreated the load every time.
 
 ### Decision
 
-Options 2 and 3 together. Each run records `load.start`, `load.peak` and
-`load.gate_driven` (start below the threshold, peak at or above it). Only an
-unbroken run of `SelfOversubscribedLimit` (3) gate-driven inconclusives of one
-commit on one ref, under the same inputs fingerprint, stops the retries:
+All three, each covering another's gap. Each inconclusive run records
+`load.start`, `load.peak`, `load.gate_share` and `load.gate_driven`. A run is
+gate-driven when the machine was below the threshold at the start (option 1
+rules runs out but decides nothing) **and** the gate's own processes used at
+least `SelfLoadShare` (half) of the machine's CPU over the gate (option 2
+decides). A share that cannot be read is not gate-driven. Only an unbroken
+run of `SelfOversubscribedLimit` (3) gate-driven inconclusives of one commit
+on one ref, under the same inputs fingerprint, pauses the retries (option 3):
 
 - The run that reaches the bound fails with `ErrSelfOversubscribed`, which
   wraps `ErrOversubscribed`: still `CauseEnvironment`, still red. The check
   reads "gate inconclusive: the gate oversubscribes the machine by itself" and
   names the fix (cap the gate's parallelism) and the hand retry. It never
   turns into a pass.
-- `Decide` returns `Stopped`. The watch loop reports the commit as stopped
-  each tick and does not run it, with no daily recheck: the evidence is the
-  same until something changes.
+- `Decide` returns `Stopped` and the watch loop holds the commit for
+  `SettledRetry` (24 hours), as for a commit the gate rejected. A misread is
+  never sticky: the daily recheck runs the gate again.
 - A new commit, a changed inputs fingerprint (kiln, tool versions, pipeline),
-  an inconclusive whose load was already high at the start, or any other
-  result in between, starts the count again.
+  an inconclusive that was not gate-driven, or any other result in between,
+  starts the count again.
 - `kiln run` does not consult `Decide`, so the owner can always retry.
-- `kiln status` shows the two readings; `kiln doctor` lists stopped commits.
+- `kiln status` shows the readings. `kiln doctor` lists refs whose current
+  head is held back under the current fingerprint. It skips older heads, refs
+  not run in the last day (a closed pull request) and commits whose inputs
+  have changed.
 
-Three because the backoff spaces them 15 and 30 minutes apart: three quiet
-starts followed by the same overload is the gate, not a coincidence, and it
-costs about an hour instead of a day of slots.
+Half the machine: lexora's gate kept a 10-core Mac at 3.1–8.7 runnable
+processes per core by itself, so it held every core. A gate running four
+processes beside 35 of others gets about a tenth. Three runs because the
+backoff spaces them 15 and 30 minutes apart, which costs about an hour of
+slots, not a day of them.
+
+The start reading is the one-minute average taken just before the gate, after
+the checkout and setup, so it lags. That is acceptable because it only rules
+runs out; the gate's CPU decides.
 
 ### Consequences
 
-- A gate like lexora's costs three runs, not twenty, and its check says what
-  to change. Its parallelism cap is a repository change (lexora#62).
-- A sound commit on a machine busy with other work is retried as before.
-- Bad luck three times in a row (other work starting with each gate) stops a
-  commit wrongly. The check and doctor say how to retry it by hand.
+- A gate like lexora's costs three runs and then one a day, not one an hour,
+  and its check says what to change. Its parallelism cap is a repository
+  change (lexora#62).
+- A sound commit on a machine busy with other work is retried as before, even
+  when that work arrives after the gate started.
+- A gate that is heavy *and* runs beside heavy other work can be counted.
+  Its own load is then a real part of the problem, and the daily recheck and
+  `kiln run` still apply.
+- On a system without `getrusage`, no run is gate-driven, and the behaviour
+  is the original decision's.
 - A cap that lives in the repository, not in the pipeline, needs a new
   commit to take effect, which resets the count anyway.

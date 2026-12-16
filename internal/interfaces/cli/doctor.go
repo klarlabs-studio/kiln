@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"go.klarlabs.de/kiln/internal/application/engine"
 	"go.klarlabs.de/kiln/internal/application/ports"
@@ -126,8 +127,8 @@ func (r *doctorReport) collect(ctx context.Context, deps *boot.Deps, sha, ref st
 
 	r.section("pipeline")
 	r.checkGate(deps)
-	if deps.Store != nil {
-		r.checkGateLoad(deps.Store)
+	if deps.Store != nil && deps.Engine != nil {
+		r.checkGateLoad(deps.Store, deps.Engine.Inputs(deps.Pipeline), time.Now())
 	}
 	r.checkPipeline(deps)
 
@@ -230,14 +231,14 @@ func (r *doctorReport) checkGate(deps *boot.Deps) {
 // checkGateLoad warns about commits the watch loop stopped retrying because
 // their gate took a quiet machine past KILN_OVERSUBSCRIBED_LOAD by itself, run
 // after run (#211). The fix is in the gate, so it belongs beside the gate.
-func (r *doctorReport) checkGateLoad(ledger ports.Ledger) {
-	for _, stopped := range engine.StoppedBySelfLoad(ledger) {
+func (r *doctorReport) checkGateLoad(ledger ports.Ledger, inputs string, now time.Time) {
+	for _, stopped := range engine.StoppedBySelfLoad(ledger, inputs, now) {
 		r.warn("gate oversubscribes the machine by itself: %s %s came back inconclusive %d times in a row "+
-			"(load %.1f per core at the start, peak %.1f), so kiln stopped retrying it; cap the gate's "+
-			"parallelism (GOMAXPROCS, go test -p, a test runner's workers, or parallel: false) and push, "+
-			"or retry it with kiln run --ref %s",
+			"(peak load %.1f per core, the gate's own processes %.0f%% of the CPU), so kiln retries it only "+
+			"once a day; cap the gate's parallelism (GOMAXPROCS, go test -p, a test runner's workers, or "+
+			"parallel: false) and push, or retry it with kiln run --ref %s",
 			truncateRef(stopped.Ref), run.ShortSHA(stopped.SHA), engine.SelfOversubscribedLimit,
-			stopped.Load.Start, stopped.Load.Peak, stopped.Ref)
+			stopped.Load.Peak, 100*stopped.Load.GateShare, stopped.Ref)
 	}
 }
 
