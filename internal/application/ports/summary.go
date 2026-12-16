@@ -83,6 +83,13 @@ const oversubscribedRecovery = "The gate failed while the build machine was runn
 	"turns green once the gate passes. If it keeps coming back inconclusive, the machine is " +
 	"persistently overloaded: see docs/operating.md, \"Inconclusive: the machine was oversubscribed\"."
 
+// ReusedProofTitle is the prove check's title when another commit's proof
+// stands for this one (#191): the check names the commit that was proven, so
+// nobody reads it as this commit's own gate.
+func ReusedProofTitle(proven string) string {
+	return "gate satisfied by the proof of " + run.ShortSHA(proven) + " (identical tree)"
+}
+
 // ProveSummary renders the body of the prove check.
 func ProveSummary(skipped bool, reason string, err error) (Conclusion, string, string) {
 	switch {

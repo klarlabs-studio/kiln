@@ -126,6 +126,9 @@ type Env struct {
 	// PipelineFrom is KILN_PIPELINE_FROM: "" or "operator" (the box's
 	// checkout authors .kiln.yaml), or "commit" (ADR 0005).
 	PipelineFrom string
+	// ProofKey is KILN_PROOF_KEY: "" or "commit" (a proof covers its own
+	// commit only), or "tree" (#191, warden ADR 0010).
+	ProofKey string
 	// Repository is owner/name, used when the git remote is absent.
 	Repository string
 	// MCPAllowRun opts the MCP surface into push/tag runs (KILN_MCP_ALLOW_RUN=1).
@@ -217,6 +220,7 @@ func Load() Env {
 		GitHubAppKeyFile:        strings.TrimSpace(os.Getenv(VarGitHubAppKeyFile)),
 
 		PipelineFrom: loadPipelineFrom(os.Getenv(VarPipelineFrom)),
+		ProofKey:     loadProofKey(os.Getenv(VarProofKey)),
 
 		MCPAllowRun:   truthy(os.Getenv("KILN_MCP_ALLOW_RUN")),
 		Addr:          firstNonEmpty(os.Getenv("KILN_ADDR"), DefaultAddr),
