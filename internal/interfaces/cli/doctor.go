@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"go.klarlabs.de/kiln/internal/application/engine"
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/infrastructure/gitcred"
 	"go.klarlabs.de/kiln/internal/infrastructure/github"
@@ -17,6 +18,7 @@ import (
 
 	"go.klarlabs.de/kiln/internal/boot"
 	"go.klarlabs.de/kiln/internal/domain/config"
+	"go.klarlabs.de/kiln/internal/domain/run"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 	"go.klarlabs.de/kiln/internal/infrastructure/policyfile"
 	"go.klarlabs.de/kiln/internal/infrastructure/publish"
@@ -124,6 +126,9 @@ func (r *doctorReport) collect(ctx context.Context, deps *boot.Deps, sha, ref st
 
 	r.section("pipeline")
 	r.checkGate(deps)
+	if deps.Store != nil {
+		r.checkGateLoad(deps.Store)
+	}
 	r.checkPipeline(deps)
 
 	if !r.configOnly {
@@ -220,6 +225,20 @@ func (r *doctorReport) checkGate(deps *boot.Deps) {
 	}
 	r.warn("no .warden.yaml: the gate runs only warden's built-in credential scan, so a green " +
 		"Kiln / Prove means no tests ran — `warden init` writes one for this repository")
+}
+
+// checkGateLoad warns about commits the watch loop stopped retrying because
+// their gate took a quiet machine past KILN_OVERSUBSCRIBED_LOAD by itself, run
+// after run (#211). The fix is in the gate, so it belongs beside the gate.
+func (r *doctorReport) checkGateLoad(ledger ports.Ledger) {
+	for _, stopped := range engine.StoppedBySelfLoad(ledger) {
+		r.warn("gate oversubscribes the machine by itself: %s %s came back inconclusive %d times in a row "+
+			"(load %.1f per core at the start, peak %.1f), so kiln stopped retrying it; cap the gate's "+
+			"parallelism (GOMAXPROCS, go test -p, a test runner's workers, or parallel: false) and push, "+
+			"or retry it with kiln run --ref %s",
+			truncateRef(stopped.Ref), run.ShortSHA(stopped.SHA), engine.SelfOversubscribedLimit,
+			stopped.Load.Start, stopped.Load.Peak, stopped.Ref)
+	}
 }
 
 func (r *doctorReport) checkPipeline(deps *boot.Deps) {

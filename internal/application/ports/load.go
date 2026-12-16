@@ -21,6 +21,15 @@ type MachineLoad interface {
 // quieter machine.
 var ErrOversubscribed = errors.New("gate result inconclusive: the machine was oversubscribed")
 
+// ErrSelfOversubscribed reports an inconclusive gate whose load was its own:
+// the machine was below the threshold when the gate started, and the gate
+// took it past, as often as the bound allows for one commit under the same
+// inputs (#211). It wraps ErrOversubscribed, so it is still the box's failure
+// and still red. What changes is what happens next: a retry would recreate
+// the same load, so kiln stops retrying the commit on its own and names the
+// fix, which is the gate's parallelism.
+var ErrSelfOversubscribed = errors.New("gate result inconclusive: the gate oversubscribes the machine by itself")
+
 // ErrMachineLoaded reports that a build did not start because the machine's
 // load stayed at or above the start threshold for the whole admission wait.
 // Like ErrNoBuildSlot it is not a failure of the work that asked: nothing ran

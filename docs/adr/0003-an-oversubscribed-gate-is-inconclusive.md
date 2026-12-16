@@ -1,6 +1,7 @@
 # ADR 0003: A gate that fails on an oversubscribed machine is inconclusive
 
-- Status: accepted (2026-12-10, #115); amended the same day to add admission
+- Status: accepted (2026-12-10, #115); amended the same day to add admission;
+  amended 2026-12-16 to bound a gate's own load (#211)
 - Deciders: owner
 
 ## Context
@@ -88,7 +89,7 @@ other's gap.
 - A sound change no longer waits a day, or a person, after a load spike. It is
   retried in 15 minutes.
 - A commit whose *own* gate drives the load past the threshold and fails is
-  retried each hour instead of settling. It stays red throughout, so nothing
+  retried until the bound below stops it. It stays red throughout, so nothing
   merges on it. The box log shows the peak each time.
 - Load from elsewhere no longer starts a gate. Load that arrives once a gate
   has started still slows it and can time out a phase; attribution covers the
@@ -102,3 +103,65 @@ other's gap.
   attribution still covers its result.
 - Tasks (`Kiln / <task>`) are not covered. Their failures stay the commit's,
   as before.
+
+## Amendment: a gate's own load (#211, 2026-12-16)
+
+### Context
+
+The consequence above, "retried each hour instead of settling", turned out to
+mean forever. On 2026-12-15 lexora's gate (`parallel: true`, an uncapped
+`go test -race ./...`, golangci-lint, nox, `npm run check`, govulncheck) took
+a 10-core Mac to 3.1–8.7 per core by itself. Admission let each run start,
+because the machine was quiet, and attribution called each failure
+inconclusive. 20 of 22 runs in 7 hours ended that way, each holding the
+machine's only build slot. A retry recreated the load every time.
+
+### Options
+
+1. **Subtract the gate's own load.** Read the CPU time of the gate's process
+   tree and judge only the rest. The load average counts runnable processes,
+   not CPU time, so the two do not subtract cleanly, and warden's tree spans
+   compilers, test binaries and npm. Precise in theory, fragile in practice.
+2. **Compare the load at the start with the peak.** The engine already reads
+   the load when the gate starts. Below the threshold then and at or above it
+   later means the load most likely came with the gate. Other work that
+   starts alongside it looks the same, so one such run proves nothing.
+3. **Bound the inconclusives per commit.** Stop after N in a row, whatever the
+   load's source. Simple, but it would also stop a sound commit on a machine
+   that is busy with other work for an afternoon, which is exactly the case
+   the original decision retries.
+
+### Decision
+
+Options 2 and 3 together. Each run records `load.start`, `load.peak` and
+`load.gate_driven` (start below the threshold, peak at or above it). Only an
+unbroken run of `SelfOversubscribedLimit` (3) gate-driven inconclusives of one
+commit on one ref, under the same inputs fingerprint, stops the retries:
+
+- The run that reaches the bound fails with `ErrSelfOversubscribed`, which
+  wraps `ErrOversubscribed`: still `CauseEnvironment`, still red. The check
+  reads "gate inconclusive: the gate oversubscribes the machine by itself" and
+  names the fix (cap the gate's parallelism) and the hand retry. It never
+  turns into a pass.
+- `Decide` returns `Stopped`. The watch loop reports the commit as stopped
+  each tick and does not run it, with no daily recheck: the evidence is the
+  same until something changes.
+- A new commit, a changed inputs fingerprint (kiln, tool versions, pipeline),
+  an inconclusive whose load was already high at the start, or any other
+  result in between, starts the count again.
+- `kiln run` does not consult `Decide`, so the owner can always retry.
+- `kiln status` shows the two readings; `kiln doctor` lists stopped commits.
+
+Three because the backoff spaces them 15 and 30 minutes apart: three quiet
+starts followed by the same overload is the gate, not a coincidence, and it
+costs about an hour instead of a day of slots.
+
+### Consequences
+
+- A gate like lexora's costs three runs, not twenty, and its check says what
+  to change. Its parallelism cap is a repository change (lexora#62).
+- A sound commit on a machine busy with other work is retried as before.
+- Bad luck three times in a row (other work starting with each gate) stops a
+  commit wrongly. The check and doctor say how to retry it by hand.
+- A cap that lives in the repository, not in the pipeline, needs a new
+  commit to take effect, which resets the count anyway.

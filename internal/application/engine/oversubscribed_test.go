@@ -151,3 +151,116 @@ func TestOnlyAnOverloadedRejectionChangesItsCause(t *testing.T) {
 		})
 	}
 }
+
+// gateDrivesTheLoad is a gate that takes a quiet machine past the threshold
+// by itself and fails, the way lexora's unbounded `go test -race ./...`
+// did on 2026-12-15: 20 inconclusive runs in 7 hours (#211).
+func gateDrivesTheLoad(h *harness, load *fakeLoad) {
+	h.engine.Prover = ports.ProveFunc(func(context.Context, ports.ProveRequest) error {
+		h.proved++
+		load.set(7)
+		time.Sleep(30 * time.Millisecond)
+		load.set(0.5)
+		return fmt.Errorf("%w: warden run pre-push --attest-only: exit 1", ports.ErrGateFailed)
+	})
+}
+
+// A gate that drives the load past the threshold by itself recreates that
+// load on every retry. After SelfOversubscribedLimit such runs of one commit
+// under the same inputs, kiln stops retrying it on its own and says why and
+// what fixes it, instead of looping. It never becomes a pass.
+func TestAGateThatOversubscribesTheMachineByItselfStopsBeingRetried(t *testing.T) {
+	load := &fakeLoad{perCore: 0.5}
+	h := loadHarness(t, load)
+	gateDrivesTheLoad(h, load)
+	request := req(t, isolation.EventPullRequest, false, "refs/pull/62/head")
+
+	for i := 1; i < SelfOversubscribedLimit; i++ {
+		got, err := h.engine.Execute(t.Context(), request)
+		if !errors.Is(err, ports.ErrOversubscribed) || errors.Is(err, ports.ErrSelfOversubscribed) {
+			t.Fatalf("run %d: err = %v, want an ordinary inconclusive below the bound", i, err)
+		}
+		if got.Load == nil || !got.Load.GateDriven || got.Load.Start != 0.5 || got.Load.Peak != 7 {
+			t.Fatalf("run %d: Load = %+v, want the quiet start and the peak recorded as gate-driven", i, got.Load)
+		}
+		if verdict, _ := Decide(h.store, got.SHA, got.Ref, time.Now(), got.Inputs); verdict != Backoff {
+			t.Fatalf("run %d: Decide = %v, want Backoff below the bound", i, verdict)
+		}
+	}
+
+	got, err := h.engine.Execute(t.Context(), request)
+
+	if !errors.Is(err, ports.ErrSelfOversubscribed) || !errors.Is(err, ports.ErrOversubscribed) {
+		t.Fatalf("err = %v, want ErrSelfOversubscribed at the bound", err)
+	}
+	if got.Phase != run.PhaseFailed || got.Cause != run.CauseEnvironment {
+		t.Errorf("Phase = %q, Cause = %q: still a failed run the commit is not blamed for", got.Phase, got.Cause)
+	}
+	if c, _ := h.checks.Conclusions(ports.NameProve); c != ports.ConclusionFailure {
+		t.Errorf("prove check = %s, want failure: an inconclusive is never a pass", c)
+	}
+	if title := proveTitle(h); !strings.Contains(title, "by itself") {
+		t.Errorf("prove check title = %q, want it to name the gate as the cause", title)
+	}
+	if !strings.Contains(err.Error(), "parallelism") || !strings.Contains(err.Error(), "kiln run") {
+		t.Errorf("err should name the fix and the hand retry: %v", err)
+	}
+	for _, later := range []time.Duration{0, RetryCap, SettledRetry, 7 * SettledRetry} {
+		if verdict, _ := Decide(h.store, got.SHA, got.Ref, time.Now().Add(later), got.Inputs); verdict != Stopped {
+			t.Errorf("Decide after %s = %v, want Stopped", later, verdict)
+		}
+	}
+
+	// The owner's retry still runs the gate: `kiln run` does not ask Decide.
+	before := h.proved
+	if _, err := h.engine.Execute(t.Context(), request); !errors.Is(err, ports.ErrSelfOversubscribed) {
+		t.Errorf("hand retry: err = %v", err)
+	}
+	if h.proved != before+1 {
+		t.Errorf("hand retry ran the gate %d times, want once", h.proved-before)
+	}
+}
+
+// Load that was already there when the gate started is someone else's, so a
+// retry on a quieter machine is the right answer however often it happens.
+func TestAGateFailingOnAMachineBusyWithOthersKeepsBeingRetried(t *testing.T) {
+	load := &fakeLoad{perCore: 7}
+	h := loadHarness(t, load)
+	h.proveErr = ports.ErrGateFailed
+	request := req(t, isolation.EventPullRequest, false, "refs/pull/251/head")
+
+	for i := range SelfOversubscribedLimit + 2 {
+		got, err := h.engine.Execute(t.Context(), request)
+		if !errors.Is(err, ports.ErrOversubscribed) || errors.Is(err, ports.ErrSelfOversubscribed) {
+			t.Fatalf("run %d: err = %v, want an ordinary inconclusive", i+1, err)
+		}
+		if got.Load == nil || got.Load.GateDriven {
+			t.Fatalf("run %d: Load = %+v, want it recorded as not gate-driven", i+1, got.Load)
+		}
+		if verdict, _ := Decide(h.store, got.SHA, got.Ref, time.Now().Add(RetryCap+time.Minute), got.Inputs); verdict != Build {
+			t.Fatalf("run %d: Decide = %v, want Build after the backoff", i+1, verdict)
+		}
+	}
+}
+
+// The count is per commit: a new push is a new gate, and may be the one that
+// capped its parallelism.
+func TestANewCommitStartsTheCountAgain(t *testing.T) {
+	load := &fakeLoad{perCore: 0.5}
+	h := loadHarness(t, load)
+	gateDrivesTheLoad(h, load)
+	request := req(t, isolation.EventPullRequest, false, "refs/pull/62/head")
+	for range SelfOversubscribedLimit {
+		_, _ = h.engine.Execute(t.Context(), request)
+	}
+
+	request.SHA = "1111111111111111111111111111111111111111"
+	got, err := h.engine.Execute(t.Context(), request)
+
+	if errors.Is(err, ports.ErrSelfOversubscribed) {
+		t.Fatalf("err = %v: a new commit's first inconclusive is not past the bound", err)
+	}
+	if verdict, _ := Decide(h.store, got.SHA, got.Ref, time.Now().Add(RetryCap+time.Minute), got.Inputs); verdict != Build {
+		t.Errorf("Decide for the new commit = %v, want Build", verdict)
+	}
+}

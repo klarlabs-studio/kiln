@@ -451,8 +451,8 @@ func (e *Engine) doProve(
 			})
 		})
 		timing(r).Gate = time.Since(gateStarted).Round(time.Second).String()
-		peak, seen := load.finish(e.Load)
-		err = e.attributeLoad(err, peak, seen)
+		r.Load, err = e.attributeLoad(err, load.finish(e.Load))
+		err = e.boundSelfLoad(err, r)
 	}
 
 	if errors.Is(err, ports.ErrGatePassedUnpublished) {

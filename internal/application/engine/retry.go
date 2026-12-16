@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
@@ -32,7 +33,20 @@ const (
 	// failed, under the same inputs: try Engine.Republish, which needs no
 	// build slot, before the gate (#188).
 	Republish
+	// Stopped means the gate drove the machine past the oversubscription
+	// threshold by itself and failed SelfOversubscribedLimit times in a row
+	// for this commit under these inputs (#211). A retry would recreate the
+	// load, so the watch loop leaves it until the commit or its inputs
+	// change; the owner can still run it by hand.
+	Stopped
 )
+
+// SelfOversubscribedLimit is how many inconclusive runs in a row of one
+// commit, under the same inputs, whose load the gate drove itself, stop the
+// automatic retries. One or two can be bad luck: other work that started
+// alongside the gate looks the same. Three, 15 and 30 minutes apart on the
+// backoff, is the gate. lexora ran 20 in 7 hours before this bound (#211).
+const SelfOversubscribedLimit = 3
 
 // SettledRetry is how long a commit that failed on its own merits waits when
 // its inputs stay the same. Not forever: the verdict "this is the commit's
@@ -89,6 +103,10 @@ func decideRetry(s ports.Ledger, sha, ref string, now time.Time, inputs string, 
 	failures, last, latest := failureHistory(s, sha, ref)
 	if failures == 0 {
 		return Build, 0
+	}
+
+	if gateDrivenStreak(s, sha, ref, inputs, "") >= SelfOversubscribedLimit {
+		return Stopped, 0
 	}
 
 	if latest.Cause == run.CauseCommit && latest.Inputs != "" {
@@ -160,6 +178,84 @@ func failureHistory(s ports.Ledger, sha, ref string) (int, time.Time, *run.Run) 
 		}
 	}
 	return count, last, latest
+}
+
+// gateDrivenStreak counts the latest finished runs of sha on ref, newest
+// first, that were inconclusive under load the gate drove itself under
+// inputs, up to the first that was not. A run still in progress, and the run
+// with id skip, are passed over.
+func gateDrivenStreak(s ports.Ledger, sha, ref, inputs, skip string) int {
+	if s == nil {
+		return 0
+	}
+	runs, err := s.List()
+	if err != nil {
+		return 0
+	}
+	return streakIn(runs, sha, ref, inputs, skip)
+}
+
+func streakIn(runs []*run.Run, sha, ref, inputs, skip string) int {
+	var mine []*run.Run
+	for _, r := range runs {
+		if r != nil && r.SHA == sha && r.Ref == ref && r.ID != skip && r.Phase.Terminal() {
+			mine = append(mine, r)
+		}
+	}
+	slices.SortStableFunc(mine, func(a, b *run.Run) int { return finished(b).Compare(finished(a)) })
+	n := 0
+	for _, r := range mine {
+		if r.Phase != run.PhaseFailed || r.Load == nil || !r.Load.GateDriven || r.Inputs != inputs {
+			break
+		}
+		n++
+	}
+	return n
+}
+
+// StoppedBySelfLoad lists the commits whose latest run ended a streak of
+// SelfOversubscribedLimit gate-driven inconclusives: the ones the watch loop
+// no longer retries on its own while their inputs stay the same (#211). One
+// run per commit and ref, the latest, so a reader sees the peak and the fix.
+func StoppedBySelfLoad(s ports.Ledger) []*run.Run {
+	if s == nil {
+		return nil
+	}
+	runs, err := s.List()
+	if err != nil {
+		return nil
+	}
+	type key struct{ sha, ref string }
+	latest := map[key]*run.Run{}
+	var order []key
+	for _, r := range runs {
+		if r == nil || !r.Phase.Terminal() {
+			continue
+		}
+		k := key{r.SHA, r.Ref}
+		prev, ok := latest[k]
+		if !ok {
+			order = append(order, k)
+		}
+		if !ok || finished(r).After(finished(prev)) {
+			latest[k] = r
+		}
+	}
+	var out []*run.Run
+	for _, k := range order {
+		r := latest[k]
+		if r.Load != nil && r.Load.GateDriven && streakIn(runs, k.sha, k.ref, r.Inputs, "") >= SelfOversubscribedLimit {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func finished(r *run.Run) time.Time {
+	if r.FinishedAt.IsZero() {
+		return r.StartedAt
+	}
+	return r.FinishedAt
 }
 
 // causeOf attributes a failure. Only errors that positively say the change was

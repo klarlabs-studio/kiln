@@ -336,6 +336,12 @@ func printTick(io IO, res watch.Result, dryRun bool) {
 		io.printf("skip    %-24s %s (already built)\n", job.Label, run.ShortSHA(job.SHA))
 	}
 	for _, wait := range res.Waiting {
+		if wait.Stopped {
+			io.printf("stop    %-24s %s (inconclusive %d times: the gate oversubscribes the machine by itself; "+
+				"cap its parallelism and push, or kiln run --ref %s)\n",
+				wait.Job.Label, run.ShortSHA(wait.Job.SHA), engine.SelfOversubscribedLimit, wait.Job.Ref)
+			continue
+		}
 		why := "failed recently"
 		if wait.Settled {
 			why = "failed on this commit, waiting for a change"
