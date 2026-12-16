@@ -47,6 +47,13 @@ func newFixture(t *testing.T) *fixture {
 
 	upstream := gittest.New(t)
 	upstream.Commit("first", "app.txt", "one\n")
+	return newFixtureOf(t, upstream)
+}
+
+// newFixtureOf is a watcher over a new clone of upstream: one more checkout
+// of the same repository.
+func newFixtureOf(t *testing.T, upstream *gittest.Repo) *fixture {
+	t.Helper()
 	local := upstream.Clone(t)
 
 	f := &fixture{upstream: upstream, local: local, store: store.NewMemory()}

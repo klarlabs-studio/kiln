@@ -1,6 +1,8 @@
 package admission
 
 import (
+	"context"
+	"errors"
 	"math"
 	"os"
 	"slices"
@@ -133,3 +135,62 @@ type atomicLoad struct{ bits atomic.Uint64 }
 
 func (l *atomicLoad) set(f float64) { l.bits.Store(math.Float64bits(f)) }
 func (l *atomicLoad) get() float64  { return math.Float64frombits(l.bits.Load()) }
+
+func keyedEntry(repo string) ports.QueueEntry {
+	return ports.QueueEntry{
+		Holder: "kiln watch /boxes/" + repo, Repo: "org/" + repo, Ref: "refs/pull/1/head",
+		SHA: repo + "-sha", Priority: ports.PriorityChange,
+	}
+}
+
+func deferral(t *testing.T, err error) *Deferral {
+	t.Helper()
+	var d *Deferral
+	if !errors.As(err, &d) {
+		t.Fatalf("err = %v, want a *Deferral", err)
+	}
+	return d
+}
+
+// A keyed build whose wait runs out, or whose box is stopped while it waits,
+// keeps its place for its next attempt (#180).
+func TestOnTheRealLocksADeferredOrStoppedBuildKeepsItsPlace(t *testing.T) {
+	dir := t.TempDir()
+	outside, err := lock.NewSlots(dir, 1).TryAcquire("kiln run /elsewhere")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = outside.Release() }()
+	g := Gate{
+		Slots: lock.NewSlots(dir, 1), Queue: lock.NewQueue(lock.QueueDirFor(dir)),
+		SlotWait: 10 * time.Millisecond, Poll: time.Millisecond,
+	}
+
+	_, err = g.Admit(t.Context(), keyedEntry("a"))
+	if d := deferral(t, err); !d.Kept || d.Place != 0 || !errors.Is(err, ports.ErrNoBuildSlot) {
+		t.Errorf("a: %+v, want kept, first in line, no slot", d)
+	}
+
+	// B's box is stopped while it waits.
+	ctx, cancel := context.WithCancel(t.Context())
+	time.AfterFunc(20*time.Millisecond, cancel)
+	long := g
+	long.SlotWait = time.Minute
+	if _, err := long.Admit(ctx, keyedEntry("b")); !errors.Is(err, context.Canceled) {
+		t.Fatalf("b: %v, want context.Canceled", err)
+	}
+
+	// Both come back in their places; a newcomer is behind them.
+	for i, repo := range []string{"a", "b", "c"} {
+		_, err := g.Admit(t.Context(), keyedEntry(repo))
+		if d := deferral(t, err); d.Place != i {
+			t.Errorf("%s is %d in line, want %d", repo, d.Place, i)
+		}
+	}
+
+	// An unkeyed build keeps nothing.
+	_, err = g.Admit(t.Context(), ports.QueueEntry{Holder: "kiln run"})
+	if d := deferral(t, err); d.Kept {
+		t.Errorf("an unkeyed build kept a place: %+v", d)
+	}
+}

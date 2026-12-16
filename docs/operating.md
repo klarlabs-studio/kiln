@@ -240,18 +240,64 @@ So builds also take a **machine build slot**. `KILN_MAX_PARALLEL` (default
 repository lock it is released by the kernel when a build dies however it
 dies. A slot is held around the build only — fetching and discovery are free.
 
-Builds waiting to start wait **in line**, first come first served, across every
-repository and process of the user: one `flock`ed ticket per waiting build in
-`<slot dir>/queue`, numbered by a counter kept there (not the clock, so a clock
-stepped back cannot let a newcomer in ahead). Only the build at the head of
-the line takes a slot; a build that joins later, or happens to look the moment
-a slot frees, does not start ahead of one that has waited. A box with a backlog
-gives its slot back after each job and rejoins at the back, so the boxes on a
-machine take turns. A ticket whose process dies leaves the line with it.
+Builds waiting to start wait **in line**, across every repository and process
+of the user: one file per place in `<slot dir>/queue`, numbered by a counter
+kept there (not the clock, so a clock stepped back cannot let a newcomer in
+ahead). Only the build at the head of the line takes a slot; a build that joins
+later, or happens to look the moment a slot frees, does not start ahead of one
+that has waited.
+
+The line is ordered by priority first, then by place:
+
+- **The default branch and release tags go ahead of pull requests.** Every
+  pull request is measured against the default branch, and tags ship.
+- **A place belongs to a revision of a ref, not to the process waiting in it.**
+  A build whose wait runs out, a job a tick defers without waiting, or a box
+  stopped or killed while it waits keeps its place as a *reservation*. The
+  next time that ref asks, it takes the same place again instead of joining at
+  the back. Nobody waits behind a reservation; it only says where its ref
+  stands. A reservation nobody comes back for is dropped after 24 hours.
+- **Only the current head of a ref is built.** A newer revision of a ref takes
+  over the older one's place. If the older one is still waiting, for example
+  in a second checkout of the same repository, it leaves the line unbuilt.
+  Nothing is recorded for it (`skip ... superseded` in the tick's output).
+  "Newer" is the ref's history, never the order processes asked in:
+  - The same revision asking again, from another checkout or another tick,
+    supersedes nothing.
+  - A revision older than the one in line yields to it at once. This covers a
+    box that fetched before a push, or `kiln run --sha` of an older commit.
+  - A box's tick is authoritative about the ref it just fetched. If nobody is
+    waiting in the ref's place, and it is only a reservation, the fetched head
+    takes it even when it is older. That way a pull request rewound with
+    `reset --hard HEAD~1` and force-pushed is built at once instead of after
+    the reservation's 24 hours.
+  - A box's tick settles a force-push in favour of the head it just fetched,
+    unless the revision in line is one its checkout has never fetched.
+  - A run asked for by hand never displaces an unrelated revision.
+  - A tick that only reserves, because the machine was already full, never
+    displaces a build waiting in line. That build starts.
+- **Boxes take turns.** When one of a repository's builds starts, that
+  repository's other reservations move behind the boxes already in line, so a
+  box with a backlog of pull requests does not run all of it ahead of the
+  others.
+
+A tick reports each deferred job that kept its place as `queued`, with how many
+places are ahead of it. A job that could not keep one is reported as `defer`.
+
+Every operation on the line holds its lock for a directory read and a few
+renames. A process stopped while holding it (`SIGSTOP`, a suspended laptop)
+delays the others by at most 10 seconds: a join then fails the tick loudly. A
+build that already has its slot starts anyway, and a box that gives its place
+up stops waiting in it either way.
+
+Upgrade every box sharing a slot directory together. The release before this
+one names its places by bare number and does not see this release's places.
+While both run, a box not yet upgraded can start ahead of the upgraded ones,
+which still wait behind it. Neither removes the other's places.
 
 | Caller | Every slot taken |
 |---|---|
-| `kiln watch` / `poll` | waits in line up to 15 minutes, then **defers** the job: exit 0, `defer` in the output, nothing written to the ledger, so the commit is neither blamed nor backed off and the next tick builds it. Remaining jobs in the tick are deferred without waiting again. |
+| `kiln watch` / `poll` | waits in line up to 15 minutes, then **defers** the job, keeping its place: exit 0, `queued` in the output, nothing written to the ledger, so the commit is neither blamed nor backed off and the next tick builds it from the same place. Remaining jobs in the tick take their places without waiting again. |
 | `kiln run`, MCP `kiln_run` | waits in line up to 15 minutes, then refuses, exit 75, naming the holders or the build first in line |
 | `kilnd` | not limited |
 

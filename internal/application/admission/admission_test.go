@@ -79,12 +79,18 @@ func (m *machine) Probe() error {
 	return nil
 }
 
-func (m *machine) Join(holder string) (ports.QueueTicket, error) {
+func (m *machine) Join(_ context.Context, e ports.QueueEntry) (ports.QueueTicket, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	t := &ticket{m: m, holder: holder}
+	t := &ticket{m: m, holder: e.Holder}
 	m.queue = append(m.queue, t)
 	return t, nil
+}
+
+// Reserve keeps nothing: the in-memory line has no reservations. It counts
+// the builds waiting.
+func (m *machine) Reserve(context.Context, ports.QueueEntry) (int, error) {
+	return m.queued(), nil
 }
 
 // queued is how many builds wait in line.
@@ -118,18 +124,23 @@ type ticket struct {
 	holder string
 }
 
-func (t *ticket) Ahead() ([]string, error) {
+// Look sees an in-memory line with no reservations: every place ahead is
+// somebody waiting.
+func (t *ticket) Look(context.Context) (ports.QueueView, error) {
 	t.m.mu.Lock()
 	defer t.m.mu.Unlock()
 	var ahead []string
 	for _, o := range t.m.queue {
 		if o == t {
-			return ahead, nil
+			return ports.QueueView{Ahead: ahead, Place: len(ahead)}, nil
 		}
 		ahead = append(ahead, o.holder)
 	}
-	return nil, errors.New("ticket not in the queue")
+	return ports.QueueView{}, errors.New("ticket not in the queue")
 }
+
+func (t *ticket) Start(context.Context) error { return t.Leave() }
+func (t *ticket) Keep() error                 { return t.Leave() }
 
 func (t *ticket) Leave() error {
 	t.m.mu.Lock()
@@ -155,7 +166,7 @@ func eventually(t *testing.T, what string, cond func() bool) {
 func build(ctx context.Context, g Gate, holder string, release <-chan struct{}) <-chan error {
 	done := make(chan error, 1)
 	go func() {
-		s, err := g.Admit(ctx, holder)
+		s, err := g.Admit(ctx, entry(holder))
 		if err == nil {
 			select {
 			case <-release:
@@ -226,7 +237,7 @@ func TestBoxesWithBacklogsTakeTurns(t *testing.T) {
 	box := func(name string) {
 		defer wg.Done()
 		for i := 1; i <= 3; i++ {
-			s, err := g.Admit(t.Context(), fmt.Sprintf("%s#%d", name, i))
+			s, err := g.Admit(t.Context(), entry(fmt.Sprintf("%s#%d", name, i)))
 			if err != nil {
 				t.Errorf("%s#%d: %v", name, i, err)
 				return
@@ -312,7 +323,7 @@ func TestALoadThatOutlastsTheWaitDefersAndGivesUpThePlace(t *testing.T) {
 	g := m.gate(nil)
 	g.LoadWait = 10 * time.Millisecond
 
-	_, err := g.Admit(t.Context(), "box-a")
+	_, err := g.Admit(t.Context(), entry("box-a"))
 	if !errors.Is(err, ports.ErrMachineLoaded) {
 		t.Fatalf("err = %v, want ErrMachineLoaded", err)
 	}
@@ -328,7 +339,7 @@ func TestAZeroLoadWaitReadsTheLoadOnce(t *testing.T) {
 	reads := 0
 	g := Gate{Below: 2, Load: loadFunc(func() (float64, error) { reads++; return 4, nil })}
 
-	if _, err := g.Admit(t.Context(), "box-a"); !errors.Is(err, ports.ErrMachineLoaded) {
+	if _, err := g.Admit(t.Context(), entry("box-a")); !errors.Is(err, ports.ErrMachineLoaded) {
 		t.Fatalf("err = %v, want ErrMachineLoaded", err)
 	}
 	if reads != 1 {
@@ -343,7 +354,7 @@ func TestAFullMachineDefersAfterTheSlotWaitAndNamesTheHolder(t *testing.T) {
 	g := m.gate(nil)
 	g.SlotWait = 10 * time.Millisecond
 
-	_, err := g.Admit(t.Context(), "box-a")
+	_, err := g.Admit(t.Context(), entry("box-a"))
 	if !errors.Is(err, ports.ErrNoBuildSlot) || !strings.Contains(err.Error(), "/boxes/other") {
 		t.Fatalf("err = %v, want ErrNoBuildSlot naming the holder", err)
 	}
@@ -355,11 +366,11 @@ func TestAFullMachineDefersAfterTheSlotWaitAndNamesTheHolder(t *testing.T) {
 func TestAWaitBehindTheLineDefersNamingTheFirstInLine(t *testing.T) {
 	m := newMachine(0.5)
 	g := m.gate(nil)
-	first, _ := m.Join("kiln watch /boxes/first")
+	first, _ := m.Join(t.Context(), entry("kiln watch /boxes/first"))
 	defer func() { _ = first.Leave() }()
 	g.SlotWait = 10 * time.Millisecond
 
-	_, err := g.Admit(t.Context(), "box-a")
+	_, err := g.Admit(t.Context(), entry("box-a"))
 	if !errors.Is(err, ports.ErrNoBuildSlot) || !strings.Contains(err.Error(), "/boxes/first") {
 		t.Fatalf("err = %v, want ErrNoBuildSlot naming the first in line", err)
 	}
@@ -391,7 +402,7 @@ func TestAnUnreadableLoadOrNoThresholdAdmits(t *testing.T) {
 	}
 	for name, g := range cases {
 		t.Run(name, func(t *testing.T) {
-			s, err := g.Admit(t.Context(), "box-a")
+			s, err := g.Admit(t.Context(), entry("box-a"))
 			if err != nil {
 				t.Fatalf("Admit: %v", err)
 			}
@@ -402,7 +413,7 @@ func TestAnUnreadableLoadOrNoThresholdAdmits(t *testing.T) {
 
 func TestASlotThatCannotBeTakenIsAnError(t *testing.T) {
 	g := Gate{Slots: brokenSlots{}}
-	_, err := g.Admit(t.Context(), "box-a")
+	_, err := g.Admit(t.Context(), entry("box-a"))
 	if err == nil || errors.Is(err, ports.ErrNoBuildSlot) {
 		t.Fatalf("err = %v, want the slot directory's own error", err)
 	}
@@ -458,7 +469,7 @@ func TestABusySlotOnALoadedMachineDefersAsAFullMachine(t *testing.T) {
 	g.LoadWait = time.Hour
 	g.SlotWait = 10 * time.Millisecond
 
-	_, err := g.Admit(t.Context(), "box-a")
+	_, err := g.Admit(t.Context(), entry("box-a"))
 	if !errors.Is(err, ports.ErrNoBuildSlot) || !strings.Contains(err.Error(), "/boxes/running") {
 		t.Fatalf("err = %v, want ErrNoBuildSlot naming the running build", err)
 	}
@@ -468,13 +479,13 @@ func TestABusySlotOnALoadedMachineDefersAsAFullMachine(t *testing.T) {
 // line, and the waiter says so rather than "no build slot free".
 func TestALineHeldByTheLoadSaysTheLoad(t *testing.T) {
 	m := newMachine(6)
-	first, _ := m.Join("kiln watch /boxes/first")
+	first, _ := m.Join(t.Context(), entry("kiln watch /boxes/first"))
 	defer func() { _ = first.Leave() }()
 	var logs bytes.Buffer
 	g := m.gate(obs.NewTo(&logs, "info"))
 	g.LoadWait = 10 * time.Millisecond
 
-	_, err := g.Admit(t.Context(), "box-a")
+	_, err := g.Admit(t.Context(), entry("box-a"))
 	if !errors.Is(err, ports.ErrMachineLoaded) || !strings.Contains(err.Error(), "queued ahead") {
 		t.Fatalf("err = %v, want ErrMachineLoaded naming the line ahead", err)
 	}
@@ -488,7 +499,7 @@ func TestACancelledCallTakesNoSlot(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	if _, err := m.gate(nil).Admit(ctx, "box-a"); !errors.Is(err, context.Canceled) {
+	if _, err := m.gate(nil).Admit(ctx, entry("box-a")); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
 	if got := m.order(); len(got) != 0 {
@@ -518,4 +529,9 @@ func (b *syncBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
+}
+
+// entry is an unkeyed place for holder: given up when its wait ends.
+func entry(holder string) ports.QueueEntry {
+	return ports.QueueEntry{Holder: holder}
 }

@@ -1,39 +1,77 @@
 package lock
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
 )
 
-// Queue is the machine's first-come line of builds waiting to start: one
-// locked file per waiting build, in a directory every kiln process of the
-// user shares.
+// ReservationTTL is how long a place nobody is waiting in is kept. Far longer
+// than a box's tick interval, so a box that defers keeps its place until it
+// comes back; short enough that a repository whose box was removed does not
+// leave places behind for ever. A reservation holds nobody up while it lasts.
+const ReservationTTL = 24 * time.Hour
+
+// queueLockWait bounds every wait for the queue's lock, whatever the caller's
+// own deadline. The lock is held for a directory read and a few renames: a
+// holder that keeps it this long is stopped, and a box must not hang behind
+// it, nor a build that already has its slot (#205).
+const queueLockWait = 10 * time.Second
+
+// queueLockPoll is how often a wait for the queue's lock tries again. The
+// lock is held for one directory read and a few renames.
+const queueLockPoll = 2 * time.Millisecond
+
+// Queue is the machine's line of builds waiting to start: one file per place,
+// in a directory every kiln process of the user shares.
 //
-// A ticket's name is its number in line, zero-padded, so the directory
-// listing sorted by name is the line. Numbers come from a counter kept in the
-// directory and taken under a lock, not from the clock: a clock stepped back
-// by NTP or a sleeping laptop would otherwise let a newcomer join ahead of a
-// build that had waited. The file is held with the same flock as a slot, for
-// the same reason: a box agent killed while it waits leaves the line with its
-// process. A ticket whose lock can be taken has no living owner, and whoever
-// finds it removes it.
+// A place's name orders the line: its priority, its number, the hashes of
+// the repository and ref it belongs to, and the sequence of the join that
+// took it last. Numbers come from a counter, not the clock, so a clock
+// stepped back cannot let a newcomer in ahead. The revision a place is for
+// is in the file, with its holder.
+//
+// Names start with a letter. The release before (#197) named places by bare
+// number, counted every name sorting before its own as ahead and removed
+// those nobody held: a letter sorts after every number, so a box not yet
+// upgraded never sees, and never removes, a place it would not understand.
+// Its own places are read here as places without a ref, at the front
+// priority, so the boxes that are upgraded still wait behind them.
+//
+// A build waiting in its place holds the file's flock, so a process killed
+// while it waits stops waiting with it. The file stays: a place belongs to a
+// revision of a ref, and the revision that comes back for it takes it up
+// again. A place nobody holds is a reservation; nobody waits behind one.
+//
+// Every change to the line, and every look at it, happens under one lock on
+// the counter file, so a look never races a join for the same place. That
+// lock is only ever tried, never waited on blindly: a stopped process holding
+// it delays the others by their context, not for ever (#205).
 type Queue struct {
-	dir string
+	dir      string
+	ttl      time.Duration
+	lockWait time.Duration
+	now      func() time.Time
 }
 
 // NewQueue returns the queue kept in dir. Every process that should share the
 // line must use the same dir.
 func NewQueue(dir string) *Queue {
-	return &Queue{dir: dir}
+	return &Queue{dir: dir, ttl: ReservationTTL, lockWait: queueLockWait, now: time.Now}
 }
 
 // QueueDirFor is where the line for the slots in slotDir lives: beside them,
@@ -43,69 +81,461 @@ func QueueDirFor(slotDir string) string {
 	return filepath.Join(slotDir, "queue")
 }
 
-// seqFile holds the last number handed out. Hidden, so it is never mistaken
-// for a ticket.
+// seqFile holds the last number handed out, and its lock is the queue's.
+// Hidden, so it is never mistaken for a place.
 const seqFile = ".seq"
 
-// Join puts holder at the back of the line.
-//
-// Under the counter's lock, so numbers are handed out and tickets appear in
-// the same order. The ticket is locked under a hidden name and only then
-// renamed into the line: a ticket visible in the line is always locked by its
-// owner, so a sweeper can never mistake one being created for one whose owner
-// died.
-func (q *Queue) Join(holder string) (ports.QueueTicket, error) {
-	if err := os.MkdirAll(q.dir, 0o750); err != nil {
-		return nil, fmt.Errorf("queue: %w", err)
-	}
-	seq, err := os.OpenFile(filepath.Join(q.dir, seqFile), os.O_RDWR|os.O_CREATE, 0o600) //nolint:gosec // kiln's own queue directory
-	if err != nil {
-		return nil, fmt.Errorf("queue: %w", err)
-	}
-	defer func() { _ = seq.Close() }()
-	if err := flock(seq); err != nil {
-		return nil, fmt.Errorf("queue: lock the counter: %w", err)
-	}
-	defer func() { _ = unflock(seq) }()
+// joinPrefix marks a place being made, before it is renamed into the line.
+const joinPrefix = ".join-"
 
-	n, err := q.next(seq)
+// unkeyed stands in for the repository and ref of a place that is not kept.
+const unkeyed = "000000000000"
+
+// placePrefix starts every place's name; see Queue.
+const placePrefix = "q"
+
+// place is a place's name, parsed, and the revision its file says it is for.
+type place struct {
+	priority  int
+	number    uint64
+	repo, ref string
+	seq       uint64
+	// legacy is a place named by the release before: its bare number.
+	legacy bool
+	// sha is the revision waiting, read from the file. Not in the name.
+	sha string
+}
+
+func (p place) String() string {
+	if p.legacy {
+		return fmt.Sprintf("%020d", p.number)
+	}
+	return fmt.Sprintf("%s%d-%020d-%s-%s-%020d", placePrefix, p.priority, p.number, p.repo, p.ref, p.seq)
+}
+
+func (p place) keyed() bool { return p.repo != unkeyed }
+
+func (p place) sameRef(o place) bool {
+	return p.keyed() && p.repo == o.repo && p.ref == o.ref
+}
+
+// key names p's ref.
+func (p place) key() string { return p.repo + p.ref }
+
+// before orders the line: priority, then number, then the rest of the name,
+// so a ref's places stand together in the order they joined.
+func (p place) before(o place) bool {
+	if p.priority != o.priority {
+		return p.priority < o.priority
+	}
+	if p.number != o.number {
+		return p.number < o.number
+	}
+	if p.repo != o.repo {
+		return p.repo < o.repo
+	}
+	if p.ref != o.ref {
+		return p.ref < o.ref
+	}
+	return p.seq < o.seq
+}
+
+func parsePlace(name string) (place, bool) {
+	if len(name) == 20 {
+		// The release before's place: its number, nothing more.
+		if n, err := strconv.ParseUint(name, 10, 64); err == nil {
+			return place{number: n, repo: unkeyed, ref: unkeyed, seq: n, legacy: true}, true
+		}
+	}
+	rest, ok := strings.CutPrefix(name, placePrefix)
+	if !ok {
+		return place{}, false
+	}
+	parts := strings.Split(rest, "-")
+	if len(parts) != 5 {
+		return place{}, false
+	}
+	prio, err1 := strconv.Atoi(parts[0])
+	num, err2 := strconv.ParseUint(parts[1], 10, 64)
+	seq, err3 := strconv.ParseUint(parts[4], 10, 64)
+	if err1 != nil || err2 != nil || err3 != nil || len(parts[2]) != 12 || len(parts[3]) != 12 {
+		return place{}, false
+	}
+	return place{priority: prio, number: num, repo: parts[2], ref: parts[3], seq: seq}, true
+}
+
+// readSHA is the revision the place file at path is for; empty when the
+// file says none.
+func readSHA(path string) string {
+	data, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		return ""
+	}
+	for line := range strings.SplitSeq(string(data), "\n") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "sha="); ok {
+			return v
+		}
+	}
+	return ""
+}
+
+// The names of the files in the queue's directory. Each part of a place's
+// name is a number or a hash kiln computed, never text from the repository
+// or the caller; these patterns hold the queue to that.
+var (
+	placeName  = regexp.MustCompile(`^` + placePrefix + `[0-9]{1,3}-[0-9]{20}-[0-9a-f]{12}-[0-9a-f]{12}-[0-9]{20}$`)
+	legacyName = regexp.MustCompile(`^[0-9]{20}$`)
+	joinName   = regexp.MustCompile(`^` + regexp.QuoteMeta(joinPrefix) + `[0-9]{1,20}$`)
+)
+
+// validName reports whether name is one of the queue's own files: a place,
+// a place of the release before, a place being made, or the counter. A name
+// with a separator or a dot-dot is none of them, so no path built from a
+// valid name leaves the queue's directory.
+func validName(name string) bool {
+	if name == "" || filepath.Base(name) != name {
+		return false
+	}
+	return name == seqFile || placeName.MatchString(name) ||
+		legacyName.MatchString(name) || joinName.MatchString(name)
+}
+
+// path is the file name in the queue's directory, or an error when name is
+// not one of the queue's own.
+func (q *Queue) path(name string) (string, error) {
+	if !validName(name) {
+		return "", fmt.Errorf("queue: %q is not a name in the build queue", name)
+	}
+	return filepath.Join(q.dir, name), nil
+}
+
+func hash12(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:6])
+}
+
+// Join takes entry's place in line, to wait in it.
+//
+// A keyed entry whose ref already has a place takes that place's number, so
+// a deferred or restarted build does not go to the back. Which revision the
+// place is for is settled by the ref's head in line, the revision that joined
+// it last:
+//
+//   - the same revision takes the place up again and supersedes nobody;
+//   - a revision entry.Supersedes says is newer takes the place over: the
+//     ref's reservations are replaced, and a build still waiting for an older
+//     revision sees, at its next look, that it was superseded;
+//   - any other revision yields: Join returns ports.ErrSuperseded and the
+//     line is left as it was.
+func (q *Queue) Join(ctx context.Context, entry ports.QueueEntry) (ports.QueueTicket, error) {
+	var t *Ticket
+	err := q.locked(ctx, func(seq *os.File) error {
+		places, err := q.sweep()
+		if err != nil {
+			return err
+		}
+		me := q.placeFor(entry)
+		inherited, err := q.claim(&me, entry, places)
+		if err != nil {
+			return err
+		}
+		next, err := q.next(seq, places)
+		if err != nil {
+			return err
+		}
+		if !inherited {
+			me.number = next
+		}
+		me.seq = next
+		t, err = q.create(me, entry)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	name := fmt.Sprintf("%020d", n)
-	hidden := filepath.Join(q.dir, "."+name)
-	l, err := TryAcquire(hidden, holder)
+	return t, nil
+}
+
+// Reserve keeps entry's place without waiting in it and returns how many
+// places are ahead.
+//
+// A revision older than the ref's head in line yields, as in Join. Otherwise
+// a build waiting for entry's ref keeps the place, whichever revision it is
+// for: it is the build that starts, and a tick that found the machine busy
+// is not the one to stop it. With nobody waiting, the ref's place is settled
+// as in Join, and left unheld. A place that is not keyed is not kept: Reserve only
+// counts the places it would stand behind.
+func (q *Queue) Reserve(ctx context.Context, entry ports.QueueEntry) (int, error) {
+	var n int
+	err := q.locked(ctx, func(seq *os.File) error {
+		places, err := q.sweep()
+		if err != nil {
+			return err
+		}
+		me := q.placeFor(entry)
+		if !entry.Keyed() {
+			me.number = math.MaxUint64
+			view, err := q.view(places, me)
+			n = view.Place
+			return err
+		}
+		if head, ok := headOf(me, places); ok {
+			takes, err := q.supersedes(entry, head)
+			if err != nil {
+				return err
+			}
+			if !takes {
+				return ports.ErrSuperseded
+			}
+		}
+		if waiting, ok, err := q.waitingFor(me, places); err != nil || ok {
+			if err == nil {
+				var view ports.QueueView
+				view, err = q.view(places, waiting)
+				n = view.Place
+			}
+			return err
+		}
+		if head, ok := headOf(me, places); ok && head.sha == entry.SHA {
+			// Already reserved for this revision: dated now, so its TTL
+			// runs from the last time the ref asked.
+			path, err := q.path(head.String())
+			if err != nil {
+				return err
+			}
+			now := q.now()
+			_ = os.Chtimes(path, now, now)
+			view, err := q.view(places, head)
+			n = view.Place
+			return err
+		}
+		inherited, err := q.claim(&me, entry, places)
+		if err != nil {
+			return err
+		}
+		next, err := q.next(seq, places)
+		if err != nil {
+			return err
+		}
+		if !inherited {
+			me.number = next
+		}
+		me.seq = next
+		t, err := q.create(me, entry)
+		if err != nil {
+			return err
+		}
+		t.release()
+		if places, err = q.sweep(); err != nil {
+			return err
+		}
+		view, err := q.view(places, me)
+		n = view.Place
+		return err
+	})
+	return n, err
+}
+
+func (q *Queue) placeFor(entry ports.QueueEntry) place {
+	me := place{priority: int(entry.Priority), repo: unkeyed, ref: unkeyed, sha: entry.SHA}
+	if entry.Keyed() {
+		me.repo, me.ref = hash12(entry.Repo), hash12(entry.Repo+"\x00"+entry.Ref)
+	}
+	return me
+}
+
+// claim settles me's ref's place for entry, as Join describes: it sets the
+// number me inherits, if any, and drops the ref's reservations me replaces.
+// The caller holds the queue's lock.
+func (q *Queue) claim(me *place, entry ports.QueueEntry, places []place) (bool, error) {
+	if !me.keyed() {
+		return false, nil
+	}
+	head, ok := headOf(*me, places)
+	if !ok {
+		return false, nil
+	}
+	takes, err := q.supersedes(entry, head)
+	if err != nil {
+		return false, err
+	}
+	if !takes {
+		return false, ports.ErrSuperseded
+	}
+	inherited := false
+	for _, p := range places {
+		if !me.sameRef(p) {
+			continue
+		}
+		if !inherited || p.number < me.number {
+			me.number, inherited = p.number, true
+		}
+		// The ref's reservations are this revision's now, or an older
+		// one's: either way replaced. A build waiting in one is left to
+		// leave.
+		if err := q.dropIfReserved(p); err != nil {
+			return false, err
+		}
+	}
+	return inherited, nil
+}
+
+// supersedes reports whether entry may take the place of head, the place
+// of the revision its ref's place is for. The same revision may: it is
+// itself. A file that names no revision is not one entry could be older
+// than. A revision a box's tick just fetched may take a reservation nobody
+// waits in: the tick knows the ref's head, and the ref may have been
+// rewound to an ancestor of the one reserved. Otherwise entry.Supersedes
+// decides.
+func (q *Queue) supersedes(entry ports.QueueEntry, head place) (bool, error) {
+	if head.sha == entry.SHA || head.sha == "" {
+		return true, nil
+	}
+	if entry.Fetched {
+		held, _, err := q.probe(head.String())
+		if err != nil {
+			return false, err
+		}
+		if !held {
+			return true, nil
+		}
+	}
+	return entry.Supersedes != nil && entry.Supersedes(head.sha), nil
+}
+
+// headOf is the place of me's ref that joined last: the revision the ref's
+// place is for.
+func headOf(me place, places []place) (place, bool) {
+	var head place
+	found := false
+	for _, p := range places {
+		if me.sameRef(p) && (!found || p.seq > head.seq) {
+			head, found = p, true
+		}
+	}
+	return head, found
+}
+
+// waitingFor is the place a build waits in for the revision me's ref's
+// place is for. A build still waiting for an older revision does not count:
+// it is about to find it was superseded.
+func (q *Queue) waitingFor(me place, places []place) (place, bool, error) {
+	head, ok := headOf(me, places)
+	if !ok {
+		return place{}, false, nil
+	}
+	var waiting place
+	found := false
+	for _, p := range places {
+		if !me.sameRef(p) || p.sha != head.sha {
+			continue
+		}
+		held, _, err := q.probe(p.String())
+		if err != nil {
+			return place{}, false, err
+		}
+		if held && (!found || p.seq > waiting.seq) {
+			waiting, found = p, true
+		}
+	}
+	return waiting, found, nil
+}
+
+// create makes the place's file, locked, and only then renames it into the
+// line: a place in the line is never one being made.
+func (q *Queue) create(p place, e ports.QueueEntry) (*Ticket, error) {
+	hidden, err := q.path(joinPrefix + strconv.FormatUint(p.seq, 10))
+	if err != nil {
+		return nil, err
+	}
+	final, err := q.path(p.String())
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(hidden, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // a name validName accepted, in kiln's own queue directory
 	if err != nil {
 		return nil, fmt.Errorf("queue: %w", err)
 	}
-	final := filepath.Join(q.dir, name)
-	if err := os.Rename(hidden, final); err != nil {
+	if err := tryFlock(f); err != nil {
+		_ = f.Close()
 		_ = os.Remove(hidden)
-		_ = l.Release()
 		return nil, fmt.Errorf("queue: %w", err)
 	}
-	l.path = final
-	return &Ticket{lock: l, name: name, dir: q.dir}, nil
+	body := fmt.Sprintf("pid=%d\nsince=%s\ncommand=%s\nrepo=%s\nref=%s\nsha=%s\n",
+		os.Getpid(), q.now().UTC().Format(time.RFC3339), e.Holder, e.Repo, e.Ref, e.SHA)
+	if _, err := f.WriteAt([]byte(body), 0); err != nil {
+		_ = f.Close()
+		_ = os.Remove(hidden)
+		return nil, fmt.Errorf("queue: %w", err)
+	}
+	if err := os.Rename(hidden, final); err != nil {
+		_ = f.Close()
+		_ = os.Remove(hidden)
+		return nil, fmt.Errorf("queue: %w", err)
+	}
+	return &Ticket{q: q, file: f, me: p}, nil
 }
 
-// next advances the counter in seq, which the caller holds locked. Past the
-// largest ticket in the directory too, so a lost or reset counter never hands
-// out a number already in line, and a number is never reused while a file
-// still carries it.
-func (q *Queue) next(seq *os.File) (uint64, error) {
+// view is the line as a build in place me sees it. me need not be in it.
+//
+// Each ref counts once, at its head: a build still waiting for an older
+// revision is about to find it was superseded. A ref's other revisions are
+// not ahead of me; a newer one means me was superseded. The same revision
+// waiting twice, from two checkouts, is two builds, in join order.
+func (q *Queue) view(places []place, me place) (ports.QueueView, error) {
+	var view ports.QueueView
+	heads := map[string]place{}
+	for _, p := range places {
+		if h, ok := heads[p.key()]; p.keyed() && (!ok || p.seq > h.seq) {
+			heads[p.key()] = p
+		}
+	}
+	mine := me.String()
+	for _, p := range places {
+		if p.String() == mine {
+			continue
+		}
+		if p.keyed() && p.sha != heads[p.key()].sha {
+			continue // superseded, about to leave
+		}
+		if me.sameRef(p) && p.sha != me.sha {
+			if p.seq > me.seq {
+				view.Superseded = true
+			}
+			continue
+		}
+		if !p.before(me) {
+			continue
+		}
+		view.Place++
+		held, _, err := q.probe(p.String())
+		if err != nil {
+			return ports.QueueView{}, err
+		}
+		if held {
+			path, err := q.path(p.String())
+			if err != nil {
+				return ports.QueueView{}, err
+			}
+			view.Ahead = append(view.Ahead, ReadHolder(path).String())
+		}
+	}
+	return view, nil
+}
+
+// next advances the counter in seq. Past every number and sequence in line
+// too, so a lost or reset counter never hands out one already taken.
+func (q *Queue) next(seq *os.File, places []place) (uint64, error) {
+	if _, err := seq.Seek(0, io.SeekStart); err != nil {
+		return 0, fmt.Errorf("queue: read the counter: %w", err)
+	}
 	raw, err := io.ReadAll(seq)
 	if err != nil {
 		return 0, fmt.Errorf("queue: read the counter: %w", err)
 	}
 	last, _ := strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 64)
-	entries, err := os.ReadDir(q.dir)
-	if err != nil {
-		return 0, fmt.Errorf("queue: %w", err)
-	}
-	for _, e := range entries {
-		if n, err := strconv.ParseUint(e.Name(), 10, 64); err == nil {
-			last = max(last, n)
-		}
+	for _, p := range places {
+		last = max(last, p.number, p.seq)
 	}
 	n := last + 1
 	if err := seq.Truncate(0); err != nil {
@@ -117,77 +547,258 @@ func (q *Queue) next(seq *os.File) (uint64, error) {
 	return n, nil
 }
 
-// Ticket is one held place in the Queue.
-type Ticket struct {
-	lock *Lock
-	name string
-	dir  string
+// locked runs fn holding the queue's lock, trying for it until ctx ends or
+// the queue's bound runs out, whichever is first.
+func (q *Queue) locked(ctx context.Context, fn func(seq *os.File) error) error {
+	if err := os.MkdirAll(q.dir, 0o750); err != nil {
+		return fmt.Errorf("queue: %w", err)
+	}
+	seqPath, err := q.path(seqFile)
+	if err != nil {
+		return err
+	}
+	seq, err := os.OpenFile(seqPath, os.O_RDWR|os.O_CREATE, 0o600) //nolint:gosec // a name validName accepted, in kiln's own queue directory
+	if err != nil {
+		return fmt.Errorf("queue: %w", err)
+	}
+	defer func() { _ = seq.Close() }()
+	wait, cancel := context.WithTimeout(ctx, q.lockWait)
+	defer cancel()
+	for {
+		err := tryFlock(seq)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, errWouldBlock) {
+			return fmt.Errorf("queue: lock: %w", err)
+		}
+		select {
+		case <-wait.Done():
+			if ctx.Err() == nil {
+				return fmt.Errorf("queue: the queue's lock (%s) was held for over %s: %w",
+					seq.Name(), q.lockWait, wait.Err())
+			}
+			return fmt.Errorf("queue: waiting for the queue's lock: %w", ctx.Err())
+		case <-time.After(queueLockPoll):
+		}
+	}
+	defer func() { _ = unflock(seq) }()
+	return fn(seq)
 }
 
-// Ahead names the holders of the live tickets that joined before this one,
-// first in line first, and removes the dead ones it passes.
-func (t *Ticket) Ahead() ([]string, error) {
-	entries, err := os.ReadDir(t.dir)
+// sweep lists the line, dropping what nobody will come back for: a place
+// that is not keyed whose process is gone, a reservation past its TTL, and a
+// place left half made. The caller holds the queue's lock.
+func (q *Queue) sweep() ([]place, error) {
+	entries, err := os.ReadDir(q.dir)
 	if err != nil {
 		return nil, fmt.Errorf("queue: %w", err)
 	}
-	names := make([]string, 0, len(entries))
+	var places []place
 	for _, e := range entries {
-		if n := e.Name(); !strings.HasPrefix(n, ".") && n < t.name {
-			names = append(names, n)
+		name := e.Name()
+		if !validName(name) {
+			continue // not the queue's: never touched
 		}
-	}
-	sort.Strings(names)
-
-	var ahead []string
-	for _, n := range names {
-		path := filepath.Join(t.dir, n)
-		live, err := sweep(path)
+		if strings.HasPrefix(name, joinPrefix) {
+			_, _ = q.removeIfFree(name, func(os.FileInfo) bool { return true })
+			continue
+		}
+		p, ok := parsePlace(name)
+		if !ok {
+			continue
+		}
+		expired := func(info os.FileInfo) bool {
+			return !p.keyed() || q.now().Sub(info.ModTime()) > q.ttl
+		}
+		removed, err := q.removeIfFree(name, expired)
 		if err != nil {
 			return nil, err
 		}
-		if live {
-			ahead = append(ahead, ReadHolder(path).String())
+		if !removed {
+			path, err := q.path(name)
+			if err != nil {
+				return nil, err
+			}
+			p.sha = readSHA(path)
+			places = append(places, p)
 		}
 	}
-	return ahead, nil
+	sort.Slice(places, func(i, j int) bool { return places[i].before(places[j]) })
+	return places, nil
 }
 
-// sweep reports whether the ticket at path has a living owner, and removes it
-// if it has none.
-func sweep(path string) (bool, error) {
-	f, err := os.OpenFile(path, os.O_RDWR, 0) //nolint:gosec // a name read from kiln's own queue directory
+// removeIfFree removes the file name when nobody holds it and drop says so.
+func (q *Queue) removeIfFree(name string, drop func(os.FileInfo) bool) (bool, error) {
+	path, err := q.path(name)
+	if err != nil {
+		return false, err
+	}
+	held, info, err := q.probe(name)
+	if err != nil || held || info == nil || !drop(info) {
+		return false, err
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return false, fmt.Errorf("queue: %w", err)
+	}
+	return true, nil
+}
+
+// probe reports whether a process holds the queue's file name. A file gone
+// since the listing is neither held nor there (nil info).
+func (q *Queue) probe(name string) (bool, os.FileInfo, error) {
+	path, err := q.path(name)
+	if err != nil {
+		return false, nil, err
+	}
+	f, err := os.OpenFile(path, os.O_RDWR, 0) //nolint:gosec // a name validName accepted, in kiln's own queue directory
 	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil // left the line since the listing
+		return false, nil, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("queue: open %s: %w", path, err)
+		return false, nil, fmt.Errorf("queue: open %s: %w", path, err)
 	}
 	defer func() { _ = f.Close() }()
-
-	err = tryFlock(f)
-	if errors.Is(err, errWouldBlock) {
-		return true, nil
-	}
+	info, err := f.Stat()
 	if err != nil {
-		return false, fmt.Errorf("queue: %s: %w", path, err)
+		return false, nil, fmt.Errorf("queue: %w", err)
 	}
-	// Ours now, so its owner is gone. A number is not handed out again while
-	// a file carries it, so the name still means this file.
-	_ = os.Remove(path)
+	switch err := tryFlock(f); {
+	case errors.Is(err, errWouldBlock):
+		return true, info, nil
+	case err != nil:
+		return false, nil, fmt.Errorf("queue: %s: %w", path, err)
+	}
 	_ = unflock(f)
-	return false, nil
+	return false, info, nil
 }
 
-// Leave gives the place up: the name leaves the line before the lock is
-// dropped, so nobody ever sees it unlocked. Safe to call twice.
-func (t *Ticket) Leave() error {
-	if t.lock == nil || t.lock.file == nil {
+// dropIfReserved removes p when it is a reservation; a place somebody waits
+// in is theirs to leave.
+func (q *Queue) dropIfReserved(p place) error {
+	_, err := q.removeIfFree(p.String(), func(os.FileInfo) bool { return true })
+	return err
+}
+
+// Ticket is one place in the Queue.
+type Ticket struct {
+	q    *Queue
+	file *os.File
+	me   place
+}
+
+// Look reports the line as it stands.
+func (t *Ticket) Look(ctx context.Context) (ports.QueueView, error) {
+	var view ports.QueueView
+	err := t.q.locked(ctx, func(*os.File) error {
+		places, err := t.q.sweep()
+		if err != nil {
+			return err
+		}
+		view, err = t.q.view(places, t.me)
+		return err
+	})
+	return view, err
+}
+
+// Start leaves the line because the build took a slot, and moves the same
+// repository's reservations to the back, in their order. The build stops
+// waiting in its place whatever happens: if the queue's lock cannot be had,
+// the place is left as a reservation, which holds nobody up.
+func (t *Ticket) Start(ctx context.Context) error {
+	if t.file == nil {
 		return nil
 	}
-	if err := os.Remove(t.lock.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		_ = t.lock.Release()
-		return fmt.Errorf("queue: leave: %w", err)
+	defer t.release()
+	return t.q.locked(ctx, func(seq *os.File) error {
+		t.remove()
+		places, err := t.q.sweep()
+		if err != nil {
+			return err
+		}
+		for _, p := range places {
+			if !p.keyed() || p.repo != t.me.repo {
+				continue
+			}
+			held, info, err := t.q.probe(p.String())
+			if err != nil {
+				return err
+			}
+			if held || info == nil {
+				continue
+			}
+			moved := p
+			if moved.number, err = t.q.next(seq, places); err != nil {
+				return err
+			}
+			from, err := t.q.path(p.String())
+			if err != nil {
+				return err
+			}
+			to, err := t.q.path(moved.String())
+			if err != nil {
+				return err
+			}
+			if err := os.Rename(from, to); err != nil {
+				return fmt.Errorf("queue: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
+// Keep stops waiting and leaves a reservation, dated now so its TTL runs
+// from the last time anybody waited in it. A place that is not keyed is
+// given up instead. It stops waiting even when the queue's lock cannot be
+// had: then the place keeps its old date.
+func (t *Ticket) Keep() error {
+	if t.file == nil {
+		return nil
 	}
-	return t.lock.Release()
+	if !t.me.keyed() {
+		return t.Leave()
+	}
+	defer t.release()
+	return t.q.locked(context.Background(), func(*os.File) error {
+		path, err := t.q.path(t.me.String())
+		if err != nil {
+			return err
+		}
+		now := t.q.now()
+		_ = os.Chtimes(path, now, now)
+		return nil
+	})
+}
+
+// Leave gives the place up. Safe to call twice, and after Start or Keep:
+// then the place is no longer this ticket's to give. It stops waiting even
+// when the queue's lock cannot be had: then a keyed place is left as a
+// reservation and any other is swept as its owner's.
+func (t *Ticket) Leave() error {
+	if t.file == nil {
+		return nil
+	}
+	defer t.release()
+	return t.q.locked(context.Background(), func(*os.File) error {
+		t.remove()
+		return nil
+	})
+}
+
+// remove takes the place out of the line and stops holding it. The caller
+// holds the queue's lock.
+func (t *Ticket) remove() {
+	if path, err := t.q.path(t.me.String()); err == nil {
+		_ = os.Remove(path)
+	}
+	t.release()
+}
+
+func (t *Ticket) release() {
+	if t.file == nil {
+		return
+	}
+	_ = unflock(t.file)
+	_ = t.file.Close()
+	t.file = nil
 }

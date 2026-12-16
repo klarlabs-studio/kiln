@@ -8,6 +8,25 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **A deferred build keeps its place in the machine's line.** A watcher that
+  waited its bound and deferred gave up its turn. Its next tick joined at the
+  back, so an eligible pull request could be passed over tick after tick
+  while other boxes took the only slot. A place now belongs to the revision
+  of a ref and survives deferral, restart and a killed box as a reservation
+  that holds nobody up. The default branch and release tags go ahead of pull
+  requests. A newer head of a ref, newer by the ref's history, takes over the
+  older one's place, and the older one is not built. The same revision asking
+  again supersedes nothing, an older one yields (unless a tick just fetched it
+  and nobody waits in the place, as after a rewind), and a tick that only
+  reserves never displaces a build waiting. A repository whose build starts sends its other
+  reservations behind the boxes already waiting, so boxes take turns. Ticks
+  report `queued` with the places ahead (#180).
+- **Joining the build queue no longer waits blindly on its lock.** A stopped
+  process holding it delayed every join on the machine indefinitely. Every
+  queue operation now gives up with its caller's context or after 10 seconds,
+  whichever is first. A build that gives up still stops holding its place
+  (#205).
+
 - **A proof that could not be published is published, not re-gated (#188).**
   When a gate passed and only the push of its signed note failed, the next
   attempt ran the whole gate again; on netrun that was about 20 minutes per
