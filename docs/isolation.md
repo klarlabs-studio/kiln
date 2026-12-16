@@ -27,14 +27,28 @@ the rules, because the rules are not applied at the edge.
 
 ## Who authors `.kiln.yaml`
 
-The box's checkout, not the commit being built
-([ADR 0005](adr/0005-the-box-checkout-authors-the-pipeline.md)). A pull request
-head, a pushed branch or a tag cannot change the rules of its own run; a
-change to `.kiln.yaml` takes effect once it is merged and fetched into the box's
-checkout. An operator can opt a box in to commit-authored pipelines with
-`KILN_PIPELINE_FROM=commit`. Even then a fork's head never authors its
-pipeline. The box logs a warning at every boot and on every run that follows a
-commit's file, and a commit without a readable `.kiln.yaml` fails its run.
+The box's checkout, except for a trusted push to the watched ref
+([ADR 0005](adr/0005-the-box-checkout-authors-the-pipeline.md),
+[ADR 0009](adr/0009-the-watched-ref-authors-its-own-pipeline.md)). A pull
+request head, a pushed side branch or a tag cannot change the rules of its own
+run. A push to the watched ref (`watch.ref` on `watch.remote`, as the
+checkout's file names them) whose commit is on that ref as fetched follows its
+own commit's `.kiln.yaml`: whoever can put a commit there already authors the
+pipeline the checkout would hold, and nothing moves the checkout. If that
+commit has no `.kiln.yaml` the checkout's governs; if its file is broken, the
+run fails.
+
+The file is read when the run starts, not when the process starts, and every
+run logs which pipeline governed it (`pipeline from="commit <sha>"` or
+`from="box checkout at <sha>"`). A checkout behind the watched ref is reported
+on every run; kiln never moves it.
+
+`KILN_PIPELINE_FROM=operator` (or naming a file with `--pipeline`) pins every
+run to the checkout. `KILN_PIPELINE_FROM=commit` opts a box in to
+commit-authored pipelines for every run not from a fork. Even then a fork's
+head never authors its pipeline. The box logs a warning at every boot and on
+every run that follows a commit's file, and a commit without a readable
+`.kiln.yaml` fails its run.
 
 ## Why a pull request never publishes
 

@@ -123,8 +123,9 @@ type Env struct {
 	GitHubAppID             string
 	GitHubAppInstallationID string
 	GitHubAppKeyFile        string
-	// PipelineFrom is KILN_PIPELINE_FROM: "" or "operator" (the box's
-	// checkout authors .kiln.yaml), or "commit" (ADR 0005).
+	// PipelineFrom is KILN_PIPELINE_FROM: "" (a push to the watched ref
+	// follows its commit's .kiln.yaml, ADR 0009), "operator" (the box's
+	// checkout authors it for every run) or "commit" (ADR 0005).
 	PipelineFrom string
 	// ProofKey is KILN_PROOF_KEY: "" or "commit" (a proof covers its own
 	// commit only), or "tree" (#191, warden ADR 0010).
