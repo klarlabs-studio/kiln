@@ -148,3 +148,90 @@ func saveFailure(t *testing.T, s ports.Ledger, ref string, cause run.Cause, inpu
 		t.Fatal(err)
 	}
 }
+
+func saveInconclusive(t *testing.T, s ports.Ledger, sha string, gateDriven bool, at time.Time) {
+	t.Helper()
+	r := run.New(sha, inconclusiveRef, "pull_request", false, "o/r")
+	r.Fail(fmt.Errorf("%w: %w", ports.ErrOversubscribed, ports.ErrGateFailed))
+	r.Cause = run.CauseEnvironment
+	r.Inputs = "inputs-a"
+	r.Load = &run.Load{Start: 0.5, Peak: 7, GateDriven: gateDriven}
+	if !gateDriven {
+		r.Load.Start = 7
+	}
+	r.StartedAt = at.Add(-time.Minute)
+	r.FinishedAt = at
+	if err := s.Save(r); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Only an unbroken run of gate-driven inconclusives under the current inputs
+// stops the retries (#211). Anything else in between, or new inputs, means
+// the next attempt may come out differently.
+const inconclusiveRef = "refs/pull/62/head"
+
+func TestOnlyConsecutiveGateDrivenInconclusivesStopTheRetries(t *testing.T) {
+	const ref = inconclusiveRef
+	t0 := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	later := t0.Add(12 * time.Hour)
+
+	t.Run("at the bound", func(t *testing.T) {
+		s := store.NewMemory()
+		for i := range SelfOversubscribedLimit {
+			saveInconclusive(t, s, sha, true, t0.Add(time.Duration(i)*time.Hour))
+		}
+		if verdict, _ := Decide(s, sha, ref, later, "inputs-a"); verdict != Stopped {
+			t.Errorf("verdict = %v, want Stopped", verdict)
+		}
+	})
+	t.Run("a day after the last run", func(t *testing.T) {
+		s := store.NewMemory()
+		for i := range SelfOversubscribedLimit {
+			saveInconclusive(t, s, sha, true, t0.Add(time.Duration(i)*time.Hour))
+		}
+		last := t0.Add(time.Duration(SelfOversubscribedLimit-1) * time.Hour)
+		if verdict, _ := Decide(s, sha, ref, last.Add(SettledRetry+time.Minute), "inputs-a"); verdict != Build {
+			t.Errorf("verdict = %v, want Build: a misread load is rechecked daily", verdict)
+		}
+	})
+	t.Run("one short of the bound", func(t *testing.T) {
+		s := store.NewMemory()
+		for i := range SelfOversubscribedLimit - 1 {
+			saveInconclusive(t, s, sha, true, t0.Add(time.Duration(i)*time.Hour))
+		}
+		if verdict, _ := Decide(s, sha, ref, later, "inputs-a"); verdict != Build {
+			t.Errorf("verdict = %v, want Build", verdict)
+		}
+	})
+	t.Run("the latest load came from others", func(t *testing.T) {
+		s := store.NewMemory()
+		for i := range SelfOversubscribedLimit {
+			saveInconclusive(t, s, sha, true, t0.Add(time.Duration(i)*time.Hour))
+		}
+		saveInconclusive(t, s, sha, false, t0.Add(10*time.Hour))
+		if verdict, _ := Decide(s, sha, ref, later, "inputs-a"); verdict != Build {
+			t.Errorf("verdict = %v, want Build", verdict)
+		}
+	})
+	t.Run("the inputs changed", func(t *testing.T) {
+		s := store.NewMemory()
+		for i := range SelfOversubscribedLimit {
+			saveInconclusive(t, s, sha, true, t0.Add(time.Duration(i)*time.Hour))
+		}
+		if verdict, _ := Decide(s, sha, ref, later, "inputs-b"); verdict != Build {
+			t.Errorf("verdict = %v, want Build: a changed pipeline may have capped the gate", verdict)
+		}
+	})
+	t.Run("another commit", func(t *testing.T) {
+		s := store.NewMemory()
+		for i := range SelfOversubscribedLimit {
+			saveInconclusive(t, s, sha, true, t0.Add(time.Duration(i)*time.Hour))
+		}
+		other := "1111111111111111111111111111111111111111"
+		saveInconclusive(t, s, other, true, t0.Add(10*time.Hour))
+		if verdict, _ := Decide(s, other, ref, later, "inputs-a"); verdict != Build {
+			t.Errorf("verdict = %v, want Build", verdict)
+		}
+	})
+}

@@ -185,6 +185,10 @@ type Wait struct {
 	// Settled means the commit failed on its own merits and waits for its
 	// inputs to change; otherwise it is the ordinary backoff.
 	Settled bool
+	// Stopped means the gate oversubscribed the machine by itself too often
+	// for this commit, and the loop retries it only once a day (#211). A new
+	// commit, new inputs or `kiln run` moves it sooner.
+	Stopped bool
 }
 
 // Outcome pairs a job with what happened to it.
@@ -279,8 +283,10 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 		case verdict == engine.Built:
 			result.Skipped = append(result.Skipped, job)
 			continue
-		case verdict == engine.Backoff || verdict == engine.Settled:
-			result.Waiting = append(result.Waiting, Wait{Job: job, Retry: wait, Settled: verdict == engine.Settled})
+		case verdict == engine.Backoff || verdict == engine.Settled || verdict == engine.Stopped:
+			result.Waiting = append(result.Waiting, Wait{
+				Job: job, Retry: wait, Settled: verdict == engine.Settled, Stopped: verdict == engine.Stopped,
+			})
 			continue
 		case dryRun:
 			result.Executed = append(result.Executed, Outcome{Job: job})
@@ -361,6 +367,13 @@ func (w *Watcher) coverage(job Job) (engine.Verdict, time.Duration) {
 		// same kiln, tools and pipeline would only repeat the verdict.
 		log.Debug("failed on this commit, waiting for a change", "ref", job.Ref,
 			"sha", run.ShortSHA(job.SHA), "wait", engine.DescribeBackoff(wait))
+	case engine.Stopped:
+		// Info, like a backoff: an operator wondering why a commit is never
+		// gated again has to find the answer in the box log (#211).
+		log.Info("not retrying: the gate oversubscribes the machine by itself; "+
+			"cap its parallelism and push, or retry by hand with kiln run",
+			"ref", job.Ref, "sha", run.ShortSHA(job.SHA), "runs", engine.SelfOversubscribedLimit,
+			"wait", engine.DescribeBackoff(wait))
 	}
 	return verdict, wait
 }

@@ -129,8 +129,30 @@ type Run struct {
 	// that failed on its own merits is retried when this changes.
 	Inputs string `json:"inputs,omitempty"`
 
+	// Load is the machine's load around a gate whose result was inconclusive
+	// because the machine was oversubscribed. Nil otherwise.
+	Load *Load `json:"load,omitempty"`
+
 	StartedAt  time.Time `json:"started_at"`
 	FinishedAt time.Time `json:"finished_at,omitzero"`
+}
+
+// Load is the machine's load per core around one gate (#211).
+type Load struct {
+	// Start is the reading when the gate started.
+	Start float64 `json:"start"`
+	// Peak is the highest reading while it ran.
+	Peak float64 `json:"peak"`
+	// GateShare is the share of the machine's CPU the gate's own process
+	// tree used over the gate: 1.0 is every core, all the gate's. Zero when
+	// it could not be read.
+	GateShare float64 `json:"gate_share,omitempty"`
+	// GateDriven says the gate itself drove the load: the machine was below
+	// the oversubscription threshold when the gate started, and the gate's
+	// own processes used at least half its CPU. One such run is retried like
+	// any other inconclusive; only a run of them on one commit pauses the
+	// retries.
+	GateDriven bool `json:"gate_driven,omitempty"`
 }
 
 // Timing is where a run's time went, as Go durations. A phase the run did

@@ -208,8 +208,12 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		// held against the commit (ports.ErrOversubscribed).
 		Load:             loadavg.System{},
 		OversubscribedAt: env.OversubscribedLoad,
-		Provenance:       wardenProvenance,
-		SourceAttester:   wardenProvenance,
+		// What the gate's own process tree used, so a gate that loads the
+		// machine by itself is told apart from one that ran beside other
+		// work (#211).
+		GateCPU:        loadavg.Children{},
+		Provenance:     wardenProvenance,
+		SourceAttester: wardenProvenance,
 		// A passing gate counts once its note is on the remote: warden exits 0
 		// when its notes push fails, and never posts its status then (#79).
 		Notes: notes,

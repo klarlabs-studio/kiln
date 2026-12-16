@@ -155,6 +155,10 @@ type Engine struct {
 	// LoadSample is how often the load is read during a gate. Zero uses
 	// DefaultLoadSample.
 	LoadSample time.Duration
+	// GateCPU reads the CPU the gate's own process tree used, which tells a
+	// gate that oversubscribes the machine by itself from one that ran beside
+	// other work (#211). Nil leaves every inconclusive gate retried.
+	GateCPU ports.GateCPU
 }
 
 // New builds an engine, defaulting the optional collaborators so a caller that
@@ -453,6 +457,7 @@ func (e *Engine) doProve(
 		r.Skipped = true
 	} else {
 		load := e.watchLoad(ctx)
+		cpu := e.startGateCPU()
 		gateStarted := time.Now()
 		err = e.withPhaseTimeout(ctx, "prove", func(ctx context.Context) error {
 			return e.Prover.Prove(ctx, ports.ProveRequest{
@@ -467,9 +472,12 @@ func (e *Engine) doProve(
 				TreeRunner:  treeRunner,
 			})
 		})
-		timing(r).Gate = time.Since(gateStarted).Round(time.Second).String()
-		peak, seen := load.finish(e.Load)
-		err = e.attributeLoad(err, peak, seen)
+		gateTook := time.Since(gateStarted)
+		timing(r).Gate = gateTook.Round(time.Second).String()
+		reading := load.finish(e.Load)
+		reading.share, reading.shareSeen = cpu.share(gateTook)
+		r.Load, err = e.attributeLoad(err, reading)
+		err = e.boundSelfLoad(err, r)
 	}
 
 	if errors.Is(err, ports.ErrGatePassedUnpublished) {

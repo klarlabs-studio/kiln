@@ -98,6 +98,10 @@ depends on whose failure it was:
   retried as soon as kiln, a tool version or the pipeline changes, and
   otherwise once a day. Re-running it unchanged would only repeat the verdict.
   Push a fix, or change what it depends on, to retry it sooner.
+- **The gate's own load** is 3 inconclusive runs in a row in which the gate's
+  own processes used most of the machine's CPU. It waits for the commit or its
+  inputs to change, and otherwise is retried once a day. See
+  [the gate oversubscribes the machine by itself](#inconclusive-the-gate-oversubscribes-the-machine-by-itself).
 
 A task that does not apply to the commit — an old pull request that predates
 the script the task runs, see [`tasks`](configuration.md#tasks) — is not a run
@@ -1031,12 +1035,53 @@ Only a gate *rejection* changes. A pass under load is still a pass: load makes
 a sound change miss a deadline, not an unsound one pass. A gate that could not
 run, or timed out, keeps its own cause.
 
+Kiln also records the load when the gate started and the gate's own share of
+the CPU, and `kiln status` shows them. Load from other work, whether there at
+the start or arriving later, is retried however often it happens.
+
 If the check keeps coming back inconclusive, something on the box is
 persistently using more CPU than it has. Find it (`top -o cpu`), move it, or
 lower its parallelism. Raising `KILN_OVERSUBSCRIBED_LOAD` hides the problem
-without fixing it, and `0` turns the check off. A commit whose own gate drives
-the load past the threshold is retried each hour, and stays red throughout, so
-nothing merges on it; the box log shows the peak each time.
+without fixing it, and `0` turns the check off. If that something is the gate
+itself, see the next section.
+
+## Inconclusive: the gate oversubscribes the machine by itself
+
+**`Kiln / Prove` fails with "gate inconclusive: the gate oversubscribes the
+machine by itself", and the box log says `not retrying`.** In 3 runs in a row
+of the same commit, under the same kiln, tools and pipeline, the gate failed
+while the load was at or above `KILN_OVERSUBSCRIBED_LOAD`. Each time the
+machine was below it when the gate started, and the gate's own processes used
+at least half of the machine's CPU while it ran. Kiln reads that from the CPU
+time of the gate's finished process tree. The load is the gate's own, so a
+retry recreates it. The watch loop holds the commit for a day instead of
+retrying it every hour, and `kiln watch` prints `stop` for it each tick.
+`kiln status` shows the load and the gate's share of the CPU. `kiln doctor`
+lists the held-back heads. It judges them with its own environment's tool
+versions, so run it the way the box runs, or a different PATH can make it list
+too much or too little.
+
+lexora's gate ran 20 times in 7 hours this way before this rule (#211):
+`parallel: true` with an uncapped `go test -race ./...`, golangci-lint, nox,
+`npm run check` and govulncheck took a 10-core Mac to 3.1–8.7 per core.
+
+The check stays red: an inconclusive result is never a pass. To fix it, cap
+the gate's parallelism in the repository and push:
+
+- Go: `GOMAXPROCS=2` and `go test -p 2` (lexora#62 did this).
+- A JavaScript test runner: its worker count (for example `--maxWorkers`).
+- warden: `parallel: false`, so the gate's steps run one at a time.
+
+A new commit is gated again; so is the same commit once kiln, a tool version
+or the pipeline changes, and once a day in case the reading was wrong. To
+retry the commit as it is now, run `kiln run --ref <ref>` on the box. That is
+the owner's retry and does not consult the bound.
+
+Load from other work is not counted, even when it arrives after the gate
+started: a gate that ran beside it got only a small part of the CPU. A run
+like that, or any other result in between, starts the count again. Kiln
+reads the CPU of everything it ran, not only the gate. One build slot per
+machine (`KILN_MAX_PARALLEL=1`) keeps that to the gate.
 
 ## Provenance not published
 
