@@ -162,10 +162,14 @@ on one ref, under the same inputs fingerprint, pauses the retries (option 3):
   an inconclusive that was not gate-driven, or any other result in between,
   starts the count again.
 - `kiln run` does not consult `Decide`, so the owner can always retry.
-- `kiln status` shows the readings. `kiln doctor` lists refs whose current
-  head is held back under the current fingerprint. It skips older heads, refs
-  not run in the last day (a closed pull request) and commits whose inputs
-  have changed.
+- `kiln status` shows the readings. `kiln doctor` lists, per ref, the latest
+  run's head when it is held back under the current fingerprint and finished
+  less than a day ago. An older head drops out once the newer head has a run
+  of its own, and a closed pull request once its last run is a day old; until
+  then both are still listed. Doctor computes the fingerprint from its own
+  environment, tool versions from its PATH included, so a `kiln doctor` run
+  from an interactive shell can differ from the box's and list too much or
+  too little.
 
 Half the machine: lexora's gate kept a 10-core Mac at 3.1–8.7 runnable
 processes per core by itself, so it held every core. A gate running four
@@ -182,11 +186,14 @@ runs out; the gate's CPU decides.
 - A gate like lexora's costs three runs and then one a day, not one an hour,
   and its check says what to change. Its parallelism cap is a repository
   change (lexora#62).
-- A sound commit on a machine busy with other work is retried as before, even
-  when that work arrives after the gate started.
-- A gate that is heavy *and* runs beside heavy other work can be counted.
-  Its own load is then a real part of the problem, and the daily recheck and
-  `kiln run` still apply.
+- A sound commit on a machine busy with other work is retried as before when
+  its gate used less than half the machine, even if that work arrives after
+  the gate started.
+- A heavy gate is counted even when other work caused the overload. The share
+  is an average over the whole gate, so an uncapped `go test` holding about
+  one runnable process per core for 20 minutes, followed by a late burst of
+  other work, reads as gate-driven. Its own load is then a real part of the
+  problem, and the daily recheck and `kiln run` still apply.
 - On a system without `getrusage`, no run is gate-driven, and the behaviour
   is the original decision's.
 - A cap that lives in the repository, not in the pipeline, needs a new

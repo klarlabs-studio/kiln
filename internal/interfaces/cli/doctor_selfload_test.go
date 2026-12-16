@@ -79,6 +79,17 @@ func TestDoctorWarnsAboutAGateThatOversubscribesTheMachineByItself(t *testing.T)
 	}
 }
 
+// A share kiln could not read is shown as unknown, not as 0%.
+func TestStatusSaysAnUnreadShareIsUnknown(t *testing.T) {
+	r := saveSelfLoaded(t, store.NewMemory(), "cccccccccccccccccccccccccccccccccccccccc", "refs/pull/62/head", false, time.Now())
+	r.Load.GateShare = 0
+	var out bytes.Buffer
+	printStatus(IO{Out: &out, Err: &out}, r)
+	if !strings.Contains(out.String(), "share of the CPU unknown") || strings.Contains(out.String(), "0%") {
+		t.Errorf("status should say the share is unknown:\n%s", out.String())
+	}
+}
+
 // `kiln status` shows the load around an inconclusive gate and whose it
 // likely was, so an operator can tell the machine from the gate.
 func TestStatusShowsTheLoadAroundAnInconclusiveGate(t *testing.T) {

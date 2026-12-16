@@ -236,7 +236,8 @@ func (r *doctorReport) checkGateLoad(ledger ports.Ledger, inputs string, now tim
 		r.warn("gate oversubscribes the machine by itself: %s %s came back inconclusive %d times in a row "+
 			"(peak load %.1f per core, the gate's own processes %.0f%% of the CPU), so kiln retries it only "+
 			"once a day; cap the gate's parallelism (GOMAXPROCS, go test -p, a test runner's workers, or "+
-			"parallel: false) and push, or retry it with kiln run --ref %s",
+			"parallel: false) and push, or retry it with kiln run --ref %s (judged with this shell's tool "+
+			"versions; the box's PATH may differ)",
 			truncateRef(stopped.Ref), run.ShortSHA(stopped.SHA), engine.SelfOversubscribedLimit,
 			stopped.Load.Peak, 100*stopped.Load.GateShare, stopped.Ref)
 	}

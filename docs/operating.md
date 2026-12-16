@@ -1057,7 +1057,9 @@ time of the gate's finished process tree. The load is the gate's own, so a
 retry recreates it. The watch loop holds the commit for a day instead of
 retrying it every hour, and `kiln watch` prints `stop` for it each tick.
 `kiln status` shows the load and the gate's share of the CPU. `kiln doctor`
-lists the held-back heads.
+lists the held-back heads. It judges them with its own environment's tool
+versions, so run it the way the box runs, or a different PATH can make it list
+too much or too little.
 
 lexora's gate ran 20 times in 7 hours this way before this rule (#211):
 `parallel: true` with an uncapped `go test -race ./...`, golangci-lint, nox,

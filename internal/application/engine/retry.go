@@ -220,10 +220,11 @@ func streakIn(runs []*run.Run, sha, ref, inputs, skip string) int {
 // StoppedBySelfLoad lists the refs whose current head is paused because its
 // gate oversubscribes the machine by itself: the latest run of the ref ended a
 // streak of SelfOversubscribedLimit gate-driven inconclusives under inputs,
-// the current fingerprint, less than SettledRetry before now (#211). An older
-// head of a ref, a ref the watch loop stopped seeing (a closed pull request),
-// or a commit whose inputs have changed since is not listed: none of them is
-// being held back.
+// the current fingerprint, less than SettledRetry before now (#211). A
+// commit whose inputs have changed is not listed. An older head of a ref drops
+// out only once the newer head has a run of its own, and a ref the watch loop
+// stopped seeing (a closed pull request) only once its last run is
+// SettledRetry old; until then both are still listed.
 func StoppedBySelfLoad(s ports.Ledger, inputs string, now time.Time) []*run.Run {
 	if s == nil {
 		return nil
