@@ -1,6 +1,6 @@
 # ADR 0005: The box's checkout authors the pipeline; the commit only by opt-in
 
-- Status: accepted (2026-12-10)
+- Status: accepted (2026-12-10); amended by [ADR 0009](0009-the-watched-ref-authors-its-own-pipeline.md): a trusted push to the watched ref runs its own commit's pipeline
 - Deciders: owner
 
 ## Context
