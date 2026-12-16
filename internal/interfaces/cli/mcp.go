@@ -220,7 +220,8 @@ func (f *facade) Run(ctx context.Context, in mcpsrv.RunRequest) (mcpsrv.RunOutpu
 	err = withRepoLock(d.Dir, "kiln mcp run --sha "+run.ShortSHA(sha),
 		func(h lock.Holder) error { return fmt.Errorf("%w: %s", lock.ErrBusy, h) },
 		func() error {
-			return withBuildSlot(ctx, d, holder, func() error {
+			entry := handEntry(ctx, d, holder, ref, sha, in.Event)
+			return withBuildSlot(ctx, d, entry, func() error {
 				r, execErr := d.Engine.Execute(ctx, engine.Request{
 					SHA:      sha,
 					Event:    in.Event,

@@ -71,7 +71,8 @@ func runRun(ctx context.Context, args []string, io IO) error {
 	holder := "kiln run " + deps.Dir + " --sha " + run.ShortSHA(resolved)
 	return withRepoLock(deps.Dir, "kiln run --sha "+run.ShortSHA(resolved), busyRefusal,
 		func() error {
-			return withBuildSlot(ctx, deps, holder, func() error {
+			entry := handEntry(ctx, deps, holder, defaultRef(*ref, parsedEvent, prNum), resolved, parsedEvent)
+			return withBuildSlot(ctx, deps, entry, func() error {
 				return executeRun(ctx, deps, io, parsedEvent, resolved,
 					resolveFork(ctx, deps, parsedEvent, *fork, prNum),
 					defaultRef(*ref, parsedEvent, prNum))

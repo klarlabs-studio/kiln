@@ -357,8 +357,21 @@ func printTick(io IO, res watch.Result, dryRun bool) {
 			io.printf("built   %-24s %s%s\n", job.Label, run.ShortSHA(job.SHA), digestSuffix(outcome))
 		}
 	}
+	queued := make(map[string]int, len(res.Queued))
+	for _, q := range res.Queued {
+		queued[q.Job.Ref] = q.Place
+	}
 	for _, job := range res.Deferred {
+		if place, ok := queued[job.Ref]; ok {
+			io.printf("queued  %-24s %s (deferred with its place in line kept, %d ahead; next tick)\n",
+				job.Label, run.ShortSHA(job.SHA), place)
+			continue
+		}
 		io.printf("defer   %-24s %s (the box cannot run it now; next tick)\n", job.Label, run.ShortSHA(job.SHA))
+	}
+	for _, job := range res.Superseded {
+		io.printf("skip    %-24s %s (superseded by a newer revision of its ref while it waited)\n",
+			job.Label, run.ShortSHA(job.SHA))
 	}
 }
 

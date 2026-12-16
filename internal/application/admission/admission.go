@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
+	"go.klarlabs.de/kiln/internal/domain/isolation"
 )
 
 // DefaultPoll is how often a waiting build looks at its place, the load and
@@ -54,8 +55,16 @@ type Gate struct {
 	Log ports.Logger
 }
 
-// Admit waits for holder's turn and returns a held build slot once the build
+// Admit waits for entry's turn and returns a held build slot once the build
 // can start.
+//
+// A keyed entry's place outlives the wait (#180). A wait that runs out, or a
+// box stopped while it waits, keeps the place, and the next time the ref asks
+// it takes the place up again instead of joining at the back. A deferral is
+// a *Deferral saying whether the place was kept and how far back it is. A
+// newer revision of the ref joining while this one waits takes the place
+// over: this one returns ports.ErrSuperseded and is not built. So does one
+// older than the revision already in line, at once.
 //
 // While it waits it holds a place in the queue and no slot: an ineligible
 // build never sits on capacity another could use, and it keeps its place,
@@ -73,14 +82,130 @@ type Gate struct {
 // commit: nothing ran.
 //
 // kv is logged with every line, to say which build is waiting.
-func (g Gate) Admit(ctx context.Context, holder string, kv ...any) (ports.BuildSlot, error) {
-	ticket, err := g.join(holder)
+func (g Gate) Admit(ctx context.Context, entry ports.QueueEntry, kv ...any) (ports.BuildSlot, error) {
+	ticket, err := g.join(ctx, entry)
+	if errors.Is(err, ports.ErrSuperseded) {
+		g.logger().With(kv...).Info("superseded: a newer revision of this ref is already in line; not building")
+	}
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = ticket.Leave() }()
 
-	w := waiter{gate: g, holder: holder, log: g.logger().With(kv...)}
+	w := waiter{gate: g, holder: entry.Holder, keyed: entry.Keyed(), log: g.logger().With(kv...)}
+	slot, err := w.wait(ctx, ticket)
+	switch {
+	case err == nil:
+		// The build has its slot: out of the line, and the same
+		// repository's reservations to the back. A failure here leaves
+		// the line tidy and the build running.
+		if serr := ticket.Start(ctx); serr != nil {
+			w.log.Warn("could not leave the build queue", "err", serr)
+			_ = ticket.Leave()
+		}
+		return slot, nil
+	case errors.Is(err, ports.ErrNoBuildSlot), errors.Is(err, ports.ErrMachineLoaded):
+		return nil, w.deferral(ticket, err)
+	case ctx.Err() != nil:
+		// A box stopped while it waited: its revision keeps the place for
+		// when the box comes back (#180).
+		_ = ticket.Keep()
+		return nil, err
+	default:
+		_ = ticket.Leave()
+		return nil, err
+	}
+}
+
+// Reserve keeps entry's place in line without waiting in it, for a build a
+// tick defers without asking: the machine was already found full or loaded.
+// It returns how many places are ahead. A revision older than the one in
+// line for its ref yields with ports.ErrSuperseded; a build waiting in line
+// for the ref keeps the place, whichever revision it is for.
+func (g Gate) Reserve(ctx context.Context, entry ports.QueueEntry) (int, error) {
+	if g.Queue == nil {
+		return 0, nil
+	}
+	n, err := g.Queue.Reserve(ctx, entry)
+	if err != nil && !errors.Is(err, ports.ErrSuperseded) {
+		return 0, fmt.Errorf("keep a place in the build queue: %w", err)
+	}
+	return n, err
+}
+
+// Ancestry says whether one commit is an ancestor of another in a checkout,
+// as ports.Git does.
+type Ancestry interface {
+	Contains(ctx context.Context, dir, sha, tip string) (bool, error)
+}
+
+// Supersedes is the judgment a build of sha, in the checkout at dir, gives
+// the queue for ports.QueueEntry.Supersedes: whether its ref has moved on to
+// sha from waiting, the revision in line.
+//
+//   - A revision this checkout has never fetched was fetched by somebody
+//     after it: sha does not take its place.
+//   - Otherwise history decides: sha takes the place of its ancestors, never
+//     of its descendants.
+//   - When history does not order them, as after a force-push, sha takes the
+//     place only if fetched: a box's tick just fetched it as the ref's head.
+//     A revision asked for by hand yields to the one in line.
+//
+// Nil when there is no git to ask: then the build yields to any other
+// revision of its ref in line.
+func Supersedes(ctx context.Context, git Ancestry, dir, sha string, fetched bool) func(waiting string) bool {
+	if git == nil {
+		return nil
+	}
+	ancestor := func(older, newer string) bool {
+		ok, err := git.Contains(ctx, dir, older, newer)
+		return err == nil && ok
+	}
+	return func(waiting string) bool {
+		// Every commit is its own ancestor; one the checkout lacks is not.
+		if !ancestor(waiting, waiting) {
+			return false
+		}
+		if ancestor(waiting, sha) {
+			return true
+		}
+		if ancestor(sha, waiting) {
+			return false
+		}
+		return fetched
+	}
+}
+
+// Deferral is a build Admit did not start within its wait. It wraps
+// ports.ErrNoBuildSlot or ports.ErrMachineLoaded.
+type Deferral struct {
+	Err error
+	// Kept means the build's place in line was kept for its next attempt.
+	Kept bool
+	// Place counts the places ahead of it when it stopped waiting.
+	Place int
+}
+
+func (d *Deferral) Error() string { return d.Err.Error() }
+func (d *Deferral) Unwrap() error { return d.Err }
+
+// deferral ends a wait that ran out: the place is kept when it can be.
+func (w *waiter) deferral(ticket ports.QueueTicket, err error) error {
+	d := &Deferral{Err: err, Place: w.place}
+	if w.keyed {
+		if kerr := ticket.Keep(); kerr != nil {
+			w.log.Warn("could not keep the place in the build queue", "err", kerr)
+			_ = ticket.Leave()
+		} else {
+			d.Kept = true
+		}
+	} else {
+		_ = ticket.Leave()
+	}
+	return d
+}
+
+// wait looks until the build can start, the wait runs out, or ctx ends.
+func (w *waiter) wait(ctx context.Context, ticket ports.QueueTicket) (ports.BuildSlot, error) {
 	last := time.Now()
 	for {
 		// Before every look, the first included: a cancelled call never
@@ -88,14 +213,14 @@ func (g Gate) Admit(ctx context.Context, holder string, kv ...any) (ports.BuildS
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		slot, done, err := w.look(ticket)
+		slot, done, err := w.look(ctx, ticket)
 		if done {
 			return slot, err
 		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-time.After(g.poll()):
+		case <-time.After(w.gate.poll()):
 		}
 		w.spent(time.Since(last))
 		last = time.Now()
@@ -119,7 +244,10 @@ const (
 type waiter struct {
 	gate   Gate
 	holder string
+	keyed  bool
 	log    ports.Logger
+	// place is how many places were ahead at the last look.
+	place int
 
 	why        reason
 	loadWaited time.Duration
@@ -145,13 +273,18 @@ func (w *waiter) spent(d time.Duration) {
 
 // look is one pass: done reports that the wait is over, with a slot or an
 // error.
-func (w *waiter) look(ticket ports.QueueTicket) (ports.BuildSlot, bool, error) {
+func (w *waiter) look(ctx context.Context, ticket ports.QueueTicket) (ports.BuildSlot, bool, error) {
 	g := w.gate
-	ahead, err := ticket.Ahead()
+	view, err := ticket.Look(ctx)
 	if err != nil {
 		return nil, true, err
 	}
-	w.ahead = ahead
+	if view.Superseded {
+		w.log.Info("superseded: a newer revision of this ref took its place in line; not building")
+		return nil, true, ports.ErrSuperseded
+	}
+	ahead := view.Ahead
+	w.ahead, w.place = ahead, view.Place
 	load, high := g.loaded(w.log)
 	w.load = load
 
@@ -288,11 +421,11 @@ func (g Gate) trySlot(holder string) (ports.BuildSlot, error) {
 	return g.Slots.TryAcquire(holder)
 }
 
-func (g Gate) join(holder string) (ports.QueueTicket, error) {
+func (g Gate) join(ctx context.Context, entry ports.QueueEntry) (ports.QueueTicket, error) {
 	if g.Queue == nil {
 		return alone{}, nil
 	}
-	t, err := g.Queue.Join(holder)
+	t, err := g.Queue.Join(ctx, entry)
 	if err != nil {
 		return nil, fmt.Errorf("join the build queue: %w", err)
 	}
@@ -326,5 +459,17 @@ func (noSlot) Release() error { return nil }
 // alone is the ticket of a build with no queue: always first in line.
 type alone struct{}
 
-func (alone) Ahead() ([]string, error) { return nil, nil }
-func (alone) Leave() error             { return nil }
+func (alone) Look(context.Context) (ports.QueueView, error) { return ports.QueueView{}, nil }
+func (alone) Start(context.Context) error                   { return nil }
+func (alone) Keep() error                                   { return nil }
+func (alone) Leave() error                                  { return nil }
+
+// PriorityFor is the place in line an event's builds take: a pull request
+// waits behind the default branch and release tags, which every pull request
+// is measured against and which ship.
+func PriorityFor(event isolation.Event) ports.QueuePriority {
+	if event == isolation.EventPullRequest {
+		return ports.PriorityChange
+	}
+	return ports.PriorityTrunk
+}
