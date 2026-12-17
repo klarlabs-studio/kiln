@@ -395,6 +395,24 @@ Three things the installer handles that are easy to get wrong on your own:
   nobody answers. Tokens and a non-empty `COSIGN_PASSWORD` are never copied:
   the unit is plain text. Change a setting by exporting it and installing
   again.
+- **Cluster access.** A kube client with no `KUBECONFIG` reads
+  `~/.kube/config` and uses its current context, which on an operator's
+  machine is often production, and a pull request can add a `kubectl` call
+  to a gate ([#181](https://github.com/klarlabs-studio/kiln/issues/181)). So
+  the unit pins `KUBECONFIG=/dev/null`, a configuration naming no cluster,
+  and kiln hands every subprocess it starts the same, whatever it inherited:
+  an exported `KUBECONFIG`, `HELM_KUBE*` and `KUBERNETES_SERVICE_*` are
+  dropped. A box that needs one cluster — a `k8s://` signing key, a test
+  cluster — is installed with `kiln box install --kubeconfig <file>`, naming
+  a dedicated least-privilege kubeconfig; the unit records it as
+  `KILN_KUBECONFIG`, trusted runs get that file and no other, and a fork's
+  run never sees it. The installer refuses `~/.kube/config` itself, by any
+  name. This keeps the environment from leading a client to a cluster; it
+  cannot stop a step that names `~/.kube/config` explicitly, since the box
+  runs as you. `kiln doctor` flags every installed box whose unit can reach
+  the default kubeconfig, and says when that file exists on the account. A
+  box installed before #181 has no pin: run `kiln box install` again (with
+  `--kubeconfig` for a signer).
 - **Keychain prompts.** A background job reading the login keychain pops a
   dialog unless the reading binary is on the item's access list. `kiln login`
   puts it there, so the tick does not hang behind a window nobody is looking

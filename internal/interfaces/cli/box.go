@@ -40,6 +40,9 @@ func runBox(ctx context.Context, args []string, io IO) error {
 	box := fs.String("box", "", "log, ack-tools: the box, by name, or auto for the box watching --dir")
 	all := fs.Bool("all", false, "ack-tools: acknowledge for every box")
 	lines := fs.Int("lines", 200, "log: how many of the last lines to print")
+	kubeconfig := fs.String("kubeconfig", "",
+		"install: the one kubeconfig the box's trusted runs may use, a least-privilege file for a "+
+			"k8s:// signer or a test cluster (default: none; runs get KUBECONFIG="+os.DevNull+")")
 	action, rest := splitAction(args)
 	if err := fs.Parse(rest); err != nil {
 		return wrapExit(ExitUsage, err)
@@ -70,6 +73,9 @@ func runBox(ctx context.Context, args []string, io IO) error {
 		return wrapExit(ExitConfig, err)
 	}
 	agent.keepSSH = *keepSSH
+	if err := agent.useKubeconfig(*kubeconfig); err != nil {
+		return wrapExit(ExitConfig, err)
+	}
 
 	switch action {
 	case "install":
@@ -79,7 +85,7 @@ func runBox(ctx context.Context, args []string, io IO) error {
 	case "uninstall":
 		return agent.uninstall(ctx, io)
 	default:
-		return failWith(ExitUsage, "usage: kiln box install|status|uninstall [--every 5m] [--keep-ssh] | list [--json] | log [--box name|auto] [--lines N] | ack-tools [--box name|auto | --all]")
+		return failWith(ExitUsage, "usage: kiln box install|status|uninstall [--every 5m] [--keep-ssh] [--kubeconfig file] | list [--json] | log [--box name|auto] [--lines N] | ack-tools [--box name|auto | --all]")
 	}
 }
 
@@ -157,6 +163,7 @@ func newAgent(repo string, every time.Duration, branchesOnly bool) (*agent, erro
 		repo: repo, every: every, exe: exe, goos: runtime.GOOS, branchesOnly: branchesOnly,
 		env: carriedEnv(),
 	}
+	a.pinKubeconfig()
 	a.label = "de.klarlabs.kiln." + sanitise(filepath.Base(repo))
 
 	home, err := os.UserHomeDir()
@@ -210,6 +217,11 @@ func (a *agent) install(ctx context.Context, io IO) error {
 	io.print("  logs  " + a.logPath() + "\n")
 	if len(a.env) > 0 {
 		io.print("  env   " + strings.Join(slices.Sorted(maps.Keys(a.env)), ", ") + "\n")
+	}
+	if opt := a.env[execx.KubeconfigOptIn]; opt != "" {
+		io.print("  kube  " + opt + " (opted in; its runs use this kubeconfig and no other)\n")
+	} else {
+		io.print("  kube  none: runs get KUBECONFIG=" + os.DevNull + ", never ~/.kube/config\n")
 	}
 	if withheldPassword() {
 		io.print("\nCOSIGN_PASSWORD is set but was not written into the unit: it is a secret and the\n" +

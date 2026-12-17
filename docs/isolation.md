@@ -59,6 +59,11 @@ credential, not a value). It also drops paths to credential files
 file is the secret) and anything ending in `_URL`, `_URI`, `_DSN` or `_PEM`,
 where connection strings keep their passwords. The URLs of the pipeline's own
 services are added after the scrub, so a gate still reaches its database.
+Dropping `KUBECONFIG` is not enough on its own, because an unset one sends
+kubectl and helm to `~/.kube/config`: every subprocess, fork or trusted, is
+handed `KUBECONFIG=/dev/null` unless the box opted into one file with
+`--kubeconfig`, and a fork never gets that file
+([ADR 0009](adr/0009-a-box-reaches-no-cluster-unless-named.md)).
 Ordinary variables — `PATH`, `HOME`, `CI` — survive,
 and `KILN_ISOLATED=1` is added so a repository's own checks can tell they are
 running without credentials and skip an integration test rather than fail

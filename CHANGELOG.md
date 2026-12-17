@@ -25,6 +25,18 @@ All notable changes to kiln are documented here. The format follows
 
 ### Security
 
+- **A box's runs never reach the operator's kubeconfig (#181).** A unit with
+  no `KUBECONFIG` sent every `kubectl` or `helm` a gate, task or pull request
+  called to `~/.kube/config` and its current context. `kiln box install` now
+  pins `KUBECONFIG=/dev/null`, and kiln gives every subprocess that value
+  whatever it inherited, dropping `HELM_KUBE*` and `KUBERNETES_SERVICE_*`.
+  The one opt-in is `kiln box install --kubeconfig <file>`, a dedicated
+  least-privilege kubeconfig recorded as `KILN_KUBECONFIG` (never
+  `~/.kube/config`), which trusted runs use and fork runs never see.
+  `kiln doctor` flags a box whose unit can reach `~/.kube/config`.
+  **Upgrading:** an inherited or hand-added `KUBECONFIG` is no longer passed
+  to runs; a box signing with a `k8s://` key needs `kiln box install
+  --kubeconfig <file>` again, and doctor says so.
 - **A fork's gate is never signed with the box's warden key.** It runs with a
   fresh, empty `WARDEN_CONFIG_DIR`, so warden signs its note with a throwaway
   key, and it never records a tree-scoped proof (warden ADR 0010 §6).
