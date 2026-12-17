@@ -379,29 +379,35 @@ func TestDoctorChecksTheKeyOnTheWatchedBranchNotTheStaleCheckout(t *testing.T) {
 	}
 }
 
+// Since #225 a box's runs get KUBECONFIG=/dev/null unless it opted into one
+// kubeconfig (KILN_KUBECONFIG), and that one reaches every push and tag build
+// step. doctor flags the opt-in on a publishing box, and the k8s:// signer
+// that needs it; an exported KUBECONFIG is no longer what runs get.
 func TestDoctorWarnsAboutAClusterCredentialOnABox(t *testing.T) {
 	repoWith(t, publishingPipeline)
 	kubeconfig := filepath.Join(t.TempDir(), "kiln-signer.config")
 	if err := os.WriteFile(kubeconfig, []byte("apiVersion: v1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("KUBECONFIG", kubeconfig)
+	t.Setenv("KILN_KUBECONFIG", kubeconfig)
+	t.Setenv("KUBECONFIG", "")
 	t.Setenv("KILN_COSIGN_KEY", "k8s://signing/cosign-key")
 	stubTool(t, "docker")
 	stubTool(t, "cosign")
 
 	out, _, _ := capture(t, "doctor")
-	if !strings.Contains(out, "KUBECONFIG names "+kubeconfig) {
-		t.Errorf("doctor should flag the kubeconfig:\n%s", out)
+	if !strings.Contains(out, "KILN_KUBECONFIG names "+kubeconfig) {
+		t.Errorf("doctor should flag the opted-in kubeconfig:\n%s", out)
 	}
-	if !strings.Contains(out, "credential to the cluster") {
+	if !strings.Contains(out, "k8s:// needs a cluster credential on this box") {
 		t.Errorf("doctor should flag the k8s:// key's cluster credential:\n%s", out)
 	}
 
-	t.Setenv("KUBECONFIG", os.DevNull)
+	t.Setenv("KILN_KUBECONFIG", "")
+	t.Setenv("KUBECONFIG", kubeconfig)
 	out, _, _ = capture(t, "doctor")
-	if strings.Contains(out, "KUBECONFIG names") {
-		t.Errorf("/dev/null is no credential:\n%s", out)
+	if strings.Contains(out, "names "+kubeconfig) {
+		t.Errorf("an exported KUBECONFIG is not what runs get (#225):\n%s", out)
 	}
 }
 

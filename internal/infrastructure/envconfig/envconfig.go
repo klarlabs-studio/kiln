@@ -204,6 +204,11 @@ type Env struct {
 	// Every box of one user must see the same directory: a fork on one
 	// plants for all of them (#167).
 	ToolGuardDir string
+	// ToolGuardVendorTeams are the Developer ID team IDs whose signed
+	// self-updates the tool guard lets through on macOS
+	// (KILN_TOOLGUARD_VENDOR_TEAMS, separated by commas or spaces), as the
+	// operator wrote them. Empty, the default, lets none through (#224).
+	ToolGuardVendorTeams string
 	// MinFree is the free disk space below which a watch tick builds nothing
 	// (KILN_MIN_FREE_GB, in GiB). Zero disables the check.
 	//
@@ -250,16 +255,17 @@ func Load() Env {
 		PhaseTimeout:  duration(os.Getenv("KILN_PHASE_TIMEOUT"), DefaultPhaseTimeout),
 		BuildCacheMaxAge: duration(
 			os.Getenv("KILN_BUILD_CACHE_MAX_AGE"), prune.DefaultBuildCacheMaxAge),
-		GoCache:            goCache(),
-		GoCacheMaxSize:     size(os.Getenv("KILN_GOCACHE_MAX_SIZE"), gocache.DefaultMaxSize),
-		MaxParallel:        count(os.Getenv("KILN_MAX_PARALLEL"), DefaultMaxParallel),
-		OversubscribedLoad: ratio(os.Getenv("KILN_OVERSUBSCRIBED_LOAD"), DefaultOversubscribedLoad),
-		AdmitLoad:          ratio(os.Getenv("KILN_ADMIT_LOAD"), DefaultAdmitLoad),
-		AdmitWait:          duration(os.Getenv("KILN_ADMIT_WAIT"), DefaultAdmitWait),
-		TickEvery:          duration(os.Getenv("KILN_TICK_EVERY"), 0),
-		SlotDir:            strings.TrimSpace(os.Getenv("KILN_SLOT_DIR")),
-		ToolGuardDir:       strings.TrimSpace(os.Getenv("KILN_TOOLGUARD_DIR")),
-		MinFree:            gibibytes(os.Getenv("KILN_MIN_FREE_GB"), DefaultMinFreeGB),
+		GoCache:              goCache(),
+		GoCacheMaxSize:       size(os.Getenv("KILN_GOCACHE_MAX_SIZE"), gocache.DefaultMaxSize),
+		MaxParallel:          count(os.Getenv("KILN_MAX_PARALLEL"), DefaultMaxParallel),
+		OversubscribedLoad:   ratio(os.Getenv("KILN_OVERSUBSCRIBED_LOAD"), DefaultOversubscribedLoad),
+		AdmitLoad:            ratio(os.Getenv("KILN_ADMIT_LOAD"), DefaultAdmitLoad),
+		AdmitWait:            duration(os.Getenv("KILN_ADMIT_WAIT"), DefaultAdmitWait),
+		TickEvery:            duration(os.Getenv("KILN_TICK_EVERY"), 0),
+		SlotDir:              strings.TrimSpace(os.Getenv("KILN_SLOT_DIR")),
+		ToolGuardDir:         strings.TrimSpace(os.Getenv("KILN_TOOLGUARD_DIR")),
+		ToolGuardVendorTeams: strings.TrimSpace(os.Getenv("KILN_TOOLGUARD_VENDOR_TEAMS")),
+		MinFree:              gibibytes(os.Getenv("KILN_MIN_FREE_GB"), DefaultMinFreeGB),
 	}
 }
 

@@ -203,7 +203,9 @@ kiln doctor && kiln box install          # install from the same shell
 `kiln box install` copies kiln's settings (`KILN_COSIGN_KEY`, the GitHub App,
 `KILN_TRUSTED_KEYS`, `DOCKER_HOST`, …) from that shell into the schedule, and
 lists them. It never copies a token or a non-empty `COSIGN_PASSWORD`: the unit
-is a plain-text file.
+is a plain-text file. It pins `KUBECONFIG=/dev/null`, so no run falls back to
+your `~/.kube/config` and its current context; a box that needs one cluster
+(a `k8s://` signer) names a least-privilege file with `--kubeconfig`.
 
 Two things a first run commonly hits, and the fix each error names:
 
@@ -291,6 +293,7 @@ See [`examples/pipeline.example.yaml`](examples/pipeline.example.yaml) for the G
 | `KILN_GITHUB_APP_ID`, `KILN_GITHUB_APP_INSTALLATION_ID`, `KILN_GITHUB_APP_KEY_FILE` | A GitHub App instead of a token: short-lived installation tokens, minted as needed. `kiln app create` registers one and prints the app id and key file lines. The installation id is optional; without it kiln looks up the installation for each repository. Wins over `GITHUB_TOKEN`. See [operating](docs/operating.md#a-github-app-instead-of-a-token). |
 | `KILN_PIPELINE_FROM` | Who authors `.kiln.yaml` for a run, read when the run starts. Unset: a trusted push to the watched ref follows that commit's file; pull requests, forks, tags and other branches follow this box's checkout. `operator`: every run follows the checkout (so does `--pipeline`, unless `commit` is set). `commit`: every run not from a fork follows its commit's, with a warning on every run. Each run logs which pipeline governed it, and warns when the checkout is behind the watched ref. See [ADR 0005](docs/adr/0005-the-box-checkout-authors-the-pipeline.md) and [ADR 0009](docs/adr/0009-the-watched-ref-authors-its-own-pipeline.md). |
 | `KILN_PROOF_KEY` | What a proof is keyed by. Unset or `commit`: a commit's own note only. `tree`: a trusted proof of another commit with the identical tree, resolved policy, toolchain and runner identity also stands in for the gate, such as the push to main after an up-to-date merge. Needs a warden with tree-scoped proofs and `KILN_TRUSTED_KEYS`; otherwise it falls back to `commit`. Reuse needs the proven note on the remote: a box with no remote never reuses, and a candidate without a published note gives way to one with ([ADR 0011](docs/adr/0011-tree-reuse-tries-every-published-candidate.md), needs warden `verify --exclude`). Opt-in per box, never a pipeline field; see [ADR 0008](docs/adr/0008-tree-keyed-proofs.md). |
+| `KILN_KUBECONFIG` | The one kubeconfig kiln's trusted runs may use, written by `kiln box install --kubeconfig <file>` (a least-privilege file for a `k8s://` signer or a test cluster, kept outside `~/.kube`; its own `current-context` is used, since `HELM_KUBECONTEXT` is dropped). Unset: every subprocess gets `KUBECONFIG=/dev/null`, whatever kiln inherited, including interactive runs from a shell, so nothing falls back to your default context by accident. It does not stop a hostile fork that names your credentials itself. Fork runs never see it. See [ADR 0013](docs/adr/0013-a-box-reaches-no-cluster-unless-named.md). |
 | `KILN_MCP_ALLOW_RUN=1` | Permit push/tag runs on the MCP surface |
 | `KILN_ADDR` | kilnd bind address (default `127.0.0.1:8088`) |
 | `KILN_TOKEN` | kilnd bearer token — **required to boot** |
@@ -310,6 +313,7 @@ See [`examples/pipeline.example.yaml`](examples/pipeline.example.yaml) for the G
 | `KILN_TICK_EVERY` | How often the box's schedule ticks. `kiln box install` writes it from `--every`; you do not set it. A job deferred to the next tick says when the box is back, so the box that just built waits for it until then and no longer ([ADR 0010](docs/adr/0010-boxes-take-turns-for-the-build-slot.md)). Unset, as in boxes installed before it existed, the wait is 20 minutes from the deferral. |
 | `KILN_SLOT_DIR` | Where the machine's build slots live (default `<user cache dir>/kiln/slots`). Every kiln meant to share the limit must use the same one. |
 | `KILN_TOOLGUARD_DIR` | Where the tool guard keeps the record of the binaries on `PATH` taken when each box's last fork run (and any run without secrets in flight) started (default `<user cache dir>/kiln/toolguard`). Every box of one user must use the same one. See [threat model](docs/threat-model.md) B2-E6. |
+| `KILN_TOOLGUARD_VENDOR_TEAMS` | macOS only. Developer ID team IDs, separated by commas, whose self-updates the tool guard accepts without `ack-tools`, such as `Q6L2SF6YDW` (Anthropic) for Claude Code. An update is accepted only when it is notarized, hardened, signed by that team under the recorded identifier, its code matches the code directory codesign verified, and, for an app bundle, its version is not lower. Unset, the default, accepts none. `kiln box install --trust-vendor-team TEAMID` (repeatable) writes it into the schedule. Records are shared, so give every box the same list: a box that does not trust a team still refuses an update another box accepted. See [ADR 0014](docs/adr/0014-a-vendor-signed-update-is-not-a-planted-tool.md). |
 | `KILN_MIN_FREE_GB` | A watch tick builds nothing below this much free disk (default `5`; `0` disables) |
 | `KILN_LOG_LEVEL` | `debug`, `info`, `warn`, `error` |
 
@@ -380,9 +384,10 @@ kiln signing init --box armada     # writes .kiln/signing/cosign.key.sops.json a
 
 Neither command prints, logs or writes key material: the identity goes from
 memory to the keychain on stdin, and the cosign key from memory into the SOPS
-file. Commit both files in a pull request. `kiln doctor` checks the item and
-the committed file without decrypting anything, and flags a box that still
-holds a cluster credential (`KUBECONFIG`, `k8s://`).
+file. Commit both files in a pull request. `kiln doctor` runs the publish's own
+check on the watched branch (the key decrypts with the item and is the pinned
+one, then is zeroed), and flags a box whose runs still get a cluster
+credential (`KILN_KUBECONFIG`, `k8s://`).
 
 The file is a SOPS document encrypted to the box's age recipient. The age
 identity is a keychain item (service `de.klarlabs.kiln.signing`, account the
@@ -627,9 +632,9 @@ Same engine, four ways in.
 | `kiln watch --repos /srv/*` | The same across a fleet, from one process |
 | `kiln poll` | Branch-only subset of watch; needs no token at all |
 | `kiln status [run-id]` | Read the ledger. `--box NAME\|auto` reads an installed box's ledger instead |
-| `kiln box install\|status\|uninstall` | A launchd or systemd schedule for this repository |
+| `kiln box install\|status\|uninstall` | A launchd or systemd schedule for this repository. `install --trust-vendor-team TEAMID` lets the tool guard accept that Developer ID team's notarized self-updates ([ADR 0014](docs/adr/0014-a-vendor-signed-update-is-not-a-planted-tool.md)); `status` lists the vendor updates it accepted |
 | `kiln box list` / `kiln box log` | The boxes on this machine; the last lines of one's tick log |
-| `kiln box ack-tools [--box NAME\|auto \| --all]` | Accept binaries that appeared or changed on a user-writable `PATH` directory since a fork run started (a `brew upgrade`, a `go install`), so trusted runs start again. Names every path it accepts (#167) |
+| `kiln box ack-tools [--box NAME\|auto \| --all]` | Accept binaries that appeared or changed on a user-writable `PATH` directory since a fork run started (a `brew upgrade`, a `go install`), so trusted runs start again. Names every path it accepts (#167). Not needed on macOS for the notarized self-update of a vendor whose team is in `KILN_TOOLGUARD_VENDOR_TEAMS`, which the guard accepts, logs and lists here and in `kiln box status` ([ADR 0014](docs/adr/0014-a-vendor-signed-update-is-not-a-planted-tool.md)) |
 | `kiln verify <ref>` | Walk a published artifact's whole provenance chain. `--policy` for artifacts kiln did not build; `--json` for a gate; `--bundle DIR` offline from a `cosign save` copy |
 | `kiln prune [--dry-run]` | Reclaim local docker disk for this pipeline |
 | `kiln mcp serve` | Stdio MCP |

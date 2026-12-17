@@ -241,6 +241,14 @@ func (w *Warden) GateEnviron(policy isolation.Policy) []string {
 	)
 }
 
+// RunnerEnviron is GateEnviron as the gate's process receives it, after the
+// hardening every subprocess gets (execx.ChildEnv): no inherited KUBECONFIG,
+// kiln's git configuration. The runner identity of a tree-scoped proof hashes
+// this (#191), so it describes what the gate really runs with.
+func (w *Warden) RunnerEnviron(policy isolation.Policy) []string {
+	return execx.ChildEnv(w.GateEnviron(policy))
+}
+
 // gateArgs is the warden invocation. A trusted head asked for a tree-scoped
 // proof records one bound to the runner identity (warden ADR 0010); an
 // untrusted head never does, whatever the request says.

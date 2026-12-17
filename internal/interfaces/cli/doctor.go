@@ -143,6 +143,11 @@ func (r *doctorReport) collect(ctx context.Context, deps *boot.Deps, sha, ref st
 
 		r.section("proof publication")
 		r.checkNotesPush(ctx, deps)
+
+		// What this machine's boxes can reach of a cluster (#181).
+		if home, err := os.UserHomeDir(); err == nil {
+			r.checkBoxKube(home)
+		}
 	}
 
 	if len(deps.Pipeline.Publish) > 0 {
@@ -435,11 +440,14 @@ func (r *doctorReport) checkSigningMode(ctx context.Context, deps *boot.Deps) {
 			r.ok("keyed signing: k8s://, so the private key never sits on this box " +
 				"(the passphrase comes from the secret's own cosign.password field, " +
 				"not COSIGN_PASSWORD)")
-			// But a credential to the cluster does, and every trusted build
-			// step inherits it (ADR 0012, S1).
-			r.warn("k8s:// means this box holds a credential to the cluster the secret is in, "+
-				"which every push and tag build step inherits: sign with a repository key instead "+
-				"(KILN_COSIGN_KEY=sops://%s, `kiln signing init`)", signingkey.DefaultPath)
+			if home, err := os.UserHomeDir(); err == nil {
+				r.checkK8sSignerKube(home, deps.Dir)
+			}
+			// The opted-in kubeconfig reaches every push and tag build step, not
+			// only cosign (ADR 0012, S1; ADR 0013).
+			r.warn("k8s:// needs a cluster credential on this box (%s), and every push and tag build "+
+				"step gets it: sign with a repository key instead (KILN_COSIGN_KEY=sops://%s, `kiln signing init`)",
+				execx.KubeconfigOptIn, signingkey.DefaultPath)
 			return
 		default:
 			r.ok("keyed signing: %s, so the private key never sits on this box", scheme+"://")
@@ -502,24 +510,23 @@ func keyCommit(ctx context.Context, deps *boot.Deps) (sha, where string) {
 	return "HEAD", "HEAD"
 }
 
-// checkClusterCredential warns about a kubeconfig on a publishing box.
+// checkClusterCredential warns about a cluster credential a publishing box's
+// runs get.
 //
-// Only RollOps touches the cluster. A KUBECONFIG in a box's environment is
-// inherited by every push and tag build step, and on macOS any step can read
-// the file it names (ADR 0012, S1).
+// Only RollOps touches the cluster. kiln gives every child KUBECONFIG=/dev/null
+// unless the box opted into one kubeconfig (KILN_KUBECONFIG, ADR 0013); that
+// one reaches every push and tag build step, and on macOS any step can read
+// the file it names (ADR 0012, S1). An exported KUBECONFIG is not inherited,
+// so it is checkBoxKube's concern, not this one's.
 func (r *doctorReport) checkClusterCredential() {
-	v := os.Getenv("KUBECONFIG")
-	if v == "" {
+	p := os.Getenv(execx.KubeconfigOptIn)
+	if p == "" || p == os.DevNull {
 		return
 	}
-	for _, p := range filepath.SplitList(v) {
-		if p == "" || p == os.DevNull {
-			continue
-		}
-		if _, err := os.Stat(p); err == nil {
-			r.warn("KUBECONFIG names %s: a cluster credential on a build box, inherited by every push and "+
-				"tag build step; remove it from the box's unit (only RollOps touches the cluster)", p)
-		}
+	if _, err := os.Stat(p); err == nil {
+		r.warn("%s names %s: a cluster credential on a build box, which every push and tag build step "+
+			"gets; a box that signs with a repository key needs none, so drop --kubeconfig from its install "+
+			"(only RollOps touches the cluster)", execx.KubeconfigOptIn, p)
 	}
 }
 

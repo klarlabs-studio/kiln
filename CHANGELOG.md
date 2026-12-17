@@ -32,12 +32,50 @@ All notable changes to kiln are documented here. The format follows
 
 ### Security
 
+- **A box's runs never reach the operator's kubeconfig (#181).** A unit with
+  no `KUBECONFIG` sent every `kubectl` or `helm` a gate, task or pull request
+  called to `~/.kube/config` and its current context. `kiln box install` now
+  pins `KUBECONFIG=/dev/null`, and kiln gives every subprocess that value
+  whatever it inherited, dropping `HELM_KUBE*` (including `HELM_KUBECONTEXT`,
+  even with an opt-in), `KUBERNETES_SERVICE_*` and `KUBE_CONFIG_PATH(S)`.
+  The one opt-in is `kiln box install --kubeconfig <file>`, a dedicated
+  least-privilege kubeconfig outside `~/.kube` recorded as `KILN_KUBECONFIG`,
+  which trusted runs use and fork runs never see. `kiln doctor` flags a box
+  whose unit can reach `~/.kube` or carries a hand-added `KUBECONFIG`, and
+  checks a `k8s://` signer against the box's own unit. The tree-proof runner
+  identity hashes the hardened environment. This stops an accidental
+  fallback, not a hostile fork: on macOS a fork's gate keeps your HOME, so
+  only a separate box user or no production credentials on the account
+  keep it off a cluster (ADR 0013).
+  **Upgrading:** an inherited or hand-added `KUBECONFIG` is no longer passed
+  to runs, including interactive `kiln` from a shell (export
+  `KILN_KUBECONFIG` there). A box signing with a `k8s://` key needs `kiln box
+  install --kubeconfig <file>` again, and doctor names it. Reinstalling
+  without the flag drops an opt-in, and install says so.
 - **A fork's gate is never signed with the box's warden key.** It runs with a
   fresh, empty `WARDEN_CONFIG_DIR`, so warden signs its note with a throwaway
   key, and it never records a tree-scoped proof (warden ADR 0010 §6).
 
 ### Fixed
 
+- **A trusted vendor's notarized self-update no longer stops every box
+  (#224).** Claude Code, Docker Desktop and Ollama updated themselves during
+  untrusted runs on 2026-12-16 and 17, and each time every box refused
+  trusted runs until `kiln box ack-tools`. On macOS an operator can now name
+  the Developer ID teams to trust, with `KILN_TOOLGUARD_VENDOR_TEAMS` or
+  `kiln box install --trust-vendor-team TEAMID`. A recorded binary replaced
+  by that team's code under the same identifier then passes, provided:
+  - the code is hardened and notarized;
+  - its pages match the code directory, read from one pinned descriptor;
+  - `codesign` verifies that code directory by cdhash, for the slice this
+    machine runs;
+  - for an app bundle, the sealed version is not lower.
+
+  Accepted updates are logged with their team ID and recorded, and
+  `kiln box ack-tools` and `kiln box status` list them. Everything else
+  still refuses. Nothing changes until a team is named. Records taken by
+  earlier versions refuse until they are re-taken. See
+  [ADR 0014](docs/adr/0014-a-vendor-signed-update-is-not-a-planted-tool.md).
 - **A gate that oversubscribes the machine by itself is no longer retried
   every hour.** Kiln could not tell load the gate caused from other work, so a
   gate whose own parallelism took the machine past `KILN_OVERSUBSCRIBED_LOAD`

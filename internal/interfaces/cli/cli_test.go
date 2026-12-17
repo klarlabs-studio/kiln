@@ -46,6 +46,7 @@ func repoWith(t *testing.T, pipeline string) *gittest.Repo {
 		// An operator's sops identity makes doctor fail a publishing box.
 		"SOPS_AGE_KEY", "SOPS_AGE_KEY_FILE", "SOPS_AGE_KEY_CMD",
 		"KILN_COSIGN_KEY", "KILN_SIGNING_IDENTITY", "KILN_SIGNING_KEY_FINGERPRINT",
+		"KILN_KUBECONFIG",
 	} {
 		t.Setenv(k, "")
 	}
