@@ -32,6 +32,9 @@ const (
 	KeychainService = "de.klarlabs.kiln.signing"
 	// CosignKeyArg is what cosign's --key gets: the pipe on fd 3.
 	CosignKeyArg = "/dev/fd/3"
+	// SecurityPath is the only `security` kiln runs: by absolute path, so a
+	// `security` planted earlier on PATH is never handed the identity.
+	SecurityPath = "/usr/bin/security"
 	// DefaultPath is where `kiln signing init` writes the encrypted key.
 	DefaultPath = ".kiln/signing/cosign.key.sops.json"
 
@@ -129,8 +132,18 @@ type IdentitySource interface {
 type Keychain struct {
 	Runner  execx.Runner
 	Account string
+	// Security overrides SecurityPath, for tests that stand in a script for
+	// the keychain. Empty is SecurityPath.
+	Security string
 	// Timeout overrides keychainTimeout, for tests.
 	Timeout time.Duration
+}
+
+func (k *Keychain) security() string {
+	if k.Security != "" {
+		return k.Security
+	}
+	return SecurityPath
 }
 
 func (k *Keychain) item() string { return KeychainService + "/" + k.Account }
@@ -169,7 +182,7 @@ func (k *Keychain) run(ctx context.Context, out *bytes.Buffer, extra ...string) 
 
 	args := append([]string{"find-generic-password", "-s", KeychainService, "-a", k.Account}, extra...)
 	_, err := k.Runner.Run(ctx, execx.Cmd{
-		Name: "security", Args: args,
+		Name: k.security(), Args: args,
 		Stdout: out, SensitiveStdout: true,
 	})
 	if err == nil {

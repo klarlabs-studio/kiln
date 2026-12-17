@@ -77,7 +77,7 @@ func TestKeychainReadsTheNamedItemPrivately(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := execx.NewFake().On("security find-generic-password", execx.Response{Stdout: id.String() + "\n"})
+	f := execx.NewFake().On(SecurityPath+" find-generic-password", execx.Response{Stdout: id.String() + "\n"})
 	got, err := (&Keychain{Runner: f, Account: "armada"}).Identity(t.Context())
 	if err != nil {
 		t.Fatalf("Identity: %v", err)
@@ -85,7 +85,7 @@ func TestKeychainReadsTheNamedItemPrivately(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("got %d identities", len(got))
 	}
-	c := f.Find("security")
+	c := f.Find(SecurityPath)
 	want := []string{"find-generic-password", "-s", KeychainService, "-a", "armada", "-w"}
 	if !equal(c.Args, want) {
 		t.Errorf("args = %v, want %v", c.Args, want)
@@ -110,7 +110,7 @@ func TestKeychainFailuresAreNamedAndClosed(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			f := execx.NewFake().On("security", tc.resp)
+			f := execx.NewFake().On(SecurityPath, tc.resp)
 			k := &Keychain{Runner: f, Account: "armada"}
 			_, err := k.Identity(t.Context())
 			if !errors.Is(err, tc.want) {
@@ -135,7 +135,7 @@ func TestKeychainPresenceNeverReadsTheSecret(t *testing.T) {
 			}
 		}
 	}
-	f = execx.NewFake().On("security", execx.Response{ExitCode: 44})
+	f = execx.NewFake().On(SecurityPath, execx.Response{ExitCode: 44})
 	if err := (&Keychain{Runner: f, Account: "armada"}).Present(t.Context()); !errors.Is(err, ErrIdentityMissing) {
 		t.Fatalf("err = %v", err)
 	}
@@ -392,5 +392,31 @@ func TestAnIdentityIsNeverAcceptedOrEchoedAsAReference(t *testing.T) {
 		if err == nil || strings.Contains(err.Error(), "QQQQ") {
 			t.Errorf("ParseIdentityRef: err = %v; want a refusal that does not echo the value", err)
 		}
+	}
+}
+
+// The identity is read, stored and looked up by /usr/bin/security, never by
+// whatever `security` comes first on PATH: a planted one would be handed the
+// identity on its stdout or stdin (review S-6).
+func TestTheKeychainIsReachedOnlyThroughUsrBinSecurity(t *testing.T) {
+	id, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := execx.NewFake().On(SecurityPath, execx.Response{Stdout: id.String() + "\n"})
+	k := &Keychain{Runner: f, Account: "armada"}
+	if _, err := k.Identity(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.Present(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range f.Calls() {
+		if c.Name != "/usr/bin/security" {
+			t.Errorf("ran %q, want /usr/bin/security", c.Name)
+		}
+	}
+	if len(f.Calls()) < 2 {
+		t.Fatalf("calls = %v", f.Lines())
 	}
 }
