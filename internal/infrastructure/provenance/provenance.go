@@ -96,6 +96,10 @@ func (w *Warden) VerifyNote(ctx context.Context, repoDir, sha, note string, poli
 	if strings.TrimSpace(sha) == "" || strings.TrimSpace(note) == "" {
 		return ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: "no commit or note to verify"}
 	}
+	// A full object id, never a prefix or an expression git resolves.
+	if !isFullSHA(note) {
+		return ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: fmt.Sprintf("%q is not a full note object id", note)}
+	}
 	scratch, err := w.noteScratch(ctx, repoDir, sha, note)
 	if scratch != "" {
 		defer func() { _ = os.RemoveAll(scratch) }()
@@ -140,6 +144,17 @@ func (w *Warden) noteScratch(ctx context.Context, repoDir, sha, note string) (st
 	if _, err := git(dir, "-c", "user.name=kiln", "-c", "user.email=kiln@localhost",
 		"notes", "--ref="+NotesRef, "add", "-C", note, sha); err != nil {
 		return dir, fmt.Errorf("stage the note: %w", err)
+	}
+	// git does not check an object's hash when it reads it: a loose file
+	// written under note's id can hold another note's bytes (review of
+	// #240). notes add -C hashes what it copied, so the staged note is
+	// note itself only if its id is note.
+	staged, err := git(dir, "notes", "--ref="+NotesRef, "list", sha)
+	if err != nil {
+		return dir, fmt.Errorf("read the staged note: %w", err)
+	}
+	if got := staged.Output(); got != note {
+		return dir, fmt.Errorf("the bytes the box holds under %s hash to %s: the object was substituted", note, got)
 	}
 	return dir, nil
 }
