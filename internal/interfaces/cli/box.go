@@ -190,6 +190,10 @@ func (a *agent) install(ctx context.Context, io IO) error {
 		return wrapExit(ExitConfig, err)
 	}
 
+	// Read before the unit is rewritten: reinstalling a signer box without
+	// --kubeconfig drops its opt-in, and it should not do that silently.
+	dropped := a.previousOptIn()
+
 	var body string
 	switch a.goos {
 	case "darwin":
@@ -222,6 +226,11 @@ func (a *agent) install(ctx context.Context, io IO) error {
 		io.print("  kube  " + opt + " (opted in; its runs use this kubeconfig and no other)\n")
 	} else {
 		io.print("  kube  none: runs get KUBECONFIG=" + os.DevNull + ", never ~/.kube/config\n")
+	}
+	if dropped != "" {
+		io.printf("\nThe unit this replaced opted into the kubeconfig %s; this install did not, so the\n"+
+			"box's runs now get KUBECONFIG=%s and a k8s:// signer reaches no cluster. To keep it:\n"+
+			"  kiln box install --kubeconfig %s\n", dropped, os.DevNull, dropped)
 	}
 	if withheldPassword() {
 		io.print("\nCOSIGN_PASSWORD is set but was not written into the unit: it is a secret and the\n" +

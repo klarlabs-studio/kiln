@@ -126,14 +126,32 @@ func TestBoxInstallRefusesTheOperatorsDefaultKubeconfig(t *testing.T) {
 	if err := os.WriteFile(other, []byte("current-context: kind\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// Another of the operator's kubeconfigs, beside the default one: no
+	// better for being named differently (review of #225).
+	admin := filepath.Join(home, ".kube", "prod-admin.yaml")
+	if err := os.WriteFile(admin, []byte("current-context: prod-admin\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	intoKube := filepath.Join(home, "signer.kubeconfig")
+	if err := os.Symlink(admin, intoKube); err != nil {
+		t.Fatal(err)
+	}
+	// A copy of the default kubeconfig, outside ~/.kube.
+	copied := filepath.Join(home, "copied.kubeconfig")
+	if err := os.WriteFile(copied, []byte("current-context: production\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	for name, path := range map[string]string{
-		"default":   prod,
-		"symlink":   link,
-		"hard link": hard,
-		"list":      other + string(os.PathListSeparator) + prod,
-		"missing":   filepath.Join(home, "nope.kubeconfig"),
-		"directory": filepath.Join(home, ".kube"),
+		"default":              prod,
+		"symlink":              link,
+		"hard link":            hard,
+		"list":                 other + string(os.PathListSeparator) + prod,
+		"in ~/.kube":           admin,
+		"symlink into ~/.kube": intoKube,
+		"copy of the default":  copied,
+		"missing":              filepath.Join(home, "nope.kubeconfig"),
+		"directory":            filepath.Join(home, ".kube"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := testAgent(t)
@@ -193,6 +211,18 @@ func TestDoctorFlagsABoxThatCanReachTheDefaultKubeconfig(t *testing.T) {
 	writeBoxUnit(t, home, "listed", "service", `Environment="KUBECONFIG=/etc/kind.yaml:`+prod+`"`+"\n")
 	writeBoxUnit(t, home, "optin", "service",
 		"Environment=\"KUBECONFIG=/etc/a\"\nEnvironment=\""+execx.KubeconfigOptIn+"="+prod+"\"\n")
+	// Added by hand before #181: the new kiln gives its runs /dev/null, so a
+	// k8s:// signer there silently reaches no cluster.
+	writeBoxUnit(t, home, "handadded", "plist", "<key>KUBECONFIG</key><string>/etc/kiln/signer.yaml</string>")
+	// Several assignments on one Environment= line, as systemd allows.
+	writeBoxUnit(t, home, "oneline", "service", `Environment="A=1" KUBECONFIG=`+prod+"\n")
+	// An EnvironmentFile= overrides the unit's own pin.
+	envFile := filepath.Join(home, "box.env")
+	if err := os.WriteFile(envFile, []byte("# box\nKUBECONFIG="+prod+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeBoxUnit(t, home, "envfile", "service",
+		"Environment=KUBECONFIG=/dev/null\nEnvironmentFile=-"+filepath.Join(home, "missing.env")+"\nEnvironmentFile="+envFile+"\n")
 	writeBoxUnit(t, home, "pinned", "plist", "<key>KUBECONFIG</key><string>"+os.DevNull+"</string>")
 	writeBoxUnit(t, home, "signer", "service",
 		"Environment=\"KUBECONFIG=/etc/kiln/signer\"\nEnvironment=\""+execx.KubeconfigOptIn+"=/etc/kiln/signer\"\n")
@@ -201,7 +231,7 @@ func TestDoctorFlagsABoxThatCanReachTheDefaultKubeconfig(t *testing.T) {
 	r.checkBoxKube(home)
 	out := r.String()
 
-	for _, name := range []string{"unpinned", "empty", "named", "listed", "optin"} {
+	for _, name := range []string{"unpinned", "empty", "named", "listed", "optin", "handadded", "oneline", "envfile"} {
 		if !hasLine(out, "warn", "box "+name+":") {
 			t.Errorf("doctor did not flag box %s:\n%s", name, out)
 		}
@@ -230,22 +260,111 @@ func TestDoctorIsQuietAboutClusterAccessWithNothingToReach(t *testing.T) {
 	}
 }
 
-// A k8s:// signing key is read through a kubeconfig, and kiln now hands
-// cosign only the opted-in one. Without it signing reaches no cluster, which
-// doctor says before a release is half-published.
-func TestDoctorSaysAK8sSignerNeedsAnOptedInKubeconfig(t *testing.T) {
-	operatorKube(t)
-	var r doctorReport
-	r.checkK8sSignerKube()
-	if out := r.String(); !hasLine(out, "warn", execx.KubeconfigOptIn) || !strings.Contains(out, "--kubeconfig") {
-		t.Errorf("doctor should name the missing opt-in and the flag:\n%s", out)
+// A k8s:// signing key is read through a kubeconfig, and kiln hands cosign
+// only the opted-in one. Whether this repository's box has one is in its
+// unit, not in the shell doctor runs from: exporting KILN_KUBECONFIG there
+// must not turn the check green (review of #225).
+func TestDoctorSaysAK8sSignerBoxNeedsAnOptedInKubeconfig(t *testing.T) {
+	home, _ := operatorKube(t)
+	t.Setenv(execx.KubeconfigOptIn, "/etc/kiln/from-the-shell")
+	repo := filepath.Join(home, "srv", "app")
+	if err := os.MkdirAll(repo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	unit := filepath.Join(home, "Library", "LaunchAgents", boxLabelPrefix+"app.plist")
+	write := func(env string) {
+		t.Helper()
+		body := `<plist version="1.0"><dict>
+  <key>WorkingDirectory</key><string>` + repo + `</string>
+  <key>EnvironmentVariables</key>
+  <dict><key>KUBECONFIG</key><string>` + os.DevNull + `</string>` + env + `</dict>
+</dict></plist>`
+		if err := os.MkdirAll(filepath.Dir(unit), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(unit, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	t.Setenv(execx.KubeconfigOptIn, "/etc/kiln/signer.kubeconfig")
+	var r doctorReport
+	r.checkK8sSignerKube(home, repo)
+	if out := r.String(); strings.Contains(out, "warn") || !hasLine(out, "?", "no box is installed") {
+		t.Errorf("with no box for the repository doctor should say so, not warn:\n%s", out)
+	}
+
+	write("")
 	r = doctorReport{}
-	r.checkK8sSignerKube()
-	if out := r.String(); strings.Contains(out, "warn") {
-		t.Errorf("doctor warned with the opt-in set:\n%s", out)
+	r.checkK8sSignerKube(home, repo)
+	if out := r.String(); !hasLine(out, "warn", "box app:") || !strings.Contains(out, "--kubeconfig") {
+		t.Errorf("the shell's KILN_KUBECONFIG hid a box unit without one:\n%s", out)
+	}
+
+	write("<key>" + execx.KubeconfigOptIn + "</key><string>/etc/kiln/signer</string>")
+	r = doctorReport{}
+	r.checkK8sSignerKube(home, repo)
+	if out := r.String(); !hasLine(out, "ok", "/etc/kiln/signer") || strings.Contains(out, "warn") {
+		t.Errorf("doctor did not clear the opted-in box:\n%s", out)
+	}
+}
+
+// Reinstalling a signer box without --kubeconfig drops its opt-in. Install
+// reads the unit it is about to replace and says so.
+func TestBoxReinstallNoticesADroppedOptIn(t *testing.T) {
+	operatorKube(t)
+	a := testAgent(t)
+	prior := testAgent(t)
+	prior.unit = a.unit
+	signer := filepath.Join(t.TempDir(), "signer.kubeconfig")
+	if err := os.WriteFile(signer, []byte("current-context: signer\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := prior.useKubeconfig(signer); err != nil {
+		t.Fatal(err)
+	}
+	path, body := a.unit, prior.plist()
+	if a.goos == "linux" {
+		path, body = a.servicePath(), prior.service()
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := a.previousOptIn(); got != signer {
+		t.Errorf("previousOptIn = %q, want %q", got, signer)
+	}
+	if err := a.useKubeconfig(signer); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.previousOptIn(); got != "" {
+		t.Errorf("a reinstall that keeps the opt-in reported it dropped: %q", got)
+	}
+}
+
+// systemd allows several assignments on one Environment= line, quoted or
+// not, and EnvironmentFile= lines that override them.
+func TestUnitEnvironmentReadsSystemdTheWaySystemdDoes(t *testing.T) {
+	dir := t.TempDir()
+	envFile := filepath.Join(dir, "box.env")
+	if err := os.WriteFile(envFile, []byte("; comment\nB='from file'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unit := filepath.Join(dir, "x.service")
+	body := "[Service]\nEnvironment=\"A=one two\" B=2 'C=th\"ree' D=a\\ b\nEnvironmentFile=-/nonexistent/x.env\nEnvironmentFile=" + envFile + "\n"
+	if err := os.WriteFile(unit, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env, err := unitEnvironment(unit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, want := range map[string]string{"A": "one two", "B": "from file", "C": `th"ree`, "D": "a b"} {
+		if env[k] != want {
+			t.Errorf("%s = %q, want %q (all: %v)", k, env[k], want, env)
+		}
 	}
 }
 

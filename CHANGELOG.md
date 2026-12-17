@@ -29,14 +29,22 @@ All notable changes to kiln are documented here. The format follows
   no `KUBECONFIG` sent every `kubectl` or `helm` a gate, task or pull request
   called to `~/.kube/config` and its current context. `kiln box install` now
   pins `KUBECONFIG=/dev/null`, and kiln gives every subprocess that value
-  whatever it inherited, dropping `HELM_KUBE*` and `KUBERNETES_SERVICE_*`.
+  whatever it inherited, dropping `HELM_KUBE*` (including `HELM_KUBECONTEXT`,
+  even with an opt-in), `KUBERNETES_SERVICE_*` and `KUBE_CONFIG_PATH(S)`.
   The one opt-in is `kiln box install --kubeconfig <file>`, a dedicated
-  least-privilege kubeconfig recorded as `KILN_KUBECONFIG` (never
-  `~/.kube/config`), which trusted runs use and fork runs never see.
-  `kiln doctor` flags a box whose unit can reach `~/.kube/config`.
+  least-privilege kubeconfig outside `~/.kube` recorded as `KILN_KUBECONFIG`,
+  which trusted runs use and fork runs never see. `kiln doctor` flags a box
+  whose unit can reach `~/.kube` or carries a hand-added `KUBECONFIG`, and
+  checks a `k8s://` signer against the box's own unit. The tree-proof runner
+  identity hashes the hardened environment. This stops an accidental
+  fallback, not a hostile fork: on macOS a fork's gate keeps your HOME, so
+  only a separate box user or no production credentials on the account
+  keep it off a cluster (ADR 0009).
   **Upgrading:** an inherited or hand-added `KUBECONFIG` is no longer passed
-  to runs; a box signing with a `k8s://` key needs `kiln box install
-  --kubeconfig <file>` again, and doctor says so.
+  to runs, including interactive `kiln` from a shell (export
+  `KILN_KUBECONFIG` there). A box signing with a `k8s://` key needs `kiln box
+  install --kubeconfig <file>` again, and doctor names it. Reinstalling
+  without the flag drops an opt-in, and install says so.
 - **A fork's gate is never signed with the box's warden key.** It runs with a
   fresh, empty `WARDEN_CONFIG_DIR`, so warden signs its note with a throwaway
   key, and it never records a tree-scoped proof (warden ADR 0010 §6).

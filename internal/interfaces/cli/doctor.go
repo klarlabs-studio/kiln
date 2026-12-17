@@ -432,7 +432,9 @@ func (r *doctorReport) checkSigningMode(deps *boot.Deps) {
 			r.ok("keyed signing: k8s://, so the private key never sits on this box " +
 				"(the passphrase comes from the secret's own cosign.password field, " +
 				"not COSIGN_PASSWORD)")
-			r.checkK8sSignerKube()
+			if home, err := os.UserHomeDir(); err == nil {
+				r.checkK8sSignerKube(home, deps.Dir)
+			}
 			return
 		default:
 			r.ok("keyed signing: %s, so the private key never sits on this box", scheme+"://")

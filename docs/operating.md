@@ -401,18 +401,35 @@ Three things the installer handles that are easy to get wrong on your own:
   to a gate ([#181](https://github.com/klarlabs-studio/kiln/issues/181)). So
   the unit pins `KUBECONFIG=/dev/null`, a configuration naming no cluster,
   and kiln hands every subprocess it starts the same, whatever it inherited:
-  an exported `KUBECONFIG`, `HELM_KUBE*` and `KUBERNETES_SERVICE_*` are
-  dropped. A box that needs one cluster — a `k8s://` signing key, a test
-  cluster — is installed with `kiln box install --kubeconfig <file>`, naming
-  a dedicated least-privilege kubeconfig; the unit records it as
+  an exported `KUBECONFIG`, `HELM_KUBE*`, `KUBERNETES_SERVICE_*` and
+  Terraform's `KUBE_CONFIG_PATH(S)` are dropped. A box that needs one cluster
+  — a `k8s://` signing key, a test cluster — is installed with `kiln box
+  install --kubeconfig <file>`, naming a dedicated least-privilege
+  kubeconfig kept outside `~/.kube`; the unit records it as
   `KILN_KUBECONFIG`, trusted runs get that file and no other, and a fork's
-  run never sees it. The installer refuses `~/.kube/config` itself, by any
-  name. This keeps the environment from leading a client to a cluster; it
-  cannot stop a step that names `~/.kube/config` explicitly, since the box
-  runs as you. `kiln doctor` flags every installed box whose unit can reach
-  the default kubeconfig, and says when that file exists on the account. A
-  box installed before #181 has no pin: run `kiln box install` again (with
+  run never sees it. The installer refuses anything under `~/.kube` and any
+  copy or link of `~/.kube/config`. Three things follow:
+  - `HELM_KUBECONTEXT` is dropped even with an opt-in, so the file's own
+    `current-context` must be the cluster you mean.
+  - Running `kiln box install` again without `--kubeconfig` drops the
+    opt-in. Install prints a warning naming the command that keeps it.
+  - An interactive `kiln` from your shell also gives cosign `/dev/null`;
+    export `KILN_KUBECONFIG` there to sign with a `k8s://` key.
+
+  `kiln doctor` flags every installed box whose unit can reach `~/.kube`, or
+  whose `KUBECONFIG` was added by hand without `KILN_KUBECONFIG`. A box
+  installed before #181 has no pin: run `kiln box install` again (with
   `--kubeconfig` for a signer).
+
+  **The pin stops an accidental fallback, not a hostile pull request.** A box
+  runs as you, and on macOS a fork's gate keeps your real `HOME` (there is
+  no Landlock). A malicious gate can run `env -u KUBECONFIG kubectl …` or name
+  `~/.kube/config` itself. It can also mint access with `aws eks
+  update-kubeconfig`, `gcloud container clusters get-credentials` or `az aks
+  get-credentials` from `~/.aws`, `~/.config/gcloud` or `~/.azure`. Only
+  running boxes as a separate user, or keeping production credentials off
+  the account that runs them, stops that. `kiln doctor` warns while
+  `~/.kube/config` exists (ADR 0009).
 - **Keychain prompts.** A background job reading the login keychain pops a
   dialog unless the reading binary is on the item's access list. `kiln login`
   puts it there, so the tick does not hang behind a window nobody is looking

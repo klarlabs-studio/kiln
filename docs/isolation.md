@@ -63,7 +63,11 @@ Dropping `KUBECONFIG` is not enough on its own, because an unset one sends
 kubectl and helm to `~/.kube/config`: every subprocess, fork or trusted, is
 handed `KUBECONFIG=/dev/null` unless the box opted into one file with
 `--kubeconfig`, and a fork never gets that file
-([ADR 0009](adr/0009-a-box-reaches-no-cluster-unless-named.md)).
+([ADR 0009](adr/0009-a-box-reaches-no-cluster-unless-named.md)). That stops an
+accidental fallback, not a hostile fork: without Landlock (macOS) a fork's gate
+keeps the real `HOME`, so it can unset the variable, name `~/.kube/config`, or
+mint a kubeconfig from `~/.aws`, `~/.config/gcloud` or `~/.azure`. Only a
+separate box user, or no production credentials on the account, stops that.
 Ordinary variables — `PATH`, `HOME`, `CI` — survive,
 and `KILN_ISOLATED=1` is added so a repository's own checks can tell they are
 running without credentials and skip an integration test rather than fail
