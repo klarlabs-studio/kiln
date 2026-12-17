@@ -34,3 +34,8 @@ func mine(path string) (yes, ok bool) {
 func (s stat) isLink() bool {
 	return fs.FileMode(s.Mode)&fs.ModeSymlink != 0
 }
+
+// isRegular reports a regular file.
+func (s stat) isRegular() bool {
+	return fs.FileMode(s.Mode).IsRegular()
+}

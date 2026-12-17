@@ -61,3 +61,8 @@ func widen[T ~uint16 | ~uint32 | ~int32 | ~uint64](v T) uint64 {
 func (s stat) isLink() bool {
 	return s.Mode&unix.S_IFMT == unix.S_IFLNK
 }
+
+// isRegular reports a regular file.
+func (s stat) isRegular() bool {
+	return s.Mode&unix.S_IFMT == unix.S_IFREG
+}

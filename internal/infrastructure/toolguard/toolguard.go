@@ -27,6 +27,13 @@
 // not a change; anything else about a link that differs is (#173, ADR
 // 0007).
 //
+// A recorded binary replaced by one signed with the same Developer ID team
+// and signing identifier (a vendor's self-update: Claude Code, Docker
+// Desktop, Ollama) is not a change either. The new file must pass
+// `codesign --verify --strict` against that team and identifier, and is
+// recorded in place of the old one. Unsigned, ad-hoc, other-team and
+// other-identifier binaries still refuse (#224, ADR 0012).
+//
 // The structural fix is to run untrusted builds in a disposable VM (Lima),
 // with the host signing only the digest the VM produced: then there is no
 // shared user to plant as.
@@ -63,14 +70,19 @@ type Guard struct {
 	// the box user can write is watched wherever it lives (KILN_WARDEN may
 	// name a file outside PATH).
 	Tools []string
-	// Log hears about relinks: a link re-created pointing at the same,
-	// untouched file, which is let through (#173). Nil discards.
+	// Log hears about relinks (a link re-created pointing at the same,
+	// untouched file, #173) and vendor updates (#224), which are let
+	// through. Nil discards.
 	Log ports.Logger
+	// Signatures tells a vendor's update from a plant (#224). Nil, as on
+	// every platform but macOS, treats every changed binary as a change.
+	Signatures Signatures
 }
 
-// New builds a guard for this process's PATH and the given resolved tools.
+// New builds a guard for this process's PATH and the given resolved tools,
+// with the platform's code-signing check.
 func New(stateDir string, tools []string) *Guard {
-	return &Guard{StateDir: stateDir, PATH: os.Getenv("PATH"), Tools: tools}
+	return &Guard{StateDir: stateDir, PATH: os.Getenv("PATH"), Tools: tools, Signatures: PlatformSignatures()}
 }
 
 // stat is a fingerprint of one file as the kernel keeps it.
@@ -92,6 +104,12 @@ type fingerprint struct {
 	// followed. Empty for anything else, for a dangling link, for a link
 	// that changed while it was read, and in records taken before #173.
 	Resolved string `json:"resolved,omitempty"`
+	// Signer is the Developer ID team and identifier the file the path
+	// runs (Resolved, or the path itself) was signed with when recorded.
+	// Nil for a file without one (unsigned, ad hoc), on a platform without
+	// a signature check, and in records taken before #224: such a file's
+	// replacement is never a vendor update.
+	Signer *Signer `json:"signer,omitempty"`
 }
 
 // verdict is what became of one recorded path.
@@ -163,14 +181,14 @@ func (g *Guard) Watch(ctx context.Context, repoDir string, untrustedHead bool) (
 			tools = append(tools, tool)
 		}
 	}
-	rec, err := snapshot(abs, untrustedHead, g.dirs(), tools)
+	rec, err := snapshot(abs, untrustedHead, g.dirs(), tools, g.Signatures)
 	if err != nil {
 		return nil, err
 	}
 	if err := rec.write(path); err != nil {
 		return nil, err
 	}
-	return &watch{rec: rec, path: path, log: g.log()}, nil
+	return &watch{rec: rec, path: path, log: g.log(), sigs: g.Signatures}, nil
 }
 
 func (g *Guard) log() ports.Logger {
@@ -180,6 +198,9 @@ func (g *Guard) log() ports.Logger {
 	return g.Log
 }
 
+// write replaces the record at path whole: every box reads every record,
+// and a check that accepts a vendor update writes one, so a reader must
+// never see half of one.
 func (r record) write(path string) error {
 	raw, err := json.Marshal(r)
 	if err != nil {
@@ -188,7 +209,19 @@ func (r record) write(path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("toolguard: %w", err)
 	}
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".record-*")
+	if err != nil {
+		return fmt.Errorf("toolguard: %w", err)
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("toolguard: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("toolguard: %w", err)
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
 		return fmt.Errorf("toolguard: %w", err)
 	}
 	return nil
@@ -200,7 +233,11 @@ func (r record) write(path string) error {
 // user's, so one box's fork reaches every other box's trusted runs, and so
 // does an untrusted run outside every box. Every record that shows a change
 // is named, not only the first.
-func (g *Guard) Verify(context.Context) error {
+//
+// A vendor update it accepts is written to the record it was seen in, so the
+// signature is checked once, and the new binary is the baseline from then
+// on.
+func (g *Guard) Verify(ctx context.Context) error {
 	paths, err := g.records()
 	if err != nil {
 		return err
@@ -211,13 +248,17 @@ func (g *Guard) Verify(context.Context) error {
 		if err != nil {
 			return err
 		}
-		changes, relinks, err := rec.changed()
+		d, err := rec.changed(ctx, g.Signatures, g.log())
 		if err != nil {
 			return err
 		}
-		logRelinks(g.log(), rec, path, relinks)
-		if len(changes) > 0 {
-			held = append(held, heldRecord{rec: rec, path: path, changes: changes})
+		logRelinks(g.log(), rec, path, d.relinks)
+		logUpdates(g.log(), rec, path, d.updates)
+		if err := persistUpdates(path, rec, d.updates); err != nil {
+			return err
+		}
+		if len(d.changes) > 0 {
+			held = append(held, heldRecord{rec: rec, path: path, changes: d.changes})
 		}
 	}
 	if len(held) > 0 {
@@ -232,6 +273,51 @@ func logRelinks(log ports.Logger, rec record, path string, relinks []string) {
 	}
 	log.Info("toolguard: relink, not a plant: a link was re-created pointing at the same, unchanged file",
 		"links", relinks, "record", path, "repo", rec.Repo)
+}
+
+func logUpdates(log ports.Logger, rec record, path string, updates []update) {
+	for _, u := range updates {
+		log.Info("toolguard: vendor update, not a plant: a recorded binary was replaced by one "+
+			"validly signed with the same Developer ID team and identifier; recorded in its place",
+			"path", u.path, "file", u.file, "team", u.now.Signer.Team, "identifier", u.now.Signer.Identifier,
+			"record", path, "repo", rec.Repo)
+	}
+}
+
+// persistUpdates writes accepted updates to the record at path, read as
+// rec. Every box checks every record, so the file is read again first: one
+// re-taken since (a fork run started) or already updated by another box is
+// left as it is, and only a path still recorded as it was is changed.
+func persistUpdates(path string, rec record, updates []update) error {
+	if len(updates) == 0 {
+		return nil
+	}
+	cur, err := load(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !cur.Started.Equal(rec.Started) || cur.Repo != rec.Repo {
+		return nil
+	}
+	n := 0
+	for _, u := range updates {
+		if fp, ok := cur.Files[u.path]; ok && sameFile(fp, u.was) {
+			cur.Files[u.path] = u.now
+			n++
+		}
+	}
+	if n == 0 {
+		return nil
+	}
+	return cur.write(path)
+}
+
+// sameFile reports two fingerprints of one unchanged path.
+func sameFile(a, b fingerprint) bool {
+	return a.Self == b.Self && a.Target == b.Target && a.Resolved == b.Resolved
 }
 
 // heldRecord is one record that shows a change, and the changes.
@@ -290,21 +376,29 @@ type watch struct {
 	rec  record
 	path string
 	log  ports.Logger
+	sigs Signatures
 }
 
 // Finish implements ports.ToolWatch. A fork's record stays: it is the
 // baseline every trusted run is checked against until the next fork run.
 // Any other run's goes once it finished clean; one that planted keeps it,
 // so trusted runs refuse until the operator acknowledges.
+//
+// A vendor update during the run is no change: it is recorded, and the run
+// is not failed for it.
 func (w *watch) Finish() ([]string, error) {
-	changes, relinks, err := w.rec.changed()
+	d, err := w.rec.changed(context.Background(), w.sigs, w.log)
 	if err != nil {
 		return nil, err
 	}
-	logRelinks(w.log, w.rec, w.path, relinks)
+	logRelinks(w.log, w.rec, w.path, d.relinks)
+	logUpdates(w.log, w.rec, w.path, d.updates)
+	for _, u := range d.updates {
+		w.rec.Files[u.path] = u.now
+	}
 	w.rec.Finished = time.Now().UTC()
-	if len(changes) > 0 {
-		return pathsOf(changes), w.rec.write(w.path)
+	if len(d.changes) > 0 {
+		return pathsOf(d.changes), w.rec.write(w.path)
 	}
 	if !w.rec.Lasting {
 		if err := os.Remove(w.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -328,7 +422,7 @@ type Acked struct {
 // one box's records; empty selects every box's. A record that shows no change is left alone, so a run in flight
 // keeps its watch. A fork's record is taken again, so it goes on watching
 // from what is there now; any other run's is removed.
-func (g *Guard) Ack(_ context.Context, repoDir string) ([]Acked, error) {
+func (g *Guard) Ack(ctx context.Context, repoDir string) ([]Acked, error) {
 	want := ""
 	if repoDir != "" {
 		abs, err := filepath.Abs(repoDir)
@@ -350,29 +444,29 @@ func (g *Guard) Ack(_ context.Context, repoDir string) ([]Acked, error) {
 		if want != "" && rec.Repo != want {
 			continue
 		}
-		changes, _, err := rec.changed()
+		d, err := rec.changed(ctx, g.Signatures, g.log())
 		if err != nil {
 			return out, err
 		}
-		if len(changes) == 0 {
+		if len(d.changes) == 0 {
 			continue
 		}
-		if err := settle(rec, path); err != nil {
+		if err := settle(rec, path, g.Signatures); err != nil {
 			return out, err
 		}
-		out = append(out, Acked{Repo: rec.Repo, Changed: pathsOf(changes)})
+		out = append(out, Acked{Repo: rec.Repo, Changed: pathsOf(d.changes)})
 	}
 	return out, nil
 }
 
-func settle(rec record, path string) error {
+func settle(rec record, path string, sigs Signatures) error {
 	if !rec.Lasting {
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("toolguard: %w", err)
 		}
 		return nil
 	}
-	fresh, err := snapshot(rec.Repo, true, rec.Dirs, rec.Tools)
+	fresh, err := snapshot(rec.Repo, true, rec.Dirs, rec.Tools, sigs)
 	if err != nil {
 		return err
 	}
@@ -380,7 +474,7 @@ func settle(rec record, path string) error {
 	return fresh.write(path)
 }
 
-func snapshot(repo string, lasting bool, dirs, tools []string) (record, error) {
+func snapshot(repo string, lasting bool, dirs, tools []string, sigs Signatures) (record, error) {
 	rec := record{
 		Repo: repo, Started: time.Now().UTC(), Lasting: lasting,
 		Dirs: dirs, Tools: tools, Files: map[string]fingerprint{},
@@ -391,28 +485,60 @@ func snapshot(repo string, lasting bool, dirs, tools []string) (record, error) {
 			return record{}, err
 		}
 		for _, path := range entries {
-			if err := rec.add(path); err != nil {
+			if err := rec.add(path, sigs); err != nil {
 				return record{}, err
 			}
 		}
 	}
 	for _, tool := range tools {
-		if err := rec.add(tool); err != nil {
+		if err := rec.add(tool, sigs); err != nil {
 			return record{}, err
 		}
 	}
 	return rec, nil
 }
 
-func (r record) add(path string) error {
+func (r record) add(path string, sigs Signatures) error {
 	fp, ok, err := fingerprintOf(path)
 	if err != nil {
 		return err
 	}
 	if ok {
-		r.Files[path] = fp
+		r.Files[path] = withSigner(path, fp, sigs)
 	}
 	return nil
+}
+
+// withSigner adds to fp the Developer ID signer of the file path runs, as
+// its embedded signature names it. It is not checked here: what a record
+// names only selects the team and identifier a replacement must be signed
+// with, and the replacement is what is checked.
+func withSigner(path string, fp fingerprint, sigs Signatures) fingerprint {
+	if sigs == nil {
+		return fp
+	}
+	file := fp.runs(path)
+	if file == "" {
+		return fp
+	}
+	if s, ok := sigs.Signer(file); ok {
+		fp.Signer = &s
+	}
+	return fp
+}
+
+// runs is the file a lookup of path executes: path itself for a regular
+// file, the resolved file for a link read whole, and "" for anything else
+// (a dangling link, one swapped while read, a directory).
+func (f fingerprint) runs(path string) string {
+	switch {
+	case f.Self.isLink() && f.Resolved != "" && f.Target.isRegular():
+		return f.Resolved
+	case f.Self.isRegular():
+		return path
+	default:
+		return ""
+	}
 }
 
 // change is one path that is new or different, and when the kernel last
@@ -430,13 +556,33 @@ func pathsOf(changes []change) []string {
 	return out
 }
 
+// update is a recorded binary a vendor update replaced: what was recorded,
+// and what is there now, with its checked signer.
+type update struct {
+	path string
+	// file is the file path runs now.
+	file     string
+	was, now fingerprint
+}
+
+// diff is what became of a record's paths.
+type diff struct {
+	// changes are new or different, sorted.
+	changes []change
+	// relinks are links re-created pointing at the same, untouched file.
+	relinks []string
+	// updates are binaries a vendor update replaced, sorted by path.
+	updates []update
+}
+
 // changed lists what exists now and either was not there when the record
 // was taken or is not the file it was, sorted, and apart from those the
-// links that were re-created pointing at the same, untouched file.
-// Something that disappeared is not listed: a missing entry cannot be
-// executed, and the lookup falls through to a later directory that is
-// watched too or that the box user cannot write.
-func (r record) changed() ([]change, []string, error) {
+// links that were re-created pointing at the same, untouched file, and the
+// binaries replaced by a vendor update. Something that disappeared is not
+// listed: a missing entry cannot be executed, and the lookup falls through
+// to a later directory that is watched too or that the box user cannot
+// write.
+func (r record) changed(ctx context.Context, sigs Signatures, log ports.Logger) (diff, error) {
 	candidates := map[string]bool{}
 	for path := range r.Files {
 		candidates[path] = true
@@ -444,18 +590,17 @@ func (r record) changed() ([]change, []string, error) {
 	for _, dir := range r.Dirs {
 		entries, err := entries(dir)
 		if err != nil {
-			return nil, nil, err
+			return diff{}, err
 		}
 		for _, path := range entries {
 			candidates[path] = true
 		}
 	}
-	var out []change
-	var relinks []string
+	var d diff
 	for path := range candidates {
 		now, ok, err := fingerprintOf(path)
 		if err != nil {
-			return nil, nil, err
+			return diff{}, err
 		}
 		if !ok {
 			continue
@@ -463,16 +608,52 @@ func (r record) changed() ([]change, []string, error) {
 		was, known := r.Files[path]
 		switch {
 		case !known:
-			out = append(out, change{path: path, at: now.changedAt()})
+			d.changes = append(d.changes, change{path: path, at: now.changedAt()})
 		case compare(was, now) == relinked:
-			relinks = append(relinks, path)
+			d.relinks = append(d.relinks, path)
 		case compare(was, now) == changedFile:
-			out = append(out, change{path: path, at: now.changedAt()})
+			if u, ok := vendorUpdate(ctx, sigs, log, path, was, now); ok {
+				d.updates = append(d.updates, u)
+				continue
+			}
+			d.changes = append(d.changes, change{path: path, at: now.changedAt()})
 		}
 	}
-	slices.SortFunc(out, func(a, b change) int { return strings.Compare(a.path, b.path) })
-	slices.Sort(relinks)
-	return out, relinks, nil
+	slices.SortFunc(d.changes, func(a, b change) int { return strings.Compare(a.path, b.path) })
+	slices.Sort(d.relinks)
+	slices.SortFunc(d.updates, func(a, b update) int { return strings.Compare(a.path, b.path) })
+	return d, nil
+}
+
+// vendorUpdate decides whether a recorded binary that changed was replaced
+// by its vendor's update (#224). It fails closed: the recorded file must
+// have named a Developer ID signer; the file path runs now must name the
+// same team and identifier, pass a strict signature check against them,
+// and still be the file fingerprinted before the check, so a swap while
+// codesign reads it is never accepted.
+func vendorUpdate(ctx context.Context, sigs Signatures, log ports.Logger, path string, was, now fingerprint) (update, bool) {
+	if sigs == nil || was.Signer == nil {
+		return update{}, false
+	}
+	file := now.runs(path)
+	if file == "" || !identifies(now.Self) || (now.Self.isLink() && !identifies(now.Target)) {
+		return update{}, false
+	}
+	got, ok := sigs.Signer(file)
+	if !ok || got != *was.Signer {
+		return update{}, false
+	}
+	if err := sigs.Verify(ctx, file, got); err != nil {
+		log.Warn("toolguard: a recorded vendor binary changed, and the new one did not pass the signature check",
+			"path", path, "file", file, "team", got.Team, "identifier", got.Identifier, "err", err)
+		return update{}, false
+	}
+	again, ok, err := fingerprintOf(path)
+	if err != nil || !ok || !sameFile(again, now) {
+		return update{}, false
+	}
+	now.Signer = &got
+	return update{path: path, file: file, was: was, now: now}, true
 }
 
 // changedAt is the latest kernel change time of the path and the file it
