@@ -34,6 +34,7 @@ var trustCritical = []string{
 	"infrastructure/toolguard",  // binaries planted on PATH (#167)
 	"infrastructure/sopsage",    // decrypts repository signing keys (ADR 0012)
 	"infrastructure/signingkey", // the age identity, the key, fd 3 (ADR 0012)
+	"infrastructure/cosignkey",  // makes and opens cosign keys in memory (ADR 0012)
 	"interfaces/daemon",         // kilnd
 	"interfaces/mcpsrv",         // MCP
 }

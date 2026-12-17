@@ -83,6 +83,11 @@ policy:
       # reached through a fake runner, so Linux runs the same tests.
       match: ["./internal/infrastructure/signingkey", "./internal/infrastructure/signingkey/..."]
       min: 84
+    - name: cosignkey
+      # New in #185 (ADR 0012), measured at 85% on macOS with no
+      # platform-specific tests.
+      match: ["./internal/infrastructure/cosignkey", "./internal/infrastructure/cosignkey/..."]
+      min: 81
     - name: daemon
       match: ["./internal/interfaces/daemon", "./internal/interfaces/daemon/..."]
       min: 84
