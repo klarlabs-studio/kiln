@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -206,8 +207,11 @@ func (k initKey) run(io IO) error {
 	if err := writeAtomic(keyFile, doc); err != nil {
 		return err
 	}
-	if err := writeAtomic(pubFile, pub); err != nil {
-		return err
+	// --reencrypt kept the committed key, so its cosign.pub stands as it is.
+	if !k.reencrypt {
+		if err := writeAtomic(pubFile, pub); err != nil {
+			return err
+		}
 	}
 
 	fp, err := cosignkey.Fingerprint(pub)
@@ -245,6 +249,9 @@ func (k initKey) material(keyFile string) (plain, pub []byte, err error) {
 			return nil, nil, err
 		}
 		pub, err := publicOf(plain)
+		if err == nil {
+			err = k.isTheTrustedKey(pub)
+		}
 		if err != nil {
 			sopsage.Zero(plain)
 			return nil, nil, err
@@ -256,6 +263,40 @@ func (k initKey) material(keyFile string) (plain, pub []byte, err error) {
 	default:
 		return cosignkey.Generate()
 	}
+}
+
+// isTheTrustedKey refuses, for --reencrypt, a key that is not the one already
+// trusted: its public half must be the cosign.pub committed at HEAD, and the
+// one KILN_SIGNING_KEY_FINGERPRINT pins when that is set. Re-encrypting keeps
+// a key, so it must not adopt one a worktree or a commit swapped in (review
+// S-5).
+func (k initKey) isTheTrustedKey(pub []byte) error {
+	res, err := execx.NewSystem().Run(context.Background(), execx.Cmd{
+		Name: "git", Args: []string{"show", "HEAD:./" + filepath.ToSlash(pubPath)}, Dir: k.dir,
+	})
+	if err != nil {
+		return fmt.Errorf("kiln signing init: --reencrypt keeps the key whose public half is committed; "+
+			"no %s at HEAD: %w", filepath.ToSlash(pubPath), err)
+	}
+	fp, err := cosignkey.Fingerprint(pub)
+	if err != nil {
+		return err
+	}
+	committed, err := cosignkey.Fingerprint([]byte(res.Stdout))
+	if err != nil || committed != fp {
+		return fmt.Errorf("kiln signing init: the key in %s has public key %s, not the %s committed at HEAD (%s); "+
+			"--reencrypt keeps the committed key and never adopts another", signingkey.DefaultPath, fp,
+			filepath.ToSlash(pubPath), committed)
+	}
+	pins, err := signingkey.ParseFingerprints(os.Getenv(signingkey.VarKeyFingerprint))
+	if err != nil {
+		return err
+	}
+	if len(pins) > 0 && !slices.Contains(pins, fp) {
+		return fmt.Errorf("kiln signing init: the key in %s has public key %s, which %s does not pin (%s)",
+			signingkey.DefaultPath, fp, signingkey.VarKeyFingerprint, strings.Join(pins, ", "))
+	}
+	return nil
 }
 
 // selfCheck opens what is about to be written with the box's identity and

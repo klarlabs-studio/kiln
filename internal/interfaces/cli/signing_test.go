@@ -220,6 +220,8 @@ func TestSigningInitReencryptMovesTheKeyToANewIdentity(t *testing.T) {
 	if _, e, code := capture(t, "signing", "init", "--box", "armada"); code != ExitOK {
 		t.Fatal(e)
 	}
+	repo.Git("add", "-A")
+	repo.Git("commit", "-q", "-m", "signing key")
 	before, _ := os.ReadFile(filepath.Join(repo.Dir, ".kiln/signing/cosign.pub"))
 	next := sopsage.Recipients(storedIdentity(t, kc, "armada-2027"))[0]
 
@@ -238,6 +240,64 @@ func TestSigningInitReencryptMovesTheKeyToANewIdentity(t *testing.T) {
 	}
 	if _, err := sopsage.Decrypt(doc, storedIdentity(t, kc, "armada")...); err == nil {
 		t.Fatal("the old identity still opens it")
+	}
+}
+
+// --reencrypt keeps the key, so the key it finds must be the one already
+// committed and trusted: it used to adopt whatever key sat in the worktree
+// and rewrite cosign.pub to match (review S-5). It refuses a key whose public
+// half is not the cosign.pub committed at HEAD, or not the pinned one, and
+// never rewrites cosign.pub.
+func TestSigningInitReencryptKeepsOnlyTheCommittedKey(t *testing.T) {
+	repo := repoWith(t, "")
+	kc := withStubKeychain(t)
+	for _, box := range []string{"armada", "armada-2027"} {
+		if _, e, code := capture(t, "signing", "identity", "--box", box); code != ExitOK {
+			t.Fatal(e)
+		}
+	}
+	next := sopsage.Recipients(storedIdentity(t, kc, "armada-2027"))[0]
+	keyFile := filepath.Join(repo.Dir, signingkey.DefaultPath)
+	pubFile := filepath.Join(repo.Dir, ".kiln/signing/cosign.pub")
+	reencrypt := func() int {
+		_, _, code := capture(t, "signing", "init", "--box", "armada", "--reencrypt", "--recipient", next)
+		return code
+	}
+
+	// Nothing committed: nothing to say which key is the right one.
+	fp := initPinned(t, "armada")
+	if reencrypt() == ExitOK {
+		t.Fatal("re-encrypted a key with no committed cosign.pub")
+	}
+	repo.Git("add", "-A")
+	repo.Git("commit", "-q", "-m", "signing key")
+
+	// Another key in the worktree, the committed cosign.pub left as it was.
+	if _, e, code := capture(t, "signing", "init", "--box", "armada", "--rotate"); code != ExitOK {
+		t.Fatal(e)
+	}
+	repo.Git("checkout", "--", ".kiln/signing/cosign.pub")
+	swapped, _ := os.ReadFile(keyFile)
+	pub, _ := os.ReadFile(pubFile)
+	if reencrypt() == ExitOK {
+		t.Fatal("re-encrypted a key that is not the committed one")
+	}
+	if got, _ := os.ReadFile(keyFile); !bytes.Equal(got, swapped) {
+		t.Error("a refused --reencrypt rewrote the key file")
+	}
+	if got, _ := os.ReadFile(pubFile); !bytes.Equal(got, pub) {
+		t.Error("a refused --reencrypt rewrote cosign.pub")
+	}
+
+	// A commit that replaced both: the pin still names the old key.
+	if _, e, code := capture(t, "signing", "init", "--box", "armada", "--rotate"); code != ExitOK {
+		t.Fatal(e)
+	}
+	repo.Git("add", "-A")
+	repo.Git("commit", "-q", "-m", "a key of the committer's")
+	t.Setenv("KILN_SIGNING_KEY_FINGERPRINT", fp)
+	if reencrypt() == ExitOK {
+		t.Fatal("re-encrypted a key the box does not pin")
 	}
 }
 
