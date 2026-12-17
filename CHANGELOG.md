@@ -86,8 +86,26 @@ All notable changes to kiln are documented here. The format follows
   (it publishes its `sha-` tag, and the log says why). A private GitHub
   repository is asked over HTTPS with the box's token, so a box that reaches
   one only over SSH with no `KILN_GIT_TOKEN` or GitHub App refuses its
-  claims until it has one. A remote's URL changed in the clone takes effect
-  when kiln restarts.
+  claims until it has one.
+  **Upgrade note:** the URL comes only from the operator's settings: the
+  directory's `KILN_REMOTE_URLS` entry (`kiln watch --repos`), then
+  `KILN_REMOTE_URL`, then `GITHUB_REPOSITORY`. It is never read from the
+  clone. `kiln box install` records `KILN_REMOTE_URL` in the unit (the
+  installing shell's value, or the clone's URL read once and printed), so
+  **reinstall each box** after upgrading, or add the variable to its unit.
+  A box with none of them fails its watch ticks, refuses push and tag
+  claims, and publishes only `sha-` tags. `kiln doctor` shows the pinned URL
+  and where it came from, and warns when the clone names another.
+  `kiln run --sha <commit-ish>` still resolves a branch or tag name in the
+  local clone: it is the operator's own command at the box, and it makes no
+  claim check. Pass a full commit id when it matters.
+  The git guard also snapshots with `lstat` and restores by rename: a
+  dangling symlink is a change, a config swapped for a symlink is a change,
+  a restore never writes through a link, and a planted directory is removed.
+  It also watches the `commondir`, `gitdir` and `config.worktree` of existing
+  worktrees and the `config` of submodules. A tick asks the remote once.
+  Follow-ups: #236 (`deps.Repo` is still read from the clone), #237
+  (a process that leaves its group outlives the run), #238 (filter drivers).
 - **A replace ref or graft in the box clone cannot change a trusted build
   (#228).** An untrusted run can write into the clone's `.git`. A replace
   ref made `worktree add`, `show` and `archive` answer with another object.

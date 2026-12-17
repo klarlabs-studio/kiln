@@ -50,6 +50,14 @@ kiln watch --every 5m --repos '/srv/*'
 kiln watch --once --repos /srv/api,/srv/worker
 ```
 
+Each repository needs its remote's URL in `KILN_REMOTE_URLS`
+(`/srv/api=https://github.com/acme/api.git;/srv/worker=https://github.com/acme/worker.git`).
+Trusted decisions (whether a commit is the branch's tip, which tags exist,
+which commit a pull request is) ask that URL and never the clone's
+configuration, which untrusted runs can write (#220). One URL cannot be every
+repository's, so a fleet ignores `KILN_REMOTE_URL` and `GITHUB_REPOSITORY`. A
+repository without an entry fails its ticks and refuses push and tag claims.
+
 Repositories tick in sequence. The expensive parts of a tick already saturate
 a build box, so running four concurrently makes all four slower and the output
 unreadable. One repository failing does not stop the others — that is the
