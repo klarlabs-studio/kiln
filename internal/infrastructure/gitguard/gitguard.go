@@ -39,8 +39,12 @@ type entry struct {
 	Exists bool        `json:"exists"`
 	Mode   fs.FileMode `json:"mode"`
 	Link   string      `json:"link,omitempty"`
-	Hash   string      `json:"sha256,omitempty"`
-	body   []byte
+	// Vanishable marks a file of a worktree or submodule that existed when
+	// the watch began: one removed with its worktree (another run's own
+	// cleanup) is not a plant, and is not brought back.
+	Vanishable bool   `json:"vanishable,omitempty"`
+	Hash       string `json:"sha256,omitempty"`
+	body       []byte
 }
 
 type snapshot map[string]entry
@@ -241,6 +245,9 @@ func (s snapshot) changed() ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
+		if was.Vanishable && !now.Exists {
+			continue
+		}
 		if now.Exists != was.Exists || now.Mode.Type() != was.Mode.Type() || now.Link != was.Link || now.Hash != was.Hash {
 			out = append(out, path)
 		}
@@ -261,6 +268,8 @@ func take(paths []string) (snapshot, error) {
 		if err != nil {
 			return nil, err
 		}
+		// One that is absent now and appears later is a plant all the same.
+		e.Vanishable = e.Exists && vanishable(path)
 		snap[path] = e
 		// A planted include would be restored with the file that names
 		// it; one the operator wrote is watched like the file itself.
@@ -327,6 +336,7 @@ func watched(repoDir string) []string {
 			// but by a fetch or a clone, which no untrusted run does.
 			filepath.Join(gitDir, "objects", "info", "alternates"),
 			filepath.Join(gitDir, "shallow"))
+		paths = append(paths, linked(gitDir)...)
 	}
 	if global := os.Getenv("GIT_CONFIG_GLOBAL"); global != "" {
 		paths = append(paths, global)
@@ -393,4 +403,30 @@ func (g *Guard) record(repoDir string) (string, error) {
 	}
 	sum := sha256.Sum256([]byte(abs))
 	return filepath.Join(dir, hex.EncodeToString(sum[:8])+".json"), nil
+}
+
+// linked are the files of the worktrees and submodules the clone has now
+// that git reads as configuration or as a pointer to another directory:
+// each worktree's commondir, gitdir and config.worktree, and each
+// submodule's config (re-review of #235). Those created later are the
+// run's own worktree or another run's, which a trusted run never uses.
+func linked(gitDir string) []string {
+	var out []string
+	worktrees, _ := filepath.Glob(filepath.Join(gitDir, "worktrees", "*"))
+	for _, w := range worktrees {
+		if info, err := os.Lstat(w); err != nil || !info.IsDir() {
+			continue
+		}
+		out = append(out,
+			filepath.Join(w, "commondir"), filepath.Join(w, "gitdir"), filepath.Join(w, "config.worktree"))
+	}
+	modules, _ := filepath.Glob(filepath.Join(gitDir, "modules", "*", "config"))
+	return append(out, modules...)
+}
+
+// vanishable reports whether path is one of linked's: a file that goes
+// away with its worktree.
+func vanishable(path string) bool {
+	sep := string(filepath.Separator)
+	return strings.Contains(path, sep+".git"+sep+"worktrees"+sep) || strings.Contains(path, sep+".git"+sep+"modules"+sep)
 }
