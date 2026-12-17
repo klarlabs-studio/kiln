@@ -1,7 +1,7 @@
 # Migrating boxes to per-repository signing keys
 
 This is how each box moves off `k8s://signing/cosign-key` to its repository's
-own SOPS-encrypted key ([ADR 0008](adr/0008-per-repository-signing-keys-under-sops-and-age.md)).
+own SOPS-encrypted key ([ADR 0012](adr/0012-per-repository-signing-keys-under-sops-and-age.md)).
 The cluster side is RollOps' job, because only RollOps touches production.
 That part is written as a handoff at the end.
 
@@ -10,7 +10,7 @@ That part is written as a handoff at the end.
 The owner set these conditions. Until they hold, no step that changes a box,
 a tag, a release or a cask is taken:
 
-- [ ] ADR 0008 finding **S3 (same uid)** is fixed or explicitly accepted by the
+- [ ] ADR 0012 finding **S3 (same uid)** is fixed or explicitly accepted by the
       owner.
 - [ ] kiln with `sops://` support (#184, #185) is merged **and released**. A
       box runs the released cask, not a branch.
@@ -65,7 +65,7 @@ On the box's Mac, as the box user. Every command prints public values only.
    ```sh
    kiln signing init --box <box>
    git add .kiln/signing/cosign.key.sops.json .kiln/signing/cosign.pub
-   git commit -m "chore(signing): per-repository cosign key (kiln ADR 0008)"
+   git commit -m "chore(signing): per-repository cosign key (kiln ADR 0012)"
    ```
 
    Optional, and recommended: add `--recipient <offline recovery recipient>`,
@@ -136,7 +136,7 @@ The repository already signs releases on a workstation with
 
 ### Rotation, identity rotation, revocation
 
-ADR 0008 describes all three. Moving a key to a new identity:
+ADR 0012 describes all three. Moving a key to a new identity:
 
 ```sh
 kiln signing identity --box <box>-2027
@@ -163,7 +163,7 @@ own key:
 
 > For the `klarlabs-studio/rollops` repository. Only RollOps touches
 > production, so every item below is RollOps' to implement and apply.
-> Context: kiln ADR 0008.
+> Context: kiln ADR 0012.
 
 kiln boxes are moving from the shared cluster-held signing key
 (`k8s://signing/cosign-key`, read with a `kiln-signer` kubeconfig on each CI
