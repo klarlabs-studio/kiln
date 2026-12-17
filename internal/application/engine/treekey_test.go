@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -25,8 +26,25 @@ type trees struct {
 	verdict        ports.ProvenanceResult
 	ids, verifies  int
 	verifiedRunner string
+	// excluded is the exclusion list of every verify, in order.
+	excluded [][]string
+	// candidates, when set, are the tree-identical proofs warden considers,
+	// in notes order; it lends the first that is neither excluded nor
+	// refused, as warden verify --exclude does (kiln#216). verdict is then
+	// unused.
+	candidates []candidate
+	// noExclude is a warden without --exclude (before kiln#216).
+	noExclude bool
+	// ignoreExclude is a warden that takes --exclude and disregards it.
+	ignoreExclude bool
 	// during runs inside the given verify (1-based), as warden reads notes.
 	during func(verify int)
+}
+
+// candidate is a tree-identical proof; refused is warden's reason not to
+// lend it, "" when it qualifies.
+type candidate struct {
+	sha, refused string
 }
 
 func (f *trees) RunnerID(context.Context, config.Pipeline, isolation.Policy) (string, error) {
@@ -37,13 +55,34 @@ func (f *trees) RunnerID(context.Context, config.Pipeline, isolation.Policy) (st
 	return runnerID, nil
 }
 
-func (f *trees) Verify(_ context.Context, _, _, runner string) ports.ProvenanceResult {
+func (f *trees) Verify(_ context.Context, _, _, runner string, exclude []string) ports.ProvenanceResult {
 	f.verifies++
 	f.verifiedRunner = runner
+	f.excluded = append(f.excluded, slices.Clone(exclude))
 	if f.during != nil {
 		f.during(f.verifies)
 	}
-	return f.verdict
+	if f.candidates == nil {
+		return f.verdict
+	}
+	if len(exclude) > 0 && f.noExclude {
+		return ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: "warden cannot exclude a candidate"}
+	}
+	if f.ignoreExclude {
+		exclude = nil
+	}
+	var why []string
+	for _, c := range f.candidates {
+		switch {
+		case slices.Contains(exclude, c.sha):
+			why = append(why, c.sha[:7]+": excluded by the caller")
+		case c.refused != "":
+			why = append(why, c.sha[:7]+": "+c.refused)
+		default:
+			return ports.ProvenanceResult{Decision: ports.DecisionSkipped, ProvenCommit: c.sha, Reason: "the trusted proof of " + c.sha[:7]}
+		}
+	}
+	return ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: strings.Join(why, " | ")}
 }
 
 func reusable() *trees {
@@ -57,9 +96,19 @@ func reusable() *trees {
 type notesBySHA struct {
 	local, remote map[string]string
 	postsStatus   bool
+	// noRemote is a checkout with no remote at all.
+	noRemote bool
+	// publishedErr is a remote that could not be asked.
+	publishedErr error
 }
 
 func (n *notesBySHA) Published(_ context.Context, _, _, sha string) (bool, error) {
+	if n.noRemote {
+		return false, ports.ErrNoRemote
+	}
+	if n.publishedErr != nil {
+		return false, n.publishedErr
+	}
 	return n.remote[sha] != "", nil
 }
 func (n *notesBySHA) LocalNote(_ context.Context, _, sha string) (string, error) {
@@ -244,6 +293,266 @@ func TestNoTreeReuseWhileRecoveringFromAnUnpublishedNote(t *testing.T) {
 
 	r, err := h.engine.Execute(t.Context(), proveOnly(t, isolation.EventPush, false, "refs/heads/main"))
 	h.assertGated(t, r, err)
+}
+
+// Two commits share this commit's tree; warden lends the first (#216).
+const (
+	firstSHA  = "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+	secondSHA = "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+)
+
+// twoCandidates is a box with two tree-identical proofs, both on the box and
+// neither on the remote yet. warden lends the first; it refuses the second
+// for secondRefused, or lends it too when that is "".
+func twoCandidates(t *testing.T, secondRefused string) (*harness, *notesBySHA, *trees) {
+	t.Helper()
+	tp := &trees{candidates: []candidate{{sha: firstSHA}, {sha: secondSHA, refused: secondRefused}}}
+	h, notes := treeHarness(t, tp)
+	notes.local = map[string]string{firstSHA: "note-1", secondSHA: "note-2"}
+	notes.remote = map[string]string{}
+	return h, notes, tp
+}
+
+// #216: the first candidate's note never reached the remote (a local proof,
+// a failed push). It is skipped, and the published second one stands.
+func TestAnUnpublishedFirstCandidateGivesWayToAPublishedOne(t *testing.T) {
+	h, notes, tp := twoCandidates(t, "")
+	notes.remote[secondSHA] = "note-2"
+
+	r, err := h.engine.Execute(t.Context(), proveOnly(t, isolation.EventPush, false, "refs/heads/main"))
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if h.proved != 0 || !r.Skipped || r.ProvenBy != secondSHA {
+		t.Fatalf("proved=%d skipped=%v proven_by=%q; want the published proof of %s to stand",
+			h.proved, r.Skipped, r.ProvenBy, secondSHA[:7])
+	}
+	if title := lastTitle(h.checks, ports.NameProve); !strings.Contains(title, run.ShortSHA(secondSHA)) {
+		t.Errorf("prove check %q does not name the commit whose proof stood", title)
+	}
+	// The reuse rests on a verify that excluded the unpublished candidate,
+	// asked twice under the same exclusion, as for a single candidate.
+	last := tp.excluded[len(tp.excluded)-2:]
+	for _, ex := range last {
+		if !slices.Equal(ex, []string{firstSHA}) {
+			t.Errorf("verifies the reuse rests on excluded %v, want [%s]", tp.excluded, firstSHA[:7])
+		}
+	}
+}
+
+func TestNoPublishedCandidateRunsTheGate(t *testing.T) {
+	h, _, tp := twoCandidates(t, "")
+
+	r, err := h.engine.Execute(t.Context(), proveOnly(t, isolation.EventPush, false, "refs/heads/main"))
+	h.assertGated(t, r, err)
+	if h.lastProve.TreeRunner != runnerID {
+		t.Errorf("the gate recorded no tree scope (runner %q)", h.lastProve.TreeRunner)
+	}
+	if got := tp.excluded[len(tp.excluded)-1]; !slices.Equal(got, []string{firstSHA, secondSHA}) {
+		t.Errorf("the last verify excluded %v; want both unpublished candidates", got)
+	}
+}
+
+// The published candidate is not this runner's: warden refuses it, so the
+// unpublished one was the only match, and the gate runs.
+func TestARunnerMismatchOnThePublishedCandidateRunsTheGate(t *testing.T) {
+	h, notes, tp := twoCandidates(t, "fingerprint differs: runner")
+	notes.remote[secondSHA] = "note-2"
+	why := treeVerdict(t, h, tp).Reason
+
+	r, err := h.engine.Execute(t.Context(), proveOnly(t, isolation.EventPush, false, "refs/heads/main"))
+	h.assertGated(t, r, err)
+	if got := tp.excluded[len(tp.excluded)-1]; !slices.Equal(got, []string{firstSHA}) {
+		t.Errorf("the last verify excluded %v; want the unpublished candidate, leaving warden the published one to refuse", got)
+	}
+	// warden's refusal on the later ask is the answer: the search ends there,
+	// and the reason carries it.
+	if tp.verifies != 3 {
+		t.Errorf("verified %d times; warden's refusal ends the search", tp.verifies)
+	}
+	if !strings.Contains(why, "fingerprint differs: runner") {
+		t.Errorf("reason %q does not carry warden's refusal", why)
+	}
+}
+
+// A warden before kiln#216 cannot skip a candidate: the first one decides,
+// as before.
+func TestAWardenThatCannotExcludeStopsAtTheFirstCandidate(t *testing.T) {
+	h, notes, tp := twoCandidates(t, "")
+	tp.noExclude = true
+	notes.remote[secondSHA] = "note-2"
+
+	r, err := h.engine.Execute(t.Context(), proveOnly(t, isolation.EventPush, false, "refs/heads/main"))
+	h.assertGated(t, r, err)
+}
+
+// The remote holds another note for the first candidate (#210): the box's
+// is not the published one, so it is skipped like an unpublished one.
+func TestACandidateWhoseRemoteNoteDiffersIsSkipped(t *testing.T) {
+	h, notes, _ := twoCandidates(t, "")
+	notes.remote[firstSHA] = "note-1-other"
+	notes.remote[secondSHA] = "note-2"
+
+	r, err := h.engine.Execute(t.Context(), proveOnly(t, isolation.EventPush, false, "refs/heads/main"))
+	if err != nil || h.proved != 0 || r.ProvenBy != secondSHA {
+		t.Fatalf("err=%v proved=%d proven_by=%q; want the proof of %s", err, h.proved, r.ProvenBy, secondSHA[:7])
+	}
+}
+
+// The reuse rests on the second verify of a pair. One that names another
+// commit than the first (notes changed in between) lends nothing.
+func TestTwoVerifiesNamingDifferentCommitsRunTheGate(t *testing.T) {
+	tp := reusable()
+	h, notes := treeHarness(t, tp)
+	notes.local[secondSHA], notes.remote[secondSHA] = "note-2", "note-2"
+	tp.during = func(verify int) {
+		if verify == 2 {
+			tp.verdict.ProvenCommit = secondSHA
+		}
+	}
+
+	r, err := h.engine.Execute(t.Context(), proveOnly(t, isolation.EventPush, false, "refs/heads/main"))
+	h.assertGated(t, r, err)
+	if tp.verifies != 2 {
+		t.Errorf("verified %d times; a pair that disagrees ends the search", tp.verifies)
+	}
+}
+
+// Tree reuse needs a remote: only a published note lets anyone else check
+// the claim. The exact key only warns on a local checkout; this refuses, and
+// does not try another candidate, which could not be published either.
+func TestNoTreeReuseWithoutARemote(t *testing.T) {
+	h, notes, tp := twoCandidates(t, "")
+	notes.noRemote = true
+
+	r, err := h.engine.Execute(t.Context(), proveOnly(t, isolation.EventPush, false, "refs/heads/main"))
+	h.assertGated(t, r, err)
+	if tp.verifies != 2 {
+		t.Errorf("verified %d times; with no remote the first candidate ends the search", tp.verifies)
+	}
+}
+
+// A remote that could not be asked says nothing about the candidate: the
+// search ends and the gate runs.
+func TestARemoteThatCannotBeAskedEndsTheSearch(t *testing.T) {
+	h, notes, tp := twoCandidates(t, "")
+	notes.publishedErr = errors.New("ls-remote: connection reset")
+
+	r, err := h.engine.Execute(t.Context(), proveOnly(t, isolation.EventPush, false, "refs/heads/main"))
+	h.assertGated(t, r, err)
+	if tp.verifies != 2 {
+		t.Errorf("verified %d times; a failed ask ends the search", tp.verifies)
+	}
+}
+
+// A warden that takes --exclude and lends the excluded commit anyway is not
+// believed: the gate runs at once.
+func TestAWardenThatLendsAnExcludedCommitRunsTheGate(t *testing.T) {
+	h, notes, tp := twoCandidates(t, "")
+	tp.ignoreExclude = true
+	notes.remote[secondSHA] = "note-2"
+	why := treeVerdict(t, h, tp).Reason
+
+	r, err := h.engine.Execute(t.Context(), proveOnly(t, isolation.EventPush, false, "refs/heads/main"))
+	h.assertGated(t, r, err)
+	if tp.verifies != 3 {
+		t.Errorf("verified %d times; the answer that lent an excluded commit ends the search", tp.verifies)
+	}
+	if !strings.Contains(why, "although it was excluded") {
+		t.Errorf("reason %q does not say warden lent an excluded commit", why)
+	}
+}
+
+// A tree proven many times without publishing gets one gate run, not a
+// search through every proof of it.
+func TestTheSearchIsBounded(t *testing.T) {
+	tp := &trees{}
+	for i := range 12 {
+		tp.candidates = append(tp.candidates, candidate{sha: strings.Repeat(string(rune('a'+i)), 40)})
+	}
+	h, notes := treeHarness(t, tp)
+	notes.local, notes.remote = map[string]string{}, map[string]string{}
+	for _, c := range tp.candidates {
+		notes.local[c.sha] = "note-" + c.sha[:1]
+	}
+
+	r, err := h.engine.Execute(t.Context(), proveOnly(t, isolation.EventPush, false, "refs/heads/main"))
+	h.assertGated(t, r, err)
+	// The first ask, then per candidate its second verify and, but for the
+	// last, the ask that excludes it.
+	if want := 2 * maxTreeCandidates; tp.verifies != want {
+		t.Errorf("verified %d times, want %d: %d candidates at most", tp.verifies, want, maxTreeCandidates)
+	}
+}
+
+// laterCandidate is a box where the first candidate is unpublished and the
+// second and third are published: the second stands unless something
+// happens to it while it is bound, in round two (verifies 3 and 4).
+func laterCandidate(t *testing.T) (*harness, *notesBySHA, *trees) {
+	t.Helper()
+	const third = "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a"
+	tp := &trees{candidates: []candidate{{sha: firstSHA}, {sha: secondSHA}, {sha: third}}}
+	h, notes := treeHarness(t, tp)
+	notes.local = map[string]string{firstSHA: "note-1", secondSHA: "note-2", third: "note-3"}
+	notes.remote = map[string]string{secondSHA: "note-2", third: "note-3"}
+	return h, notes, tp
+}
+
+func TestALaterCandidateWhoseVerifiesDisagreeRunsTheGate(t *testing.T) {
+	h, _, tp := laterCandidate(t)
+	tp.during = func(verify int) {
+		if verify == 4 { // the second verify of the second candidate
+			tp.candidates[1].refused = "notes changed"
+		}
+	}
+
+	r, err := h.engine.Execute(t.Context(), proveOnly(t, isolation.EventPush, false, "refs/heads/main"))
+	h.assertGated(t, r, err)
+	if tp.verifies != 4 {
+		t.Errorf("verified %d times; a disagreeing pair ends the search", tp.verifies)
+	}
+}
+
+func TestALaterCandidateWhoseNoteChangesRunsTheGate(t *testing.T) {
+	h, notes, tp := laterCandidate(t)
+	tp.during = func(verify int) {
+		if verify == 4 {
+			notes.local[secondSHA] = "note-2-replaced"
+		}
+	}
+
+	r, err := h.engine.Execute(t.Context(), proveOnly(t, isolation.EventPush, false, "refs/heads/main"))
+	h.assertGated(t, r, err)
+	if tp.verifies != 4 {
+		t.Errorf("verified %d times; a changed note ends the search", tp.verifies)
+	}
+}
+
+// The tree key's reason is bounded, however many candidates it tried.
+func TestTheTreeReasonIsBounded(t *testing.T) {
+	long := strings.Repeat("fingerprint differs: tools ", 2000)
+	got := withTreeReason(ports.ProvenanceResult{Reason: "no note"}, long)
+	if len(got.Reason) > len("no note; tree key: ")+maxTreeReason {
+		t.Errorf("reason is %d bytes", len(got.Reason))
+	}
+	if !strings.HasSuffix(got.Reason, "…") {
+		t.Error("a cut reason does not say it was cut")
+	}
+}
+
+// treeVerdict asks the tree key alone, before Execute, and returns its
+// verdict: the reason a run logs and puts in its summary. The tree key is
+// read-only; tp's counters are reset so Execute's own count from zero.
+func treeVerdict(t *testing.T, h *harness, tp *trees) ports.ProvenanceResult {
+	t.Helper()
+	req := proveOnly(t, isolation.EventPush, false, "refs/heads/main")
+	exact := ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: "no note"}
+	v, _ := h.engine.treeKey(t.Context(), req, isolation.For(req.Event, req.Fork), exact, ports.DiscardLogger())
+	if v.Skip() {
+		t.Fatalf("the tree key lent a proof: %+v", v)
+	}
+	tp.verifies, tp.excluded = 0, nil
+	return v
 }
 
 func (h *harness) assertGated(t *testing.T, r *run.Run, err error) {

@@ -189,6 +189,13 @@ local proof, and no commit-scoped step. The runner identity hashes the
 environment the gate runs with, so a same-repo pull request's isolated gate
 and a push's gate are different runners.
 
+The proven commit's note must be on the remote, exactly as the box verified
+it, so anyone can check the reuse. A box with no remote therefore never
+reuses a proof across commits, although a commit's own note only warns
+there. When several commits share the tree and the one warden lends first
+has no published note, kiln excludes it and asks again, up to 8 candidates
+([ADR 0011](adr/0011-tree-reuse-tries-every-published-candidate.md)).
+
 A fork's run never records a tree-scoped proof, is never offered one, and is
 never signed with the box's warden key: its gate gets a fresh, empty
 `WARDEN_CONFIG_DIR`, so warden signs with a throwaway key nobody pins, which is

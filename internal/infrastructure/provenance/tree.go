@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/domain/config"
@@ -36,6 +37,12 @@ type Tree struct {
 	TrustedKeys []string
 	// Identity derives the runner identity.
 	Identity runnerid.Identity
+
+	// help is what `warden verify -h` printed when last asked: by supported,
+	// once per run (RunnerID), so the verifies of that run read their
+	// warden's flags without asking again.
+	mu   sync.Mutex
+	help string
 }
 
 // NewTree builds the tree-keyed verifier.
@@ -60,6 +67,53 @@ func (t *Tree) RunnerID(ctx context.Context, pipeline config.Pipeline, policy is
 // would reject. Asked on every run, so an upgrade or a downgrade of the box's
 // warden takes effect at the next one.
 func (t *Tree) supported(ctx context.Context) error {
+	text, err := t.verifyHelp(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: %s could not be asked: %w", ErrTreeProofsUnsupported, t.Binary, err)
+	}
+	t.mu.Lock()
+	t.help = text
+	t.mu.Unlock()
+	if !hasFlag(text, "proof-key") {
+		return fmt.Errorf("%w: %s verify has no --proof-key; upgrade warden", ErrTreeProofsUnsupported, t.Binary)
+	}
+	return nil
+}
+
+// canExclude says whether warden's tree-keyed verify takes --exclude
+// (kiln#216); an older warden would reject the flag. It reads the flags this
+// run's RunnerID asked for, and asks only when nothing has asked yet.
+func (t *Tree) canExclude(ctx context.Context) bool {
+	t.mu.Lock()
+	text := t.help
+	t.mu.Unlock()
+	if text == "" {
+		var err error
+		if text, err = t.verifyHelp(ctx); err != nil {
+			return false
+		}
+		t.mu.Lock()
+		t.help = text
+		t.mu.Unlock()
+	}
+	return hasFlag(text, "exclude")
+}
+
+// hasFlag says whether a Go flag usage text defines -name: a line of its
+// own, indented, naming exactly that flag. A mention in another flag's
+// description, or a longer flag name, does not count.
+func hasFlag(usage, name string) bool {
+	for line := range strings.SplitSeq(usage, "\n") {
+		rest, ok := strings.CutPrefix(strings.TrimLeft(line, " \t"), "-"+name)
+		if ok && line != strings.TrimLeft(line, " \t") && (rest == "" || rest[0] == ' ' || rest[0] == '\t') {
+			return true
+		}
+	}
+	return false
+}
+
+// verifyHelp is what `warden verify -h` prints.
+func (t *Tree) verifyHelp(ctx context.Context) (string, error) {
 	res, err := t.Runner.Run(ctx, execx.Cmd{Name: t.Binary, Args: []string{"verify", "-h"}})
 	text := res.Stdout + res.Stderr
 	var exit *execx.ExitError
@@ -68,12 +122,9 @@ func (t *Tree) supported(ctx context.Context) error {
 		// flag's -h exits 2 after printing the usage: an answer.
 		text += exit.Combined + exit.Stderr
 	case err != nil:
-		return fmt.Errorf("%w: %s could not be asked: %w", ErrTreeProofsUnsupported, t.Binary, err)
+		return "", err
 	}
-	if !strings.Contains(text, "-proof-key") {
-		return fmt.Errorf("%w: %s verify has no --proof-key; upgrade warden", ErrTreeProofsUnsupported, t.Binary)
-	}
-	return nil
+	return text, nil
 }
 
 // treeVerdict is the part of `warden verify --json` the decision reads.
@@ -99,7 +150,10 @@ type treeVerdict struct {
 // in every field it reads, that another commit's full, local, trusted proof
 // covers sha with nothing left unchecked; anything else is a reprove, which
 // costs one gate run.
-func (t *Tree) Verify(ctx context.Context, repoDir, sha, runner string) ports.ProvenanceResult {
+//
+// exclude names candidates the caller ruled out (kiln#216). Each must be a
+// full commit id, and warden must take --exclude; otherwise nothing is lent.
+func (t *Tree) Verify(ctx context.Context, repoDir, sha, runner string, exclude []string) ports.ProvenanceResult {
 	switch {
 	case len(t.TrustedKeys) == 0:
 		return reprove("no KILN_TRUSTED_KEYS pinned: a tree-scoped proof is reused only when a pinned key signed it")
@@ -108,16 +162,24 @@ func (t *Tree) Verify(ctx context.Context, repoDir, sha, runner string) ports.Pr
 	case strings.TrimSpace(sha) == "":
 		return reprove("no commit to verify")
 	}
-	res, err := t.Runner.Run(ctx, execx.Cmd{
-		Name: t.Binary,
-		Args: []string{
-			"verify", "--commit", sha,
-			"--proof-key", "tree", "--branch", gateBranch, "--runner", runner,
-			"--key", strings.Join(t.TrustedKeys, ","),
-			"--json",
-		},
-		Dir: repoDir,
-	})
+	args := []string{
+		"verify", "--commit", sha,
+		"--proof-key", "tree", "--branch", gateBranch, "--runner", runner,
+		"--key", strings.Join(t.TrustedKeys, ","),
+		"--json",
+	}
+	if len(exclude) > 0 {
+		for _, c := range exclude {
+			if !isFullSHA(c) {
+				return reprove(fmt.Sprintf("cannot exclude %q: not a full commit id", c))
+			}
+		}
+		if !t.canExclude(ctx) {
+			return reprove(t.Binary + " verify has no --exclude, so it cannot skip a proof kiln ruled out; upgrade warden")
+		}
+		args = append(args, "--exclude", strings.Join(exclude, ","))
+	}
+	res, err := t.Runner.Run(ctx, execx.Cmd{Name: t.Binary, Args: args, Dir: repoDir})
 	var notFound *execx.NotFoundError
 	if errors.As(err, &notFound) {
 		return reprove(fmt.Sprintf("%s not on PATH: cannot check for a tree-scoped proof", t.Binary))

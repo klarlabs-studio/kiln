@@ -2,6 +2,9 @@ package engine
 
 import (
 	"context"
+	"slices"
+	"strings"
+	"unicode/utf8"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/domain/isolation"
@@ -28,6 +31,14 @@ import (
 //     Kiln learns which commit warden lends the proof from only from a
 //     first verify, so it reads that commit's note, verifies again, and
 //     reads it once more: the second verify is the one the reuse rests on.
+//   - Several commits can share the tree, and warden lends the first that
+//     qualifies (#216). One whose note the remote does not hold, or holds
+//     in another version, cannot back a reuse; it is excluded and warden is
+//     asked again, so a published proof of the same tree can stand instead.
+//     Only that is skipped: anything else that goes wrong with a candidate
+//     ends the search. With a warden that has no --exclude, kiln's adapter
+//     answers the second ask with a refusal and never sends the flag, so the
+//     first candidate decides, as before.
 //   - Then the things a reuse cannot supply: warden's own commit status,
 //     which only a gate run posts, and a recovery from a run whose note did
 //     not reach the remote, which only a gate run completes.
@@ -42,32 +53,66 @@ func (e *Engine) treeKey(
 		log.Warn("tree-keyed proofs unavailable for this run; proving under the commit key", "err", err)
 		return exact, ""
 	}
-	tree := e.TreeProofs.Verify(ctx, req.Dir, req.SHA, runner)
+	tree := e.TreeProofs.Verify(ctx, req.Dir, req.SHA, runner, nil)
 	if !tree.Skip() {
 		return withTreeReason(exact, tree.Reason), runner
 	}
 	if why := e.treeReuseRefusal(ctx, req, policy); why != "" {
 		return withTreeReason(exact, why), runner
 	}
-	proven := tree.ProvenCommit
 	if e.Republisher == nil {
-		return withTreeReason(exact, "kiln cannot read which note of "+run.ShortSHA(proven)+" warden verified"), runner
+		return withTreeReason(exact, "kiln cannot read which note of "+run.ShortSHA(tree.ProvenCommit)+" warden verified"), runner
 	}
+	var excluded, passed []string
+	for {
+		lent, why, next := e.lend(ctx, req, policy, runner, tree.ProvenCommit, excluded)
+		if why == "" {
+			return lent, runner
+		}
+		passed = append(passed, why)
+		if !next || len(excluded)+1 >= maxTreeCandidates {
+			return withTreeReason(exact, strings.Join(passed, "; ")), runner
+		}
+		excluded = append(excluded, tree.ProvenCommit)
+		tree = e.TreeProofs.Verify(ctx, req.Dir, req.SHA, runner, excluded)
+		switch {
+		case !tree.Skip():
+			return withTreeReason(exact, strings.Join(append(passed, tree.Reason), "; ")), runner
+		case slices.Contains(excluded, tree.ProvenCommit):
+			return withTreeReason(exact, strings.Join(append(passed,
+				"warden lent "+run.ShortSHA(tree.ProvenCommit)+" although it was excluded"), "; ")), runner
+		}
+	}
+}
+
+// maxTreeCandidates bounds how many tree-identical proofs one run tries:
+// each costs two warden verifies, and a tree proven that often without a
+// published note is better served by one gate run.
+const maxTreeCandidates = 8
+
+// lend decides whether the proof of proven, which warden lent under
+// excluded, stands for this commit. It returns the verdict when it does.
+// Otherwise it returns why not, and whether that is a fault of this
+// candidate alone (its note is not the one the remote holds), so the search
+// may go on without it; anything else ends the search.
+func (e *Engine) lend(
+	ctx context.Context, req Request, policy isolation.Policy, runner, proven string, excluded []string,
+) (ports.ProvenanceResult, string, bool) {
 	before, err := e.Republisher.LocalNote(ctx, req.Dir, proven)
 	if err != nil || before == "" {
-		return withTreeReason(exact, "the box holds no note for "+run.ShortSHA(proven)+" to lend its proof"), runner
+		return ports.ProvenanceResult{}, "the box holds no note for " + run.ShortSHA(proven) + " to lend its proof", false
 	}
-	tree = e.TreeProofs.Verify(ctx, req.Dir, req.SHA, runner)
+	tree := e.TreeProofs.Verify(ctx, req.Dir, req.SHA, runner, excluded)
 	if !tree.Skip() || tree.ProvenCommit != proven {
-		return withTreeReason(exact, "the proof of "+run.ShortSHA(proven)+" did not stand on a second verify"), runner
+		return ports.ProvenanceResult{}, "the proof of " + run.ShortSHA(proven) + " did not stand on a second verify", false
 	}
 	if after, err := e.Republisher.LocalNote(ctx, req.Dir, proven); err != nil || after != before {
-		return withTreeReason(exact, "the box's note for "+run.ShortSHA(proven)+" changed while it was verified"), runner
+		return ports.ProvenanceResult{}, "the box's note for " + run.ShortSHA(proven) + " changed while it was verified", false
 	}
-	if why := e.provenNoteRefusal(ctx, req, policy, proven, before); why != "" {
-		return withTreeReason(exact, why), runner
+	if why, next := e.provenNoteRefusal(ctx, req, policy, proven, before); why != "" {
+		return ports.ProvenanceResult{}, why, next
 	}
-	return tree, runner
+	return tree, "", false
 }
 
 // treeReuseRefusal says why no proof of another commit may stand for this
@@ -88,24 +133,51 @@ func (e *Engine) treeReuseRefusal(ctx context.Context, req Request, policy isola
 
 // provenNoteRefusal says why the remote does not back the reuse: it must
 // hold exactly note, the proven commit's note this box verified, or nobody
-// else could check the claim. "" when it does.
-func (e *Engine) provenNoteRefusal(ctx context.Context, req Request, policy isolation.Policy, proven, note string) string {
+// else could check the claim. "" when it does. The flag is true when the
+// remote answered and this candidate's note is simply not the published one,
+// so another candidate may still be: not for a failed ask, and not for a
+// checkout with no remote, where no candidate can ever be published. That
+// is where tree reuse is stricter than the commit's own note, which only
+// warns on a local checkout (confirmGateNote).
+func (e *Engine) provenNoteRefusal(ctx context.Context, req Request, policy isolation.Policy, proven, note string) (string, bool) {
 	if !e.expectsPublishedNote(req, policy) {
-		return ""
+		return "", false
 	}
 	held, err := e.remoteHoldsFor(ctx, req, proven, note)
 	switch {
-	case err != nil, held == noteAbsent, held == noteNoRemote:
+	case err != nil, held == noteNoRemote:
 		return "the proof of " + run.ShortSHA(proven) + " is not confirmed on " + remoteOf(req) +
-			", so nobody else could verify the reuse"
+			", so nobody else could verify the reuse", false
+	case held == noteAbsent:
+		return "the proof of " + run.ShortSHA(proven) + " is not on " + remoteOf(req) +
+			", so nobody else could verify the reuse", true
 	case held == noteOther:
 		return remoteOf(req) + " holds a different note for " + run.ShortSHA(proven) +
-			" than the one this box verified"
+			" than the one this box verified", true
 	}
-	return ""
+	return "", false
 }
 
+// maxTreeReason bounds the tree key's part of a reason. It joins one reason
+// per candidate tried, each of which can list every refusal warden gave, and
+// it ends up in the prove check's summary and the log.
+const maxTreeReason = 2048
+
 func withTreeReason(exact ports.ProvenanceResult, why string) ports.ProvenanceResult {
-	exact.Reason += "; tree key: " + why
+	exact.Reason += "; tree key: " + cut(why, maxTreeReason)
 	return exact
+}
+
+// cut shortens s to at most limit bytes, on a rune boundary, and marks the
+// cut with an ellipsis.
+func cut(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	const ellipsis = "…"
+	end := limit - len(ellipsis)
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end] + ellipsis
 }
