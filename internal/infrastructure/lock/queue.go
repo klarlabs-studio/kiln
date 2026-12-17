@@ -23,8 +23,37 @@ import (
 // ReservationTTL is how long a place nobody is waiting in is kept. Far longer
 // than a box's tick interval, so a box that defers keeps its place until it
 // comes back; short enough that a repository whose box was removed does not
-// leave places behind for ever. A reservation holds nobody up while it lasts.
+// leave places behind for ever. A reservation holds nobody up while it lasts,
+// but the box that just built, for HandoffGrace.
 const ReservationTTL = 24 * time.Hour
+
+// The box whose build ran last waits for another box's reservation before it
+// builds again (#217).
+//
+// A box that finds the machine full waits DefaultSlotWait, keeps its place
+// and goes until its next tick. Its reservation held nobody up, so the box
+// holding the slot, done with one pull request, took the slot again for the
+// next within milliseconds, before the deferred box was back: on 2026-12-16
+// one box built PR after PR for two hours while two others deferred every
+// tick. The box that built last now waits for another box's reservation
+// until that box is due back:
+//
+//   - A reservation that says when its box ticks next (ports.QueueEntry.Due)
+//     is waited for until then and HandoffSlack more, for a tick launchd
+//     starts late or a slow fetch. Never past HandoffMax after it was kept.
+//   - One that does not, from a box installed before boxes knew their
+//     interval, is waited for HandoffGrace after it was kept. On a half-hour
+//     interval such a box waited DefaultSlotWait in its tick and is back
+//     about a quarter of an hour after it kept its place: the grace is that
+//     and HandoffSlack.
+//
+// A reservation nobody comes back for holds the slot idle no longer than
+// that, counted from when it was kept, which is before the slot was released.
+const (
+	HandoffSlack = 5 * time.Minute
+	HandoffGrace = DefaultSlotWait + HandoffSlack
+	HandoffMax   = 30 * time.Minute
+)
 
 // queueLockWait bounds every wait for the queue's lock, whatever the caller's
 // own deadline. The lock is held for a directory read and a few renames: a
@@ -55,7 +84,8 @@ const queueLockPoll = 2 * time.Millisecond
 // A build waiting in its place holds the file's flock, so a process killed
 // while it waits stops waiting with it. The file stays: a place belongs to a
 // revision of a ref, and the revision that comes back for it takes it up
-// again. A place nobody holds is a reservation; nobody waits behind one.
+// again. A place nobody holds is a reservation; nobody waits behind one but
+// the box that just built (HandoffGrace).
 //
 // Every change to the line, and every look at it, happens under one lock on
 // the counter file, so a look never races a join for the same place. That
@@ -64,6 +94,8 @@ const queueLockPoll = 2 * time.Millisecond
 type Queue struct {
 	dir      string
 	ttl      time.Duration
+	grace    time.Duration
+	slack    time.Duration
 	lockWait time.Duration
 	now      func() time.Time
 }
@@ -71,7 +103,18 @@ type Queue struct {
 // NewQueue returns the queue kept in dir. Every process that should share the
 // line must use the same dir.
 func NewQueue(dir string) *Queue {
-	return &Queue{dir: dir, ttl: ReservationTTL, lockWait: queueLockWait, now: time.Now}
+	return &Queue{
+		dir: dir, ttl: ReservationTTL, grace: HandoffGrace, slack: HandoffSlack,
+		lockWait: queueLockWait, now: time.Now,
+	}
+}
+
+// WithHandoff sets how long the box that built last waits for another box's
+// reservation, in place of HandoffGrace and HandoffSlack. For a test that
+// cannot wait minutes; every box on a machine must use the same.
+func (q *Queue) WithHandoff(grace, slack time.Duration) *Queue {
+	q.grace, q.slack = grace, slack
+	return q
 }
 
 // QueueDirFor is where the line for the slots in slotDir lives: beside them,
@@ -84,6 +127,10 @@ func QueueDirFor(slotDir string) string {
 // seqFile holds the last number handed out, and its lock is the queue's.
 // Hidden, so it is never mistaken for a place.
 const seqFile = ".seq"
+
+// turnFile names the repository whose build started last: the box that just
+// had its turn (#217). Hidden, so it is never mistaken for a place.
+const turnFile = ".turn"
 
 // joinPrefix marks a place being made, before it is renamed into the line.
 const joinPrefix = ".join-"
@@ -104,6 +151,9 @@ type place struct {
 	legacy bool
 	// sha is the revision waiting, read from the file. Not in the name.
 	sha string
+	// due is when its box says it asks again, read from the file; zero
+	// when it does not say.
+	due time.Time
 }
 
 func (p place) String() string {
@@ -164,19 +214,25 @@ func parsePlace(name string) (place, bool) {
 	return place{priority: prio, number: num, repo: parts[2], ref: parts[3], seq: seq}, true
 }
 
-// readSHA is the revision the place file at path is for; empty when the
-// file says none.
-func readSHA(path string) string {
+// readPlace is the revision the place file at path is for, and when its box
+// says it asks again; empty and zero when the file says none.
+func readPlace(path string) (sha string, due time.Time) {
 	data, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
-		return ""
+		return "", time.Time{}
 	}
 	for line := range strings.SplitSeq(string(data), "\n") {
-		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "sha="); ok {
-			return v
+		line = strings.TrimSpace(line)
+		if v, ok := strings.CutPrefix(line, "sha="); ok {
+			sha = v
+		}
+		if v, ok := strings.CutPrefix(line, "due="); ok {
+			if t, err := time.Parse(time.RFC3339, v); err == nil {
+				due = t
+			}
 		}
 	}
-	return ""
+	return sha, due
 }
 
 // The names of the files in the queue's directory. Each part of a place's
@@ -196,7 +252,7 @@ func validName(name string) bool {
 	if name == "" || filepath.Base(name) != name {
 		return false
 	}
-	return name == seqFile || placeName.MatchString(name) ||
+	return name == seqFile || name == turnFile || placeName.MatchString(name) ||
 		legacyName.MatchString(name) || joinName.MatchString(name)
 }
 
@@ -303,6 +359,8 @@ func (q *Queue) Reserve(ctx context.Context, entry ports.QueueEntry) (int, error
 			if err != nil {
 				return err
 			}
+			// When its box asks next, as this tick says.
+			_ = os.WriteFile(path, []byte(q.body(entry)), 0o600)
 			now := q.now()
 			_ = os.Chtimes(path, now, now)
 			view, err := q.view(places, head)
@@ -461,9 +519,7 @@ func (q *Queue) create(p place, e ports.QueueEntry) (*Ticket, error) {
 		_ = os.Remove(hidden)
 		return nil, fmt.Errorf("queue: %w", err)
 	}
-	body := fmt.Sprintf("pid=%d\nsince=%s\ncommand=%s\nrepo=%s\nref=%s\nsha=%s\n",
-		os.Getpid(), q.now().UTC().Format(time.RFC3339), e.Holder, e.Repo, e.Ref, e.SHA)
-	if _, err := f.WriteAt([]byte(body), 0); err != nil {
+	if _, err := f.WriteAt([]byte(q.body(e)), 0); err != nil {
 		_ = f.Close()
 		_ = os.Remove(hidden)
 		return nil, fmt.Errorf("queue: %w", err)
@@ -476,6 +532,17 @@ func (q *Queue) create(p place, e ports.QueueEntry) (*Ticket, error) {
 	return &Ticket{q: q, file: f, me: p}, nil
 }
 
+// body is what a place's file says: who waits in it, for which revision, and
+// when its box asks again, if it knows.
+func (q *Queue) body(e ports.QueueEntry) string {
+	body := fmt.Sprintf("pid=%d\nsince=%s\ncommand=%s\nrepo=%s\nref=%s\nsha=%s\n",
+		os.Getpid(), q.now().UTC().Format(time.RFC3339), e.Holder, e.Repo, e.Ref, e.SHA)
+	if !e.Due.IsZero() {
+		body += "due=" + e.Due.UTC().Format(time.RFC3339) + "\n"
+	}
+	return body
+}
+
 // view is the line as a build in place me sees it. me need not be in it.
 //
 // Each ref counts once, at its head: a build still waiting for an older
@@ -484,6 +551,7 @@ func (q *Queue) create(p place, e ports.QueueEntry) (*Ticket, error) {
 // waiting twice, from two checkouts, is two builds, in join order.
 func (q *Queue) view(places []place, me place) (ports.QueueView, error) {
 	var view ports.QueueView
+	turn := q.turn()
 	heads := map[string]place{}
 	for _, p := range places {
 		if h, ok := heads[p.key()]; p.keyed() && (!ok || p.seq > h.seq) {
@@ -504,23 +572,113 @@ func (q *Queue) view(places []place, me place) (ports.QueueView, error) {
 			}
 			continue
 		}
-		if !p.before(me) {
+		if !goesBefore(p, me, turn) {
 			continue
 		}
-		view.Place++
-		held, _, err := q.probe(p.String())
+		held, info, err := q.probe(p.String())
 		if err != nil {
 			return ports.QueueView{}, err
 		}
-		if held {
-			path, err := q.path(p.String())
-			if err != nil {
-				return ports.QueueView{}, err
-			}
+		path, err := q.path(p.String())
+		if err != nil {
+			return ports.QueueView{}, err
+		}
+		handOver := q.handsOver(p, me, turn, info)
+		if !held && !handOver && !p.before(me) {
+			// Ahead only by the turn, with nobody to hand over to: a
+			// reservation whose box is overdue is not ahead.
+			continue
+		}
+		view.Place++
+		switch {
+		case held:
 			view.Ahead = append(view.Ahead, ReadHolder(path).String())
+		case handOver:
+			view.Ahead = append(view.Ahead, ReadHolder(path).String()+", deferred until its next tick")
 		}
 	}
 	return view, nil
+}
+
+// goesBefore orders p and me in line, given turn, the repository whose build
+// started last. Priority first, as ever. Within a priority the box that just
+// had its turn goes behind every other box's places, whatever their numbers:
+// its next build waits until the boxes that waited during its last one have
+// had theirs (#217). Otherwise the line's own order.
+func goesBefore(p, me place, turn string) bool {
+	if p.priority != me.priority {
+		return p.priority < me.priority
+	}
+	if turn != "" {
+		if pLast, meLast := p.repo == turn, me.repo == turn; pLast != meLast {
+			return meLast
+		}
+	}
+	return p.before(me)
+}
+
+// handsOver reports whether me, of the box that just had its turn, waits for
+// p, a reservation nobody waits in: another box's place whose box is due back
+// (#217). A reservation holds up no other build.
+func (q *Queue) handsOver(p, me place, turn string, info os.FileInfo) bool {
+	if turn == "" || me.repo != turn || p.repo == turn || !p.keyed() || info == nil {
+		return false
+	}
+	return q.fresh(p, info.ModTime())
+}
+
+// fresh reports whether p, a reservation kept at kept, is still waited for:
+// until its box's due time and the slack, never past HandoffMax after it was
+// kept, or for the grace when its box gave no due time. One dated after now,
+// by a clock stepped back, is not.
+func (q *Queue) fresh(p place, kept time.Time) bool {
+	now := q.now()
+	if now.Before(kept) {
+		return false
+	}
+	until := kept.Add(q.grace)
+	if !p.due.IsZero() {
+		due := p.due
+		if limit := kept.Add(HandoffMax); due.After(limit) {
+			due = limit
+		}
+		until = due.Add(q.slack)
+	}
+	return now.Before(until)
+}
+
+// turn is the repository whose build started last, as its hash; empty when
+// none is known or it was not kept. The caller holds the queue's lock.
+func (q *Queue) turn() string {
+	path, err := q.path(turnFile)
+	if err != nil {
+		return ""
+	}
+	data, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		return ""
+	}
+	repo := strings.TrimSpace(string(data))
+	if len(repo) != 12 || repo == unkeyed {
+		return ""
+	}
+	if _, err := hex.DecodeString(repo); err != nil {
+		return ""
+	}
+	return repo
+}
+
+// takeTurn records that a build of repo started. The caller holds the
+// queue's lock.
+func (q *Queue) takeTurn(repo string) error {
+	path, err := q.path(turnFile)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(path, []byte(repo+"\n"), 0o600); err != nil {
+		return fmt.Errorf("queue: record the turn: %w", err)
+	}
+	return nil
 }
 
 // next advances the counter in seq. Past every number and sequence in line
@@ -620,7 +778,7 @@ func (q *Queue) sweep() ([]place, error) {
 			if err != nil {
 				return nil, err
 			}
-			p.sha = readSHA(path)
+			p.sha, p.due = readPlace(path)
 			places = append(places, p)
 		}
 	}
@@ -701,8 +859,9 @@ func (t *Ticket) Look(ctx context.Context) (ports.QueueView, error) {
 	return view, err
 }
 
-// Start leaves the line because the build took a slot, and moves the same
-// repository's reservations to the back, in their order. The build stops
+// Start leaves the line because the build took a slot, records that its
+// repository had its turn, and moves the same repository's reservations to
+// the back, in their order. The build stops
 // waiting in its place whatever happens: if the queue's lock cannot be had,
 // the place is left as a reservation, which holds nobody up.
 func (t *Ticket) Start(ctx context.Context) error {
@@ -712,6 +871,12 @@ func (t *Ticket) Start(ctx context.Context) error {
 	defer t.release()
 	return t.q.locked(ctx, func(seq *os.File) error {
 		t.remove()
+		// The turn is advisory: one not recorded costs a yield, not the
+		// line's order, so the reservations still move.
+		var turnErr error
+		if t.me.keyed() {
+			turnErr = t.q.takeTurn(t.me.repo)
+		}
 		places, err := t.q.sweep()
 		if err != nil {
 			return err
@@ -743,7 +908,7 @@ func (t *Ticket) Start(ctx context.Context) error {
 				return fmt.Errorf("queue: %w", err)
 			}
 		}
-		return nil
+		return turnErr
 	})
 }
 

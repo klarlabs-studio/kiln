@@ -610,6 +610,8 @@ func TestOnlyTheQueuesOwnNamesAreFilesInIt(t *testing.T) {
 		{place{number: 3, legacy: true}.String(), true},
 		{joinPrefix + "42", true},
 		{seqFile, true},
+		{turnFile, true},
+		{".turn2", false},
 		{"", false},
 		{".", false},
 		{"..", false},

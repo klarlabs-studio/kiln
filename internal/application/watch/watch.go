@@ -130,6 +130,14 @@ type Watcher struct {
 	// one line. The zero Gate admits every build at once, which is what a
 	// test that is not about admission should get.
 	Admission admission.Gate
+	// TickEvery is how often this box ticks, when it knows: the interval of
+	// `kiln watch --every`, or KILN_TICK_EVERY, which `kiln box install`
+	// writes into the schedule. A job deferred to the next tick says when
+	// that is due, so the box that just built waits for it until then (#217).
+	// Zero says nothing, and the queue falls back to its grace.
+	TickEvery time.Duration
+	// tickStarted is when the current tick began.
+	tickStarted time.Time
 	// Health answers whether the box can build at all. Nil skips the checks,
 	// which is what a test that is not about them should get.
 	Health ports.BoxHealth
@@ -215,6 +223,7 @@ func (r Result) Failures() int {
 // stop main from building — that would let anybody with push access to a fork
 // halt the pipeline by opening a PR that fails to check out.
 func (w *Watcher) Once(ctx context.Context, dryRun bool) (Result, error) {
+	w.tickStarted = w.now()
 	if !dryRun {
 		w.rotateLog(ctx)
 		w.reap(ctx)
@@ -417,7 +426,17 @@ func (w *Watcher) queueEntry(ctx context.Context, job Job) ports.QueueEntry {
 		Priority:   admission.PriorityFor(job.Event),
 		Fetched:    true,
 		Supersedes: admission.Supersedes(ctx, w.ancestry(), w.Dir, job.SHA, true),
+		Due:        w.nextTick(),
 	}
+}
+
+// nextTick is when this box's next tick is due, or zero when it does not
+// know its interval.
+func (w *Watcher) nextTick() time.Time {
+	if w.TickEvery <= 0 || w.tickStarted.IsZero() {
+		return time.Time{}
+	}
+	return w.tickStarted.Add(w.TickEvery)
 }
 
 // ancestry is the watcher's git, or nil without one.
@@ -512,6 +531,7 @@ func (w *Watcher) Every(ctx context.Context, interval time.Duration, dryRun bool
 	if interval <= 0 {
 		return errors.New("watch: interval must be positive")
 	}
+	w.TickEvery = interval
 	log := w.logger()
 
 	ticker := time.NewTicker(interval)

@@ -164,9 +164,12 @@ func TestADeferredRevisionKeepsItsPlaceAcrossTicksAndGetsTheSlot(t *testing.T) {
 		defer wg.Done()
 		tickWith(t, f, long)
 	}
+	// a's log already says it waited, from the ticks before: wait for this
+	// tick's line, or c can join while a is still fetching.
+	said := strings.Count(alog.String(), "waiting for a build slot")
 	wg.Add(1)
 	go tick(a)
-	waitForLog(t, alog, "waiting for a build slot")
+	waitForLogCount(t, alog, "waiting for a build slot", said+1)
 	wg.Add(1)
 	go tick(c)
 	waitForLog(t, clog, "waiting for a build slot")
@@ -330,8 +333,14 @@ func TestABoxArrivingAtTheReleaseDoesNotTakeTheSlotFromTheOneWaiting(t *testing.
 
 func waitForLog(t *testing.T, l *syncLog, want string) {
 	t.Helper()
+	waitForLogCount(t, l, want, 1)
+}
+
+// waitForLogCount waits until l says want at least n times.
+func waitForLogCount(t *testing.T, l *syncLog, want string, n int) {
+	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
-	for !strings.Contains(l.String(), want) {
+	for strings.Count(l.String(), want) < n {
 		if time.Now().After(deadline) {
 			t.Fatalf("the log never said %q:\n%s", want, l.String())
 		}

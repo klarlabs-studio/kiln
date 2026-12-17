@@ -99,7 +99,7 @@ func (g Gate) Admit(ctx context.Context, entry ports.QueueEntry, kv ...any) (por
 		// repository's reservations to the back. A failure here leaves
 		// the line tidy and the build running.
 		if serr := ticket.Start(ctx); serr != nil {
-			w.log.Warn("could not leave the build queue", "err", serr)
+			w.log.Warn("could not update the build queue as the build starts", "err", serr)
 			_ = ticket.Leave()
 		}
 		return slot, nil

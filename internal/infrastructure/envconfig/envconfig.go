@@ -178,6 +178,11 @@ type Env struct {
 	// AdmitWait bounds that wait (KILN_ADMIT_WAIT). A build still held at the
 	// end is deferred to the next tick; zero defers at once.
 	AdmitWait time.Duration
+	// TickEvery is how often the box's schedule ticks (KILN_TICK_EVERY),
+	// written by `kiln box install` from its --every. A deferred job's place
+	// says when the box is back, so the box that just built waits for it
+	// until then (#217). Zero: not known.
+	TickEvery time.Duration
 	// SlotDir is where the build slots live (KILN_SLOT_DIR). Empty selects the
 	// user's cache directory. Every process meant to share a limit must see
 	// the same directory, so this is for the operator who needs to move it —
@@ -238,6 +243,7 @@ func Load() Env {
 		OversubscribedLoad: ratio(os.Getenv("KILN_OVERSUBSCRIBED_LOAD"), DefaultOversubscribedLoad),
 		AdmitLoad:          ratio(os.Getenv("KILN_ADMIT_LOAD"), DefaultAdmitLoad),
 		AdmitWait:          duration(os.Getenv("KILN_ADMIT_WAIT"), DefaultAdmitWait),
+		TickEvery:          duration(os.Getenv("KILN_TICK_EVERY"), 0),
 		SlotDir:            strings.TrimSpace(os.Getenv("KILN_SLOT_DIR")),
 		ToolGuardDir:       strings.TrimSpace(os.Getenv("KILN_TOOLGUARD_DIR")),
 		MinFree:            gibibytes(os.Getenv("KILN_MIN_FREE_GB"), DefaultMinFreeGB),
