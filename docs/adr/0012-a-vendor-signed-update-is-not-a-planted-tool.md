@@ -71,7 +71,10 @@ is a change, as before, and the warning says which step failed:
    entitlements, DER entitlements) and compares each with its slot. The
    cdhash of each code directory is its own hash type's digest, truncated to
    20 bytes. After this step, a cdhash vouches for the bytes the guard read,
-   not only for the code directory.
+   not only for the code directory. SHA-1 code directories are skipped,
+   because SHA-1 is broken for this purpose and the kernel validates with
+   the strongest code directory anyway. A binary with nothing stronger than
+   SHA-1 is not vouched for. The three vendors carry SHA-256 only.
 4. **The same vendor, hardened.** The code directories name the recorded
    team and identifier. They are neither ad hoc nor linker-signed, and they
    carry the **hardened runtime** flag (`CS_RUNTIME`, `0x10000`). With the
