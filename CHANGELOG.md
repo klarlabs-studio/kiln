@@ -66,6 +66,18 @@ All notable changes to kiln are documented here. The format follows
 
 ### Security
 
+- **Every proof kiln acts on is verified as that exact note object (#213).**
+  A trusted skip, the republish of a failed run's note, and a tree-keyed
+  reuse ran `warden verify` against the box's `refs/notes/warden` and then
+  compared the note id they read before and after. A gate can write that
+  ref: pointed at another, trusted note while warden read it and back again
+  afterwards, the comparison passed, and the skip, the republished note or
+  the lent proof stood on an object warden never accepted. All three now
+  verify the exact object they act on, as the first publication and an
+  accepted remote note already did (#206, #210): staged alone in a scratch
+  repository, signed by a pinned key, for exactly that commit, full scope.
+  A tree-keyed reuse's tree-scope checks still read the ref, because warden
+  does not yet name the note it lends (#239).
 - **Trusted decisions ask the remote, not refs in the box clone (#220).**
   An untrusted run can write the clone's `.git`. Push and tag claims (kilnd
   `POST /v1/run`, MCP `kiln_run`), the watch's branch, tag and pull request

@@ -573,3 +573,47 @@ func lastTitle(c *checks.Recording, name string) string {
 	}
 	return ""
 }
+
+// exactNotes is a NoteVerifier that trusts only the note objects it names,
+// each for one commit, and records what it was asked.
+type exactNotes struct {
+	trusted map[string]string // note object → the commit it is trusted for
+	asked   []string          // "sha note"
+}
+
+func (v *exactNotes) VerifyNote(_ context.Context, _, sha, note string, _ isolation.Policy) ports.ProvenanceResult {
+	v.asked = append(v.asked, sha+" "+note)
+	if v.trusted[note] == sha {
+		return ports.ProvenanceResult{Decision: ports.DecisionSkipped, Reason: "signed by a trusted key"}
+	}
+	return ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: "not signed by a trusted key"}
+}
+
+// #213: a reuse rests on the proven commit's note object the box held before
+// warden's verify, still held after, and held by the remote. warden's tree
+// verify reads the box's notes ref, which can name another object while it
+// runs (#199, #210), so "held before and after" never said that object was
+// the one warden accepted. The object the reuse stands on is verified
+// itself: here it does not verify, whatever warden said of the ref.
+func TestATreeReuseVerifiesTheExactNoteItStandsOn(t *testing.T) {
+	h, _ := treeHarness(t, reusable())
+	v := &exactNotes{trusted: map[string]string{"note-p-signed": provenSHA}}
+	h.engine.NoteVerifier = v
+
+	r, err := h.engine.Execute(t.Context(), proveOnly(t, isolation.EventPush, false, "refs/heads/main"))
+	h.assertGated(t, r, err)
+	if !slices.Contains(v.asked, provenSHA+" note-p") {
+		t.Errorf("verified %q, want the proven commit's note object note-p", v.asked)
+	}
+}
+
+// The same reuse stands when the object it rests on verifies.
+func TestATreeReuseStandsOnAnExactNoteThatVerifies(t *testing.T) {
+	h, _ := treeHarness(t, reusable())
+	h.engine.NoteVerifier = &exactNotes{trusted: map[string]string{"note-p": provenSHA}}
+
+	r, err := h.engine.Execute(t.Context(), proveOnly(t, isolation.EventPush, false, "refs/heads/main"))
+	if err != nil || h.proved != 0 || r.ProvenBy != provenSHA {
+		t.Errorf("err=%v proved=%d proven_by=%q: want the reuse", err, h.proved, r.ProvenBy)
+	}
+}

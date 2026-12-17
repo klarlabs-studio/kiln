@@ -27,7 +27,11 @@ import (
 //     pinned signer, scope, commit-scoped steps.
 //   - The reuse rests on one note object, as a skip of the commit's own
 //     note does (#199, #210): the proven commit's note the box held before
-//     warden verified it, still held after, and held by the remote too.
+//     warden verified it, still held after, verified itself as that exact
+//     object (#213), and held by the remote too. warden's tree-scope
+//     checks (tree, fingerprint, commit-scoped steps) still read the notes
+//     ref; binding those to the object needs warden to name the note it
+//     lent (#239).
 //     Kiln learns which commit warden lends the proof from only from a
 //     first verify, so it reads that commit's note, verifies again, and
 //     reads it once more: the second verify is the one the reuse rests on.
@@ -108,6 +112,17 @@ func (e *Engine) lend(
 	}
 	if after, err := e.Republisher.LocalNote(ctx, req.Dir, proven); err != nil || after != before {
 		return ports.ProvenanceResult{}, "the box's note for " + run.ShortSHA(proven) + " changed while it was verified", false
+	}
+	// warden read the box's notes ref, which can name another object while
+	// it runs and name this one again by the time it is read (#213). The
+	// object the reuse rests on is verified itself: signed by a pinned key,
+	// for exactly the proven commit, full scope.
+	if e.NoteVerifier == nil {
+		return ports.ProvenanceResult{}, "no verifier for one exact note is configured", false
+	}
+	if v := e.NoteVerifier.VerifyNote(ctx, req.Dir, proven, before, policy); !v.Skip() {
+		return ports.ProvenanceResult{}, "the box's note " + before + " for " + run.ShortSHA(proven) +
+			" does not verify as that object: " + v.Reason, false
 	}
 	if why, next := e.provenNoteRefusal(ctx, req, policy, proven, before); why != "" {
 		return ports.ProvenanceResult{}, why, next
