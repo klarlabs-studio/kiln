@@ -223,7 +223,8 @@ func read(path string) (entry, error) {
 }
 
 // watched are the files whose configuration a trusted run's git reads
-// besides the system's, which the box user cannot write.
+// besides the system's, which the box user cannot write, and the files that
+// point git at another repository's configuration, objects or history.
 //
 // An empty repoDir returns only the user's global files, which every box
 // on the machine shares.
@@ -238,7 +239,17 @@ func watched(repoDir string) []string {
 			// Grafts give a commit other parents (#228). Every git kiln
 			// starts ignores them (GIT_GRAFT_FILE); one an untrusted run
 			// writes is still tampering, and is undone.
-			filepath.Join(gitDir, "info", "grafts"))
+			filepath.Join(gitDir, "info", "grafts"),
+			// commondir points git at another directory for the config,
+			// refs and objects: a planted one hands every later git in the
+			// clone a configuration this guard never saw, filters and
+			// credential helpers included (#220).
+			filepath.Join(gitDir, "commondir"),
+			// alternates lends the clone another directory's objects, and
+			// shallow cuts a commit's history off. Neither is ever written
+			// but by a fetch or a clone, which no untrusted run does.
+			filepath.Join(gitDir, "objects", "info", "alternates"),
+			filepath.Join(gitDir, "shallow"))
 	}
 	if global := os.Getenv("GIT_CONFIG_GLOBAL"); global != "" {
 		paths = append(paths, global)
