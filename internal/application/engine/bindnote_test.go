@@ -3,6 +3,8 @@ package engine
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -162,7 +164,7 @@ func TestATrustedSkipNeedsTheRemoteToHoldTheVerifiedNote(t *testing.T) {
 // crash between warden's push and kiln's post — so the skip stands.
 func TestATrustedSkipStandsWhenTheRemoteHoldsTheVerifiedNote(t *testing.T) {
 	repos := newNoteRepos(t)
-	repos.box.Git("notes", "--ref=warden", "add", "-m", "the verified note", repos.sha)
+	repos.box.Git("notes", "--ref=warden", "add", "-m", "signed: the verified note", repos.sha)
 	repos.box.Git("push", "-q", "origin", "refs/notes/warden:refs/notes/warden")
 	h := withRealNotes(t, repos)
 	h.verdict = ports.ProvenanceResult{Decision: ports.DecisionSkipped, Reason: "signed by a trusted key"}
@@ -324,5 +326,87 @@ func TestAnUnverifiedRemoteNoteIsAConflict(t *testing.T) {
 	}
 	if got := repos.upstream.Git("notes", "--ref=warden", "show", repos.sha); got != "an unsigned note" {
 		t.Errorf("remote note = %q: it was overwritten", got)
+	}
+}
+
+// #213: proofRefusal verified whatever the box's notes ref held, then compared
+// the ref's note id with the failed run's. Those are two reads of a ref an
+// untrusted run can write: the ref can hold a trusted note while warden
+// verifies it and the failed run's note when kiln compares, and that note was
+// never verified now. The republish verifies the exact note object it pushes.
+func TestARepublishVerifiesTheExactNoteItPushes(t *testing.T) {
+	repos := newNoteRepos(t)
+	h := withRealNotes(t, repos)
+	// When the gate ran, its note verified; since then the trust it rested on
+	// is gone (a key unpinned, a stricter policy): signedNotes is the verifier
+	// from here on, and this note is not signed.
+	h.engine.NoteVerifier = noteVerifierFunc(func(string) ports.ProvenanceResult {
+		return ports.ProvenanceResult{Decision: ports.DecisionSkipped, Reason: "trusted when the gate ran"}
+	})
+	h.engine.Prover = ports.ProveFunc(func(context.Context, ports.ProveRequest) error {
+		h.proved++
+		repos.box.Git("notes", "--ref=warden", "add", "-m", "the gate's note", repos.sha)
+		return ports.ErrGatePassedUnpublished
+	})
+	// The push of the note fails: the upstream's notes ref is locked.
+	lock := filepath.Join(repos.upstream.Dir, ".git", "refs", "notes", "warden.lock")
+	if err := os.MkdirAll(filepath.Dir(lock), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := h.engine.Execute(t.Context(), repos.request(t))
+	if !errors.Is(err, ports.ErrProvenanceUnpublished) {
+		t.Fatalf("first run: err = %v, want the note unpublished", err)
+	}
+	gateNote := repos.note(repos.box)
+	if r.Note != gateNote || gateNote == "" {
+		t.Fatalf("setup: the failed run recorded %q, the box holds %q", r.Note, gateNote)
+	}
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+
+	h.engine.NoteVerifier = signedNotes(repos.box)
+	h.engine.Provenance = verifierFunc(func() ports.ProvenanceResult {
+		// warden verify reads the ref while it holds a signed note, and the
+		// ref is back on the gate's note by the time kiln compares.
+		repos.box.Git("notes", "--ref=warden", "add", "-f", "-m", "signed: another note", repos.sha)
+		defer repos.box.Git("notes", "--ref=warden", "add", "-f", "-m", "the gate's note", repos.sha)
+		return ports.ProvenanceResult{Decision: ports.DecisionSkipped, Reason: "signed by a trusted key"}
+	})
+
+	_, err = h.engine.Republish(t.Context(), repos.request(t))
+	if !errors.Is(err, ErrNotRepublishable) {
+		t.Fatalf("err = %v, want ErrNotRepublishable: a note that does not verify was republished", err)
+	}
+	if got := repos.remoteNote(t); got != "" {
+		t.Errorf("the remote holds %s: the unverified note was pushed", got)
+	}
+	if repos.note(repos.box) != gateNote {
+		t.Fatal("setup: the ref did not end on the gate's note")
+	}
+}
+
+// #213, on the skip path: kiln compared the box's note before and after
+// warden verified the notes ref, which an untrusted run can write. A ref that
+// went to a signed note for the verify and back again passed that comparison,
+// and the gate was skipped on a note that was never verified. The skip now
+// verifies the exact note object it stands on.
+func TestASkipVerifiesTheExactNoteItStandsOn(t *testing.T) {
+	repos := newNoteRepos(t)
+	repos.box.Git("notes", "--ref=warden", "add", "-m", "an unsigned note", repos.sha)
+	repos.box.Git("push", "-q", "origin", "refs/notes/warden:refs/notes/warden")
+	h := withRealNotes(t, repos)
+	h.engine.Provenance = verifierFunc(func() ports.ProvenanceResult {
+		repos.box.Git("notes", "--ref=warden", "add", "-f", "-m", "signed: a note for the verify", repos.sha)
+		defer repos.box.Git("notes", "--ref=warden", "add", "-f", "-m", "an unsigned note", repos.sha)
+		return ports.ProvenanceResult{Decision: ports.DecisionSkipped, Reason: "signed by a trusted key"}
+	})
+
+	r, _ := h.engine.Execute(t.Context(), repos.request(t))
+	if h.proved != 1 || r.Skipped {
+		t.Errorf("proved = %d, skipped = %v: the gate was skipped on a note that was never verified", h.proved, r.Skipped)
 	}
 }
