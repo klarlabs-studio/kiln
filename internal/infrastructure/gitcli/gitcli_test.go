@@ -41,7 +41,7 @@ func TestFetchBatchesManyRefspecsIntoFewInvocations(t *testing.T) {
 	}
 }
 
-func TestRemotePullRefsListsOnlyPullHeads(t *testing.T) {
+func TestRemoteRefsListsOnlyPullHeads(t *testing.T) {
 	upstream := gittest.New(t)
 	sha := upstream.Commit("first", "a.txt", "x\n")
 	upstream.Git("update-ref", "refs/pull/3/head", sha)
@@ -50,12 +50,31 @@ func TestRemotePullRefsListsOnlyPullHeads(t *testing.T) {
 	local := upstream.Clone(t)
 
 	g := &Git{Runner: execx.NewSystem(), Remote: remoteref.Remote{Name: "origin", URL: upstream.Dir, Runner: execx.NewSystem()}}
-	refs, err := g.RemotePullRefs(t.Context(), local.Dir, "origin")
+	refs, err := g.RemoteRefs(t.Context(), local.Dir, "origin", "main", false, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(refs) != 1 || refs[0].Name != "refs/pull/3/head" || refs[0].SHA != sha {
-		t.Errorf("RemotePullRefs = %+v, want only refs/pull/3/head", refs)
+	if refs.Head != sha {
+		t.Errorf("Head = %q, want %s", refs.Head, sha)
+	}
+	if len(refs.Pulls) != 1 || refs.Pulls[0].Name != "refs/pull/3/head" || refs.Pulls[0].SHA != sha {
+		t.Errorf("Pulls = %+v, want only refs/pull/3/head", refs.Pulls)
+	}
+	if refs.Tags != nil {
+		t.Errorf("Tags = %+v, not asked for", refs.Tags)
+	}
+}
+
+// A branch the remote names at a commit the fetch did not bring is not an
+// answer the watch can build.
+func TestRemoteRefsRefusesAHeadTheCloneLacks(t *testing.T) {
+	upstream := gittest.New(t)
+	upstream.Commit("first", "a.txt", "x\n")
+	local := upstream.Clone(t)
+	upstream.Commit("second", "a.txt", "y\n")
+	g := &Git{Runner: execx.NewSystem(), Remote: remoteref.Remote{Name: "origin", URL: upstream.Dir, Runner: execx.NewSystem()}}
+	if _, err := g.RemoteRefs(t.Context(), local.Dir, "origin", "main", true, true); err == nil {
+		t.Error("a head the clone lacks was returned")
 	}
 }
 

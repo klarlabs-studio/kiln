@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"strings"
 	"time"
 
@@ -207,6 +208,13 @@ func scheme(url string) string {
 
 func matches(name string, patterns []string) bool {
 	for _, p := range patterns {
+		if strings.Contains(strings.TrimSuffix(p, "*"), "*") {
+			// refs/pull/*/head: "*" is one path segment.
+			if ok, err := path.Match(p, name); err == nil && ok {
+				return true
+			}
+			continue
+		}
 		if prefix, ok := strings.CutSuffix(p, "*"); ok {
 			if strings.HasPrefix(name, prefix) {
 				return true

@@ -7,6 +7,7 @@ import (
 
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/domain/config"
+	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 	"go.klarlabs.de/kiln/internal/infrastructure/gitcli"
 )
 
@@ -69,5 +70,44 @@ func TestDiscoveryTakesEveryCommitFromTheRemote(t *testing.T) {
 	}
 	if _, ok := seen["refs/tags/v3.0.0"]; ok {
 		t.Error("a tag only the clone has was discovered")
+	}
+}
+
+// Re-review of #235, should-fix 4: a tick asked the remote three times in a
+// row (branch, tags, pull requests) while holding the repository lock, up to
+// a timeout each. It asks once, for refs/pull/*/head only.
+func TestATickAsksTheRemoteOnce(t *testing.T) {
+	f := newFixture(t)
+	f.watcher.Pipeline.Watch.Forks = config.ForksAll
+	f.upstream.Tag("v1.0.0")
+	pr := f.upstream.Commit("pull request work", "pr.txt", "x\n")
+	f.upstream.Git("update-ref", "refs/pull/9/head", pr)
+	f.upstream.Git("update-ref", "refs/pull/9/merge", pr)
+	f.upstream.Git("reset", "-q", "--hard", "HEAD~1")
+
+	recorder := execx.NewFake()
+	recorder.On("git", execx.Response{Fn: func(c execx.Cmd) (execx.Result, error) {
+		return execx.NewSystem().Run(t.Context(), c)
+	}})
+	g := f.watcher.Git.(*gitcli.Git)
+	g.Remote.Runner = recorder
+
+	for range 2 {
+		before := len(recorder.Lines())
+		if _, err := f.watcher.Once(t.Context(), true); err != nil {
+			t.Fatal(err)
+		}
+		var asks []string
+		for _, line := range recorder.Lines()[before:] {
+			if strings.Contains(line, "ls-remote") {
+				asks = append(asks, line)
+			}
+		}
+		if len(asks) != 1 {
+			t.Fatalf("the tick asked the remote %d times:\n%s", len(asks), strings.Join(asks, "\n"))
+		}
+		if strings.Contains(asks[0], "refs/pull/* ") || strings.HasSuffix(asks[0], "refs/pull/*") {
+			t.Errorf("asked for every pull ref, not only the heads: %s", asks[0])
+		}
 	}
 }

@@ -52,43 +52,52 @@ func (g *Git) Fetch(ctx context.Context, dir, remote string, refspecs ...string)
 	return nil
 }
 
-// HeadSHA asks the remote for its branch's tip, not the clone's
-// refs/remotes, which an untrusted run in a worktree of the clone can rewrite
-// (#220). The commit must be in the clone already: the fetch brought it.
-func (g *Git) HeadSHA(ctx context.Context, dir, remote, branch string) (string, error) {
-	ref := "refs/heads/" + branch
-	sha, found, err := g.Remote.Tip(ctx, remote, ref)
-	switch {
-	case err != nil:
-		return "", fmt.Errorf("gitcli: resolve %s/%s: %w", remote, branch, err)
-	case !found:
-		return "", fmt.Errorf("gitcli: resolve %s/%s: the remote has no %s", remote, branch, ref)
+// RemoteRefs asks the pinned remote once for the branch, and for its tags
+// and pull request heads when asked (#220). The branch's commit must be in
+// the clone, which the fetch brought; a tag whose commit is not is left for
+// a later tick.
+func (g *Git) RemoteRefs(ctx context.Context, dir, remote, branch string, tags, pulls bool) (ports.RemoteRefs, error) {
+	head := "refs/heads/" + branch
+	patterns := []string{head}
+	if tags {
+		patterns = append(patterns, "refs/tags/*")
 	}
-	if missing := g.missing(ctx, dir, []string{sha}); len(missing) > 0 {
-		return "", fmt.Errorf("gitcli: resolve %s/%s: %s is not fetched yet", remote, branch, sha)
+	if pulls {
+		patterns = append(patterns, "refs/pull/*/head")
 	}
-	return sha, nil
-}
-
-// Tags asks the remote for its tags, each peeled to its commit, rather than
-// listing the clone's refs/tags, where an untrusted run can plant or move one
-// (#220). A tag whose commit the clone lacks is left for a later tick.
-func (g *Git) Tags(ctx context.Context, dir, remote string) ([]ports.Ref, error) {
-	refs, err := g.Remote.List(ctx, remote, "refs/tags/*")
+	refs, err := g.Remote.List(ctx, remote, patterns...)
 	if err != nil {
-		return nil, fmt.Errorf("gitcli: list tags: %w", err)
+		return ports.RemoteRefs{}, fmt.Errorf("gitcli: ask %s: %w", remote, err)
 	}
-	shas := make([]string, 0, len(refs))
+	var out ports.RemoteRefs
+	var tagRefs []remoteref.Ref
 	for _, r := range refs {
+		switch {
+		case r.Name == head:
+			out.Head = r.SHA
+		case strings.HasPrefix(r.Name, "refs/tags/"):
+			tagRefs = append(tagRefs, r)
+		case strings.HasPrefix(r.Name, "refs/pull/"):
+			if _, err := pullNumber(r.Name); err == nil {
+				out.Pulls = append(out.Pulls, ports.Ref{Name: r.Name, SHA: r.SHA})
+			}
+		}
+	}
+	if out.Head == "" {
+		return ports.RemoteRefs{}, fmt.Errorf("gitcli: %s has no %s", remote, head)
+	}
+	shas := []string{out.Head}
+	for _, r := range tagRefs {
 		shas = append(shas, r.SHA)
 	}
 	missing := g.missing(ctx, dir, shas)
-	out := make([]ports.Ref, 0, len(refs))
-	for _, r := range refs {
-		if missing[r.SHA] {
-			continue
+	if missing[out.Head] {
+		return ports.RemoteRefs{}, fmt.Errorf("gitcli: %s's %s (%s) is not fetched yet", remote, head, out.Head)
+	}
+	for _, r := range tagRefs {
+		if !missing[r.SHA] {
+			out.Tags = append(out.Tags, ports.Ref{Name: r.Name, SHA: r.SHA})
 		}
-		out = append(out, ports.Ref{Name: r.Name, SHA: r.SHA})
 	}
 	return out, nil
 }
@@ -152,25 +161,6 @@ func (g *Git) PullRefs(ctx context.Context, dir string) ([]ports.Ref, error) {
 		// Keyed by the ref a job carries, not by the local parking namespace,
 		// so the application and its records name the same thing.
 		out = append(out, ports.Ref{Name: fmt.Sprintf("refs/pull/%d/head", number), SHA: sha})
-	}
-	return out, nil
-}
-
-// RemotePullRefs asks the pinned remote for its pull request heads. It
-// decides which commit a pull request's job builds (#220), so it goes
-// through remoteref like every other trusted ask: the pinned URL, object
-// ids checked, and only refs/pull/<N>/head itself.
-func (g *Git) RemotePullRefs(ctx context.Context, _, remote string) ([]ports.Ref, error) {
-	refs, err := g.Remote.List(ctx, remote, "refs/pull/*")
-	if err != nil {
-		return nil, fmt.Errorf("gitcli: list remote pull request refs: %w", err)
-	}
-	var out []ports.Ref
-	for _, r := range refs {
-		if _, err := pullNumber(r.Name); err != nil {
-			continue
-		}
-		out = append(out, ports.Ref{Name: r.Name, SHA: r.SHA})
 	}
 	return out, nil
 }
