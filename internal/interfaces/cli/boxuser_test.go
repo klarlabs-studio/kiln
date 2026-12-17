@@ -1017,3 +1017,34 @@ func reportHas(out, level, want string) bool {
 	}
 	return false
 }
+
+// A box that opted into one kubeconfig (#181) names it as both KUBECONFIG and
+// KILN_KUBECONFIG. Moved to its own user, the file is installed once and both
+// keep naming the same copy: doctor's #181 check warns when they differ.
+func TestBoxUserKeepsAKubeconfigOptInAsOneFile(t *testing.T) {
+	home := operatorHome(t)
+	env := baseEnv(home)
+	signer := filepath.Join(home, "kiln", "signer.kubeconfig")
+	env["KUBECONFIG"], env[execx.KubeconfigOptIn] = signer, signer
+	shell := installedAgent(t, "darwin", home, filepath.Join(home, "app"), env, false, 5*time.Minute)
+	p, err := newBoxUserPlan(shell, boxUserOptions{User: "_kiln", Operator: "op", OperatorUID: 501, OperatorHome: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kc, opt := p.daemon.env["KUBECONFIG"], p.daemon.env[execx.KubeconfigOptIn]
+	if kc != opt || withinDir(kc, home) || !withinDir(kc, p.boxHome) {
+		t.Errorf("KUBECONFIG=%s KILN_KUBECONFIG=%s: want one copy in the box home", kc, opt)
+	}
+	n := 0
+	for _, in := range p.installs {
+		if in[0] == signer {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("the kubeconfig is installed %d times: %v", n, p.installs)
+	}
+	if reach := kubeReach(p.daemon.env, home); reach != "" {
+		t.Errorf("doctor's #181 check flags the moved box: %s", reach)
+	}
+}

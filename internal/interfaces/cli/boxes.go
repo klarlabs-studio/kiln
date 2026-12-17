@@ -56,7 +56,7 @@ func discoverBoxes(ctx context.Context) ([]boxInfo, error) {
 			return
 		}
 		boxes = append(boxes, boxInfo{
-			Name: unitBoxName(unit), Dir: dir, Unit: unit, User: runAs,
+			Name: boxUnitName(unit), Dir: dir, Unit: unit, User: runAs,
 			Repository: repositoryOf(ctx, dir),
 			Ledger:     filepath.Join(dir, envconfig.DefaultDB),
 		})

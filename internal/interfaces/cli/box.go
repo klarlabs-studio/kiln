@@ -48,6 +48,9 @@ func runBox(ctx context.Context, args []string, io IO) error {
 	scriptPath := fs.String("script", "", "install --user: write the script here instead of printing it")
 	withoutDocker := fs.Bool("without-docker", false,
 		"install --user: the box needs no Docker engine; the script warns instead of refusing without one")
+	kubeconfig := fs.String("kubeconfig", "",
+		"install: the one kubeconfig the box's trusted runs may use, a least-privilege file for a "+
+			"k8s:// signer or a test cluster (default: none; runs get KUBECONFIG="+os.DevNull+")")
 	action, rest := splitAction(args)
 	if err := fs.Parse(rest); err != nil {
 		return wrapExit(ExitUsage, err)
@@ -82,6 +85,9 @@ func runBox(ctx context.Context, args []string, io IO) error {
 		return wrapExit(ExitConfig, err)
 	}
 	agent.keepSSH = *keepSSH
+	if err := agent.useKubeconfig(*kubeconfig); err != nil {
+		return wrapExit(ExitConfig, err)
+	}
 
 	switch action {
 	case "install":
@@ -109,7 +115,7 @@ func runBox(ctx context.Context, args []string, io IO) error {
 	case "uninstall":
 		return agent.uninstall(ctx, io)
 	default:
-		return failWith(ExitUsage, "usage: kiln box install|status|uninstall [--every 5m] [--keep-ssh] [--user name [--script file]] | list [--json] | log [--box name|auto] [--lines N] | ack-tools [--box name|auto | --all]")
+		return failWith(ExitUsage, "usage: kiln box install|status|uninstall [--every 5m] [--keep-ssh] [--kubeconfig file] [--user name [--script file]] | list [--json] | log [--box name|auto] [--lines N] | ack-tools [--box name|auto | --all]")
 	}
 }
 
@@ -203,6 +209,7 @@ func newAgent(repo string, every time.Duration, branchesOnly bool) (*agent, erro
 			return nil, err
 		}
 	}
+	a.pinKubeconfig()
 	a.label = "de.klarlabs.kiln." + sanitise(filepath.Base(repo))
 
 	home, err := os.UserHomeDir()
@@ -228,6 +235,10 @@ func (a *agent) install(ctx context.Context, io IO) error {
 	if err := a.setUpPush(ctx, io); err != nil {
 		return wrapExit(ExitConfig, err)
 	}
+
+	// Read before the unit is rewritten: reinstalling a signer box without
+	// --kubeconfig drops its opt-in, and it should not do that silently.
+	dropped := a.previousOptIn()
 
 	var body string
 	switch a.goos {
@@ -256,6 +267,16 @@ func (a *agent) install(ctx context.Context, io IO) error {
 	io.print("  logs  " + a.logPath() + "\n")
 	if len(a.env) > 0 {
 		io.print("  env   " + strings.Join(slices.Sorted(maps.Keys(a.env)), ", ") + "\n")
+	}
+	if opt := a.env[execx.KubeconfigOptIn]; opt != "" {
+		io.print("  kube  " + opt + " (opted in; its runs use this kubeconfig and no other)\n")
+	} else {
+		io.print("  kube  none: runs get KUBECONFIG=" + os.DevNull + ", never ~/.kube/config\n")
+	}
+	if dropped != "" {
+		io.printf("\nThe unit this replaced opted into the kubeconfig %s; this install did not, so the\n"+
+			"box's runs now get KUBECONFIG=%s and a k8s:// signer reaches no cluster. To keep it:\n"+
+			"  kiln box install --kubeconfig %s\n", dropped, os.DevNull, dropped)
 	}
 	if withheldPassword() {
 		io.print("\nCOSIGN_PASSWORD is set but was not written into the unit: it is a secret and the\n" +

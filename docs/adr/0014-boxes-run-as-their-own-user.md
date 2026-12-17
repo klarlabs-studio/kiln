@@ -2,8 +2,8 @@
 
 - Status: proposed (2026-12-17)
 - Deciders: owner
-- Issue: #227. Follows #181 (ADR 0013, open as #225). Bears on ADR 0012 S3
-  (open as #183) and threat-model B2-I2.
+- Issue: #227. Follows #181 (ADR 0013). Narrows ADR 0012 S3, and covers
+  threat-model B2-I3.
 
 ## Context
 
@@ -239,8 +239,8 @@ S3 closes only when signing runs under a uid that no build step runs under.
 That means S3 option (b), a dedicated signer user reached over a socket
 that checks the warden note before signing, or option (a), every build step
 in the Lima VM. A box user is the prerequisite for either: the signer must
-not be the operator either. ADR 0012 S3 should record this as **narrowed,
-still blocking**, not cleared.
+not be the operator either. ADR 0012 S3 records this as **narrowed, still
+blocking**, not cleared.
 
 ## Consequences
 

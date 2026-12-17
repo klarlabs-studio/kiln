@@ -85,6 +85,9 @@ var credentialFileVars = map[string]bool{
 	"KILN_COSIGN_KEY":            true,
 	"KILN_COSIGN_SIGNING_CONFIG": true,
 	"KILN_COSIGN_TRUSTED_ROOT":   true,
+	// The one kubeconfig a box opted into (#181), named twice in its unit.
+	"KUBECONFIG":          true,
+	execx.KubeconfigOptIn: true,
 }
 
 // printable refuses a value a script or a unit could be made to misread: a
@@ -182,9 +185,19 @@ func (p *boxUserPlan) boxEnv(installed map[string]string) map[string]string {
 			env[k] = v
 			continue
 		}
-		if credentialFileVars[k] && !strings.Contains(v, "://") {
-			to := filepath.Join(p.boxHome, ".config", "kiln", p.name, k+"-"+filepath.Base(v))
-			p.installs = append(p.installs, [2]string{v, to})
+		if credentialFileVars[k] && !strings.Contains(v, "://") && !strings.ContainsRune(v, os.PathListSeparator) {
+			// One copy per source file: KUBECONFIG and KILN_KUBECONFIG name
+			// the same opted-in file and must keep naming the same one.
+			to := ""
+			for _, in := range p.installs {
+				if in[0] == v {
+					to = in[1]
+				}
+			}
+			if to == "" {
+				to = filepath.Join(p.boxHome, ".config", "kiln", p.name, k+"-"+filepath.Base(v))
+				p.installs = append(p.installs, [2]string{v, to})
+			}
 			env[k] = to
 			p.notes = append(p.notes, fmt.Sprintf("%s: %s is installed for the box user as %s", k, v, to))
 			continue
@@ -775,8 +788,6 @@ var (
 	plistArgs     = regexp.MustCompile(`(?s)<key>ProgramArguments</key>\s*<array>(.*?)</array>`)
 	plistString   = regexp.MustCompile(`<string>([^<]*)</string>`)
 	plistInterval = regexp.MustCompile(`<key>StartInterval</key>\s*<integer>(\d+)</integer>`)
-	plistEnvDict  = regexp.MustCompile(`(?s)<key>EnvironmentVariables</key>\s*<dict>(.*?)</dict>`)
-	plistEnvEntry = regexp.MustCompile(`<key>([^<]*)</key>\s*<string>([^<]*)</string>`)
 	timerInterval = regexp.MustCompile(`(?m)^OnUnitActiveSec=(\d+)s$`)
 )
 
@@ -865,7 +876,7 @@ func (in installedUnit) check(a *agent) error {
 		return fmt.Errorf("cannot read the installed box's unit %s (program, command, interval and "+
 			"directory): reinstall it with `kiln box install`, then run this again", a.unit)
 	}
-	if !samePath(in.workdir, a.repo) {
+	if !sameDir(in.workdir, a.repo) {
 		return fmt.Errorf("the unit %s runs in %s, not %s", a.unit, in.workdir, a.repo)
 	}
 	return nil

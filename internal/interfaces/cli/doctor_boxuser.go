@@ -192,7 +192,7 @@ func reachableCredentials(usersDir, ownHome string) []string {
 			continue
 		}
 		home := filepath.Join(usersDir, name)
-		if samePath(home, ownHome) {
+		if sameDir(home, ownHome) {
 			continue
 		}
 		for _, rel := range credentialsIn(home) {
@@ -200,19 +200,6 @@ func reachableCredentials(usersDir, ownHome string) []string {
 		}
 	}
 	return reach
-}
-
-func samePath(a, b string) bool {
-	if a == "" || b == "" {
-		return false
-	}
-	if ra, err := filepath.EvalSymlinks(a); err == nil {
-		a = ra
-	}
-	if rb, err := filepath.EvalSymlinks(b); err == nil {
-		b = rb
-	}
-	return filepath.Clean(a) == filepath.Clean(b)
 }
 
 // checkBoxUsers says which user each installed box runs as (#227, ADR 0014).
@@ -233,11 +220,11 @@ func (r *doctorReport) checkBoxUsers(h boxHost) {
 		dir, _ := unitWorkdir(unit)
 		r.warn("box %s: runs as you (%s), so every run it starts, a fork's included, has your HOME "+
 			"and can read ~/.kube, ~/.aws, ~/.ssh and your keychain — move it to its own user: "+
-			"kiln box install --user _kiln --dir %s (ADR 0014)", unitBoxName(unit), h.user, dir)
+			"kiln box install --user _kiln --dir %s (ADR 0014)", boxUnitName(unit), h.user, dir)
 	}
 	asBoxUser := false
 	for _, unit := range daemons {
-		name, runAs := unitBoxName(unit), unitUser(unit)
+		name, runAs := boxUnitName(unit), unitUser(unit)
 		if runAs == "" || runAs == "root" {
 			r.warn("box %s: its system unit %s runs it as root — reinstall it with kiln box install --user _kiln", name, unit)
 			continue
@@ -292,9 +279,4 @@ func (r *doctorReport) checkBoxTools(name, runAs string, uid int, unit string, o
 		}
 		r.note("box %s: %s, where %s runs tools from, is owned by uid %d, who can replace them", name, dir, runAs, owner)
 	}
-}
-
-// unitBoxName is the box's name from its unit file.
-func unitBoxName(unit string) string {
-	return strings.TrimPrefix(strings.TrimSuffix(filepath.Base(unit), filepath.Ext(unit)), boxLabelPrefix)
 }

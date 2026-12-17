@@ -146,6 +146,11 @@ func (r *doctorReport) collect(ctx context.Context, deps *boot.Deps, sha, ref st
 		if h, ok := currentBoxHost(); ok {
 			r.checkBoxUsers(h)
 		}
+
+		// What this machine's boxes can reach of a cluster (#181).
+		if home, err := os.UserHomeDir(); err == nil {
+			r.checkBoxKube(home)
+		}
 	}
 
 	if len(deps.Pipeline.Publish) > 0 {
@@ -432,6 +437,9 @@ func (r *doctorReport) checkSigningMode(deps *boot.Deps) {
 			r.ok("keyed signing: k8s://, so the private key never sits on this box " +
 				"(the passphrase comes from the secret's own cosign.password field, " +
 				"not COSIGN_PASSWORD)")
+			if home, err := os.UserHomeDir(); err == nil {
+				r.checkK8sSignerKube(home, deps.Dir)
+			}
 			return
 		default:
 			r.ok("keyed signing: %s, so the private key never sits on this box", scheme+"://")

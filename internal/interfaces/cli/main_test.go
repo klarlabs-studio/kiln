@@ -43,10 +43,10 @@ func TestMain(m *testing.M) {
 	if err := os.Setenv("KILN_TOOLGUARD_DIR", filepath.Join(dir, "toolguard")); err != nil {
 		panic(err)
 	}
-	// Doctor and `kiln box list` read the installed boxes' units: the
-	// user's own (under HOME) and the system's. A test must never read the
-	// live ones, so both point at empty directories here; tests that need
-	// units set their own.
+	// Doctor reads the installed boxes' units and looks for ~/.kube/config
+	// (#181), and box install resolves paths against HOME. The developer's
+	// real home — with live boxes and, often, a production kubeconfig —
+	// must never be what a test reads. Tests that need a home set their own.
 	if err := os.Setenv("HOME", filepath.Join(dir, "home")); err != nil {
 		panic(err)
 	}
