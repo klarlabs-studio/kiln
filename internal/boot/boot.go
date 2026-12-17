@@ -428,13 +428,17 @@ func repositoryKey(env envconfig.Env, runner execx.Runner) *signingkey.Source {
 	}
 	path, err1 := signingkey.ParseKeyRef(env.CosignKey)
 	account, err2 := signingkey.ParseIdentityRef(env.SigningIdentity)
+	// Unparsed or unset pins leave Fingerprints empty, which refuses every
+	// key rather than accepting any.
+	fps, _ := signingkey.ParseFingerprints(env.SigningKeyFingerprint)
 	if err1 != nil || err2 != nil {
 		return nil
 	}
 	return &signingkey.Source{
-		Runner:   runner,
-		Path:     path,
-		Identity: &signingkey.Keychain{Runner: runner, Account: account},
+		Runner:       runner,
+		Path:         path,
+		Identity:     &signingkey.Keychain{Runner: runner, Account: account},
+		Fingerprints: fps,
 	}
 }
 

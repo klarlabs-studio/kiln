@@ -17,22 +17,30 @@ import (
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/domain/config"
 	"go.klarlabs.de/kiln/internal/gittest"
+	"go.klarlabs.de/kiln/internal/infrastructure/cosignkey"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 	"go.klarlabs.de/kiln/internal/infrastructure/signingkey"
 	"go.klarlabs.de/kiln/internal/infrastructure/sopsage"
 )
 
-// repoKeyBody is the distinctive line of the stand-in key. Any file,
-// environment or argv it appears in outside cosign's fd 3 is a leak.
-// It is the base64 of "REPOSITORY KEY FIXTURE".
-const repoKeyBody = "UkVQT1NJVE9SWSBLRVkgRklYVFVSRQ=="
+// repoKeyPEM is a real cosign private key, made when the tests start and
+// never committed (#156), and repoKeyFP its public key's fingerprint, which
+// the box pins. repoKeyBody is its first base64 line, random and so
+// distinctive: any file, environment or argv it appears in outside cosign's
+// fd 3 is a leak.
+var repoKeyPEM, repoKeyFP, repoKeyBody = fixtureKey()
 
-// repoKeyPEM is shaped like a cosign key and is not one. Built from parts:
-// a literal key header reads as a committed key to a scanner (#156).
-const pemLabel = "ENCRYPTED SIGSTORE " + "PRIVATE KEY"
-
-const repoKeyPEM = "-----BEGIN " + pemLabel + "-----\n" + repoKeyBody +
-	"\n-----END " + pemLabel + "-----\n"
+func fixtureKey() (string, string, string) {
+	priv, pub, err := cosignkey.Generate()
+	if err != nil {
+		panic(err)
+	}
+	fp, err := cosignkey.Fingerprint(pub)
+	if err != nil {
+		panic(err)
+	}
+	return string(priv), fp, strings.Split(string(priv), "\n")[1]
+}
 
 // heldIdentity is the box's identity in memory, standing in for the keychain.
 type heldIdentity struct {
@@ -72,7 +80,7 @@ func keyedRepo(t *testing.T) (*gittest.Repo, string, *heldIdentity) {
 }
 
 func keySource(runner execx.Runner, ids signingkey.IdentitySource) *signingkey.Source {
-	return &signingkey.Source{Runner: runner, Path: signingkey.DefaultPath, Identity: ids}
+	return &signingkey.Source{Runner: runner, Path: signingkey.DefaultPath, Identity: ids, Fingerprints: []string{repoKeyFP}}
 }
 
 // signingCalls are the cosign invocations that sign with kiln's key; `attach`

@@ -14,17 +14,30 @@ import (
 	"filippo.io/age"
 
 	"go.klarlabs.de/kiln/internal/gittest"
+	"go.klarlabs.de/kiln/internal/infrastructure/cosignkey"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 	"go.klarlabs.de/kiln/internal/infrastructure/sopsage"
 )
 
-// testPEM stands in for a cosign private key. Not a key: the publish path
-// never parses it, cosign does.
-// Built from parts: a literal key header reads as a committed key to a
-// scanner (#156).
+// pemLabel is a cosign private key's PEM type. Built from parts: a literal
+// key header reads as a committed key to a scanner (#156).
 const pemLabel = "ENCRYPTED SIGSTORE " + "PRIVATE KEY"
 
-const testPEM = "-----BEGIN " + pemLabel + "-----\nVEVTVCBGSVhUVVJFIE5PVCBBIEtFWQ==\n-----END " + pemLabel + "-----\n"
+// testPEM is a real cosign private key, made when the tests start and never
+// committed, and testFP its public key's fingerprint, which a Source pins.
+var testPEM, testFP = generated()
+
+func generated() (string, string) {
+	priv, pub, err := cosignkey.Generate()
+	if err != nil {
+		panic(err)
+	}
+	fp, err := cosignkey.Fingerprint(pub)
+	if err != nil {
+		panic(err)
+	}
+	return string(priv), fp
+}
 
 func TestParseKeyRef(t *testing.T) {
 	good := map[string]string{
@@ -184,7 +197,7 @@ func TestOpenDecryptsTheKeyAtTheCommit(t *testing.T) {
 	// from the object store, at the commit being published.
 	repo.Write(keyPath, "swapped by a build step")
 
-	s := &Source{Runner: execx.NewSystem(), Path: keyPath, Identity: ids}
+	s := &Source{Runner: execx.NewSystem(), Path: keyPath, Identity: ids, Fingerprints: []string{testFP}}
 	key, err := s.Open(t.Context(), repo.Dir, head)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -272,7 +285,7 @@ func TestOpenFailsClosed(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := gittest.New(t)
 			sha := tc.setup(repo)
-			s := &Source{Runner: execx.NewSystem(), Path: keyPath, Identity: tc.identity}
+			s := &Source{Runner: execx.NewSystem(), Path: keyPath, Identity: tc.identity, Fingerprints: []string{testFP}}
 			key, err := s.Open(t.Context(), repo.Dir, sha)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("err = %v, want %v", err, tc.want)
@@ -292,7 +305,7 @@ func TestAWrongIdentityIsNamedByItsPublicRecipient(t *testing.T) {
 	other, otherRecipient := newIdentity(t)
 	repo := gittest.New(t)
 	sha := repo.Commit("key", keyPath, encrypted(t, testPEM, recipient))
-	_, err := (&Source{Runner: execx.NewSystem(), Path: keyPath, Identity: other}).Open(t.Context(), repo.Dir, sha)
+	_, err := (&Source{Runner: execx.NewSystem(), Path: keyPath, Identity: other, Fingerprints: []string{testFP}}).Open(t.Context(), repo.Dir, sha)
 	if err == nil || !strings.Contains(err.Error(), otherRecipient) || !strings.Contains(err.Error(), recipient) {
 		t.Fatalf("error should name both recipients: %v", err)
 	}
@@ -302,7 +315,7 @@ func TestCheckNeverDecrypts(t *testing.T) {
 	ids, recipient := newIdentity(t)
 	repo := gittest.New(t)
 	sha := repo.Commit("key", keyPath, encrypted(t, testPEM, recipient))
-	s := &Source{Runner: execx.NewSystem(), Path: keyPath, Identity: ids}
+	s := &Source{Runner: execx.NewSystem(), Path: keyPath, Identity: ids, Fingerprints: []string{testFP}}
 	if err := s.Check(t.Context(), repo.Dir, sha); err != nil {
 		t.Fatalf("Check: %v", err)
 	}
@@ -315,7 +328,7 @@ func TestCheckNeverDecrypts(t *testing.T) {
 	if err := s.Check(t.Context(), repo.Dir, repo.Head()); !errors.Is(err, ErrKeyMissing) {
 		t.Fatalf("Check on a commit without the key: %v", err)
 	}
-	missing := &Source{Runner: execx.NewSystem(), Path: keyPath, Identity: &memIdentity{err: ErrIdentityMissing}}
+	missing := &Source{Runner: execx.NewSystem(), Path: keyPath, Identity: &memIdentity{err: ErrIdentityMissing}, Fingerprints: []string{testFP}}
 	if err := missing.Check(t.Context(), repo.Dir, sha); !errors.Is(err, ErrIdentityMissing) {
 		t.Fatalf("Check with no identity: %v", err)
 	}
@@ -350,7 +363,7 @@ func TestAReplaceRefDoesNotSwapTheKey(t *testing.T) {
 		t.Fatalf("setup: plain git should follow the replace ref")
 	}
 
-	s := &Source{Runner: execx.NewSystem(), Path: keyPath, Identity: ids}
+	s := &Source{Runner: execx.NewSystem(), Path: keyPath, Identity: ids, Fingerprints: []string{testFP}}
 	key, err := s.Open(t.Context(), repo.Dir, head)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -418,5 +431,58 @@ func TestTheKeychainIsReachedOnlyThroughUsrBinSecurity(t *testing.T) {
 	}
 	if len(f.Calls()) < 2 {
 		t.Fatalf("calls = %v", f.Lines())
+	}
+}
+
+// Any key the box identity opens used to be signed with: another
+// repository's, or an old one from this repository's history (review S-2).
+// The operator pins the public key's fingerprint; Open derives the public key
+// from what it decrypted and refuses one it does not pin.
+func TestOpenSignsOnlyWithAPinnedKey(t *testing.T) {
+	ids, recipient := newIdentity(t)
+	otherPEM, otherFP := generated()
+	repo := gittest.New(t)
+	foreign := repo.Commit("another repository's key", keyPath, encrypted(t, otherPEM, recipient))
+
+	s := &Source{Runner: execx.NewSystem(), Path: keyPath, Identity: ids, Fingerprints: []string{testFP}}
+	key, err := s.Open(t.Context(), repo.Dir, foreign)
+	if !errors.Is(err, ErrKeyNotPinned) || key != nil {
+		t.Fatalf("err = %v, want ErrKeyNotPinned", err)
+	}
+	if !strings.Contains(err.Error(), otherFP) || !strings.Contains(err.Error(), testFP) {
+		t.Errorf("the refusal should name the key's fingerprint and the pinned one: %v", err)
+	}
+	if strings.Contains(err.Error(), "SIGSTORE") {
+		t.Errorf("the refusal carries key material: %v", err)
+	}
+
+	// Rotation overlap: either pinned key opens.
+	s.Fingerprints = []string{testFP, otherFP}
+	key, err = s.Open(t.Context(), repo.Dir, foreign)
+	if err != nil {
+		t.Fatalf("a pinned key was refused: %v", err)
+	}
+	key.Close()
+
+	// Nothing pinned is a refusal, never "any key".
+	s.Fingerprints = nil
+	if _, err := s.Open(t.Context(), repo.Dir, foreign); !errors.Is(err, ErrKeyNotPinned) {
+		t.Fatalf("an unpinned source opened a key: %v", err)
+	}
+}
+
+func TestParseFingerprints(t *testing.T) {
+	a, b := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("0", 64)
+	got, err := ParseFingerprints(" " + strings.ToUpper(a[:7]) + a[7:] + ", " + b + " ")
+	if err != nil || len(got) != 2 || got[0] != a || got[1] != b {
+		t.Fatalf("ParseFingerprints = %v, %v", got, err)
+	}
+	if got, err := ParseFingerprints(""); err != nil || got != nil {
+		t.Fatalf("empty: %v, %v", got, err)
+	}
+	for _, bad := range []string{"sha256:abc", "md5:" + strings.Repeat("a", 64), strings.Repeat("a", 64), a + ",,", "sha256:" + strings.Repeat("g", 64)} {
+		if _, err := ParseFingerprints(bad); err == nil {
+			t.Errorf("ParseFingerprints(%q) accepted", bad)
+		}
 	}
 }

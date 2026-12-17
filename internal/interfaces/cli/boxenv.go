@@ -30,6 +30,8 @@ var carried = []string{
 	"KILN_COSIGN_KEY",
 	// A keychain account name, not the identity (ADR 0012).
 	"KILN_SIGNING_IDENTITY",
+	// The public key the box may sign with; public.
+	"KILN_SIGNING_KEY_FINGERPRINT",
 	"KILN_COSIGN_SIGNING_CONFIG",
 	"KILN_COSIGN_TRUSTED_ROOT",
 	"KILN_TRUSTED_KEYS",

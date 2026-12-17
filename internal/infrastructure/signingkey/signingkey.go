@@ -16,11 +16,13 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"filippo.io/age"
 
+	"go.klarlabs.de/kiln/internal/infrastructure/cosignkey"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 	"go.klarlabs.de/kiln/internal/infrastructure/sopsage"
 )
@@ -65,7 +67,34 @@ var (
 	ErrKeyMissing = errors.New("signingkey: no encrypted signing key at the commit")
 	// ErrNotAKey reports a decrypted file that is not a private key.
 	ErrNotAKey = errors.New("signingkey: the decrypted file is not a private key")
+	// ErrKeyNotPinned reports a key whose public half the operator did not pin
+	// (KILN_SIGNING_KEY_FINGERPRINT): another repository's, or an old one.
+	ErrKeyNotPinned = errors.New("signingkey: the decrypted key is not one this box pins")
 )
+
+// VarKeyFingerprint pins the public keys a box may sign with.
+const VarKeyFingerprint = "KILN_SIGNING_KEY_FINGERPRINT"
+
+var fingerprint = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+// ParseFingerprints reads KILN_SIGNING_KEY_FINGERPRINT: one or more
+// comma-separated sha256:<hex> public-key fingerprints, as `kiln signing init`
+// prints them. More than one is a rotation's overlap. Empty is nil.
+func ParseFingerprints(v string) ([]string, error) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return nil, nil
+	}
+	var out []string
+	for _, f := range strings.Split(v, ",") {
+		f = strings.ToLower(strings.TrimSpace(f))
+		if !fingerprint.MatchString(f) {
+			return nil, fmt.Errorf("signingkey: %s takes sha256:<64 hex digits>, comma-separated, as `kiln signing init` prints it", VarKeyFingerprint)
+		}
+		out = append(out, f)
+	}
+	return out, nil
+}
 
 var account = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
@@ -209,6 +238,10 @@ type Source struct {
 	Runner   execx.Runner
 	Path     string
 	Identity IdentitySource
+	// Fingerprints are the public keys this box may sign with
+	// (KILN_SIGNING_KEY_FINGERPRINT). A decrypted key whose public half is
+	// not among them is refused; none pinned refuses every key.
+	Fingerprints []string
 }
 
 // Check reports, without decrypting anything, whether Open can succeed: the
@@ -243,7 +276,42 @@ func (s *Source) Open(ctx context.Context, repoDir, sha string) (*Key, error) {
 		sopsage.Zero(plain)
 		return nil, fmt.Errorf("%w: %s at %s", ErrNotAKey, s.Path, short(sha))
 	}
+	if err := s.pinned(plain); err != nil {
+		sopsage.Zero(plain)
+		return nil, fmt.Errorf("%s at %s: %w", s.Path, short(sha), err)
+	}
 	return &Key{pem: plain}, nil
+}
+
+// pinned derives the public key from the decrypted private key and checks
+// its fingerprint against the pinned ones. The repository's file is only
+// what the box identity can open; which key that is, is the operator's to
+// say (review S-2).
+func (s *Source) pinned(plain []byte) error {
+	if len(s.Fingerprints) == 0 {
+		return fmt.Errorf("%w: no public key is pinned; set %s to the fingerprint `kiln signing init` printed",
+			ErrKeyNotPinned, VarKeyFingerprint)
+	}
+	priv, err := cosignkey.Decrypt(plain, nil)
+	if err != nil {
+		// Not the error: it describes the key's envelope.
+		return fmt.Errorf("%w: it does not open as a cosign key with an empty password", ErrNotAKey)
+	}
+	// priv is not zeroed: Go offers no supported way to, and S11 accepts
+	// that the GC may keep copies of what kiln held.
+	pub, err := cosignkey.PublicPEM(priv)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrNotAKey, err)
+	}
+	fp, err := cosignkey.Fingerprint(pub)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrNotAKey, err)
+	}
+	if !slices.Contains(s.Fingerprints, fp) {
+		return fmt.Errorf("%w: its public key is %s; %s pins %s",
+			ErrKeyNotPinned, fp, VarKeyFingerprint, strings.Join(s.Fingerprints, ", "))
+	}
+	return nil
 }
 
 // blobID resolves Path at the commit to a regular file's blob. A symlink is a

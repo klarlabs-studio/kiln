@@ -20,11 +20,13 @@ func TestBoxCarriesKilnsOperatorSettingsIntoTheUnit(t *testing.T) {
 	t.Setenv("KILN_GITHUB_APP_KEY_FILE", "/etc/kiln/app.pem")
 	t.Setenv("DOCKER_HOST", "unix:///Users/me/.docker/run/docker.sock")
 	t.Setenv("KILN_SIGNING_IDENTITY", "keychain:armada")
+	t.Setenv("KILN_SIGNING_KEY_FINGERPRINT", "sha256:pinned")
 
 	a := &agent{repo: "/srv/app", every: 5 * time.Minute, exe: "/bin/kiln", env: carriedEnv()}
 	for goos, unit := range map[string]string{"darwin": a.plist(), "linux": a.service()} {
 		for _, want := range []string{
 			"KILN_COSIGN_KEY", "k8s://signing/cosign-key", "KILN_SIGNING_IDENTITY", "keychain:armada",
+			"KILN_SIGNING_KEY_FINGERPRINT", "sha256:pinned",
 			"KILN_COSIGN_SIGNING_CONFIG", "KILN_COSIGN_TRUSTED_ROOT",
 			"KILN_TRUSTED_KEYS", "KILN_GITHUB_APP_ID", "KILN_GITHUB_APP_KEY_FILE",
 			"DOCKER_HOST",
