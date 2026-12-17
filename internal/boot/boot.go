@@ -411,7 +411,7 @@ func buildTreeProofs(env envconfig.Env, runner execx.Runner, prover *prove.Warde
 		Warden:      env.Warden,
 		Nox:         env.Nox,
 		Tools:       runnerid.DefaultTools,
-		Environ:     prover.GateEnviron,
+		Environ:     prover.RunnerEnviron,
 		LookPath:    runner.LookPath,
 	})
 }

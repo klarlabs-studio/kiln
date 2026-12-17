@@ -17,6 +17,20 @@ const KubeconfigOptIn = "KILN_KUBECONFIG"
 // client-go falls back to when the kubeconfig it was given is empty.
 var kubeTargetPrefixes = []string{"HELM_KUBE", "KUBERNETES_SERVICE_"}
 
+// kubeTargetNames are kubeconfig paths under other names: Terraform's
+// kubernetes and helm providers read KUBE_CONFIG_PATH(S) instead of
+// KUBECONFIG.
+var kubeTargetNames = map[string]bool{
+	"KUBECONFIG":        true,
+	"KUBE_CONFIG_PATH":  true,
+	"KUBE_CONFIG_PATHS": true,
+}
+
+// ChildEnv is the environment a subprocess actually gets from env: git
+// hardened (#141) and kube pinned (#181). System.Run applies it; anything
+// that describes what a child runs with (a runner identity, #191) must too.
+func ChildEnv(env []string) []string { return HardenKube(HardenGit(env)) }
+
 // HardenKube returns env with the kube client configuration every subprocess
 // kiln starts gets, whatever kiln itself inherited (#181).
 //
@@ -29,9 +43,15 @@ var kubeTargetPrefixes = []string{"HELM_KUBE", "KUBERNETES_SERVICE_"}
 // dropped rather than trusted, because an operator shell that exported one
 // for their own work is not an opt-in for kiln's runs.
 //
-// This keeps the environment from leading a client to a cluster. It cannot
-// stop a step that names ~/.kube/config itself; only running the box as a
-// user without that file does.
+// HELM_KUBECONTEXT goes too, even with an opt-in: the opted-in file's own
+// current-context is the one used.
+//
+// This stops an accidental fallback, not a hostile step. A child that runs
+// `env -u KUBECONFIG kubectl …`, names ~/.kube/config, or mints a kubeconfig
+// from the operator's cloud credentials still reaches a cluster: the box runs
+// as the operator, and on macOS a fork's gate keeps the real HOME. Only a
+// separate box user, or no production credentials on the account, stops
+// that (ADR 0009).
 func HardenKube(env []string) []string {
 	optIn := ""
 	out := make([]string, 0, len(env)+1)
@@ -40,7 +60,7 @@ func HardenKube(env []string) []string {
 		if name == KubeconfigOptIn {
 			optIn = value
 		}
-		if name == "KUBECONFIG" || hasAnyPrefix(name, kubeTargetPrefixes) {
+		if kubeTargetNames[name] || hasAnyPrefix(name, kubeTargetPrefixes) {
 			continue
 		}
 		out = append(out, kv)

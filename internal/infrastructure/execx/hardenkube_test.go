@@ -55,11 +55,13 @@ func TestChildrenLoseEveryOtherWayToNameACluster(t *testing.T) {
 		"HELM_KUBECONTEXT=prod", "HELM_KUBEAPISERVER=https://prod:6443",
 		"HELM_KUBETOKEN=t", "HELM_KUBECAFILE=/ca.pem", "HELM_KUBEASUSER=admin",
 		"KUBERNETES_SERVICE_HOST=10.0.0.1", "KUBERNETES_SERVICE_PORT=443",
+		"KUBE_CONFIG_PATH=/home/op/.kube/config", "KUBE_CONFIG_PATHS=/home/op/.kube/config",
 		"HELM_NAMESPACE=default", "PATH=/bin",
 	})
 	for _, kv := range got {
 		name, _, _ := strings.Cut(kv, "=")
-		if strings.HasPrefix(name, "HELM_KUBE") || strings.HasPrefix(name, "KUBERNETES_SERVICE_") {
+		if strings.HasPrefix(name, "HELM_KUBE") || strings.HasPrefix(name, "KUBERNETES_SERVICE_") ||
+			strings.HasPrefix(name, "KUBE_CONFIG_PATH") {
 			t.Errorf("%s reached a child", kv)
 		}
 	}
@@ -85,8 +87,10 @@ func TestAnOptedInKubeconfigIsTheOnlyOneAChildSees(t *testing.T) {
 // A fork's run is scrubbed before it starts, so it loses the opt-in with every
 // other credential path and is left with the empty kubeconfig.
 func TestAForkNeverSeesTheOptedInKubeconfig(t *testing.T) {
-	if !IsSecretVar(KubeconfigOptIn) {
-		t.Fatalf("%s reaches a fork", KubeconfigOptIn)
+	for _, name := range []string{KubeconfigOptIn, "KUBE_CONFIG_PATH", "KUBE_CONFIG_PATHS"} {
+		if !IsSecretVar(name) {
+			t.Fatalf("%s reaches a fork", name)
+		}
 	}
 	got := HardenKube(Scrub([]string{KubeconfigOptIn + "=/etc/kiln/signer.kubeconfig", "PATH=/bin"}))
 	if v := envValue(got, "KUBECONFIG"); v != os.DevNull {
