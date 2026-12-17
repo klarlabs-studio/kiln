@@ -350,6 +350,12 @@ var secretNames = map[string]bool{
 	// A keychain account, not the identity; a fork head that can read it
 	// learns which item to ask for (ADR 0012, S3).
 	"KILN_SIGNING_IDENTITY": true,
+	// sops's own ways to an age identity: the identity, a file holding it,
+	// and a command that prints it. Each opens every repository key
+	// encrypted to it (ADR 0012). SOPS_AGE_RECIPIENTS is public and stays.
+	"SOPS_AGE_KEY":      true,
+	"SOPS_AGE_KEY_FILE": true,
+	"SOPS_AGE_KEY_CMD":  true,
 	// Agent forwarding is a live credential, not a value.
 	"SSH_AUTH_SOCK": true,
 	// Registry and signing material.

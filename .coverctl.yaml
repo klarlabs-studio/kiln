@@ -73,6 +73,16 @@ policy:
       # New in #167, measured at 81% on macOS; Linux runs the same code.
       match: ["./internal/infrastructure/toolguard", "./internal/infrastructure/toolguard/..."]
       min: 78
+    - name: sopsage
+      # New in #184 (ADR 0012), measured at 83% on macOS with no
+      # platform-specific tests.
+      match: ["./internal/infrastructure/sopsage", "./internal/infrastructure/sopsage/..."]
+      min: 80
+    - name: signingkey
+      # New in #184 (ADR 0012), measured at 87% on macOS; the keychain is
+      # reached through a fake runner, so Linux runs the same tests.
+      match: ["./internal/infrastructure/signingkey", "./internal/infrastructure/signingkey/..."]
+      min: 84
     - name: daemon
       match: ["./internal/interfaces/daemon", "./internal/interfaces/daemon/..."]
       min: 84
