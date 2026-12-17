@@ -25,6 +25,7 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/publish"
 	"go.klarlabs.de/kiln/internal/infrastructure/signingkey"
 	"go.klarlabs.de/kiln/internal/infrastructure/task"
+	"go.klarlabs.de/kiln/internal/infrastructure/worktree"
 )
 
 // runDoctor validates without executing.
@@ -465,15 +466,36 @@ func (r *doctorReport) checkRepositoryKey(ctx context.Context, deps *boot.Deps) 
 		Runner: deps.Runner, Path: path,
 		Identity: &signingkey.Keychain{Runner: deps.Runner, Account: account},
 	}
-	if err := src.Check(ctx, deps.Dir, "HEAD"); err != nil {
-		r.fail("repository key: %v", err)
+	at, where := keyCommit(ctx, deps)
+	if err := src.Check(ctx, deps.Dir, at); err != nil {
+		r.fail("repository key: %v (checked at %s)", err, where)
 	} else {
-		r.ok("the encrypted key is committed at HEAD and the identity item is present")
+		r.ok("the encrypted key is committed at %s and the identity item is present", where)
 	}
 	if slices.ContainsFunc(deps.Pipeline.Publish, func(a config.Artifact) bool { return a.Kind == config.KindBinaries }) {
 		r.fail("a binaries artifact is never signed with a repository key: goreleaser runs the " +
 			"repository's hooks where it signs (ADR 0012); the release would be refused")
 	}
+}
+
+// keyCommit is where doctor looks for the encrypted key: the watched branch as
+// last fetched, which the next push and tag on it are built from. Not the
+// checkout's HEAD, which nothing moves (ADR 0009), so on a box it lags the
+// merged key PR. HEAD only when the branch was never fetched, as on a laptop
+// with no remote.
+func keyCommit(ctx context.Context, deps *boot.Deps) (sha, where string) {
+	remote, branch := deps.Pipeline.Watch.Remote, strings.TrimPrefix(deps.Pipeline.Watch.Ref, "refs/heads/")
+	if remote == "" {
+		remote = "origin"
+	}
+	if branch == "" {
+		branch = "main"
+	}
+	tracking := "refs/remotes/" + remote + "/" + branch
+	if sha, err := worktree.ResolveSHA(ctx, deps.Runner, deps.Dir, tracking); err == nil {
+		return sha, tracking
+	}
+	return "HEAD", "HEAD"
 }
 
 // checkClusterCredential warns about a kubeconfig on a publishing box.
