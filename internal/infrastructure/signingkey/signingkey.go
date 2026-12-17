@@ -16,11 +16,14 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"filippo.io/age"
 
+	"go.klarlabs.de/kiln/internal/infrastructure/cosignkey"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 	"go.klarlabs.de/kiln/internal/infrastructure/sopsage"
 )
@@ -32,6 +35,9 @@ const (
 	KeychainService = "de.klarlabs.kiln.signing"
 	// CosignKeyArg is what cosign's --key gets: the pipe on fd 3.
 	CosignKeyArg = "/dev/fd/3"
+	// SecurityPath is the only `security` kiln runs: by absolute path, so a
+	// `security` planted earlier on PATH is never handed the identity.
+	SecurityPath = "/usr/bin/security"
 	// DefaultPath is where `kiln signing init` writes the encrypted key.
 	DefaultPath = ".kiln/signing/cosign.key.sops.json"
 
@@ -64,7 +70,34 @@ var (
 	ErrKeyMissing = errors.New("signingkey: no encrypted signing key at the commit")
 	// ErrNotAKey reports a decrypted file that is not a private key.
 	ErrNotAKey = errors.New("signingkey: the decrypted file is not a private key")
+	// ErrKeyNotPinned reports a key whose public half the operator did not pin
+	// (KILN_SIGNING_KEY_FINGERPRINT): another repository's, or an old one.
+	ErrKeyNotPinned = errors.New("signingkey: the decrypted key is not one this box pins")
 )
+
+// VarKeyFingerprint pins the public keys a box may sign with.
+const VarKeyFingerprint = "KILN_SIGNING_KEY_FINGERPRINT"
+
+var fingerprint = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+// ParseFingerprints reads KILN_SIGNING_KEY_FINGERPRINT: one or more
+// comma-separated sha256:<hex> public-key fingerprints, as `kiln signing init`
+// prints them. More than one is a rotation's overlap. Empty is nil.
+func ParseFingerprints(v string) ([]string, error) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return nil, nil
+	}
+	var out []string
+	for _, f := range strings.Split(v, ",") {
+		f = strings.ToLower(strings.TrimSpace(f))
+		if !fingerprint.MatchString(f) {
+			return nil, fmt.Errorf("signingkey: %s takes sha256:<64 hex digits>, comma-separated, as `kiln signing init` prints it", VarKeyFingerprint)
+		}
+		out = append(out, f)
+	}
+	return out, nil
+}
 
 var account = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
@@ -91,17 +124,26 @@ func ParseKeyRef(v string) (string, error) {
 }
 
 // ParseIdentityRef returns the keychain account a KILN_SIGNING_IDENTITY names.
+//
+// No error carries the value. An identity pasted where its reference belongs
+// is refused wherever it sits in the value and in any case: as an account it
+// would pass the syntax, and reach `security -a` argv, errors, the ledger, the
+// plist and doctor's output (review S-4).
 func ParseIdentityRef(v string) (string, error) {
 	v = strings.TrimSpace(v)
-	if strings.HasPrefix(strings.ToUpper(v), "AGE-SECRET-KEY-") {
-		// No %q of the value: the error would be the leak.
+	if HoldsIdentity(v) {
 		return "", fmt.Errorf("%w; store it in the keychain item %s/<box> and set keychain:<box>", ErrIdentityMaterial, KeychainService)
 	}
 	acct, ok := strings.CutPrefix(v, identityPrefix)
 	if !ok || !account.MatchString(acct) {
-		return "", fmt.Errorf("signingkey: KILN_SIGNING_IDENTITY %q is not keychain:<box> (letters, digits, '.', '_', '-')", v)
+		return "", errors.New("signingkey: KILN_SIGNING_IDENTITY is not keychain:<box> (letters, digits, '.', '_', '-')")
 	}
 	return acct, nil
+}
+
+// HoldsIdentity reports whether v contains an age identity, in any case.
+func HoldsIdentity(v string) bool {
+	return strings.Contains(strings.ToUpper(v), "AGE-SECRET-KEY")
 }
 
 // IdentitySource produces the box's age identities.
@@ -122,8 +164,18 @@ type IdentitySource interface {
 type Keychain struct {
 	Runner  execx.Runner
 	Account string
+	// Security overrides SecurityPath, for tests that stand in a script for
+	// the keychain. Empty is SecurityPath.
+	Security string
 	// Timeout overrides keychainTimeout, for tests.
 	Timeout time.Duration
+}
+
+func (k *Keychain) security() string {
+	if k.Security != "" {
+		return k.Security
+	}
+	return SecurityPath
 }
 
 func (k *Keychain) item() string { return KeychainService + "/" + k.Account }
@@ -175,7 +227,7 @@ func (k *Keychain) Store(ctx context.Context, identity []byte, replace bool) err
 
 	var discard bytes.Buffer
 	if _, err := k.Runner.Run(ctx, execx.Cmd{
-		Name: "security", Args: []string{"-i"}, Stdin: bytes.NewReader(line.Bytes()),
+		Name: k.security(), Args: []string{"-i"}, Stdin: bytes.NewReader(line.Bytes()),
 		Stdout: &discard, SensitiveStdout: true,
 	}); err != nil {
 		return fmt.Errorf("signingkey: store %s: %w", k.item(), err)
@@ -204,7 +256,7 @@ func (k *Keychain) run(ctx context.Context, out *bytes.Buffer, extra ...string) 
 
 	args := append([]string{"find-generic-password", "-s", KeychainService, "-a", k.Account}, extra...)
 	_, err := k.Runner.Run(ctx, execx.Cmd{
-		Name: "security", Args: args,
+		Name: k.security(), Args: args,
 		Stdout: out, SensitiveStdout: true,
 	})
 	if err == nil {
@@ -231,16 +283,25 @@ type Source struct {
 	Runner   execx.Runner
 	Path     string
 	Identity IdentitySource
+	// Fingerprints are the public keys this box may sign with
+	// (KILN_SIGNING_KEY_FINGERPRINT). A decrypted key whose public half is
+	// not among them is refused; none pinned refuses every key.
+	Fingerprints []string
 }
 
-// Check reports, without decrypting anything, whether Open can succeed: the
-// file is at the commit and the identity is present. A publish calls it before
-// it builds, so a box that cannot sign finds out before it pushes.
+// Check reports whether Open succeeds, by opening the key and zeroing it at
+// once. A publish calls it before it builds, so everything Open can refuse
+// (no identity, a file encrypted for another box, a MAC that does not
+// authenticate, a plaintext that is not a key, a key the box does not pin) is
+// found before anything is pushed, not after, when it would leave an unsigned
+// image and a moved tag behind (review S-3).
 func (s *Source) Check(ctx context.Context, repoDir, sha string) error {
-	if _, err := s.blobID(ctx, repoDir, sha); err != nil {
+	k, err := s.Open(ctx, repoDir, sha)
+	if err != nil {
 		return err
 	}
-	return s.Identity.Present(ctx)
+	k.Close()
+	return nil
 }
 
 // Open decrypts the key at the commit. The caller must Close it.
@@ -265,7 +326,42 @@ func (s *Source) Open(ctx context.Context, repoDir, sha string) (*Key, error) {
 		sopsage.Zero(plain)
 		return nil, fmt.Errorf("%w: %s at %s", ErrNotAKey, s.Path, short(sha))
 	}
+	if err := s.pinned(plain); err != nil {
+		sopsage.Zero(plain)
+		return nil, fmt.Errorf("%s at %s: %w", s.Path, short(sha), err)
+	}
 	return &Key{pem: plain}, nil
+}
+
+// pinned derives the public key from the decrypted private key and checks
+// its fingerprint against the pinned ones. The repository's file is only
+// what the box identity can open; which key that is, is the operator's to
+// say (review S-2).
+func (s *Source) pinned(plain []byte) error {
+	if len(s.Fingerprints) == 0 {
+		return fmt.Errorf("%w: no public key is pinned; set %s to the fingerprint `kiln signing init` printed",
+			ErrKeyNotPinned, VarKeyFingerprint)
+	}
+	priv, err := cosignkey.Decrypt(plain, nil)
+	if err != nil {
+		// Not the error: it describes the key's envelope.
+		return fmt.Errorf("%w: it does not open as a cosign key with an empty password", ErrNotAKey)
+	}
+	// priv is not zeroed: Go offers no supported way to, and S11 accepts
+	// that the GC may keep copies of what kiln held.
+	pub, err := cosignkey.PublicPEM(priv)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrNotAKey, err)
+	}
+	fp, err := cosignkey.Fingerprint(pub)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrNotAKey, err)
+	}
+	if !slices.Contains(s.Fingerprints, fp) {
+		return fmt.Errorf("%w: its public key is %s; %s pins %s",
+			ErrKeyNotPinned, fp, VarKeyFingerprint, strings.Join(s.Fingerprints, ", "))
+	}
+	return nil
 }
 
 // blobID resolves Path at the commit to a regular file's blob. A symlink is a
@@ -293,6 +389,21 @@ func (s *Source) read(ctx context.Context, repoDir, sha string) ([]byte, error) 
 	id, err := s.blobID(ctx, repoDir, sha)
 	if err != nil {
 		return nil, err
+	}
+	// The size first: a commit can put a file of any size here, and reading
+	// it whole to find out would hold all of it in memory.
+	size, err := s.Runner.Run(ctx, execx.Cmd{
+		Name: "git", Args: []string{"cat-file", "-s", id}, Dir: repoDir,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("signingkey: size of %s at %s: %w", s.Path, short(sha), err)
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(size.Stdout))
+	if err != nil {
+		return nil, fmt.Errorf("signingkey: size of %s at %s: %q is not a size", s.Path, short(sha), strings.TrimSpace(size.Stdout))
+	}
+	if n > maxKeyFile {
+		return nil, fmt.Errorf("%w: %s at %s is %d bytes, too large for a key", ErrKeyMissing, s.Path, short(sha), n)
 	}
 	res, err := s.Runner.Run(ctx, execx.Cmd{
 		Name: "git", Args: []string{"cat-file", "blob", id}, Dir: repoDir,

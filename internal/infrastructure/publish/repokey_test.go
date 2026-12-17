@@ -2,6 +2,7 @@ package publish
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -17,22 +18,30 @@ import (
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/domain/config"
 	"go.klarlabs.de/kiln/internal/gittest"
+	"go.klarlabs.de/kiln/internal/infrastructure/cosignkey"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 	"go.klarlabs.de/kiln/internal/infrastructure/signingkey"
 	"go.klarlabs.de/kiln/internal/infrastructure/sopsage"
 )
 
-// repoKeyBody is the distinctive line of the stand-in key. Any file,
-// environment or argv it appears in outside cosign's fd 3 is a leak.
-// It is the base64 of "REPOSITORY KEY FIXTURE".
-const repoKeyBody = "UkVQT1NJVE9SWSBLRVkgRklYVFVSRQ=="
+// repoKeyPEM is a real cosign private key, made when the tests start and
+// never committed (#156), and repoKeyFP its public key's fingerprint, which
+// the box pins. repoKeyBody is its first base64 line, random and so
+// distinctive: any file, environment or argv it appears in outside cosign's
+// fd 3 is a leak.
+var repoKeyPEM, repoKeyFP, repoKeyBody = fixtureKey()
 
-// repoKeyPEM is shaped like a cosign key and is not one. Built from parts:
-// a literal key header reads as a committed key to a scanner (#156).
-const pemLabel = "ENCRYPTED SIGSTORE " + "PRIVATE KEY"
-
-const repoKeyPEM = "-----BEGIN " + pemLabel + "-----\n" + repoKeyBody +
-	"\n-----END " + pemLabel + "-----\n"
+func fixtureKey() (string, string, string) {
+	priv, pub, err := cosignkey.Generate()
+	if err != nil {
+		panic(err)
+	}
+	fp, err := cosignkey.Fingerprint(pub)
+	if err != nil {
+		panic(err)
+	}
+	return string(priv), fp, strings.Split(string(priv), "\n")[1]
+}
 
 // heldIdentity is the box's identity in memory, standing in for the keychain.
 type heldIdentity struct {
@@ -54,6 +63,16 @@ func (h *heldIdentity) Identity(context.Context) ([]age.Identity, error) {
 
 func (h *heldIdentity) Present(context.Context) error { return h.present }
 
+// encryptTo is plain as a SOPS document for one recipient.
+func encryptTo(t *testing.T, plain, recipient string) []byte {
+	t.Helper()
+	doc, err := sopsage.Encrypt([]byte(plain), []string{recipient}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return doc
+}
+
 // keyedRepo commits an image source and the encrypted repository key.
 func keyedRepo(t *testing.T) (*gittest.Repo, string, *heldIdentity) {
 	t.Helper()
@@ -72,7 +91,7 @@ func keyedRepo(t *testing.T) (*gittest.Repo, string, *heldIdentity) {
 }
 
 func keySource(runner execx.Runner, ids signingkey.IdentitySource) *signingkey.Source {
-	return &signingkey.Source{Runner: runner, Path: signingkey.DefaultPath, Identity: ids}
+	return &signingkey.Source{Runner: runner, Path: signingkey.DefaultPath, Identity: ids, Fingerprints: []string{repoKeyFP}}
 }
 
 // signingCalls are the cosign invocations that sign with kiln's key; `attach`
@@ -134,11 +153,23 @@ func TestRepositoryKeyReachesOnlyCosignAndOnlyOnFd3(t *testing.T) {
 	}
 }
 
-func TestRepositoryKeyIsOpenedOnlyAfterThePush(t *testing.T) {
+// The key is decrypted twice: once before the build, to find out whether the
+// box can sign at all, and zeroed straight away (review S-3); and again after
+// the push, held for the signing calls only. Never through the build.
+func TestRepositoryKeyIsCheckedBeforeTheBuildAndHeldOnlyAfterThePush(t *testing.T) {
 	repo, head, ids := keyedRepo(t)
 	fake := dockerFake(t)
+	var reads []bool // for each identity read: had docker built or pushed yet?
 	pushedBeforeRead := false
-	ids.onRead = func() { pushedBeforeRead = fake.Ran("docker push") }
+	defer func() {
+		if len(reads) != 2 || reads[0] || !reads[1] {
+			t.Errorf("identity reads (pushed yet?) = %v, want [false true]", reads)
+		}
+	}()
+	ids.onRead = func() {
+		reads = append(reads, fake.Ran("docker build") || fake.Ran("docker push"))
+		pushedBeforeRead = fake.Ran("docker push")
+	}
 
 	d := newPublisher(fake)
 	d.Keys = keySource(fake, ids)
@@ -209,7 +240,9 @@ func TestRepositoryKeyFailuresFailClosed(t *testing.T) {
 	})
 	t.Run("checked before the build", func(t *testing.T) {
 		for name, mk := range map[string]func(*heldIdentity){
-			"no identity": func(h *heldIdentity) { h.present = signingkey.ErrIdentityMissing },
+			// As the keychain answers for a missing item: neither present nor
+			// readable.
+			"no identity": func(h *heldIdentity) { h.present, h.err = signingkey.ErrIdentityMissing, signingkey.ErrIdentityMissing },
 		} {
 			t.Run(name, func(t *testing.T) {
 				repo, head, ids := keyedRepo(t)
@@ -227,6 +260,54 @@ func TestRepositoryKeyFailuresFailClosed(t *testing.T) {
 				}
 			})
 		}
+		// Review S-3: what only decrypting finds used to surface after
+		// `docker push`, leaving an unsigned image and a moved tag behind.
+		_, _, box := keyedRepo(t)
+		recipient := box.id.Recipient().String()
+		otherBox, err := age.GenerateX25519Identity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		otherKey, _, _ := fixtureKey()
+		for name, doc := range map[string]func(t *testing.T) []byte{
+			"encrypted for another box": func(t *testing.T) []byte {
+				return encryptTo(t, repoKeyPEM, otherBox.Recipient().String())
+			},
+			"not a private key": func(t *testing.T) []byte { return encryptTo(t, "hunter2\n", recipient) },
+			"a key the box does not pin": func(t *testing.T) []byte {
+				return encryptTo(t, otherKey, recipient)
+			},
+			"a MAC that does not authenticate": func(t *testing.T) []byte {
+				var m map[string]any
+				if err := json.Unmarshal(encryptTo(t, repoKeyPEM, recipient), &m); err != nil {
+					t.Fatal(err)
+				}
+				m["sops"].(map[string]any)["lastmodified"] = "2001-01-01T00:00:00Z"
+				b, err := json.Marshal(m)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return b
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				repo := gittest.New(t)
+				repo.Commit("image", "Dockerfile", "FROM scratch\n")
+				head := repo.Commit("key", signingkey.DefaultPath, string(doc(t)))
+				fake := dockerFake(t)
+				d := newPublisher(fake)
+				d.Keys = keySource(fake, box)
+				if _, err := d.Publish(t.Context(), ports.PublishRequest{
+					RepoDir: repo.Dir, SHA: head, Ref: "refs/heads/main", Artifact: cfg(config.TagSHA, config.TagLatest),
+				}); err == nil {
+					t.Fatal("published with a key it cannot sign with")
+				}
+				if fake.Ran("docker") || fake.Ran("cosign") {
+					t.Fatalf("built or pushed before finding the key unusable:\n%s", fake.Transcript())
+				}
+			})
+		}
+
 		repo := gittest.New(t)
 		head := repo.Commit("image", "Dockerfile", "FROM scratch\n")
 		fake := dockerFake(t)

@@ -20,11 +20,13 @@ func TestBoxCarriesKilnsOperatorSettingsIntoTheUnit(t *testing.T) {
 	t.Setenv("KILN_GITHUB_APP_KEY_FILE", "/etc/kiln/app.pem")
 	t.Setenv("DOCKER_HOST", "unix:///Users/me/.docker/run/docker.sock")
 	t.Setenv("KILN_SIGNING_IDENTITY", "keychain:armada")
+	t.Setenv("KILN_SIGNING_KEY_FINGERPRINT", "sha256:pinned")
 
 	a := &agent{repo: "/srv/app", every: 5 * time.Minute, exe: "/bin/kiln", env: carriedEnv()}
 	for goos, unit := range map[string]string{"darwin": a.plist(), "linux": a.service()} {
 		for _, want := range []string{
 			"KILN_COSIGN_KEY", "k8s://signing/cosign-key", "KILN_SIGNING_IDENTITY", "keychain:armada",
+			"KILN_SIGNING_KEY_FINGERPRINT", "sha256:pinned",
 			"KILN_COSIGN_SIGNING_CONFIG", "KILN_COSIGN_TRUSTED_ROOT",
 			"KILN_TRUSTED_KEYS", "KILN_GITHUB_APP_ID", "KILN_GITHUB_APP_KEY_FILE",
 			"DOCKER_HOST",
@@ -97,5 +99,28 @@ func TestBoxTellsItsTickHowOftenItRuns(t *testing.T) {
 		if strings.Contains(unit, "1h") {
 			t.Errorf("%s unit carried the shell's KILN_TICK_EVERY:\n%s", goos, unit)
 		}
+	}
+}
+
+// An age identity pasted into a carried variable in place of its reference
+// would be written into the plain-text unit (review S-4). Install leaves the
+// variable out rather than write it, whatever variable carries it.
+func TestBoxNeverWritesAnAgeIdentityIntoTheUnit(t *testing.T) {
+	secret := "AGE-SECRET-" + "KEY-1" + strings.Repeat("Q", 58)
+	t.Setenv("KILN_SIGNING_IDENTITY", "keychain:"+secret)
+	t.Setenv("KILN_COSIGN_KEY", "sops://"+strings.ToLower(secret))
+	t.Setenv("KILN_TRUSTED_KEYS", "test-warden-public-key")
+
+	a := &agent{repo: "/srv/app", every: 5 * time.Minute, exe: "/bin/kiln", env: carriedEnv()}
+	for _, unit := range []string{a.plist(), a.service()} {
+		if strings.Contains(strings.ToUpper(unit), "QQQQ") {
+			t.Errorf("an age identity reached the unit:\n%s", unit)
+		}
+		if !strings.Contains(unit, "test-warden-public-key") {
+			t.Errorf("the other carried settings were dropped too:\n%s", unit)
+		}
+	}
+	if got := withheldIdentity(); len(got) != 2 {
+		t.Errorf("withheldIdentity = %v, want both variables named", got)
 	}
 }

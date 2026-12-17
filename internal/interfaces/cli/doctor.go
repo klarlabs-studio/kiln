@@ -456,21 +456,25 @@ func (r *doctorReport) checkSigningMode(ctx context.Context, deps *boot.Deps) {
 func (r *doctorReport) checkRepositoryKey(ctx context.Context, deps *boot.Deps) {
 	path, err1 := signingkey.ParseKeyRef(deps.Env.CosignKey)
 	account, err2 := signingkey.ParseIdentityRef(deps.Env.SigningIdentity)
-	if err := errors.Join(err1, err2); err != nil {
+	fps, err3 := signingkey.ParseFingerprints(deps.Env.SigningKeyFingerprint)
+	if err := errors.Join(err1, err2, err3); err != nil {
 		r.fail("repository key: %v", err)
 		return
 	}
 	r.ok("repository key: sops://%s, opened with the age identity in the keychain item %s/%s, "+
 		"handed to cosign on fd 3 only", path, signingkey.KeychainService, account)
+	// The same check a publish makes before it builds: the key is decrypted,
+	// its public half compared with the pin, and zeroed.
 	src := &signingkey.Source{
 		Runner: deps.Runner, Path: path,
-		Identity: &signingkey.Keychain{Runner: deps.Runner, Account: account},
+		Identity:     &signingkey.Keychain{Runner: deps.Runner, Account: account, Security: securityBinary},
+		Fingerprints: fps,
 	}
 	at, where := keyCommit(ctx, deps)
 	if err := src.Check(ctx, deps.Dir, at); err != nil {
 		r.fail("repository key: %v (checked at %s)", err, where)
 	} else {
-		r.ok("the encrypted key is committed at %s and the identity item is present", where)
+		r.ok("the key at %s opens with the identity item and is pinned (%s)", where, strings.Join(fps, ", "))
 	}
 	if slices.ContainsFunc(deps.Pipeline.Publish, func(a config.Artifact) bool { return a.Kind == config.KindBinaries }) {
 		r.fail("a binaries artifact is never signed with a repository key: goreleaser runs the " +
@@ -541,6 +545,37 @@ func (r *doctorReport) checkAgeIdentityEnv(repositoryKey bool) {
 		}
 		r.warn("%s", msg)
 	}
+	for _, file := range sopsKeyFiles() {
+		if _, err := os.Stat(file); err != nil {
+			continue
+		}
+		msg := file + " exists: sops's default age key file, an identity on disk that every process of this " +
+			"user can read, and that opens every key encrypted to it; move it into the keychain"
+		if repositoryKey {
+			r.fail("%s (the identity belongs only in the keychain item, KILN_SIGNING_IDENTITY)", msg)
+			continue
+		}
+		r.warn("%s", msg)
+	}
+}
+
+// sopsKeyFiles are where sops looks for an age identity when no variable names
+// one: $XDG_CONFIG_HOME/sops/age/keys.txt, else the user config directory
+// (~/Library/Application Support on macOS, ~/.config elsewhere). Both
+// defaults are listed whatever the platform, since either may be left over.
+// Only their existence is checked; they are never read.
+func sopsKeyFiles() []string {
+	rel := filepath.Join("sops", "age", "keys.txt")
+	var out []string
+	if x := os.Getenv("XDG_CONFIG_HOME"); x != "" {
+		out = append(out, filepath.Join(x, rel))
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		out = append(out,
+			filepath.Join(home, "Library", "Application Support", rel),
+			filepath.Join(home, ".config", rel))
+	}
+	return out
 }
 
 // warnIfNoCosignPassword reports the prompt an unattended run cannot answer.

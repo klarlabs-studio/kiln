@@ -1,6 +1,7 @@
 package boot
 
 import (
+	"strings"
 	"testing"
 
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
@@ -16,6 +17,8 @@ func TestARepositoryKeyIsWiredAsAKeySourceNotACosignReference(t *testing.T) {
 	e := env(t)
 	e.CosignKey = "sops://" + signingkey.DefaultPath
 	e.SigningIdentity = "keychain:armada"
+	fp := "sha256:" + strings.Repeat("b", 64)
+	e.SigningKeyFingerprint = strings.ToUpper(fp[:6]) + fp[6:]
 	runner := execx.NewFake()
 
 	d, ok := buildPublisher(e, runner, obs.Discard()).(*publish.Docker)
@@ -32,6 +35,9 @@ func TestARepositoryKeyIsWiredAsAKeySourceNotACosignReference(t *testing.T) {
 	kc, ok := src.Identity.(*signingkey.Keychain)
 	if src.Path != signingkey.DefaultPath || !ok || kc.Account != "armada" {
 		t.Errorf("source = %+v, identity = %+v", src, src.Identity)
+	}
+	if len(src.Fingerprints) != 1 || src.Fingerprints[0] != fp {
+		t.Errorf("Fingerprints = %v, want the pinned %s", src.Fingerprints, fp)
 	}
 
 	g, ok := buildReleasePublisher(t.Context(), e, runner, nil, obs.Discard()).(*publish.Goreleaser)

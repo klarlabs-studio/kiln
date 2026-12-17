@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -57,11 +58,17 @@ func runSigning(ctx context.Context, args []string, io IO) error {
 	}
 }
 
+// securityBinary is the `security` the signing commands and doctor run: by
+// absolute path, never a lookup on PATH, where a planted one would be handed
+// the identity (review S-6). Tests point it at a stand-in.
+var securityBinary = signingkey.SecurityPath
+
 func keychainFor(box string) (*signingkey.Keychain, error) {
 	if _, err := signingkey.ParseIdentityRef("keychain:" + box); err != nil {
-		return nil, wrapExit(ExitUsage, fmt.Errorf("kiln signing: --box %q: %w", box, err))
+		// Not the value: it may be the identity itself (review S-4).
+		return nil, wrapExit(ExitUsage, fmt.Errorf("kiln signing: --box: %w", err))
 	}
-	return &signingkey.Keychain{Runner: execx.NewSystem(), Account: box}, nil
+	return &signingkey.Keychain{Runner: execx.NewSystem(), Account: box, Security: securityBinary}, nil
 }
 
 func runSigningIdentity(ctx context.Context, args []string, io IO) error {
@@ -200,8 +207,11 @@ func (k initKey) run(io IO) error {
 	if err := writeAtomic(keyFile, doc); err != nil {
 		return err
 	}
-	if err := writeAtomic(pubFile, pub); err != nil {
-		return err
+	// --reencrypt kept the committed key, so its cosign.pub stands as it is.
+	if !k.reencrypt {
+		if err := writeAtomic(pubFile, pub); err != nil {
+			return err
+		}
 	}
 
 	fp, err := cosignkey.Fingerprint(pub)
@@ -212,8 +222,8 @@ func (k initKey) run(io IO) error {
 	io.printf("wrote %s\n", filepath.ToSlash(pubPath))
 	io.printf("public key %s\n", fp)
 	io.printf("next: commit both in a pull request; have RollOps list %s for this application "+
-		"before the box signs with it; then set KILN_COSIGN_KEY=sops://%s on the box\n",
-		filepath.ToSlash(pubPath), signingkey.DefaultPath)
+		"before the box signs with it; then set KILN_COSIGN_KEY=sops://%s and %s=%s on the box\n",
+		filepath.ToSlash(pubPath), signingkey.DefaultPath, signingkey.VarKeyFingerprint, fp)
 	return nil
 }
 
@@ -239,6 +249,9 @@ func (k initKey) material(keyFile string) (plain, pub []byte, err error) {
 			return nil, nil, err
 		}
 		pub, err := publicOf(plain)
+		if err == nil {
+			err = k.isTheTrustedKey(pub)
+		}
 		if err != nil {
 			sopsage.Zero(plain)
 			return nil, nil, err
@@ -250,6 +263,40 @@ func (k initKey) material(keyFile string) (plain, pub []byte, err error) {
 	default:
 		return cosignkey.Generate()
 	}
+}
+
+// isTheTrustedKey refuses, for --reencrypt, a key that is not the one already
+// trusted: its public half must be the cosign.pub committed at HEAD, and the
+// one KILN_SIGNING_KEY_FINGERPRINT pins when that is set. Re-encrypting keeps
+// a key, so it must not adopt one a worktree or a commit swapped in (review
+// S-5).
+func (k initKey) isTheTrustedKey(pub []byte) error {
+	res, err := execx.NewSystem().Run(context.Background(), execx.Cmd{
+		Name: "git", Args: []string{"show", "HEAD:./" + filepath.ToSlash(pubPath)}, Dir: k.dir,
+	})
+	if err != nil {
+		return fmt.Errorf("kiln signing init: --reencrypt keeps the key whose public half is committed; "+
+			"no %s at HEAD: %w", filepath.ToSlash(pubPath), err)
+	}
+	fp, err := cosignkey.Fingerprint(pub)
+	if err != nil {
+		return err
+	}
+	committed, err := cosignkey.Fingerprint([]byte(res.Stdout))
+	if err != nil || committed != fp {
+		return fmt.Errorf("kiln signing init: the key in %s has public key %s, not the %s committed at HEAD (%s); "+
+			"--reencrypt keeps the committed key and never adopts another", signingkey.DefaultPath, fp,
+			filepath.ToSlash(pubPath), committed)
+	}
+	pins, err := signingkey.ParseFingerprints(os.Getenv(signingkey.VarKeyFingerprint))
+	if err != nil {
+		return err
+	}
+	if len(pins) > 0 && !slices.Contains(pins, fp) {
+		return fmt.Errorf("kiln signing init: the key in %s has public key %s, which %s does not pin (%s)",
+			signingkey.DefaultPath, fp, signingkey.VarKeyFingerprint, strings.Join(pins, ", "))
+	}
+	return nil
 }
 
 // selfCheck opens what is about to be written with the box's identity and

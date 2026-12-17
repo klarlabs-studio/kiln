@@ -38,12 +38,50 @@ done
 if [ $w = 1 ]; then cat "$dir/$acct"; echo; fi
 exit 0`
 
+// withStubKeychain stands stubKeychain in for /usr/bin/security, by absolute
+// path as kiln runs it, never through PATH.
 func withStubKeychain(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("STUB_KEYCHAIN", dir)
-	fakeBin(t, "security", stubKeychain)
+	stub := filepath.Join(t.TempDir(), "security")
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\n"+stubKeychain+"\n"), 0o700); err != nil { //nolint:gosec // test stub
+		t.Fatal(err)
+	}
+	setSecurityBinary(t, stub)
 	return dir
+}
+
+func setSecurityBinary(t *testing.T, path string) {
+	t.Helper()
+	old := securityBinary
+	securityBinary = path
+	t.Cleanup(func() { securityBinary = old })
+}
+
+// A `security` earlier on PATH is never run (review S-6): it would be handed
+// the identity on its stdin when stored, and on its stdout when read.
+func TestSigningNeverRunsASecurityFromPath(t *testing.T) {
+	repoWith(t, "")
+	withStubKeychain(t)
+	planted := filepath.Join(t.TempDir(), "planted-ran")
+	fakeBin(t, "security", "touch "+planted+"; exit 0")
+
+	if _, e, code := capture(t, "signing", "identity", "--box", "armada"); code != ExitOK {
+		t.Fatal(e)
+	}
+	if _, e, code := capture(t, "signing", "recipient", "--box", "armada"); code != ExitOK {
+		t.Fatal(e)
+	}
+	if _, err := os.Stat(planted); err == nil {
+		t.Fatal("the security on PATH ran")
+	}
+	if securityBinary == signingkey.SecurityPath {
+		t.Fatal("setup: the stand-in is not in place")
+	}
+	if got := (&signingkey.Keychain{}).Security; got != "" {
+		t.Fatalf("a Keychain's default is %q; it should fall back to %s", got, signingkey.SecurityPath)
+	}
 }
 
 func storedIdentity(t *testing.T, keychain, box string) []age.Identity {
@@ -57,6 +95,23 @@ func storedIdentity(t *testing.T, keychain, box string) []age.Identity {
 		t.Fatal(err)
 	}
 	return ids
+}
+
+// initPinned runs `kiln signing init --box box` and pins the public key it
+// printed, as an operator sets KILN_SIGNING_KEY_FINGERPRINT from that line.
+func initPinned(t *testing.T, box string) string {
+	t.Helper()
+	out, e, code := capture(t, "signing", "init", "--box", box)
+	if code != ExitOK {
+		t.Fatal(e)
+	}
+	_, rest, ok := strings.Cut(out, "public key ")
+	fp, _, _ := strings.Cut(rest, "\n")
+	if !ok || !strings.HasPrefix(fp, "sha256:") {
+		t.Fatalf("init printed no fingerprint:\n%s", out)
+	}
+	t.Setenv("KILN_SIGNING_KEY_FINGERPRINT", fp)
+	return fp
 }
 
 // noMaterial fails if output carries an age identity or a private key.
@@ -165,6 +220,8 @@ func TestSigningInitReencryptMovesTheKeyToANewIdentity(t *testing.T) {
 	if _, e, code := capture(t, "signing", "init", "--box", "armada"); code != ExitOK {
 		t.Fatal(e)
 	}
+	repo.Git("add", "-A")
+	repo.Git("commit", "-q", "-m", "signing key")
 	before, _ := os.ReadFile(filepath.Join(repo.Dir, ".kiln/signing/cosign.pub"))
 	next := sopsage.Recipients(storedIdentity(t, kc, "armada-2027"))[0]
 
@@ -186,6 +243,64 @@ func TestSigningInitReencryptMovesTheKeyToANewIdentity(t *testing.T) {
 	}
 }
 
+// --reencrypt keeps the key, so the key it finds must be the one already
+// committed and trusted: it used to adopt whatever key sat in the worktree
+// and rewrite cosign.pub to match (review S-5). It refuses a key whose public
+// half is not the cosign.pub committed at HEAD, or not the pinned one, and
+// never rewrites cosign.pub.
+func TestSigningInitReencryptKeepsOnlyTheCommittedKey(t *testing.T) {
+	repo := repoWith(t, "")
+	kc := withStubKeychain(t)
+	for _, box := range []string{"armada", "armada-2027"} {
+		if _, e, code := capture(t, "signing", "identity", "--box", box); code != ExitOK {
+			t.Fatal(e)
+		}
+	}
+	next := sopsage.Recipients(storedIdentity(t, kc, "armada-2027"))[0]
+	keyFile := filepath.Join(repo.Dir, signingkey.DefaultPath)
+	pubFile := filepath.Join(repo.Dir, ".kiln/signing/cosign.pub")
+	reencrypt := func() int {
+		_, _, code := capture(t, "signing", "init", "--box", "armada", "--reencrypt", "--recipient", next)
+		return code
+	}
+
+	// Nothing committed: nothing to say which key is the right one.
+	fp := initPinned(t, "armada")
+	if reencrypt() == ExitOK {
+		t.Fatal("re-encrypted a key with no committed cosign.pub")
+	}
+	repo.Git("add", "-A")
+	repo.Git("commit", "-q", "-m", "signing key")
+
+	// Another key in the worktree, the committed cosign.pub left as it was.
+	if _, e, code := capture(t, "signing", "init", "--box", "armada", "--rotate"); code != ExitOK {
+		t.Fatal(e)
+	}
+	repo.Git("checkout", "--", ".kiln/signing/cosign.pub")
+	swapped, _ := os.ReadFile(keyFile)
+	pub, _ := os.ReadFile(pubFile)
+	if reencrypt() == ExitOK {
+		t.Fatal("re-encrypted a key that is not the committed one")
+	}
+	if got, _ := os.ReadFile(keyFile); !bytes.Equal(got, swapped) {
+		t.Error("a refused --reencrypt rewrote the key file")
+	}
+	if got, _ := os.ReadFile(pubFile); !bytes.Equal(got, pub) {
+		t.Error("a refused --reencrypt rewrote cosign.pub")
+	}
+
+	// A commit that replaced both: the pin still names the old key.
+	if _, e, code := capture(t, "signing", "init", "--box", "armada", "--rotate"); code != ExitOK {
+		t.Fatal(e)
+	}
+	repo.Git("add", "-A")
+	repo.Git("commit", "-q", "-m", "a key of the committer's")
+	t.Setenv("KILN_SIGNING_KEY_FINGERPRINT", fp)
+	if reencrypt() == ExitOK {
+		t.Fatal("re-encrypted a key the box does not pin")
+	}
+}
+
 func TestSigningInitNeedsSomeoneToEncryptTo(t *testing.T) {
 	repoWith(t, "")
 	withStubKeychain(t)
@@ -202,6 +317,7 @@ func TestDoctorChecksARepositoryKey(t *testing.T) {
 	withStubKeychain(t)
 	t.Setenv("KILN_COSIGN_KEY", "sops://"+signingkey.DefaultPath)
 	t.Setenv("KILN_SIGNING_IDENTITY", "keychain:armada")
+	t.Setenv("KILN_SIGNING_KEY_FINGERPRINT", "sha256:"+strings.Repeat("0", 64))
 	t.Setenv("KUBECONFIG", "")
 	stubTool(t, "docker")
 	stubTool(t, "cosign")
@@ -214,14 +330,12 @@ func TestDoctorChecksARepositoryKey(t *testing.T) {
 	if _, e, code := capture(t, "signing", "identity", "--box", "armada"); code != ExitOK {
 		t.Fatal(e)
 	}
-	if _, e, code := capture(t, "signing", "init", "--box", "armada"); code != ExitOK {
-		t.Fatal(e)
-	}
+	fp := initPinned(t, "armada")
 	repo.Git("add", "-A")
 	repo.Git("commit", "-q", "-m", "signing key")
 
 	out, _, _ = capture(t, "doctor")
-	if !strings.Contains(out, "committed at HEAD and the identity item is present") {
+	if !strings.Contains(out, "the key at HEAD opens with the identity item and is pinned ("+fp+")") {
 		t.Fatalf("doctor did not confirm the key:\n%s", out)
 	}
 	noMaterial(t, out)
@@ -244,9 +358,7 @@ func TestDoctorChecksTheKeyOnTheWatchedBranchNotTheStaleCheckout(t *testing.T) {
 	if _, e, code := capture(t, "signing", "identity", "--box", "armada"); code != ExitOK {
 		t.Fatal(e)
 	}
-	if _, e, code := capture(t, "signing", "init", "--box", "armada"); code != ExitOK {
-		t.Fatal(e)
-	}
+	initPinned(t, "armada")
 	repo.Git("add", "-A")
 	repo.Git("commit", "-q", "-m", "signing key")
 	// The key PR is merged on the remote; the checkout stays a commit behind.
@@ -254,7 +366,7 @@ func TestDoctorChecksTheKeyOnTheWatchedBranchNotTheStaleCheckout(t *testing.T) {
 	repo.Git("reset", "-q", "--hard", "HEAD~1")
 
 	out, _, _ := capture(t, "doctor")
-	if !strings.Contains(out, "committed at refs/remotes/origin/main and the identity item is present") {
+	if !strings.Contains(out, "the key at refs/remotes/origin/main opens with the identity item") {
 		t.Fatalf("doctor should find the key on the watched branch:\n%s", out)
 	}
 
@@ -309,6 +421,7 @@ func TestDoctorFlagsAnAgeIdentityInTheEnvironment(t *testing.T) {
 
 	t.Setenv("KILN_COSIGN_KEY", "sops://"+signingkey.DefaultPath)
 	t.Setenv("KILN_SIGNING_IDENTITY", "keychain:armada")
+	t.Setenv("KILN_SIGNING_KEY_FINGERPRINT", "sha256:"+strings.Repeat("0", 64))
 	out, _, _ := capture(t, "doctor")
 	if !strings.Contains(out, "FAIL  SOPS_AGE_KEY is set") {
 		t.Errorf("doctor should fail an age identity in a repository-key box's environment:\n%s", out)
@@ -320,6 +433,7 @@ func TestDoctorFlagsAnAgeIdentityInTheEnvironment(t *testing.T) {
 
 	t.Setenv("KILN_COSIGN_KEY", "cosign.key")
 	t.Setenv("KILN_SIGNING_IDENTITY", "")
+	t.Setenv("KILN_SIGNING_KEY_FINGERPRINT", "")
 	t.Setenv("COSIGN_PASSWORD", "")
 	out, _, _ = capture(t, "doctor")
 	if !strings.Contains(out, "warn  SOPS_AGE_KEY is set") {
@@ -335,5 +449,54 @@ func TestSigningKeygenIsNotACommand(t *testing.T) {
 	withStubKeychain(t)
 	if _, _, code := capture(t, "signing", "keygen", "--box", "armada"); code != ExitUsage {
 		t.Fatalf("code = %d, want usage", code)
+	}
+}
+
+// sops reads an identity from its default key file when no variable names
+// one: ~/Library/Application Support/sops/age/keys.txt on macOS,
+// $XDG_CONFIG_HOME/sops/age/keys.txt (or ~/.config/sops/age/keys.txt)
+// elsewhere. A file there is an age identity on disk, which a repository-key
+// box must not have; doctor names the file and never reads it (review nit).
+func TestDoctorFlagsSopsDefaultKeyFile(t *testing.T) {
+	repoWith(t, publishingPipeline)
+	withStubKeychain(t)
+	stubTool(t, "docker")
+	stubTool(t, "cosign")
+	t.Setenv("KUBECONFIG", "")
+	home, xdg := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("KILN_COSIGN_KEY", "sops://"+signingkey.DefaultPath)
+	t.Setenv("KILN_SIGNING_IDENTITY", "keychain:armada")
+	t.Setenv("KILN_SIGNING_KEY_FINGERPRINT", "sha256:"+strings.Repeat("0", 64))
+
+	out, _, _ := capture(t, "doctor")
+	if strings.Contains(out, "keys.txt") {
+		t.Fatalf("no key file, yet doctor names one:\n%s", out)
+	}
+
+	secret := "AGE-SECRET-" + "KEY-1" + strings.Repeat("Q", 58)
+	for _, file := range []string{
+		filepath.Join(home, "Library", "Application Support", "sops", "age", "keys.txt"),
+		filepath.Join(home, ".config", "sops", "age", "keys.txt"),
+		filepath.Join(xdg, "sops", "age", "keys.txt"),
+	} {
+		t.Run(filepath.Base(filepath.Dir(filepath.Dir(filepath.Dir(file)))), func(t *testing.T) {
+			if strings.HasPrefix(file, xdg) {
+				t.Setenv("XDG_CONFIG_HOME", xdg)
+			}
+			if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, []byte(secret+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = os.Remove(file) }()
+			out, _, _ := capture(t, "doctor")
+			if !strings.Contains(out, "FAIL  "+file) {
+				t.Errorf("doctor should fail sops's key file %s on a repository-key box:\n%s", file, out)
+			}
+			noMaterial(t, out)
+		})
 	}
 }

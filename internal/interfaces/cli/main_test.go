@@ -43,6 +43,10 @@ func TestMain(m *testing.M) {
 	if err := os.Setenv("KILN_TOOLGUARD_DIR", filepath.Join(dir, "toolguard")); err != nil {
 		panic(err)
 	}
+	// Nor the keychain of the user running the suite: kiln runs
+	// /usr/bin/security by absolute path, so PATH cannot stand a script in for
+	// it. Every test that wants one uses withStubKeychain.
+	securityBinary = filepath.Join(dir, "no-security")
 	code := m.Run()
 	_ = os.RemoveAll(dir)
 	os.Exit(code)

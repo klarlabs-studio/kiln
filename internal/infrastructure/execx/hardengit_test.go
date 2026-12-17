@@ -45,7 +45,7 @@ func TestHardenGitDisablesHooksAndFsmonitor(t *testing.T) {
 
 	env := HardenGit(callers)
 
-	want := map[string]string{"user.name": "kiln", "core.hooksPath": "/dev/null", "core.fsmonitor": "false"}
+	want := map[string]string{"user.name": "kiln", "core.hooksPath": "/dev/null", "core.fsmonitor": "false", "core.useReplaceRefs": "false"}
 	if got := gitConfig(t, env); !maps.Equal(got, want) {
 		t.Errorf("git sees %v, want %v", got, want)
 	}
@@ -55,7 +55,7 @@ func TestHardenGitDisablesHooksAndFsmonitor(t *testing.T) {
 }
 
 func TestHardenGitOnAnEmptyConfig(t *testing.T) {
-	want := map[string]string{"core.hooksPath": "/dev/null", "core.fsmonitor": "false"}
+	want := map[string]string{"core.hooksPath": "/dev/null", "core.fsmonitor": "false", "core.useReplaceRefs": "false"}
 	if got := gitConfig(t, HardenGit([]string{"PATH=/bin"})); !maps.Equal(got, want) {
 		t.Errorf("git sees %v, want %v", got, want)
 	}
