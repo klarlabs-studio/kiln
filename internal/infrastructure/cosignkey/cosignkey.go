@@ -36,6 +36,15 @@ const (
 	nonceLen                  = 24
 )
 
+// ErrKDFParams reports scrypt parameters beyond any cosign writes.
+var ErrKDFParams = errors.New("cosignkey: scrypt parameters beyond cosign's")
+
+// maxScryptN is the largest N cosign writes (sigstore's encrypted package;
+// older releases wrote 2^15). The file names its own parameters and a commit
+// can replace the file (ADR 0012, S8), so larger ones are refused before
+// scrypt runs: N=2^30 with r=8 asks for a terabyte.
+const maxScryptN = 1 << 16
+
 type sealed struct {
 	KDF struct {
 		Name   string `json:"name"`
@@ -106,6 +115,9 @@ func Decrypt(privPEM, password []byte) (*ecdsa.PrivateKey, error) {
 	}
 	if s.KDF.Name != "scrypt" || s.Cipher.Name != "nacl/secretbox" || len(s.Cipher.Nonce) != nonceLen {
 		return nil, errors.New("cosignkey: unsupported key encryption")
+	}
+	if p := s.KDF.Params; p.N < 2 || p.N > maxScryptN || p.N&(p.N-1) != 0 || p.R < 1 || p.R > scryptR || p.P != scryptP {
+		return nil, fmt.Errorf("%w: N=%d r=%d p=%d", ErrKDFParams, p.N, p.R, p.P)
 	}
 	k, err := derive(password, s)
 	if err != nil {

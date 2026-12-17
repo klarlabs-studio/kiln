@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"testing"
 )
 
@@ -111,5 +112,45 @@ func TestFingerprintIsStable(t *testing.T) {
 	b, _ := Fingerprint(append([]byte("\n"), pub...))
 	if a != b || len(a) != len("sha256:")+64 {
 		t.Fatalf("Fingerprint = %q, %q", a, b)
+	}
+}
+
+// The scrypt parameters are read from the key file, which a commit can
+// replace (ADR 0012, S8). A file that asks for more work than cosign ever
+// writes is refused before scrypt runs: N=2^30 would ask an operator's
+// `kiln signing init --reencrypt` for a terabyte.
+func TestScryptParametersBeyondCosignsAreRefused(t *testing.T) {
+	privPEM, _, err := Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, _ := pem.Decode(privPEM)
+	for name, set := range map[string]func(*sealed){
+		"N 2^30":     func(s *sealed) { s.KDF.Params.N = 1 << 30 },
+		"N 2^17":     func(s *sealed) { s.KDF.Params.N = 1 << 17 },
+		"r 64":       func(s *sealed) { s.KDF.Params.R = 64 },
+		"p 1024":     func(s *sealed) { s.KDF.Params.P = 1024 },
+		"N not pow2": func(s *sealed) { s.KDF.Params.N = 3 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var s sealed
+			if err := json.Unmarshal(block.Bytes, &s); err != nil {
+				t.Fatal(err)
+			}
+			set(&s)
+			body, err := json.Marshal(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = Decrypt(pem.EncodeToMemory(&pem.Block{Type: privateType, Bytes: body}), nil)
+			if !errors.Is(err, ErrKDFParams) {
+				t.Fatalf("err = %v, want ErrKDFParams", err)
+			}
+		})
+	}
+
+	// A key as Generate writes it still opens.
+	if _, err := Decrypt(privPEM, nil); err != nil {
+		t.Fatal(err)
 	}
 }
