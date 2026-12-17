@@ -545,6 +545,37 @@ func (r *doctorReport) checkAgeIdentityEnv(repositoryKey bool) {
 		}
 		r.warn("%s", msg)
 	}
+	for _, file := range sopsKeyFiles() {
+		if _, err := os.Stat(file); err != nil {
+			continue
+		}
+		msg := file + " exists: sops's default age key file, an identity on disk that every process of this " +
+			"user can read, and that opens every key encrypted to it; move it into the keychain"
+		if repositoryKey {
+			r.fail("%s (the identity belongs only in the keychain item, KILN_SIGNING_IDENTITY)", msg)
+			continue
+		}
+		r.warn("%s", msg)
+	}
+}
+
+// sopsKeyFiles are where sops looks for an age identity when no variable names
+// one: $XDG_CONFIG_HOME/sops/age/keys.txt, else the user config directory
+// (~/Library/Application Support on macOS, ~/.config elsewhere). Both
+// defaults are listed whatever the platform, since either may be left over.
+// Only their existence is checked; they are never read.
+func sopsKeyFiles() []string {
+	rel := filepath.Join("sops", "age", "keys.txt")
+	var out []string
+	if x := os.Getenv("XDG_CONFIG_HOME"); x != "" {
+		out = append(out, filepath.Join(x, rel))
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		out = append(out,
+			filepath.Join(home, "Library", "Application Support", rel),
+			filepath.Join(home, ".config", rel))
+	}
+	return out
 }
 
 // warnIfNoCosignPassword reports the prompt an unattended run cannot answer.

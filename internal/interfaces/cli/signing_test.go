@@ -451,3 +451,52 @@ func TestSigningKeygenIsNotACommand(t *testing.T) {
 		t.Fatalf("code = %d, want usage", code)
 	}
 }
+
+// sops reads an identity from its default key file when no variable names
+// one: ~/Library/Application Support/sops/age/keys.txt on macOS,
+// $XDG_CONFIG_HOME/sops/age/keys.txt (or ~/.config/sops/age/keys.txt)
+// elsewhere. A file there is an age identity on disk, which a repository-key
+// box must not have; doctor names the file and never reads it (review nit).
+func TestDoctorFlagsSopsDefaultKeyFile(t *testing.T) {
+	repoWith(t, publishingPipeline)
+	withStubKeychain(t)
+	stubTool(t, "docker")
+	stubTool(t, "cosign")
+	t.Setenv("KUBECONFIG", "")
+	home, xdg := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("KILN_COSIGN_KEY", "sops://"+signingkey.DefaultPath)
+	t.Setenv("KILN_SIGNING_IDENTITY", "keychain:armada")
+	t.Setenv("KILN_SIGNING_KEY_FINGERPRINT", "sha256:"+strings.Repeat("0", 64))
+
+	out, _, _ := capture(t, "doctor")
+	if strings.Contains(out, "keys.txt") {
+		t.Fatalf("no key file, yet doctor names one:\n%s", out)
+	}
+
+	secret := "AGE-SECRET-" + "KEY-1" + strings.Repeat("Q", 58)
+	for _, file := range []string{
+		filepath.Join(home, "Library", "Application Support", "sops", "age", "keys.txt"),
+		filepath.Join(home, ".config", "sops", "age", "keys.txt"),
+		filepath.Join(xdg, "sops", "age", "keys.txt"),
+	} {
+		t.Run(filepath.Base(filepath.Dir(filepath.Dir(filepath.Dir(file)))), func(t *testing.T) {
+			if strings.HasPrefix(file, xdg) {
+				t.Setenv("XDG_CONFIG_HOME", xdg)
+			}
+			if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, []byte(secret+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = os.Remove(file) }()
+			out, _, _ := capture(t, "doctor")
+			if !strings.Contains(out, "FAIL  "+file) {
+				t.Errorf("doctor should fail sops's key file %s on a repository-key box:\n%s", file, out)
+			}
+			noMaterial(t, out)
+		})
+	}
+}
