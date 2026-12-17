@@ -591,7 +591,7 @@ Same engine, four ways in.
 | `kiln status [run-id]` | Read the ledger. `--box NAME\|auto` reads an installed box's ledger instead |
 | `kiln box install\|status\|uninstall` | A launchd or systemd schedule for this repository |
 | `kiln box list` / `kiln box log` | The boxes on this machine; the last lines of one's tick log |
-| `kiln box ack-tools [--box NAME\|auto \| --all]` | Accept binaries that appeared or changed on a user-writable `PATH` directory since a fork run started (a `brew upgrade`, a `go install`), so trusted runs start again. Names every path it accepts (#167) |
+| `kiln box ack-tools [--box NAME\|auto \| --all]` | Accept binaries that appeared or changed on a user-writable `PATH` directory since a fork run started (a `brew upgrade`, a `go install`), so trusted runs start again. Names every path it accepts (#167). Not needed on macOS for a vendor's own update signed with the same Developer ID team and identifier, which the guard accepts and logs ([ADR 0012](docs/adr/0012-a-vendor-signed-update-is-not-a-planted-tool.md)) |
 | `kiln verify <ref>` | Walk a published artifact's whole provenance chain. `--policy` for artifacts kiln did not build; `--json` for a gate; `--bundle DIR` offline from a `cosign save` copy |
 | `kiln prune [--dry-run]` | Reclaim local docker disk for this pipeline |
 | `kiln mcp serve` | Stdio MCP |
