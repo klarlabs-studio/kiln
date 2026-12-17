@@ -14,13 +14,18 @@ a tag, a release or a cask is taken:
       owner.
 - [ ] kiln with `sops://` support (#184, #185) is merged **and released**. A
       box runs the released cask, not a branch.
-- [ ] nox recognises SOPS ciphertext: **Nox-HQ/nox#1284** shipped and in use
-      by the shared CI workflow. Code-scanning alerts are never dismissed
-      (owner decision 2026-12-14), so this is the only way through. Today
-      nox reports the `ENC[AES256_GCM,…]` values and the age-armored data key of a SOPS file as high-entropy
-      secrets (SEC-161, and SEC-629 on a post-quantum stanza). `nox` is a
-      required check, so every repository's key PR would fail it. That is
-      measured on kiln #184's test fixtures.
+- [x] nox recognises SOPS ciphertext: **Nox-HQ/nox#1284** (closed
+      2026-12-14) shipped in nox 1.71.0, and the shared CI workflow at
+      `klarlabs-studio/.github` 042a430 runs it (kiln #187). Before it, nox
+      reported the `ENC[AES256_GCM,…]` values and the age-armored data key of
+      a SOPS file as high-entropy secrets (SEC-161, and SEC-629 on a
+      post-quantum stanza). Code-scanning alerts are never dismissed (owner
+      decision 2026-12-14). Measured on kiln #184's test fixtures: on the old
+      pin `nox` failed on #185 and #186 with 12 alerts, and with #187's pin
+      it raises none.
+      **Per repository:** its CI must pin the shared workflow at 042a430 or
+      later before its key PR opens, or that PR fails the required `nox`
+      check.
 - [ ] The owner confirms the rollout.
 
 ## Inventory (read from the units and pipelines on 2026-12-13)
@@ -99,8 +104,12 @@ On the box's Mac, as the box user. Every command prints public values only.
    For **A** boxes, the same reinstall without `KILN_COSIGN_KEY` and
    `KILN_SIGNING_IDENTITY` is the whole change.
 
-   - [ ] `kiln doctor`: "the encrypted key is committed at HEAD and the
-         identity item is present", and no `KUBECONFIG`/`k8s://` warning.
+   - [ ] `kiln doctor`: "the encrypted key is committed at
+         refs/remotes/origin/main and the identity item is present", and no
+         `KUBECONFIG`/`k8s://` warning or `SOPS_AGE_KEY` failure. doctor
+         checks the watched branch as last fetched, not the box checkout's
+         `HEAD`, which never moves (kiln ADR 0009), so run it after the
+         box's next tick has fetched the merge.
 
 6. **First tag after the switch.**
 
@@ -132,7 +141,12 @@ The repository already signs releases on a workstation with
   admitted, so cut releases through the box from then on.
 - Encrypt the existing release key with SOPS (the private key is on the
   workstation; the owner does this by hand with `sops encrypt --age <recipient>
-  --input-type binary --output-type json`). Nothing changes for RollOps.
+  --input-type binary --output-type json cosign.key >
+  .kiln/signing/cosign.key.sops.json`). Nothing changes for RollOps. **But**
+  kiln hands cosign the key with `COSIGN_PASSWORD` empty (ADR 0012): the key
+  must first be re-sealed with an empty cosign password, or the first tag
+  fails to sign. cosign has no command for that which keeps the plaintext key
+  off disk, which is one more reason for the recommended option.
 
 ### Rotation, identity rotation, revocation
 
