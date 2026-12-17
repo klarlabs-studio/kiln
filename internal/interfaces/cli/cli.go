@@ -126,7 +126,7 @@ func Main(ctx context.Context, args []string, io IO) int {
 
 	command, rest := args[0], args[1:]
 	// A box that runs as its own user names its log here rather than in its
-	// unit, so that no init system opens it as root (ADR 0014).
+	// unit, so that no init system opens it as root (ADR 0015).
 	if path := os.Getenv("KILN_BOX_LOG"); path != "" && (command == "watch" || command == "poll") {
 		if err := redirectToBoxLog(path); err != nil {
 			io.errf("kiln: %v\n", err)

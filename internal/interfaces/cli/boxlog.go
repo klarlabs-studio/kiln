@@ -6,7 +6,7 @@ import (
 	"syscall"
 )
 
-// A box that runs as its own user (ADR 0014) has no StandardOutPath: launchd
+// A box that runs as its own user (ADR 0015) has no StandardOutPath: launchd
 // and systemd may open that file as root, and it sits in the box user's
 // checkout, where a fork's run can replace .kiln/box.log with a symlink to
 // /etc/sudoers (review of #229). Instead the unit names the log in

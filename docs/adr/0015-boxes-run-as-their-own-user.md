@@ -1,4 +1,4 @@
-# ADR 0014: Boxes run as their own user
+# ADR 0015: Boxes run as their own user
 
 - Status: proposed (2026-12-17)
 - Deciders: owner

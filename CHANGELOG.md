@@ -8,7 +8,7 @@ All notable changes to kiln are documented here. The format follows
 
 ### Added
 
-- **Boxes can run as their own user (#227, ADR 0014).** `kiln box install
+- **Boxes can run as their own user (#227, ADR 0015).** `kiln box install
   --user _kiln` writes the privileged steps to move a box off your account
   as a script for you to review and run with `sudo /bin/sh`; kiln itself
   never runs `sudo` and changes nothing, not even your clone. The box moves
@@ -85,6 +85,24 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **A trusted vendor's notarized self-update no longer stops every box
+  (#224).** Claude Code, Docker Desktop and Ollama updated themselves during
+  untrusted runs on 2026-12-16 and 17, and each time every box refused
+  trusted runs until `kiln box ack-tools`. On macOS an operator can now name
+  the Developer ID teams to trust, with `KILN_TOOLGUARD_VENDOR_TEAMS` or
+  `kiln box install --trust-vendor-team TEAMID`. A recorded binary replaced
+  by that team's code under the same identifier then passes, provided:
+  - the code is hardened and notarized;
+  - its pages match the code directory, read from one pinned descriptor;
+  - `codesign` verifies that code directory by cdhash, for the slice this
+    machine runs;
+  - for an app bundle, the sealed version is not lower.
+
+  Accepted updates are logged with their team ID and recorded, and
+  `kiln box ack-tools` and `kiln box status` list them. Everything else
+  still refuses. Nothing changes until a team is named. Records taken by
+  earlier versions refuse until they are re-taken. See
+  [ADR 0014](docs/adr/0014-a-vendor-signed-update-is-not-a-planted-tool.md).
 - **A gate that oversubscribes the machine by itself is no longer retried
   every hour.** Kiln could not tell load the gate caused from other work, so a
   gate whose own parallelism took the machine past `KILN_OVERSUBSCRIBED_LOAD`

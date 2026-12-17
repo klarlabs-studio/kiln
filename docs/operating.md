@@ -590,7 +590,7 @@ A box that runs as you gives every run you or a pull request starts your
 login keychain. On macOS nothing confines a fork's gate
 ([#227](https://github.com/klarlabs-studio/kiln/issues/227)). The fix is a
 dedicated system user per machine, `_kiln`, whose home is its own and which
-cannot enter yours ([ADR 0014](adr/0014-boxes-run-as-their-own-user.md)).
+cannot enter yours ([ADR 0015](adr/0015-boxes-run-as-their-own-user.md)).
 
 ```bash
 kiln box install --user _kiln --script migrate.sh   # writes the steps, changes nothing
@@ -666,7 +666,7 @@ your closed home and keychain, provided no box uses your Docker Desktop.
 Credentials you keep outside your home (`/Users/Shared`, a world-readable
 file elsewhere) are not covered; doctor's probe looks for them. Builds and signing still
 share the box user, so a fork's gate can read what the box itself holds,
-such as its App key and signing identity ([ADR 0014](adr/0014-boxes-run-as-their-own-user.md#adr-0012-s3)).
+such as its App key and signing identity ([ADR 0015](adr/0015-boxes-run-as-their-own-user.md#adr-0012-s3)).
 
 ## Checks, and what your token can post
 

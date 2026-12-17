@@ -33,7 +33,7 @@ type boxInfo struct {
 	// Unit is the schedule file the box was found by.
 	Unit string `json:"unit"`
 	// User is who the box runs as: empty for you (a LaunchAgent or a
-	// systemd user unit), or the user its system unit names (ADR 0014).
+	// systemd user unit), or the user its system unit names (ADR 0015).
 	User string `json:"user,omitempty"`
 }
 
@@ -64,7 +64,7 @@ func discoverBoxes(ctx context.Context) ([]boxInfo, error) {
 	for _, unit := range operatorUnits(home) {
 		add(unit, "")
 	}
-	// Boxes that run as their own user (ADR 0014). Their units are
+	// Boxes that run as their own user (ADR 0015). Their units are
 	// world-readable, and kiln reads only the directory and the user.
 	for _, unit := range systemUnits(boxSystemUnitDirs) {
 		runAs := unitUser(unit)

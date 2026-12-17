@@ -202,7 +202,7 @@ func reachableCredentials(usersDir, ownHome string) []string {
 	return reach
 }
 
-// checkBoxUsers says which user each installed box runs as (#227, ADR 0014).
+// checkBoxUsers says which user each installed box runs as (#227, ADR 0015).
 //
 // A box in this user's own launchd or systemd domain runs as this user, so
 // every run it starts, a fork's included, has this HOME. A system unit runs
@@ -220,7 +220,7 @@ func (r *doctorReport) checkBoxUsers(h boxHost) {
 		dir, _ := unitWorkdir(unit)
 		r.warn("box %s: runs as you (%s), so every run it starts, a fork's included, has your HOME "+
 			"and can read ~/.kube, ~/.aws, ~/.ssh and your keychain — move it to its own user: "+
-			"kiln box install --user _kiln --dir %s (ADR 0014)", boxUnitName(unit), h.user, dir)
+			"kiln box install --user _kiln --dir %s (ADR 0015)", boxUnitName(unit), h.user, dir)
 	}
 	asBoxUser := false
 	for _, unit := range daemons {

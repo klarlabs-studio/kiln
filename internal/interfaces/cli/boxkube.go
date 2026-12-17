@@ -164,7 +164,7 @@ func boxUnitName(unit string) string {
 // the way of a cluster. Of each unit it reads KUBECONFIG and KILN_KUBECONFIG,
 // which are paths, and nothing else.
 func (r *doctorReport) checkBoxKube(home string) {
-	// Boxes that run as their own user (ADR 0014) count too.
+	// Boxes that run as their own user (ADR 0015) count too.
 	units := append(boxUnits(home), systemUnits(boxSystemUnitDirs)...)
 	_, statErr := os.Stat(defaultKubeconfig(home))
 	haveDefault := statErr == nil
