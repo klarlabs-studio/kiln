@@ -234,7 +234,11 @@ func watched(repoDir string) []string {
 		paths = append(paths,
 			filepath.Join(gitDir, "config"),
 			filepath.Join(gitDir, "config.worktree"),
-			filepath.Join(gitDir, "info", "attributes"))
+			filepath.Join(gitDir, "info", "attributes"),
+			// Grafts give a commit other parents (#228). Every git kiln
+			// starts ignores them (GIT_GRAFT_FILE); one an untrusted run
+			// writes is still tampering, and is undone.
+			filepath.Join(gitDir, "info", "grafts"))
 	}
 	if global := os.Getenv("GIT_CONFIG_GLOBAL"); global != "" {
 		paths = append(paths, global)

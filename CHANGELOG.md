@@ -32,6 +32,20 @@ All notable changes to kiln are documented here. The format follows
 
 ### Security
 
+- **A replace ref or graft in the box clone cannot change a trusted build
+  (#228).** An untrusted run can write into the clone's `.git`. A replace
+  ref made `worktree add`, `show` and `archive` answer with another object.
+  #184 turned replace refs off with `core.useReplaceRefs=false`, and now
+  `GIT_NO_REPLACE_OBJECTS=1` is set as well, and an inherited
+  `GIT_REPLACE_REF_BASE` is dropped. `.git/info/grafts` was not covered by
+  either: it gave a commit other parents, and on main a planted graft put
+  a commit on the watched ref's first-parent line, which decides whose
+  pipeline a push run uses (ADR 0009). Every git kiln starts, warden and
+  goreleaser included through the environment, now runs with
+  `GIT_GRAFT_FILE=/dev/null`. The git guard restores a planted
+  `info/grafts`, and an architecture test keeps every git kiln runs inside
+  `execx`. Real-git tests plant each kind and show the trusted worktree,
+  archive digest, tree id, pipeline and history are the commit's own.
 - **A box's runs never reach the operator's kubeconfig (#181).** A unit with
   no `KUBECONFIG` sent every `kubectl` or `helm` a gate, task or pull request
   called to `~/.kube/config` and its current context. `kiln box install` now
