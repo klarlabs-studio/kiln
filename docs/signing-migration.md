@@ -88,20 +88,21 @@ On the box's Mac, as the box user. Every command prints public values only.
 
 5. **Switch the unit.** Set `KILN_COSIGN_KEY=sops://.kiln/signing/cosign.key.sops.json`,
    `KILN_SIGNING_IDENTITY=keychain:<box>` and
-   `KILN_SIGNING_KEY_FINGERPRINT=<the sha256:… from step 2>`, and **remove
-   `KUBECONFIG`**. kiln refuses to boot with a `sops://` key and no pin, and
-   signs only with the pinned key.
-   `kiln box install` writes only the variables it carries (`kiln box install`
-   lists them), so reinstalling from a shell without the hand-written
-   `KUBECONFIG` drops it:
+   `KILN_SIGNING_KEY_FINGERPRINT=<the sha256:… from step 2>`, and **drop the
+   cluster credential**. kiln refuses to boot with a `sops://` key and no pin,
+   and signs only with the pinned key.
+   Since kiln ADR 0013 (#225), `kiln box install` pins the unit's
+   `KUBECONFIG=/dev/null`, and a box reaches a cluster only through the
+   kubeconfig named with `--kubeconfig` (`KILN_KUBECONFIG`). Reinstalling
+   without `--kubeconfig` drops it; install says so when the unit it replaces
+   had opted in:
 
    ```sh
    cd ~/Developer/klarlabs/boxes/<box>
-   env -u KUBECONFIG \
-     KILN_COSIGN_KEY=sops://.kiln/signing/cosign.key.sops.json \
+   env KILN_COSIGN_KEY=sops://.kiln/signing/cosign.key.sops.json \
      KILN_SIGNING_IDENTITY=keychain:<box> \
      KILN_SIGNING_KEY_FINGERPRINT=sha256:<from step 2> \
-     kiln box install           # plus the box's other carried settings
+     kiln box install           # no --kubeconfig; plus the box's other carried settings
    kiln doctor                  # repository key ok, no cluster credential warning
    ```
 
@@ -111,7 +112,7 @@ On the box's Mac, as the box user. Every command prints public values only.
 
    - [ ] `kiln doctor`: "the key at refs/remotes/origin/main opens with the
          identity item and is pinned (sha256:…)", and no
-         `KUBECONFIG`/`k8s://` warning, `SOPS_AGE_KEY` or sops
+         `KILN_KUBECONFIG`/`k8s://` warning, `SOPS_AGE_KEY` or sops
          `keys.txt` failure. doctor
          checks the watched branch as last fetched, not the box checkout's
          `HEAD`, which never moves (kiln ADR 0009), so run it after the
@@ -183,7 +184,8 @@ own key:
 - [ ] RollOps: R5 below.
 - [ ] Each host: delete `~/.kube/kiln-signer.config`. Owner-confirmed, since it
       deletes a credential file.
-- [ ] `kiln doctor` on every box: no `KUBECONFIG`/`k8s://` warning.
+- [ ] `kiln doctor` on every box: no `KILN_KUBECONFIG`/`k8s://` warning, and
+      under "cluster access" each box's runs reach no cluster.
 
 ## Handoff to RollOps
 
