@@ -1,4 +1,4 @@
-# ADR 0008: Per-repository signing keys under SOPS and age
+# ADR 0012: Per-repository signing keys under SOPS and age
 
 - Status: proposed (2026-12-13)
 - Deciders: owner
@@ -136,8 +136,13 @@ missing. **None falls back to `k8s://`, `env://`, a key file or keyless.** In
 | `binaries` artifact with a `sops://` key | publish preflight | refused (S7) |
 
 `kiln doctor` reports the source, checks the item exists (attributes only,
-no `-w`), and flags a publishing box whose environment still names a cluster
-credential (`KUBECONFIG` other than `/dev/null`, or a `k8s://` key).
+no `-w`) and that the encrypted key is committed on the watched branch as
+last fetched (not the box checkout's `HEAD`, which nothing moves; ADR 0009).
+It flags a publishing box whose environment still names a cluster credential
+(`KUBECONFIG` other than `/dev/null`, or a `k8s://` key), and fails one that
+carries an age identity in sops's own variables (`SOPS_AGE_KEY`,
+`SOPS_AGE_KEY_FILE`, `SOPS_AGE_KEY_CMD`), which every push and tag build
+step would inherit.
 
 ### Rotation and revocation
 
@@ -189,7 +194,7 @@ finding is fixed or explicitly accepted.
 | S2 | One key signs for every repository | High today | Fixed: one key per repository; RollOps binds key to application (S9) |
 | **S3** | **Same uid.** Every process of the box user can obtain the age identity, and through it the repository key. `security find-generic-password -w` must be on the item's access list for kiln to read it unattended. Measured 2026-12-13: an item whose `-T` names one other app blocks `security` on a dialog. So any build step can run the same command. Reading through Security.framework with an access list naming kiln alone doesn't close it: a build step can run kiln itself with a crafted environment (another box's account, a planted `cosign` that receives fd 3). All boxes share one macOS user and one login keychain, so per-box item names don't separate boxes either. Reachable from trusted build steps, from same-repo and agent PR steps (unconfined on macOS), and from an approved fork's steps | **High, blocking** | Not fixable inside kiln while builds and signing share a uid. Options for the owner: (a) the Lima VM already decided for #167, with **every** build step of every trust level in the VM and the host only signing the digest; (b) a dedicated macOS user for signing, separate from every build, reached over a socket that verifies the warden note before it signs; (c) accept for an interim. Compared with today, the reachable thing shrinks from a production-namespace credential plus the shared key to repository signing keys, which is the owner's rule. It doesn't shrink to one repository's key |
 | S4 | `env://` hands the key to a readable environment and to every grandchild | — | Fixed: a pipe on fd 3, one read per invocation |
-| S5 | Decrypting with the `sops` binary puts the identity in a child's environment or a file | — | Fixed: in-process decryption; the identity never leaves kiln |
+| S5 | Decrypting with the `sops` binary puts the identity in a child's environment or a file | — | Fixed: in-process decryption; the identity never leaves kiln. An operator who uses the `sops` CLI may still set its identity variables: `SOPS_AGE_KEY`, `SOPS_AGE_KEY_FILE` and `SOPS_AGE_KEY_CMD` are scrubbed from every run without secrets, and `kiln doctor` fails a repository-key box that carries one |
 | S6 | A temp key file is readable by the same uid and survives a crash | — | Fixed: no file is ever written. Tested by a file-system probe of the worktree and `TMPDIR` |
 | S7 | goreleaser runs repository hooks in the process tree that performs `signs:` | — | Fixed: kiln never passes a repository key to goreleaser; `binaries` with `sops://` is refused |
 | S8 | A commit can replace the encrypted key with one of its own, encrypted to the public recipient | Low | kiln then signs with a key no verifier trusts, so the artifact fails verification. That holds only while verifiers never take keys from the repository (handoff). Reading from the object store stops a mid-run swap |
