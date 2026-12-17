@@ -1,6 +1,6 @@
 # ADR 0012: A vendor-signed update is not a planted tool
 
-- Status: proposed (2026-12-17)
+- Status: proposed (2026-12-17); revised the same day after a security review
 - Deciders: owner
 - Issue: #224 (relaxes part of #167, threat model B2-E6; revisits the
   code-signature alternative ADR 0007 set aside)
@@ -25,104 +25,201 @@ in two days:
 
 Each time, all 16 boxes refused trusted runs until an operator ran
 `kiln box ack-tools`. The first time, no `warden/gate` was posted for about
-2 hours and the merge train stalled. Every new binary passed
-`codesign --verify --strict`, with the same team and identifier as the
-binary it replaced.
+2 hours and the merge train stalled.
+
+### What the first draft got wrong
+
+The first version of this change ran `codesign --verify --strict` on the
+*path* of the new file, then checked with `lstat` that the path still
+looked the same. A review reproduced the attack with the real codesign:
+codesign was started on a genuine Claude binary, and 150 ms later
+`mv d/v d/v.real; mkdir d/v` put a script under the same path. codesign
+exited 0. A clone of `claude` with 4 bytes changed, and its code directory
+intact, was accepted that way and recorded as the baseline. A rename of a
+parent directory does not show up in an `lstat` of the path.
+
+The decision below closes that hole, and also the reverse case the review's
+fix alone would leave open. Pinning only codesign to a cdhash does not help
+against a clone whose *code directory* is genuine. The clone and the genuine
+binary have the same cdhash, so showing codesign the genuine one and putting
+the clone back afterwards would still pass. The guard therefore checks the
+code itself, from the descriptor it pinned.
 
 ## Decision
 
-### 1. A same-signer update passes, and is recorded
+### 1. When a changed binary is a vendor update
 
 A recorded path whose file changed (`compare` says `changedFile`) passes as
-a **vendor update** when all of these hold. Otherwise it is a change, as
-before:
+a **vendor update** only when every step below holds. If any step fails, it
+is a change, as before, and the warning says which step failed:
 
-- the record names a signer for it: the Developer ID team and signing
-  identifier the recorded file's embedded signature named (`Signer` in the
-  fingerprint). A file that was unsigned or ad-hoc signed has none, and
-  neither does a record taken before this change (see §3);
-- the path is a link that resolved whole (`Resolved` set, a regular file at
-  the end), or a regular file; and its stat has an inode and a ctime (so the
-  portable `stat_other` fallback always refuses);
-- the file it runs now names the **same team and identifier** in its
-  embedded signature;
-- `codesign --verify --strict` passes on that file with the requirement
+1. **The operator trusts the team.** The record names a signer for the path
+   (the Developer ID team and identifier of the recorded file, see §3), and
+   that team is in `KILN_TOOLGUARD_VENDOR_TEAMS`. The list is empty by
+   default, which keeps today's behaviour: every change refuses.
+2. **One file, pinned.** The file the path runs now (the path itself, or
+   what a link resolves to) is opened once with
+   `O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW`. Its `fstat` must equal the
+   fingerprint just taken (device, inode, size, mtime, ctime, mode).
+   `O_NONBLOCK` means a FIFO swapped in cannot hang the guard, and anything
+   that is not a regular file is refused.
+3. **The code matches its code directory.** From that descriptor, the guard
+   reads the slice this machine runs. That is the host architecture's slice
+   of a universal binary, or the only slice, which Rosetta runs. For every
+   code directory in that slice (the primary and any alternates), the guard
+   hashes every code page and every embedded sealed blob (requirements,
+   entitlements, DER entitlements) and compares each with its slot. The
+   cdhash of each code directory is its own hash type's digest, truncated to
+   20 bytes. After this step, a cdhash vouches for the bytes the guard read,
+   not only for the code directory.
+4. **The same vendor, hardened.** The code directories name the recorded
+   team and identifier. They are neither ad hoc nor linker-signed, and they
+   carry the **hardened runtime** flag (`CS_RUNTIME`, `0x10000`). With the
+   hardened runtime, library validation and the dyld restrictions apply.
+   Without it, an older build of the same team could load `@rpath` dylibs
+   from a directory the attacker controls.
+5. **No downgrade of an app bundle.** If the recorded file was an app
+   bundle's main executable (`<name>.app/Contents/MacOS/<exe>`), the new one
+   must be one too. Its `Contents/Info.plist` is read once, and every code
+   directory must seal those exact bytes in slot −1. Its
+   `CFBundleShortVersionString` must then be a dotted number not lower than
+   the recorded one. An unreadable, unsealed or non-numeric version refuses.
+6. **codesign agrees, about that code.** `/usr/bin/codesign --verify
+   --strict --check-notarization -a <arch> -R=<requirement>` runs on the
+   file, where the requirement is:
 
-  ```
-  anchor apple generic
-  and certificate 1[field.1.2.840.113635.100.6.2.6] exists      (Developer ID CA)
-  and certificate leaf[field.1.2.840.113635.100.6.1.13] exists  (Developer ID Application)
-  and certificate leaf[subject.OU] = "<team>"
-  and identifier "<identifier>"
-  ```
+   ```
+   anchor apple generic
+   and certificate 1[field.1.2.840.113635.100.6.2.6] exists      (Developer ID CA)
+   and certificate leaf[field.1.2.840.113635.100.6.1.13] exists  (Developer ID Application)
+   and certificate leaf[subject.OU] = "<team>"
+   and identifier "<identifier>"
+   and notarized
+   and (cdhash H"<cdhash 1>" or cdhash H"<cdhash 2>" …)   (the code directories of step 3)
+   ```
 
-- the path's fingerprint after the check equals the one taken before it, so
-  the bytes codesign checked are the bytes recorded.
+   Whatever codesign reads under the path, even after a swap, must carry one
+   of the code directories the guard checked the pinned bytes against. That
+   code directory must also be Apple-issued Developer ID, of the team and
+   identifier, and notarized. `-a` holds codesign to the slice the guard
+   read. Without it, codesign checks every slice of a universal binary
+   against the requirement. Pinning the other slices' cdhashes too (OR-ing
+   every slice) would accept a file whose only genuine slice is one this
+   machine does not run.
+7. **Nothing moved.** Afterwards the descriptor's `fstat` is unchanged and
+   the path's fingerprint is the one taken before. A path re-pointed while
+   codesign ran is refused.
 
-An accepted update is logged at info, with path, file, **team**, identifier
-and record (`toolguard: vendor update, not a plant: …`). The new fingerprint
-and signer are then written to the record in place of the old ones. Unlike
-a relink (ADR 0007), the record is re-taken for that path, so the signature
-is checked once and the new binary is the baseline from then on. When the
-new binary names the recorded signer but codesign rejects it, or cannot
-run, a warning names the path and the reason, and the change refuses.
+An accepted update is logged at info, with the path, file, **team**,
+identifier, version and cdhash
+(`toolguard: vendor update, not a plant: …`). It is then recorded in place
+of the old file, with the **verified** signer (from the code directories of
+step 3, not the unverified parse of §3) and an `update` stamp: team,
+identifier, version, cdhash and time. The signature is checked once, and the
+new binary is the baseline from then on. `kiln box ack-tools` and
+`kiln box status` list the stamped updates (see §5).
 
 **Why the Developer ID anchor and not "valid and same team".** `codesign`
 takes `TeamIdentifier` from the leaf certificate's OU. A self-signed
 certificate can put any team in its OU, and `--verify --strict` alone
-passes on a self-signed signature, because it checks the signature against
-the designated requirement the signer embedded. The anchor and the two
-Developer ID certificate extensions make Apple's issuance part of the
-check. Ad-hoc signatures and Apple's own platform binaries fail it (codesign
-exit 3, covered by an integration test against `/usr/bin/true`).
+passes on a self-signed signature. The anchor and the two Developer ID
+certificate extensions make Apple's issuance part of the check.
 
 **Why `/usr/bin/codesign` and never `PATH`.** The directories the guard
-watches are on `PATH`, ahead of `/usr/bin`. A `codesign` resolved through
-them could be the plant it is meant to judge.
+watches are on `PATH`, ahead of `/usr/bin`.
 
-### 2. The record names the signer, read without codesign
+### 2. Notarization and revocation: what codesign does and does not promise
+
+- **Notarization.** The requirement contains `notarized`, and
+  `--check-notarization` makes codesign ask Apple's notarization service
+  online instead of relying on a stapled or cached ticket. A ticket Apple
+  has revoked, as it does for notarized malware, therefore fails.
+  Measured against the three vendors: the requirement passes, and the whole
+  check takes 0.1 to 1.1 s. Not tested: a box that is offline or cannot
+  reach Apple. What `notarized` concludes then is up to codesign. If it
+  refuses, the guard blocks, as before. If it falls back to a local ticket,
+  a revocation is seen only once the box is online again.
+- **Certificate revocation.** codesign checks the Developer ID certificate
+  chain under the system's default revocation policy. That policy consults
+  revocation information when it can reach it, and does not fail when it
+  cannot (soft fail). A revoked Developer ID certificate is therefore caught
+  online and can pass offline. Apple's usual answer to a compromised
+  Developer ID is to revoke its notarization tickets as well, and the online
+  notarization check catches that.
+- **What a pass does not promise.** It does not say the binary is the
+  *latest* version, or that it is free of bugs. Neither does it vouch for
+  files the binary loads from beside itself that its signature does not
+  seal. See the residuals.
+
+### 3. The record names the signer, read without codesign
 
 Running `codesign` on every recorded entry is too slow: 7 s for the 910
-entries of `/opt/homebrew/bin` on the operator's machine, on every untrusted
-run. The guard reads the team and identifier from the binary's embedded code
-directory instead: the Mach-O load commands, `LC_CODE_SIGNATURE`, the super
-blob, `identOffset` and `teamOffset`. In a universal binary it reads the
-slice for this machine's architecture. That takes 0.23 s for the same 911
-files. Ad-hoc and linker-signed binaries, files that name no team, and
-anything that is not Mach-O are recorded without a signer. Reads are bounded,
-because the box user writes these files.
+entries of `/opt/homebrew/bin` on every untrusted run. When it records, the
+guard reads the team, identifier and flags from the code directory, and for
+an app bundle the sealed version. It does not hash the pages. That takes
+0.23 s for 911 files. Reads open the file the way step 2 does, non-blocking
+and without following links, and stay within fixed bounds, because the box
+user writes these files.
 
-What the record names is **not verified**, and it does not need to be. It
-only chooses the team and identifier that a *replacement* must be verified
-against. A record that names the wrong signer, either because the recorded
-file forged one or because the attacker rewrote the record (see the limits
-below), can at most let in a genuine, Apple-issued binary of that team and
-identifier.
+The recorded signer is **not verified**, and it does not need to be. It
+only chooses the team and identifier that a *replacement* is verified
+against, which must also be a team the operator trusts. A record that names
+the wrong signer can at most let in a genuine, notarized, hardened binary of
+that trusted team and identifier. That is the same result as rewriting the
+record (see the residuals).
 
-All of this goes through `Signatures`, an interface (`Signer`, `Verify`) on
-the guard. The decision logic is tested with a fixture verifier, whose
-signatures are bound to the signed bytes. Only one integration test runs the
-real codesign. On every platform but macOS the field is nil, so every change
-is still a change.
+The guard talks to codesign through `Verifier`, an interface
+(`Verify(ctx, path, arch, requirement)`). The code-directory parsing,
+page and blob checks and cdhash computation are pure Go and run for real in
+every test, on fixtures in codesign's format. Only codesign is faked. The
+fake evaluates the requirement it is given clause by clause, so removing a
+clause from `requirement()` turns a test red. Two integration tests run the
+real codesign:
 
-### 3. Migration: records without signers refuse, as before
+- `/usr/bin/true`: its Apple signature fails the Developer ID requirement
+  with exit 3, which shows the requirement parses. The test also covers an
+  unsigned file and an ad-hoc copy.
+- A positive test on a hardened Developer ID binary found in
+  `/Applications`, once thin or any and once universal. It skips when there
+  is none. The genuine binary passes the exact requirement. The same binary
+  with another identifier fails. A copy with one code byte changed fails
+  both the guard's own check and codesign.
 
-A record written by an earlier kiln has no `signer` field. Its entries
-unmarshal with a nil signer, and a changed binary refuses as it did. Such a
+### 4. Migration: records without signers refuse, as before
+
+A record written by an earlier kiln has no `signer` field, so its entries
+unmarshal with a nil signer. A changed binary then refuses, as it did. The
 record gets signers when it is re-taken, either by the next untrusted run or
 by `kiln box ack-tools`. A test pins this:
 `TestARecordWithoutSignersRefusesAnUpdate`.
 
-### 4. Writing the record from a check
+### 5. Operator control and visibility
+
+- **Allowlist.** `KILN_TOOLGUARD_VENDOR_TEAMS` holds team IDs, separated by
+  commas. Each one is validated as ten capital letters or digits, and an
+  invalid list fails boot. `kiln box install --trust-vendor-team TEAMID`
+  (repeatable) writes the list into the schedule and keeps any list the
+  installing shell already carries. Empty is the default and blocks as
+  today.
+- **Shared records.** Records are shared by every box, so a box that trusts
+  a team writes the accepted update into a record other boxes read. Each
+  accepted fingerprint therefore carries its `update` stamp. A box whose
+  operator did not name that team treats the path as changed, and refuses.
+  Test: `TestABoxThatDoesNotTrustTheTeamRefusesAnUpdateAnotherAccepted`.
+- **Visibility.** `kiln box ack-tools` and `kiln box status` list every
+  stamped update: record, path, file, team, identifier, version, cdhash
+  and time. An update stays listed until the record is taken again.
+
+### 6. Writing the record from a check
 
 Every box checks every record, so a trusted run's check now also writes one.
-Two changes keep that safe:
+Three things keep that safe:
 
-- a record is written whole, through a temporary file and a rename, so no
-  reader ever sees half of one;
-- before it writes, the check reads the record again. A record that was
-  re-taken since (by a different start time or repository) is left alone,
-  and only paths still recorded as they were are replaced.
+- a record is written whole, through a temporary file and a rename;
+- every write takes an exclusive `flock` on `<record>.lock`;
+- a check that accepted an update reads the record again under that lock. A
+  record re-taken since (it has another start time or repository) is left
+  alone, and only paths still recorded as they were are replaced.
 
 ## Threat model
 
@@ -132,61 +229,77 @@ bytes.
 
 | Attempt | Outcome | Test |
 |---|---|---|
-| Point the link at an unsigned binary | no signer: refused | `TestAChangeThatIsNotTheSameVendorsSignedBinaryStillRefuses/unsigned` |
-| …at an ad-hoc signed one (`codesign -s -`, what a gate can make) | no team: refused | `…/ad-hoc_signed` |
+| Point the link at an unsigned binary | no signature: refused | `TestAChangeThatIsNotTheSameVendorsSignedBinaryStillRefuses/unsigned` |
+| …at an ad-hoc signed one (what a gate can make) | ad hoc: refused | `…/ad-hoc_signed` |
 | …at another vendor's genuine binary | team differs: refused | `…/signed_by_another_team` |
 | …at another genuine program of the same vendor | identifier differs: refused | `…/signed_by_the_same_team_under_another_identifier` |
-| A self-signed certificate with the vendor's team in its OU | not Apple-anchored Developer ID: refused | `…/naming_the_team_without_its_Developer_ID_signature`, `TestCodesignChecksARealSignature` |
-| Rewrite the recorded file, or the signed update, in place | signature broken: refused | `…/the_recorded_file_rewritten_in_place`, `…/the_new_version_rewritten_after_it_was_signed`, `TestAnAcceptedUpdateIsRecorded` |
+| A self-signed certificate with the vendor's team in its OU | not Apple Developer ID: refused | `…/naming_the_team_without_its_Developer_ID_signature` |
+| A genuine binary that is not notarized | refused | `…/genuine,_but_not_notarized` |
+| A genuine binary without the hardened runtime (an old build) | refused | `…/genuine,_but_without_the_hardened_runtime` |
+| A clone of a genuine update with code bytes changed, code directory intact | pages do not match: refused | `…/a_clone_of_a_genuine_update_with_its_code_changed`, `TestInspectChecksTheCodeAgainstItsCodeDirectory` |
+| …and the genuine binary shown to codesign by renaming a parent directory, the clone put back afterwards | the guard checks the clone's own pages: refused | `TestTheCodeCheckedIsTheCodeThatRuns` |
+| A self-consistent forgery, with a genuine binary shown to codesign by renaming a parent directory (the review's attack) | cdhash pin: codesign's file must carry the forgery's code directory: refused | `TestCodesignIsPinnedToTheCodeDirectoryRead` |
+| The path re-pointed while codesign runs | the path is read again: refused | `TestThePathIsReadAgainAfterCodesign` |
+| A universal binary whose only genuine slice is one this machine does not run | `-a` holds codesign to the host slice: refused | `TestCodesignAcceptsAGenuineDeveloperIDBinary/universal` (without `-a`, a genuine universal binary fails) |
+| A FIFO in place of the binary | opened non-blocking, not regular: refused, no hang | `TestAFIFOInPlaceOfTheBinaryDoesNotHang` |
+| An older version of an app bundle (old Claude Code builds stay in `~/.local/share/claude/versions/`) | sealed version lower: refused | `TestABundleIsNotDowngraded` |
+| …with an Info.plist edited to claim a newer version | not the sealed plist: refused | `…/with_an_Info.plist_the_seal_does_not_cover` |
+| A team the operator did not name, or a box that does not trust the team another box accepted | refused | `TestAnUpdateFromATeamTheOperatorDidNotNameRefuses`, `TestABoxThatDoesNotTrustTheTeamRefusesAnUpdateAnotherAccepted` |
+| Rewrite the recorded file, or a signed update, in place | pages do not match: refused | `…/the_recorded_file_rewritten_in_place`, `TestAnAcceptedUpdateIsRecorded` |
 | A new name, even signed by the vendor | never recorded: refused | `…/a_new_name,_signed_by_the_vendor` |
-| Swap the file while codesign reads it | fingerprint after the check differs: refused | `TestASwapWhileTheSignatureIsCheckedRefuses` |
 | codesign missing or failing | refused, with a warning | `TestAFailedSignatureCheckRefuses` |
-| A recorded binary that was unsigned | nothing to continue: refused | `TestAnUnsignedRecordedBinaryCannotBeUpdated` |
-| A record from before #224 | no signer: refused until re-taken | `TestARecordWithoutSignersRefusesAnUpdate` |
-| Not macOS | no signature check: refused | `TestWithoutASignatureCheckAnUpdateRefuses` |
-| Team or identifier that cannot be quoted into a requirement | refused before codesign runs | `TestTheRequirementRefusesWhatItCannotQuote` |
+| A recorded binary that was unsigned, a record from before #224, or a platform other than macOS | refused | `TestAnUnsignedRecordedBinaryCannotBeUpdated`, `TestARecordWithoutSignersRefusesAnUpdate`, `TestWithoutASignatureCheckAnUpdateRefuses` |
+| A team or identifier that cannot be quoted into a requirement | refused before codesign runs | `TestTheRequirementRefusesWhatItCannotQuote` |
 
-**Residual: the rule vouches for the signer, not the version.** A gate can
-put a *genuine* binary of the same vendor and identifier there: an older
-release with a known vulnerability, or a copy. That passes as an update.
-What a trusted run then executes is code the vendor signed and Apple
-notarized for that identity, not the attacker's. ADR 0007 rejected a
-signature check for this reason, because it was weighing a different case:
-there the target had not changed, and file identity proved more. Here the
-target has changed, file identity proves nothing, and the alternative is
-stopping every box several times a week. A test pins this residual
-(`TestAnyGenuineBinaryOfTheSameVendorAndIdentifierPasses`) so that changing
-it is deliberate. A minimum-version rule would need versions that the
-signature does not carry for a bare Mach-O.
+Each of these mutations was checked to turn at least one test red:
+removing the cdhash clause, the path re-check, the page check, `notarized`,
+the hardened-runtime check, the downgrade check, the trust check, the
+Developer ID anchor, or `-a`.
+
+**Residual: bare Mach-Os are not held to a version.** Docker's CLIs and
+Ollama's `ollama` are bare Mach-Os inside an app's `Resources`, and their
+signatures seal no version. So a gate can put a *genuine* older release of
+the same vendor and identifier there, provided it is notarized and has the
+hardened runtime, or a copy of the current one, and it passes. What a
+trusted run then executes is code the vendor signed and Apple notarized for
+that identity, not the attacker's. A test pins this residual
+(`TestAnyGenuineBareBinaryOfTheSameVendorAndIdentifierPasses`) so that
+changing it is deliberate. App bundles, Claude Code among them, are held to
+their sealed version (§1.5).
 
 **Residual: a relocated genuine binary.** A gate can copy a genuine binary
-into a directory it controls, next to files the binary loads relative to
-itself (dylibs, plugins, scripts), and point the link there. The signature
-covers the binary, and for a bundle its sealed resources. It does not cover
-what a binary without library validation loads from beside it. All three
-vendors here ship hardened-runtime binaries, but Claude Code also holds
-`com.apple.security.cs.disable-library-validation`. This is the same limit as
-ADR 0007's "only the file a link resolves to is fingerprinted", now
-reachable by pointing at a copy rather than only by rewriting a sibling. It
-needs confinement (the Lima VM) to close.
+into a directory it controls and point the link there. The signature covers
+the binary, and for a bundle its sealed resources. It does not cover files a
+binary loads from beside itself that its signature does not seal: scripts,
+data, or, without library validation, dylibs. All three vendors ship the
+hardened runtime, which turns on library validation, but Claude Code holds
+`com.apple.security.cs.disable-library-validation`. For bundles, the guard
+checks the Info.plist seal (slot −1), not each sealed resource (slot −3).
+This is the same limit as ADR 0007's "only the file a link resolves to is
+fingerprinted". Closing it needs confinement (the Lima VM).
 
-**Residual: check versus exec, and the records.** These are unchanged from
-ADR 0007. A swap after a trusted run's check and back before the next one is
-not seen. The records in `~/Library/Caches/kiln/toolguard` are writable by
-the box user, so a gate could rewrite a record's signer. Per §2, that can at
-most let in a genuine binary of the team it names, under the identifier it
-names.
+**Residual: check versus exec, and the records.** The window between a
+trusted run's check and its exec is unchanged from ADR 0007. So is the
+storage: the records in `~/Library/Caches/kiln/toolguard` and the launchd
+plist that carries `KILN_TOOLGUARD_VENDOR_TEAMS` are writable by the box
+user. A gate could therefore rewrite a record's signer, or add a team to a
+plist. Rewriting a signer admits at most genuine, notarized, hardened code
+of a trusted team under the identifier it names. Adding a team takes effect
+at that box's next start. Like every B2-E6 residual on the shared uid, this
+needs confinement to close.
 
 ## Consequences
 
-- A Claude Code, Docker Desktop or Ollama self-update during or after an
-  untrusted run no longer stops boxes. The box log names the path, team and
-  identifier that were accepted.
-- Homebrew bottles are ad-hoc signed, and `go install` and `cargo install`
-  binaries are unsigned. Updates of those still stop boxes until
-  `kiln box ack-tools`, as before. `/opt/homebrew/bin` has 911 entries and
-  only 15 of them are Developer ID signed.
-- A trusted run's check runs codesign once per accepted update, about 0.1 to
-  0.8 s, and writes the record.
+- A Claude Code, Docker Desktop or Ollama self-update, during or after an
+  untrusted run, no longer stops boxes whose operator trusts that team. The
+  box log, `kiln box ack-tools` and `kiln box status` name the path, team,
+  identifier, version and cdhash that were accepted.
+- Nothing changes until an operator names a team. Homebrew bottles (ad hoc)
+  and `go install` and `cargo install` binaries (unsigned) still stop boxes
+  until `kiln box ack-tools`. Only 15 of the 911 entries in
+  `/opt/homebrew/bin` are Developer ID signed.
+- Accepting an update costs one page check from the pinned descriptor
+  (0.16 s for Claude Code's 200 MB) plus one codesign run with an online
+  notarization check (0.1 to 1.1 s). After that the record is written.
 - Records taken before this change refuse an update until they are
   re-taken.

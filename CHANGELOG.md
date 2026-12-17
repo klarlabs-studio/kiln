@@ -38,18 +38,24 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
-- **A vendor's signed self-update no longer stops every box (#224).** Claude
-  Code, Docker Desktop and Ollama updated themselves during untrusted runs on
-  2026-12-16 and 17, and each time every box refused trusted runs until
-  `kiln box ack-tools`. On macOS the tool guard now records the Developer ID
-  team and signing identifier of each watched binary. A recorded binary
-  replaced by one that names the same team and identifier, and passes
-  `codesign --verify --strict` against an Apple-anchored Developer ID
-  requirement for them, is logged with its team ID, recorded in place of the
-  old one, and does not block. Unsigned, ad-hoc, other-team and
-  other-identifier binaries still refuse, as do Homebrew bottles (ad-hoc).
-  Records taken by earlier versions name no signer and refuse until they are
-  re-taken. See [ADR 0012](docs/adr/0012-a-vendor-signed-update-is-not-a-planted-tool.md).
+- **A trusted vendor's notarized self-update no longer stops every box
+  (#224).** Claude Code, Docker Desktop and Ollama updated themselves during
+  untrusted runs on 2026-12-16 and 17, and each time every box refused
+  trusted runs until `kiln box ack-tools`. On macOS an operator can now name
+  the Developer ID teams to trust, with `KILN_TOOLGUARD_VENDOR_TEAMS` or
+  `kiln box install --trust-vendor-team TEAMID`. A recorded binary replaced
+  by that team's code under the same identifier then passes, provided:
+  - the code is hardened and notarized;
+  - its pages match the code directory, read from one pinned descriptor;
+  - `codesign` verifies that code directory by cdhash, for the slice this
+    machine runs;
+  - for an app bundle, the sealed version is not lower.
+
+  Accepted updates are logged with their team ID and recorded, and
+  `kiln box ack-tools` and `kiln box status` list them. Everything else
+  still refuses. Nothing changes until a team is named. Records taken by
+  earlier versions refuse until they are re-taken. See
+  [ADR 0012](docs/adr/0012-a-vendor-signed-update-is-not-a-planted-tool.md).
 - **A gate that oversubscribes the machine by itself is no longer retried
   every hour.** Kiln could not tell load the gate caused from other work, so a
   gate whose own parallelism took the machine past `KILN_OVERSUBSCRIBED_LOAD`
