@@ -391,6 +391,11 @@ No token in the unit file — kiln reads the one `kiln login` stored. No
 container image to maintain, because the schedule runs as you, with your PATH,
 using the same `warden`, `go` and `golangci-lint` you use by hand.
 
+Running as you is also the box's weakness: every run, a fork's included, has
+your uid and HOME. On a machine whose account holds cloud or cluster
+credentials, give the box a user of its own; see
+[A box user of its own](#a-box-user-of-its-own).
+
 Three things the installer handles that are easy to get wrong on your own:
 
 - **PATH.** A launchd agent inherits `/usr/bin:/bin:/usr/sbin:/sbin` and
@@ -577,6 +582,104 @@ a git push over HTTPS, and a task's pull request a branch push), **Pull
 requests: write** for tasks, **Metadata: read**. Scope it to the repositories kiln watches, and give kiln its own token
 rather than your personal one — it runs unattended and executes
 repository-authored commands.
+
+### A box user of its own
+
+A box that runs as you gives every run you or a pull request starts your
+`~/.kube`, `~/.aws`, `~/.config/gcloud`, `~/.azure`, `~/.ssh`, `gh` token and
+login keychain. On macOS nothing confines a fork's gate
+([#227](https://github.com/klarlabs-studio/kiln/issues/227)). The fix is a
+dedicated system user per machine, `_kiln`, whose home is its own and which
+cannot enter yours ([ADR 0015](adr/0015-boxes-run-as-their-own-user.md)).
+
+```bash
+kiln box install --user _kiln --script migrate.sh   # writes the steps, changes nothing
+sudo /usr/bin/install -m 600 -o root -g wheel migrate.sh /var/root/kiln-migrate-<name>.sh
+sudo /usr/bin/less /var/root/kiln-migrate-<name>.sh   # review every line of root's copy
+sudo /bin/sh /var/root/kiln-migrate-<name>.sh         # you run the privileged part
+sudo -H -u _kiln kiln doctor --dir /Users/_kiln/boxes/<name>
+```
+
+kiln never runs `sudo` and changes nothing itself, not even your clone.
+Review and run root's copy of the script, not the one kiln wrote: that one is
+yours, and anything running as you could change it in between. The box's
+program must be a plain absolute path (a unit naming `+/tmp/x`, a relative
+path or odd characters is refused). It
+moves the box as it is installed: the command (`watch` or `poll`), interval,
+`PATH` and settings come from its LaunchAgent, not from your shell.
+`--every` and `--branches-only` replace them only when you give them. The
+script fixes `PATH` and names every command absolutely. Root touches only
+the box user's record, the box home directory itself, your home's mode and
+the new unit. Inside the box home everything is done as the box user, inside
+your home as you. In order, the script:
+
+1. creates the user if missing (a hidden id below 500, no shell, no
+   password, its own group). An existing `_kiln` must already be exactly
+   that, and in neither `admin` nor `wheel`, or it stops;
+2. creates its home, after checking every directory above it up to `/`, and
+   adds you to its group so you can read its logs;
+3. checks your home is your account's and yours, records its exact mode,
+   then closes it (`chmod 700`);
+4. **checks as the box user that none of your credential directories is
+   reachable**;
+5. copies the credential files the box refers to from your home (read as
+   you, never through a symlink) into `/Users/_kiln/.config/kiln/<box>/`.
+   It refuses one in `~/.kube`, `~/.aws`, `~/.config/gcloud`, `~/.azure`,
+   `~/.ssh`, `~/.config/gh` or your keychains, or a copy of
+   `~/.kube/config`: give the box a dedicated file instead;
+6. copies the checkout to `/Users/_kiln/boxes/<name>` (your clone stays).
+   setuid bits are dropped, a symlink under `.kiln` is refused, and the
+   remote moves to HTTPS;
+7. writes the LaunchDaemon without starting it;
+8. **preflights**. It refuses without the GitHub App, without a Docker
+   socket the box user can write (unless `--without-docker`), or without a
+   kiln binary it can run. It warns about the warden key, the slots and
+   tool directories you can write;
+9. then, last, moves the LaunchAgent's plist to `~/Library/kiln-migrated/`
+   (out of launchd's reach), stops it while holding the box's lock so no
+   tick is cut short, and starts the LaunchDaemon.
+
+Any failure puts back what changed: the old unit, and your home's recorded
+mode. A set-aside unit is never left in `LaunchAgents` or `LaunchDaemons`. The
+script prints the commands to roll back by hand afterwards. On Linux it is
+`useradd --system`, a system unit with `User=` and `ProtectHome=yes`, and
+the home is `/var/lib/_kiln`. `kiln box uninstall` on a migrated box prints
+the root commands that remove it.
+
+What changes for the box:
+
+- **Git**: the GitHub App, whose key file is installed for the box user.
+  `kiln login`'s keychain token is yours and stays with you.
+- **Docker**: not your Docker Desktop, which can mount your home into a
+  container as you. Start an engine as the box user (colima, or Lima) and
+  set `DOCKER_HOST`; install drops a `DOCKER_HOST` that points into your home
+  and says so.
+- **Tools**: `PATH` entries in your home (`~/go/bin`, `~/.cargo/bin`) are
+  dropped. Install what is there system-wide. The kiln binary must be outside
+  your home. `/opt/homebrew/bin` stays in its `PATH` and you can write it:
+  while any box still runs as you, a fork there can replace a tool the box
+  user runs. Migrate every box of the machine, or install those tools
+  root-owned.
+- **Logs**: the unit names no output file. kiln opens `.kiln/box.log`
+  itself as the box user, refusing a symlink (`KILN_BOX_LOG`).
+- **Warden**: the box user has its own warden key; add its public key to
+  `KILN_TRUSTED_KEYS`, or the box re-proves instead of skipping.
+- **Slots and caches** live in the box user's cache directory. Move all boxes
+  of a machine together, or point `KILN_SLOT_DIR` at a directory both users
+  can write while some still run as you.
+
+`kiln box list` shows who each box runs as, and `kiln doctor` warns about a
+box that still runs as you, as root or as any login account, and about a tool
+directory of the box user's that another account owns while boxes still run
+as you. Run as the box user, it also probes the other homes, `/Users/Shared`
+included, for anything it can reach.
+
+Once every box has moved, this keeps a box away from **your** credentials in
+your closed home and keychain, provided no box uses your Docker Desktop.
+Credentials you keep outside your home (`/Users/Shared`, a world-readable
+file elsewhere) are not covered; doctor's probe looks for them. Builds and signing still
+share the box user, so a fork's gate can read what the box itself holds,
+such as its App key and signing identity ([ADR 0015](adr/0015-boxes-run-as-their-own-user.md#adr-0012-s3)).
 
 ## Checks, and what your token can post
 

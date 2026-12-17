@@ -8,6 +8,40 @@ All notable changes to kiln are documented here. The format follows
 
 ### Added
 
+- **Boxes can run as their own user (#227, ADR 0015).** `kiln box install
+  --user _kiln` writes the privileged steps to move a box off your account
+  as a script for you to copy where only root can write, review and run with
+  `sudo /bin/sh`; kiln itself
+  never runs `sudo` and changes nothing, not even your clone. The box moves
+  as installed (its command, interval and settings come from its unit). The
+  script fixes `PATH`, names every command absolutely, never lets root
+  change a path a user controls, preflights the GitHub App, Docker and the
+  kiln binary, cuts over last while holding the box's lock, and puts
+  everything back on a failure, your home's mode included. It refuses a
+  unit program that is not a plain absolute path (on Linux `ExecStart=+…`
+  would run as root) and any credential from `~/.kube`, `~/.aws`,
+  `~/.ssh` and the other credential directories, or a copy of
+  `~/.kube/config`. Set-aside units go to `kiln-migrated/`, never left
+  where launchd or systemd loads them. A migrated box's unit names no output file:
+  kiln opens its log itself with `O_NOFOLLOW` (`KILN_BOX_LOG`). The script creates a hidden system user, closes your home
+  (`chmod 700`), checks as that user that none of `~/.kube`, `~/.aws`,
+  `~/.config/gcloud`, `~/.azure`, `~/.ssh`, `~/.config/gh` or your keychains
+  is reachable, and only then moves the box: the old LaunchAgent is set
+  aside, not deleted, and the checkout is copied, not moved. Then a
+  LaunchDaemon with `UserName` starts it (on Linux, a system unit with
+  `User=` and `ProtectHome=yes`). Credential files referred to from your
+  home are installed for the box user. `PATH` entries and a `DOCKER_HOST`
+  in your home are dropped, with a note. `kiln doctor` warns about a box
+  that runs as you, as root or as any login account, and about tool
+  directories another account owns while boxes still run as you; run as the
+  box user, it reports any other home's credentials it can reach,
+  `/Users/Shared` included. `kiln box
+  list` shows who each box runs as, and `kiln box uninstall` prints the root
+  commands for a migrated box. A plain `kiln box install` now refuses a
+  setting with a control or format character and escapes `\`, `"` and `%`
+  in every systemd `Environment=` line, `PATH` included. Builds and signing still share the box
+  user (ADR 0012 S3 narrowed, not closed).
+
 - **Tree-keyed reuse tries every published candidate (#216).** When several
   commits share a tree and the proof warden lends first has no note on the
   remote, or a different one, kiln excludes it and asks again, so a published
