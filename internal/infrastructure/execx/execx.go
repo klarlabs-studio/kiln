@@ -261,8 +261,9 @@ func (s System) Run(ctx context.Context, c Cmd) (Result, error) {
 	cmd.Args[0] = c.Name
 	cmd.Dir = c.Dir
 	// Hooks and fsmonitor are off for every child, so nothing a fork's
-	// gate planted in the box clone's .git runs later (#141).
-	cmd.Env = HardenGit(env)
+	// gate planted in the box clone's .git runs later (#141). And no child
+	// falls back to the operator's kubeconfig and its context (#181).
+	cmd.Env = HardenKube(HardenGit(env))
 	cmd.Stdin = c.Stdin
 
 	var stdout, stderr bytes.Buffer
@@ -345,6 +346,7 @@ var secretNames = map[string]bool{
 	// Paths to credential files. The value is not the secret; the file it
 	// names is, and a command that can read the path can read the file.
 	"KUBECONFIG":                  true,
+	KubeconfigOptIn:               true,
 	"NETRC":                       true,
 	"GNUPGHOME":                   true,
 	"NPM_CONFIG_USERCONFIG":       true,
