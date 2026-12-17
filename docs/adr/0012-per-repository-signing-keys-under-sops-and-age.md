@@ -163,8 +163,8 @@ missing. **None falls back to `k8s://`, `env://`, a key file or keyless.** In
 watched branch as last fetched (not the box checkout's `HEAD`, which nothing
 moves; ADR 0009): the key decrypts with the identity and is the pinned one,
 then it is zeroed.
-It flags a publishing box whose environment still names a cluster credential
-(`KUBECONFIG` other than `/dev/null`, or a `k8s://` key), and fails one that
+It flags a publishing box whose runs still get a cluster credential (an
+opted-in `KILN_KUBECONFIG`, ADR 0013, or a `k8s://` key), and fails one that
 carries an age identity in sops's own variables (`SOPS_AGE_KEY`,
 `SOPS_AGE_KEY_FILE`, `SOPS_AGE_KEY_CMD`), which every push and tag build
 step would inherit, or has sops's default key file on disk.

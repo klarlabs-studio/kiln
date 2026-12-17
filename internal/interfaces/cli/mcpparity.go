@@ -34,6 +34,7 @@ var mcpParity = map[string]parity{
 	"verify":  {Tool: "kiln_verify"},
 	"prune":   {Exempt: "deletes docker build cache and kiln's caches on the machine"},
 	"mcp":     {Exempt: "the MCP server itself"},
+	"signing": {Exempt: "creates and reads signing identities in the keychain and writes signing keys: the operator's, never an agent's"},
 }
 
 // boxParity is mcpParity for the verbs of `kiln box`.

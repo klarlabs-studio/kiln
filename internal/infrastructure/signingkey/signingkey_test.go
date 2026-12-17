@@ -439,6 +439,12 @@ func TestTheKeychainIsReachedOnlyThroughUsrBinSecurity(t *testing.T) {
 	if err := k.Present(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	if err := k.Store(t.Context(), []byte(id.String()), true); err != nil {
+		t.Fatal(err)
+	}
+	if !f.Ran(SecurityPath + " -i") {
+		t.Errorf("Store did not run /usr/bin/security -i:\n%s", f.Transcript())
+	}
 	for _, c := range f.Calls() {
 		if c.Name != "/usr/bin/security" {
 			t.Errorf("ran %q, want /usr/bin/security", c.Name)

@@ -23,7 +23,9 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 	"go.klarlabs.de/kiln/internal/infrastructure/policyfile"
 	"go.klarlabs.de/kiln/internal/infrastructure/publish"
+	"go.klarlabs.de/kiln/internal/infrastructure/signingkey"
 	"go.klarlabs.de/kiln/internal/infrastructure/task"
+	"go.klarlabs.de/kiln/internal/infrastructure/worktree"
 )
 
 // runDoctor validates without executing.
@@ -134,7 +136,7 @@ func (r *doctorReport) collect(ctx context.Context, deps *boot.Deps, sha, ref st
 
 	if !r.configOnly {
 		r.section("toolchain")
-		r.checkToolchain(deps)
+		r.checkToolchain(ctx, deps)
 
 		r.section("credentials")
 		r.checkCredentials(ctx, deps)
@@ -305,7 +307,7 @@ func noxWantedBy(deps *boot.Deps) (bool, string) {
 	return false, ""
 }
 
-func (r *doctorReport) checkToolchain(deps *boot.Deps) {
+func (r *doctorReport) checkToolchain(ctx context.Context, deps *boot.Deps) {
 	// warden is required whenever anything proves, which is every sane
 	// pipeline. Its absence is the one toolchain gap that is never a warning.
 	if path, err := deps.Runner.LookPath(deps.Env.Warden); err != nil {
@@ -326,10 +328,10 @@ func (r *doctorReport) checkToolchain(deps *boot.Deps) {
 		}
 	}
 
-	r.checkPublishTools(deps)
+	r.checkPublishTools(ctx, deps)
 }
 
-func (r *doctorReport) checkPublishTools(deps *boot.Deps) {
+func (r *doctorReport) checkPublishTools(ctx context.Context, deps *boot.Deps) {
 	if !deps.Pipeline.WantsPublish() {
 		r.ok("no event publishes: docker and cosign are not needed")
 		return
@@ -350,7 +352,9 @@ func (r *doctorReport) checkPublishTools(deps *boot.Deps) {
 		}
 	}
 
-	r.checkSigningMode(deps)
+	r.checkSigningMode(ctx, deps)
+	r.checkClusterCredential()
+	r.checkAgeIdentityEnv(signingkey.IsSopsRef(deps.Env.CosignKey))
 	r.checkTransparencyLog(deps)
 }
 
@@ -395,8 +399,12 @@ func (r *doctorReport) checkTransparencyLog(deps *boot.Deps) {
 // repaired by hand. An encrypted key file with no COSIGN_PASSWORD waits on a
 // prompt in the same way. Neither is visible until a release is already
 // half-published, so doctor is the right place to say it.
-func (r *doctorReport) checkSigningMode(deps *boot.Deps) {
+func (r *doctorReport) checkSigningMode(ctx context.Context, deps *boot.Deps) {
 	key := deps.Env.CosignKey
+	if signingkey.IsSopsRef(key) {
+		r.checkRepositoryKey(ctx, deps)
+		return
+	}
 	if key == "" {
 		if id, ok := ambientOIDC(); ok {
 			r.ok("keyless signing: %s provides the identity cosign proves", id)
@@ -435,6 +443,11 @@ func (r *doctorReport) checkSigningMode(deps *boot.Deps) {
 			if home, err := os.UserHomeDir(); err == nil {
 				r.checkK8sSignerKube(home, deps.Dir)
 			}
+			// The opted-in kubeconfig reaches every push and tag build step, not
+			// only cosign (ADR 0012, S1; ADR 0013).
+			r.warn("k8s:// needs a cluster credential on this box (%s), and every push and tag build "+
+				"step gets it: sign with a repository key instead (KILN_COSIGN_KEY=sops://%s, `kiln signing init`)",
+				execx.KubeconfigOptIn, signingkey.DefaultPath)
 			return
 		default:
 			r.ok("keyed signing: %s, so the private key never sits on this box", scheme+"://")
@@ -443,6 +456,133 @@ func (r *doctorReport) checkSigningMode(deps *boot.Deps) {
 	}
 	r.ok("keyed signing with the key file %s", key)
 	r.warnIfNoCosignPassword()
+}
+
+// checkRepositoryKey reports a sops:// key (ADR 0012): the identity item is
+// there and the encrypted key is committed at HEAD. Nothing is decrypted;
+// the identity's attributes are read, never its value.
+func (r *doctorReport) checkRepositoryKey(ctx context.Context, deps *boot.Deps) {
+	path, err1 := signingkey.ParseKeyRef(deps.Env.CosignKey)
+	account, err2 := signingkey.ParseIdentityRef(deps.Env.SigningIdentity)
+	fps, err3 := signingkey.ParseFingerprints(deps.Env.SigningKeyFingerprint)
+	if err := errors.Join(err1, err2, err3); err != nil {
+		r.fail("repository key: %v", err)
+		return
+	}
+	r.ok("repository key: sops://%s, opened with the age identity in the keychain item %s/%s, "+
+		"handed to cosign on fd 3 only", path, signingkey.KeychainService, account)
+	// The same check a publish makes before it builds: the key is decrypted,
+	// its public half compared with the pin, and zeroed.
+	src := &signingkey.Source{
+		Runner: deps.Runner, Path: path,
+		Identity:     &signingkey.Keychain{Runner: deps.Runner, Account: account, Security: securityBinary},
+		Fingerprints: fps,
+	}
+	at, where := keyCommit(ctx, deps)
+	if err := src.Check(ctx, deps.Dir, at); err != nil {
+		r.fail("repository key: %v (checked at %s)", err, where)
+	} else {
+		r.ok("the key at %s opens with the identity item and is pinned (%s)", where, strings.Join(fps, ", "))
+	}
+	if slices.ContainsFunc(deps.Pipeline.Publish, func(a config.Artifact) bool { return a.Kind == config.KindBinaries }) {
+		r.fail("a binaries artifact is never signed with a repository key: goreleaser runs the " +
+			"repository's hooks where it signs (ADR 0012); the release would be refused")
+	}
+}
+
+// keyCommit is where doctor looks for the encrypted key: the watched branch as
+// last fetched, which the next push and tag on it are built from. Not the
+// checkout's HEAD, which nothing moves (ADR 0009), so on a box it lags the
+// merged key PR. HEAD only when the branch was never fetched, as on a laptop
+// with no remote.
+func keyCommit(ctx context.Context, deps *boot.Deps) (sha, where string) {
+	remote, branch := deps.Pipeline.Watch.Remote, strings.TrimPrefix(deps.Pipeline.Watch.Ref, "refs/heads/")
+	if remote == "" {
+		remote = "origin"
+	}
+	if branch == "" {
+		branch = "main"
+	}
+	tracking := "refs/remotes/" + remote + "/" + branch
+	if sha, err := worktree.ResolveSHA(ctx, deps.Runner, deps.Dir, tracking); err == nil {
+		return sha, tracking
+	}
+	return "HEAD", "HEAD"
+}
+
+// checkClusterCredential warns about a cluster credential a publishing box's
+// runs get.
+//
+// Only RollOps touches the cluster. kiln gives every child KUBECONFIG=/dev/null
+// unless the box opted into one kubeconfig (KILN_KUBECONFIG, ADR 0013); that
+// one reaches every push and tag build step, and on macOS any step can read
+// the file it names (ADR 0012, S1). An exported KUBECONFIG is not inherited,
+// so it is checkBoxKube's concern, not this one's.
+func (r *doctorReport) checkClusterCredential() {
+	p := os.Getenv(execx.KubeconfigOptIn)
+	if p == "" || p == os.DevNull {
+		return
+	}
+	if _, err := os.Stat(p); err == nil {
+		r.warn("%s names %s: a cluster credential on a build box, which every push and tag build step "+
+			"gets; a box that signs with a repository key needs none, so drop --kubeconfig from its install "+
+			"(only RollOps touches the cluster)", execx.KubeconfigOptIn, p)
+	}
+}
+
+// ageIdentityVars are sops's ways to an age identity: the identity itself, a
+// file holding it, and a command that prints it.
+var ageIdentityVars = []string{"SOPS_AGE_KEY", "SOPS_AGE_KEY_FILE", "SOPS_AGE_KEY_CMD"}
+
+// checkAgeIdentityEnv reports an age identity in a publishing box's
+// environment, which every push and tag build step inherits unscrubbed. On a
+// box that signs with a repository key, the identity belongs only in the
+// keychain item (ADR 0012), so that is a failure; elsewhere a warning. Only
+// the variable's name is printed, never its value.
+func (r *doctorReport) checkAgeIdentityEnv(repositoryKey bool) {
+	for _, name := range ageIdentityVars {
+		if os.Getenv(name) == "" {
+			continue
+		}
+		msg := name + " is set: an age identity in the box's environment reaches every push and tag " +
+			"build step, and opens every key encrypted to it; remove it from the box's unit"
+		if repositoryKey {
+			r.fail("%s (the identity belongs only in the keychain item, KILN_SIGNING_IDENTITY)", msg)
+			continue
+		}
+		r.warn("%s", msg)
+	}
+	for _, file := range sopsKeyFiles() {
+		if _, err := os.Stat(file); err != nil {
+			continue
+		}
+		msg := file + " exists: sops's default age key file, an identity on disk that every process of this " +
+			"user can read, and that opens every key encrypted to it; move it into the keychain"
+		if repositoryKey {
+			r.fail("%s (the identity belongs only in the keychain item, KILN_SIGNING_IDENTITY)", msg)
+			continue
+		}
+		r.warn("%s", msg)
+	}
+}
+
+// sopsKeyFiles are where sops looks for an age identity when no variable names
+// one: $XDG_CONFIG_HOME/sops/age/keys.txt, else the user config directory
+// (~/Library/Application Support on macOS, ~/.config elsewhere). Both
+// defaults are listed whatever the platform, since either may be left over.
+// Only their existence is checked; they are never read.
+func sopsKeyFiles() []string {
+	rel := filepath.Join("sops", "age", "keys.txt")
+	var out []string
+	if x := os.Getenv("XDG_CONFIG_HOME"); x != "" {
+		out = append(out, filepath.Join(x, rel))
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		out = append(out,
+			filepath.Join(home, "Library", "Application Support", rel),
+			filepath.Join(home, ".config", rel))
+	}
+	return out
 }
 
 // warnIfNoCosignPassword reports the prompt an unattended run cannot answer.

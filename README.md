@@ -375,6 +375,20 @@ export KILN_SIGNING_IDENTITY=keychain:armada
 export KILN_SIGNING_KEY_FINGERPRINT=sha256:…   # as `kiln signing init` printed it
 ```
 
+Set up once per box, in the repository it publishes:
+
+```sh
+kiln signing identity --box armada   # age identity into the keychain; prints the recipient
+kiln signing init --box armada     # writes .kiln/signing/cosign.key.sops.json and cosign.pub
+```
+
+Neither command prints, logs or writes key material: the identity goes from
+memory to the keychain on stdin, and the cosign key from memory into the SOPS
+file. Commit both files in a pull request. `kiln doctor` runs the publish's own
+check on the watched branch (the key decrypts with the item and is the pinned
+one, then is zeroed), and flags a box whose runs still get a cluster
+credential (`KILN_KUBECONFIG`, `k8s://`).
+
 The file is a SOPS document encrypted to the box's age recipient. The age
 identity is a keychain item (service `de.klarlabs.kiln.signing`, account the
 box), read through `/usr/bin/security`. kiln reads the file from the commit it
