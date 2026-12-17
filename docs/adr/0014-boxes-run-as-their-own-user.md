@@ -104,18 +104,21 @@ for the box in the current directory. Run as root, the script:
    no password, hidden.
 2. Creates the box home (0750), and adds the operator to the box group.
 3. Closes the operator's home (`chmod 700`).
-4. Stops the operator's LaunchAgent for this box and moves its plist aside
-   to `*.migrated` (nothing is deleted).
-5. Copies the checkout to the box home, unless already there, and chowns
-   it.
-6. Installs the credential files the box references from under the
-   operator's home.
-7. Writes and bootstraps the LaunchDaemon.
-8. **Checks the boundary as the box user**: `sudo -u _kiln test -e` on the
+4. **Checks the boundary as the box user**: `sudo -u _kiln test -e` on the
    operator's `.kube`, `.aws`, `.config/gcloud`, `.azure`, `.ssh`,
-   `.config/gh` and `Library/Keychains`. It fails if any is reachable.
+   `.config/gh` and `Library/Keychains`, and that the home itself cannot be
+   listed. If anything is reachable it stops here, and the box keeps
+   running as the operator, unchanged.
+5. Stops the operator's LaunchAgent for this box and moves its plist aside
+   to `*.migrated` (nothing is deleted).
+6. Copies the checkout to the box home, unless already there, chowns it,
+   and prunes worktree records that point at the old location.
+7. Installs the credential files the box references from under the
+   operator's home.
+8. Writes and bootstraps the LaunchDaemon.
 
-The script is idempotent: a second box reuses the user. Rolling back means
+Afterwards `sudo -H -u _kiln kiln doctor --dir <checkout>` checks the same
+boundary from the box user's side. The script is idempotent: a second box reuses the user. Rolling back means
 booting out the daemon and moving the `*.migrated` plist back.
 
 ### What doctor reports

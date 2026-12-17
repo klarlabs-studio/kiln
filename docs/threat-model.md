@@ -33,7 +33,7 @@ availability, unless the row says so.
 
 | Component | What it is | Code |
 |---|---|---|
-| **Box** | `kiln watch` under launchd (macOS) or a systemd user unit, one per repository, on the operator's machine. Polls the forge, fetches heads into its clone, runs each job in a disposable worktree. | `internal/application/watch/watch.go`, `internal/interfaces/cli/box.go` |
+| **Box** | `kiln watch` under launchd (macOS) or a systemd user unit, one per repository, on the operator's machine. It runs as the operator, or, after `kiln box install --user` and the owner's migration, as a dedicated box user under a LaunchDaemon or system unit (ADR 0014). Polls the forge, fetches heads into its clone, runs each job in a disposable worktree. | `internal/application/watch/watch.go`, `internal/interfaces/cli/box.go` |
 | **Worktree** | `git worktree add --detach --force` of the box clone into a temp dir, removed afterwards. Isolation from the operator's working copy, **not a sandbox** (SECURITY.md). | `internal/infrastructure/worktree/worktree.go:68,120` |
 | **Gate** | `warden run pre-push --attest-only` in the worktree (`.warden.yaml` is read from the commit), plus optional `prove.setup` and `nox scan`. | `internal/infrastructure/prove/prove.go:54-142` |
 | **Engine** | One phase sequence for every surface: isolate, prove (or skip), publish, tasks. | `internal/application/engine/engine.go:152-203` |
@@ -58,7 +58,7 @@ availability, unless the row says so.
 | A6 | **`KILN_TOKEN`** and **`KILN_WEBHOOK_SECRET`** | kilnd's environment | kilnd |
 | A7 | **Published artifacts**: image digest, `sha-`/semver/`latest` tags, signature, SLSA provenance, SBOM, carried VSA | Registry | Consumers; RollOps admission |
 | A8 | **Source of truth**: the watched branch, tags, `refs/notes/warden` on the remote | Forge | Repo writers through review; kiln writes only `kiln/*` (`write/write.go:16,23`) |
-| A9 | **The box itself**: the clone and its `.git`, the Go build cache, materialized dependency dirs, the kiln and warden binaries, the launchd plist, the run ledger | Operator's user account | The box user, and only kiln's trusted phases |
+| A9 | **The box itself**: the clone and its `.git`, the Go build cache, materialized dependency dirs, the kiln and warden binaries, the launchd plist, the run ledger | Operator's user account, or the box user's (ADR 0014) | The box user, and only kiln's trusted phases |
 
 ## 2. Data flow and trust boundaries
 
@@ -165,7 +165,8 @@ holds (`isolation_test.go:7`), but it governs *environment variables* and
 | ID | Threat | Actor | Control | Test | Residual S | Residual M | Follow-up |
 |---|---|---|---|---|---|---|---|
 | B2-I1 | Read secrets from the environment | Fork PR author | Denylist scrub + `KILN_ISOLATED=1` (`execx.go:240-305`, `prove.go:181-199`); applied to gate, scan, setup and tasks (`task/task.go:71-76`) | `execx_test.go:79`, `prove_test.go:179,211,461`, `engine_test.go:172` | L/Low · I/High | L/Low · I/High | #132 (split 6a: credential-file paths, DSNs) |
-| B2-I2 | Read secrets from **disk**: App key, cosign key file, `~/.docker/config.json`, `~/.aws`, `0600` token file, warden key | Fork PR author | macOS keychain ACL on the kiln token only (`credstore.go:185-225`). **Linux:** every command of a run without secrets runs under Landlock: it writes only its worktree, a scratch HOME/TMPDIR and the untrusted Go cache, and reads only system and toolchain directories, PATH and the clone's `.git`; never the box user's home (`execx/confine.go`, `confine_linux.go`; split 7) | `confine_linux_test.go` (secret file, `/proc/<kiln>/environ`), run by the required CI job `Landlock` | **L/High (public repo) · I/High** on macOS; L/Low · I/High on Linux with Landlock | **L/High · I/High** on macOS; L/Low · I/High on Linux | **#140** (admission); macOS has no equivalent |
+| B2-I2 | Read the **box's own** secrets from disk: App key, cosign key file or age identity, `~/.docker/config.json`, `0600` token file, warden key (the operator's: B2-I3) | Fork PR author | macOS keychain ACL on the kiln token only (`credstore.go:185-225`). **Linux:** every command of a run without secrets runs under Landlock: it writes only its worktree, a scratch HOME/TMPDIR and the untrusted Go cache, and reads only system and toolchain directories, PATH and the clone's `.git`; never the box user's home (`execx/confine.go`, `confine_linux.go`; split 7) | `confine_linux_test.go` (secret file, `/proc/<kiln>/environ`), run by the required CI job `Landlock` | **L/High (public repo) · I/High** on macOS; L/Low · I/High on Linux with Landlock | **L/High · I/High** on macOS; L/Low · I/High on Linux | **#140** (admission); macOS has no equivalent |
+| B2-I3 | Read the **operator's** credentials: `~/.kube` (production context), `~/.aws`, `~/.config/gcloud`, `~/.azure` (and mint cluster access from them), `~/.ssh`, `~/.config/gh`, the login keychain | Fork PR author; any build step | `KUBECONFIG=/dev/null` for every child stops an accidental fallback only (#181, #225). **Box user** (ADR 0014): the box runs as a dedicated user under a LaunchDaemon with `UserName` (Linux: system unit with `User=`, `ProtectHome=yes`); the operator's home is closed (`chmod 700`), and the migration script checks as the box user that none of these is reachable before the box moves. `kiln doctor` warns about a box that runs as the operator, and as the box user probes every other home. kiln never runs `sudo`: `kiln box install --user` writes the script (`cli/boxuser.go`, `cli/doctor_boxuser.go`). The box user must not use the operator's Docker Desktop, which mounts `/Users` into containers as the operator | `cli/boxuser_test.go`: an untrusted run (scrubbed env, box HOME) reads every planted credential in an open operator home and none in a closed one (mode 000 stands in for another uid's 0700 home: no root in tests); the script's order, valid `sh`, no deletion; the unit never names the operator's home; doctor's warnings | **L/High · I/High** while a box runs as the operator (macOS); **L/Low · I/High** with a box user | L/Low · I/High with a box user | **#227**. Not covered by a test with a real second uid: the script's boundary check and doctor as the box user verify it on the machine |
 | B2-E1 | Plant `.git/hooks/*` or `.git/config` (a filter driver, `credential.helper`, `core.sshCommand`, an include, `url.*.insteadOf`…) in the shared clone or the user's global git config; next push run executes it **with secrets** | Fork PR author | Hooks and fsmonitor off for every git kiln starts (`execx/hardengit.go`, #150). Every run without secrets is watched: `.git/config`, `config.worktree`, `info/attributes`, the global config and the files their includes name are hashed before, and anything changed is restored and fails the run; a trusted or scheduled run refuses to start while an unfinished watch shows a change, on this box or (for the global files) another (`infrastructure/gitguard`, engine `guarded`, #141). On Linux, Landlock also keeps `.git` read-only for those runs (#159) | `cli/gitguard_test.go` (real git: a planted smudge filter, repository and global, never runs in the next push run; red before), `gitguard_test.go`, `engine/gitguard_test.go` | L/Low · I/High | L/Low · I/High | — (#141 closed) |
 | B2-T1 | Poison the shared Go build cache, which a tag's goreleaser build reads | Fork PR author | None: same `GOCACHE` for fork gates (`prove.go:190`) and goreleaser (`boot.go:377`, `goreleaser.go:173`); per user, so across boxes | `gocache_test.go:40` asserts the sharing *as intended* | L/Med · I/High (**exploit untested**) | L/Med · I/High | **#142** |
 | B2-T2 | Same-repo PR writes through hard-linked `node_modules` into the next push build | Repo writer | Fork gets no deps (`materialize.go:38`); same-repo deps are `os.Link` (`materialize.go:142`) | `materialize_test.go:53` (presence only) | L/Low · I/High | L/Med · I/High | **#142** |
@@ -277,7 +278,10 @@ is red before the fix.
 1. **Fork PR code runs as the box user, by default** (B2-E5, B2-I2; #140).
    On a public repository, anyone who opens a PR reaches every on-disk
    credential the box holds. The isolation matrix is correct, but it only
-   governs environment variables.
+   governs environment variables. While the box user is the operator, that
+   includes the operator's cloud and cluster credentials (B2-I3, #227):
+   ADR 0014 moves boxes to their own user, which removes those, not the
+   box's own (ADR 0012 S3).
 2. **Fork to trusted escalation through the shared `.git` or `PATH`** (B2-E1; #141, now fixed: hooks off, config watched and restored, trusted runs refuse on a pending change. B2-E6; #167, now fixed: binaries pinned at boot, user-writable `PATH` directories watched, trusted runs refuse on a planted binary).
    Reproduced with plain git. It turns a no-secrets gate into code that runs
    inside the next publishing run.
@@ -302,6 +306,11 @@ is red before the fix.
 - Exploitation of the Go build cache (B2-T1): the sharing is a fact from the
   code and a test, but planting a cache entry that a release build links has
   not been demonstrated.
+- B2-I3's control rests on the operator's home being closed (0700) to the
+  box user, and on the box not using the operator's Docker Desktop. The
+  migration script and `kiln doctor` run as the box user check the first on
+  the machine; no test runs with a real second uid. The second is
+  documented, not enforced.
 - B2-I2 on macOS and B2-E2 follow from "same uid, no confinement" and haven't
   been run against a live box. On Linux, B2-I2's containment is tested against
   a real kernel in CI, not against a live box. B2-E1 has been reproduced.

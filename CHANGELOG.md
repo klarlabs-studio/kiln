@@ -8,6 +8,23 @@ All notable changes to kiln are documented here. The format follows
 
 ### Added
 
+- **Boxes can run as their own user (#227, ADR 0014).** `kiln box install
+  --user _kiln` writes the privileged steps to move a box off your account
+  as a script for you to review and run with `sudo`; kiln itself never runs
+  `sudo`. The script creates a hidden system user, closes your home
+  (`chmod 700`), checks as that user that none of `~/.kube`, `~/.aws`,
+  `~/.config/gcloud`, `~/.azure`, `~/.ssh`, `~/.config/gh` or your keychains
+  is reachable, and only then moves the box: the old LaunchAgent is set
+  aside, not deleted, and the checkout is copied, not moved. Then a
+  LaunchDaemon with `UserName` starts it (on Linux, a system unit with
+  `User=` and `ProtectHome=yes`). Credential files referred to from your
+  home are installed for the box user. `PATH` entries and a `DOCKER_HOST`
+  in your home are dropped, with a note. `kiln doctor` warns about a box
+  that runs as you or as a user whose HOME holds credentials, and, run as
+  the box user, about any other home's credentials it can reach. `kiln box
+  list` shows who each box runs as. Builds and signing still share the box
+  user (ADR 0012 S3 narrowed, not closed).
+
 - **Tree-keyed reuse tries every published candidate (#216).** When several
   commits share a tree and the proof warden lends first has no note on the
   remote, or a different one, kiln excludes it and asks again, so a published
