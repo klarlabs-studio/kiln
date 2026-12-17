@@ -360,7 +360,7 @@ func TestABoxThatDoesNotTrustTheTeamRefusesAnUpdateAnotherAccepted(t *testing.T)
 	refuses(t, strict, c.link)
 }
 
-// Residual, pinned so that changing it is deliberate (ADR 0012): for a bare
+// Residual, pinned so that changing it is deliberate (ADR 0014): for a bare
 // Mach-O the rule vouches for the signer, not the version. A genuine
 // binary of the same vendor and identifier, put there by an untrusted run
 // (an older release, or a copy), passes as an update. App bundles are

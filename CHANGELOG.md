@@ -75,7 +75,7 @@ All notable changes to kiln are documented here. The format follows
   `kiln box ack-tools` and `kiln box status` list them. Everything else
   still refuses. Nothing changes until a team is named. Records taken by
   earlier versions refuse until they are re-taken. See
-  [ADR 0012](docs/adr/0012-a-vendor-signed-update-is-not-a-planted-tool.md).
+  [ADR 0014](docs/adr/0014-a-vendor-signed-update-is-not-a-planted-tool.md).
 - **A gate that oversubscribes the machine by itself is no longer retried
   every hour.** Kiln could not tell load the gate caused from other work, so a
   gate whose own parallelism took the machine past `KILN_OVERSUBSCRIBED_LOAD`

@@ -1,4 +1,4 @@
-# ADR 0012: A vendor-signed update is not a planted tool
+# ADR 0014: A vendor-signed update is not a planted tool
 
 - Status: proposed (2026-12-17); revised the same day after two security
   reviews

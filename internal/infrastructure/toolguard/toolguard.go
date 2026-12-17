@@ -34,7 +34,7 @@
 // directory, by cdhash, as notarized, hardened and signed by that team
 // under the recorded identifier; an app bundle may not go back to an older
 // version. It is then recorded in place of the old one. Everything else
-// still refuses (#224, ADR 0012).
+// still refuses (#224, ADR 0014).
 //
 // The structural fix is to run untrusted builds in a disposable VM (Lima),
 // with the host signing only the digest the VM produced: then there is no
