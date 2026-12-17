@@ -32,9 +32,13 @@ type Guard struct {
 // New builds a guard with the default state directory.
 func New() *Guard { return &Guard{} }
 
+// entry is one watched path as it was: its type from Lstat, never what a
+// symlink points at (a dangling link is not absent), a symlink's target,
+// and the hash of the content git would read there.
 type entry struct {
 	Exists bool        `json:"exists"`
 	Mode   fs.FileMode `json:"mode"`
+	Link   string      `json:"link,omitempty"`
 	Hash   string      `json:"sha256,omitempty"`
 	body   []byte
 }
@@ -141,10 +145,16 @@ func (w *watch) Finish() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Every path is restored that can be; the record stays when any could
+	// not, so trusted runs refuse until the operator looks.
+	var failed []error
 	for _, path := range changed {
 		if err := w.snap[path].restore(path); err != nil {
-			return changed, fmt.Errorf("gitguard: restore %s: %w", path, err)
+			failed = append(failed, fmt.Errorf("gitguard: restore %s: %w", path, err))
 		}
+	}
+	if len(failed) > 0 {
+		return changed, errors.Join(failed...)
 	}
 	if err := os.Remove(w.record); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return changed, fmt.Errorf("gitguard: %w", err)
@@ -152,18 +162,74 @@ func (w *watch) Finish() ([]string, error) {
 	return changed, nil
 }
 
+// restore puts path back as it was, never through a symlink and never
+// half-written: the old state is built beside it and renamed over it.
+//
+// A watched symlink whose target's content changed is not restored: that
+// would write through the link into a file the operator keeps elsewhere.
+// The caller reports it, and the pending record stops trusted runs.
 func (e entry) restore(path string) error {
+	now, err := read(path)
+	if err != nil {
+		return err
+	}
 	if !e.Exists {
-		err := os.Remove(path)
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil
+		return removeAny(path)
+	}
+	switch {
+	case e.Mode.Type() == fs.ModeSymlink:
+		if now.Mode.Type() == fs.ModeSymlink && now.Link == e.Link {
+			return fmt.Errorf("the file %s links to (%s) changed; kiln does not write through a link, review and restore it",
+				path, e.Link)
 		}
+		return replace(path, func(tmp string) error { return os.Symlink(e.Link, tmp) })
+	case e.Mode.IsRegular():
+		return replace(path, func(tmp string) error {
+			return os.WriteFile(tmp, e.body, e.Mode.Perm()) //nolint:gosec // restoring kiln's own snapshot
+		})
+	default:
+		return fmt.Errorf("%s was a %s, which kiln does not restore", path, e.Mode.Type())
+	}
+}
+
+// removeAny removes whatever stands at path, a planted directory included.
+func removeAny(path string) error {
+	info, err := os.Lstat(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return err
+	case info.IsDir():
+		return os.RemoveAll(path)
+	}
+	return os.Remove(path)
+}
+
+// replace makes a temporary sibling of path with build, then renames it over
+// path, which a rename replaces without following.
+func replace(path string, build func(tmp string) error) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".kiln-restore-*")
+	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, e.body, e.Mode.Perm())
+	tmp := f.Name()
+	_ = f.Close()
+	_ = os.Remove(tmp)
+	defer func() { _ = os.Remove(tmp) }()
+	if err := build(tmp); err != nil {
+		return err
+	}
+	if info, err := os.Lstat(path); err == nil && info.IsDir() {
+		if err := os.RemoveAll(path); err != nil {
+			return err
+		}
+	}
+	return os.Rename(tmp, path)
 }
 
 // changed lists the watched paths whose state is not what was recorded,
@@ -175,7 +241,7 @@ func (s snapshot) changed() ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		if now.Exists != was.Exists || now.Hash != was.Hash {
+		if now.Exists != was.Exists || now.Mode.Type() != was.Mode.Type() || now.Link != was.Link || now.Hash != was.Hash {
 			out = append(out, path)
 		}
 	}
@@ -204,22 +270,33 @@ func take(paths []string) (snapshot, error) {
 }
 
 func read(path string) (entry, error) {
-	info, err := os.Stat(path)
+	info, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return entry{}, nil
 	}
 	if err != nil {
 		return entry{}, fmt.Errorf("gitguard: %w", err)
 	}
-	if info.IsDir() {
-		return entry{}, fmt.Errorf("gitguard: %s is a directory", path)
+	e := entry{Exists: true, Mode: info.Mode()}
+	switch {
+	case info.Mode().Type() == fs.ModeSymlink:
+		if e.Link, err = os.Readlink(path); err != nil {
+			return entry{}, fmt.Errorf("gitguard: %w", err)
+		}
+	case !info.Mode().IsRegular():
+		// A directory, fifo or device where git reads a file: recorded by
+		// its type, so it differs from anything else.
+		return e, nil
 	}
+	// What git reads there: a symlink's target, whose content can change
+	// without the link changing.
 	body, err := os.ReadFile(path) //nolint:gosec // a git config file kiln watches
-	if err != nil {
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return entry{}, fmt.Errorf("gitguard: %w", err)
 	}
 	sum := sha256.Sum256(body)
-	return entry{Exists: true, Mode: info.Mode(), Hash: hex.EncodeToString(sum[:]), body: body}, nil
+	e.Hash, e.body = hex.EncodeToString(sum[:]), body
+	return e, nil
 }
 
 // watched are the files whose configuration a trusted run's git reads
