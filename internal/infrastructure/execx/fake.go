@@ -3,6 +3,7 @@ package execx
 import (
 	"context"
 	"fmt"
+	"io"
 	"strings"
 	"sync"
 )
@@ -101,6 +102,14 @@ func (f *Fake) Run(ctx context.Context, c Cmd) (Result, error) {
 		return Result{}, resp.Err
 	}
 	res := Result{Stdout: resp.Stdout, Stderr: resp.Stderr, ExitCode: resp.ExitCode}
+	if c.SensitiveStdout {
+		// As the System runner does: the secret goes to the caller's writer
+		// and nowhere a log or an error could keep it.
+		if c.Stdout != nil {
+			_, _ = io.WriteString(c.Stdout, resp.Stdout)
+		}
+		res.Stdout, resp.Stdout = "", ""
+	}
 	if resp.ExitCode != 0 {
 		return res, &ExitError{
 			Cmd: c.String(), Code: resp.ExitCode,

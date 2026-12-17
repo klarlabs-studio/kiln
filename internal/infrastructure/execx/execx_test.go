@@ -84,6 +84,7 @@ func TestScrubRemovesCredentials(t *testing.T) {
 		// Built from parts: a literal NAME=value pair reads as a committed
 		// credential to a scanner (#156). What Scrub sees is the same.
 		envPair("KILN_TRUSTED_KEYS", "AAAA"),
+		envPair("KILN_SIGNING_IDENTITY", "keychain:armada"),
 		envPair("MY_APP_"+"SECRET", "hunter"+"2"),
 		envPair("REGISTRY_"+"PASSWORD", "hunter"+"2"),
 		envPair("AWS_SECRET_"+"ACCESS_KEY", "xxx"),

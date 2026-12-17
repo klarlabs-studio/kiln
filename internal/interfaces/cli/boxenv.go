@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"go.klarlabs.de/kiln/internal/infrastructure/signingkey"
 	"go.klarlabs.de/kiln/internal/infrastructure/toolguard"
 )
 
@@ -28,6 +29,10 @@ import (
 // would make a schedule that plans forever and publishes nothing.
 var carried = []string{
 	"KILN_COSIGN_KEY",
+	// A keychain account name, not the identity (ADR 0012).
+	"KILN_SIGNING_IDENTITY",
+	// The public key the box may sign with; public.
+	"KILN_SIGNING_KEY_FINGERPRINT",
 	"KILN_COSIGN_SIGNING_CONFIG",
 	"KILN_COSIGN_TRUSTED_ROOT",
 	"KILN_TRUSTED_KEYS",
@@ -63,12 +68,25 @@ var carried = []string{
 func carriedEnv() map[string]string {
 	out := map[string]string{}
 	for _, k := range carried {
-		if v, ok := os.LookupEnv(k); ok && v != "" {
+		if v, ok := os.LookupEnv(k); ok && v != "" && !signingkey.HoldsIdentity(v) {
 			out[k] = v
 		}
 	}
 	if v, ok := os.LookupEnv("COSIGN_PASSWORD"); ok && v == "" {
 		out["COSIGN_PASSWORD"] = ""
+	}
+	return out
+}
+
+// withheldIdentity names the carried variables install left out because
+// their value holds an age identity (ADR 0012, review S-4): the unit is a
+// plain-text file. Names only, never the values.
+func withheldIdentity() []string {
+	var out []string
+	for _, k := range carried {
+		if v, ok := os.LookupEnv(k); ok && signingkey.HoldsIdentity(v) {
+			out = append(out, k)
+		}
 	}
 	return out
 }

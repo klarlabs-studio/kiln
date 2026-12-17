@@ -1,0 +1,2 @@
+kiln sopsage test fixture: placeholder plaintext, not a key
+second line
