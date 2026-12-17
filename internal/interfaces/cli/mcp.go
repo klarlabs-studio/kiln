@@ -15,7 +15,6 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/lock"
 	"go.klarlabs.de/kiln/internal/infrastructure/publish"
 	"go.klarlabs.de/kiln/internal/infrastructure/store"
-	"go.klarlabs.de/kiln/internal/infrastructure/worktree"
 	"go.klarlabs.de/kiln/internal/interfaces/mcpsrv"
 	"go.klarlabs.de/kiln/internal/version"
 )
@@ -188,14 +187,13 @@ func (f *facade) Run(ctx context.Context, in mcpsrv.RunRequest) (mcpsrv.RunOutpu
 	// An agent asks for a build; the clone says what the build is. A push
 	// or tag claim the clone does not bear out is refused, as kilnd refuses
 	// it (boot.CheckClaim).
-	claimedRef, err := d.CheckClaim(ctx, in.Event, in.Ref, in.SHA)
+	claim, err := d.CheckClaim(ctx, in.Event, in.Ref, in.SHA)
 	if err != nil {
 		return mcpsrv.RunOutput{}, err
 	}
-	sha, err := worktree.ResolveSHA(ctx, d.Runner, d.Dir, in.SHA)
-	if err != nil {
-		return mcpsrv.RunOutput{}, err
-	}
+	// The commit the claim was checked for: in.SHA resolved again could
+	// name another commit by now (#220 review B2).
+	sha, claimedRef := claim.SHA, claim.Ref
 
 	fork := in.Fork
 	if !fork && in.Event == isolation.EventPullRequest {

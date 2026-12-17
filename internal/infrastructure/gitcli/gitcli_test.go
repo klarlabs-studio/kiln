@@ -7,6 +7,7 @@ import (
 
 	"go.klarlabs.de/kiln/internal/gittest"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
+	"go.klarlabs.de/kiln/internal/infrastructure/remoteref"
 )
 
 // A repository with many open pull requests must not put them all on one
@@ -48,7 +49,8 @@ func TestRemotePullRefsListsOnlyPullHeads(t *testing.T) {
 	upstream.Git("update-ref", "refs/heads/feature/refs/pull/9/head", sha)
 	local := upstream.Clone(t)
 
-	refs, err := New(execx.NewSystem()).RemotePullRefs(t.Context(), local.Dir, "origin")
+	g := &Git{Runner: execx.NewSystem(), Remote: remoteref.Remote{Name: "origin", URL: upstream.Dir, Runner: execx.NewSystem()}}
+	refs, err := g.RemotePullRefs(t.Context(), local.Dir, "origin")
 	if err != nil {
 		t.Fatal(err)
 	}

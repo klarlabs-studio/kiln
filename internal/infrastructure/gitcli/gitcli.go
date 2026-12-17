@@ -27,6 +27,9 @@ const PullRefNamespace = "refs/kiln/pr/"
 // Git implements ports.Git over the git command line.
 type Git struct {
 	Runner execx.Runner
+	// Remote is the watched remote as boot pinned it. HeadSHA, Tags and
+	// RemotePullRefs ask it, never the clone (#220); unset, they fail.
+	Remote remoteref.Remote
 }
 
 // New returns a Git backed by the given runner.
@@ -54,7 +57,7 @@ func (g *Git) Fetch(ctx context.Context, dir, remote string, refspecs ...string)
 // (#220). The commit must be in the clone already: the fetch brought it.
 func (g *Git) HeadSHA(ctx context.Context, dir, remote, branch string) (string, error) {
 	ref := "refs/heads/" + branch
-	sha, found, err := remoteref.Tip(ctx, g.Runner, dir, remote, ref)
+	sha, found, err := g.Remote.Tip(ctx, remote, ref)
 	switch {
 	case err != nil:
 		return "", fmt.Errorf("gitcli: resolve %s/%s: %w", remote, branch, err)
@@ -71,7 +74,7 @@ func (g *Git) HeadSHA(ctx context.Context, dir, remote, branch string) (string, 
 // listing the clone's refs/tags, where an untrusted run can plant or move one
 // (#220). A tag whose commit the clone lacks is left for a later tick.
 func (g *Git) Tags(ctx context.Context, dir, remote string) ([]ports.Ref, error) {
-	refs, err := remoteref.List(ctx, g.Runner, dir, remote, "refs/tags/*")
+	refs, err := g.Remote.List(ctx, remote, "refs/tags/*")
 	if err != nil {
 		return nil, fmt.Errorf("gitcli: list tags: %w", err)
 	}
@@ -153,28 +156,21 @@ func (g *Git) PullRefs(ctx context.Context, dir string) ([]ports.Ref, error) {
 	return out, nil
 }
 
-func (g *Git) RemotePullRefs(ctx context.Context, dir, remote string) ([]ports.Ref, error) {
-	res, err := g.Runner.Run(ctx, execx.Cmd{
-		Name: "git",
-		Args: []string{"ls-remote", remote, "refs/pull/*/head"},
-		Dir:  dir,
-	})
+// RemotePullRefs asks the pinned remote for its pull request heads. It
+// decides which commit a pull request's job builds (#220), so it goes
+// through remoteref like every other trusted ask: the pinned URL, object
+// ids checked, and only refs/pull/<N>/head itself.
+func (g *Git) RemotePullRefs(ctx context.Context, _, remote string) ([]ports.Ref, error) {
+	refs, err := g.Remote.List(ctx, remote, "refs/pull/*")
 	if err != nil {
 		return nil, fmt.Errorf("gitcli: list remote pull request refs: %w", err)
 	}
-
 	var out []ports.Ref
-	for line := range strings.SplitSeq(res.Output(), "\n") {
-		sha, ref, ok := strings.Cut(strings.TrimSpace(line), "\t")
-		if !ok {
+	for _, r := range refs {
+		if _, err := pullNumber(r.Name); err != nil {
 			continue
 		}
-		// ls-remote matches a pattern against the tail of a ref, so be exact
-		// about the shape rather than trust the glob.
-		if _, err := pullNumber(ref); err != nil {
-			continue
-		}
-		out = append(out, ports.Ref{Name: ref, SHA: sha})
+		out = append(out, ports.Ref{Name: r.Name, SHA: r.SHA})
 	}
 	return out, nil
 }

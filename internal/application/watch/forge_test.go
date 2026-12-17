@@ -11,7 +11,6 @@ import (
 
 	"go.klarlabs.de/kiln/internal/domain/forge"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
-	"go.klarlabs.de/kiln/internal/infrastructure/gitcli"
 )
 
 // fakeForge is what a concrete *github.Client could not be: substitutable.
@@ -161,7 +160,7 @@ func TestWithATokenOnlyTheOpenPullRequestsAreFetched(t *testing.T) {
 	recorder.On("git", execx.Response{Fn: func(c execx.Cmd) (execx.Result, error) {
 		return execx.NewSystem().Run(t.Context(), c)
 	}})
-	f.watcher.Git = gitcli.New(recorder)
+	f.watcher.Git = f.git(recorder)
 
 	res, err := f.watcher.Once(t.Context(), true)
 	if err != nil {

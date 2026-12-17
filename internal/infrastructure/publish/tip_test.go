@@ -8,6 +8,8 @@ import (
 	"go.klarlabs.de/kiln/internal/domain/config"
 	"go.klarlabs.de/kiln/internal/gittest"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
+	"go.klarlabs.de/kiln/internal/infrastructure/obs"
+	"go.klarlabs.de/kiln/internal/infrastructure/remoteref"
 )
 
 // :latest and semver follow only the branch's current tip (#144). A push
@@ -46,8 +48,7 @@ func TestMovableIsTheTipOrATag(t *testing.T) {
 	head := repo.Commit("second", "a.txt", "2\n")
 	repo.Tag("v1.0.0")
 	// The remote the tip is asked of (#220): the repository itself.
-	repo.Git("remote", "add", "origin", repo.Dir)
-	run := execx.NewSystem()
+	tips := remoteref.Remote{Name: "origin", URL: repo.Dir, Runner: execx.NewSystem()}
 
 	tests := []struct {
 		name, sha, ref string
@@ -60,7 +61,7 @@ func TestMovableIsTheTipOrATag(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := movable(t.Context(), run, repo.Dir, "origin", tt.sha, tt.ref); got != tt.want {
+			if got := movable(t.Context(), tips, obs.Discard(), "origin", tt.sha, tt.ref); got != tt.want {
 				t.Errorf("movable = %v, want %v", got, tt.want)
 			}
 		})
@@ -70,7 +71,7 @@ func TestMovableIsTheTipOrATag(t *testing.T) {
 // #220: :latest and the version tags move for the branch's tip. Read from the
 // clone, an untrusted run that pointed refs/heads/main and origin/main at a
 // commit of its own made a push build of that commit move them. The tip is
-// the remote's; no answer from the remote moves nothing.
+// the pinned remote's; no answer from it moves nothing.
 func TestMovableAsksTheRemoteForTheTip(t *testing.T) {
 	upstream := gittest.New(t)
 	tip := upstream.Commit("first", "a.txt", "1\n")
@@ -78,19 +79,21 @@ func TestMovableAsksTheRemoteForTheTip(t *testing.T) {
 	planted := strings.TrimSpace(box.Git("commit-tree", tip+"^{tree}", "-p", tip, "-m", "planted by a gate"))
 	box.Git("update-ref", "refs/heads/main", planted)
 	box.Git("update-ref", "refs/remotes/origin/main", planted)
-	run := execx.NewSystem()
+	tips := remoteref.Remote{Name: "origin", URL: upstream.Dir, Runner: execx.NewSystem()}
+	ctx, log := t.Context(), obs.Discard()
 
-	if movable(t.Context(), run, box.Dir, "origin", planted, "refs/heads/main") {
+	if movable(ctx, tips, log, "origin", planted, "refs/heads/main") {
 		t.Error("the planted commit moves :latest")
 	}
-	if !movable(t.Context(), run, box.Dir, "origin", tip, "refs/heads/main") {
+	if !movable(ctx, tips, log, "origin", tip, "refs/heads/main") {
 		t.Error("the remote's tip does not move :latest")
 	}
-	if movable(t.Context(), run, box.Dir, "", tip, "refs/heads/main") {
-		t.Error("with no remote to ask, :latest moved")
+	if movable(ctx, remoteref.Remote{}, log, "origin", tip, "refs/heads/main") {
+		t.Error("with no pinned remote, :latest moved")
 	}
-	box.Git("remote", "set-url", "origin", box.Dir+"/unreachable")
-	if movable(t.Context(), run, box.Dir, "origin", tip, "refs/heads/main") {
+	gone := tips
+	gone.URL = upstream.Dir + "/unreachable"
+	if movable(ctx, gone, log, "origin", tip, "refs/heads/main") {
 		t.Error("with an unreachable remote, :latest moved")
 	}
 }

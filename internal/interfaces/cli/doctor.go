@@ -23,7 +23,6 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 	"go.klarlabs.de/kiln/internal/infrastructure/policyfile"
 	"go.klarlabs.de/kiln/internal/infrastructure/publish"
-	"go.klarlabs.de/kiln/internal/infrastructure/remoteref"
 	"go.klarlabs.de/kiln/internal/infrastructure/signingkey"
 	"go.klarlabs.de/kiln/internal/infrastructure/task"
 	"go.klarlabs.de/kiln/internal/infrastructure/worktree"
@@ -512,7 +511,7 @@ func keyCommit(ctx context.Context, deps *boot.Deps) (sha, where string) {
 		branch = "main"
 	}
 	ref := "refs/heads/" + branch
-	tip, found, err := remoteref.Tip(ctx, deps.Runner, deps.Dir, remote, ref)
+	tip, found, err := deps.Remote.Tip(ctx, remote, ref)
 	if err != nil || !found {
 		return "HEAD", "HEAD (" + remote + " could not be asked for " + ref + ")"
 	}

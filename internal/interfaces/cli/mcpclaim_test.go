@@ -2,11 +2,15 @@ package cli
 
 import (
 	"context"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/boot"
 	"go.klarlabs.de/kiln/internal/domain/isolation"
+	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 	"go.klarlabs.de/kiln/internal/interfaces/mcpsrv"
 )
 
@@ -91,5 +95,49 @@ func TestMCPPushClaimsIgnoreRefsRewrittenInTheClone(t *testing.T) {
 	}
 	if _, err := deps.CheckClaim(t.Context(), isolation.EventPush, "", tip); err != nil {
 		t.Errorf("the remote's tip was refused: %v", err)
+	}
+}
+
+// moveAfterAsk is the remote's runner with a gate beside it: right after the
+// claim's ask, move runs once.
+type moveAfterAsk struct {
+	execx.Runner
+	once sync.Once
+	move func()
+}
+
+func (m *moveAfterAsk) Run(ctx context.Context, c execx.Cmd) (execx.Result, error) {
+	res, err := m.Runner.Run(ctx, c)
+	if slices.Contains(c.Args, "ls-remote") {
+		m.once.Do(m.move)
+	}
+	return res, err
+}
+
+// #220 review B2 on the MCP surface: kiln_run with sha "main" was checked for
+// the commit main named then, and built whatever main named a moment later.
+func TestMCPBuildsTheCommitItsClaimWasCheckedFor(t *testing.T) {
+	upstream := repoWith(t, "")
+	tip := upstream.Head()
+	box := upstream.Clone(t)
+	t.Chdir(box.Dir)
+	t.Setenv("KILN_MCP_ALLOW_RUN", "1")
+	deps, err := boot.Build(t.Context(), boot.Options{Dir: box.Dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	planted := strings.TrimSpace(box.Git("commit-tree", tip+"^{tree}", "-p", tip, "-m", "planted by a gate"))
+	deps.Remote.Runner = &moveAfterAsk{Runner: deps.Remote.Runner, move: func() {
+		box.Git("update-ref", "refs/heads/main", planted)
+	}}
+	var built []string
+	deps.Engine.Prover = ports.ProveFunc(func(_ context.Context, r ports.ProveRequest) error {
+		built = append(built, r.SHA)
+		return nil
+	})
+	f := &facade{deps: deps}
+	_, _ = f.Run(t.Context(), mcpsrv.RunRequest{SHA: "main", Event: isolation.EventPush})
+	if len(built) != 1 || built[0] != tip {
+		t.Errorf("built %v, want only %s, the commit the claim was checked for (planted: %s)", built, tip, planted)
 	}
 }

@@ -26,6 +26,7 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/attest"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 	"go.klarlabs.de/kiln/internal/infrastructure/obs"
+	"go.klarlabs.de/kiln/internal/infrastructure/remoteref"
 	"go.klarlabs.de/kiln/internal/infrastructure/signingkey"
 	"go.klarlabs.de/kiln/internal/infrastructure/worktree"
 )
@@ -40,6 +41,9 @@ var ErrToolMissing = errors.New("required tool missing")
 type Docker struct {
 	Runner execx.Runner
 	Log    ports.Logger
+	// Tips is the watched remote as boot pinned it. A branch build moves
+	// :latest and the version tags only for its tip (#144, #220).
+	Tips remoteref.Remote
 	// Docker and Cosign are the binary names, overridable for testing and for
 	// podman-compatible shims.
 	Docker string
@@ -110,7 +114,7 @@ func (d *Docker) Publish(ctx context.Context, req ports.PublishRequest) (ports.P
 		}
 	}
 
-	plan, err := BuildPlan(req.Artifact, req.SHA, req.Ref, movable(ctx, d.Runner, req.RepoDir, req.Remote, req.SHA, req.Ref))
+	plan, err := BuildPlan(req.Artifact, req.SHA, req.Ref, movable(ctx, d.Tips, d.Log, req.Remote, req.SHA, req.Ref))
 	if err != nil {
 		return ports.PublishResult{}, err
 	}

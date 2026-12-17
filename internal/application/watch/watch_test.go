@@ -22,6 +22,7 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/github"
 	"go.klarlabs.de/kiln/internal/infrastructure/lock"
 	"go.klarlabs.de/kiln/internal/infrastructure/obs"
+	"go.klarlabs.de/kiln/internal/infrastructure/remoteref"
 	"go.klarlabs.de/kiln/internal/infrastructure/store"
 	"go.klarlabs.de/kiln/internal/infrastructure/worktree"
 )
@@ -70,11 +71,14 @@ func newFixtureOf(t *testing.T, upstream *gittest.Repo) *fixture {
 		Locks:     lock.NewLocks(),
 		Engine:    eng,
 		Store:     f.store,
-		Git:       gitcli.New(execx.NewSystem()),
-		Log:       obs.Discard(),
-		Dir:       local.Dir,
-		Repo:      "klarlabs-studio/kiln",
-		Pipeline:  defaultPipeline(t),
+		// The remote pinned as boot pins it (#220).
+		Git: &gitcli.Git{Runner: execx.NewSystem(), Remote: remoteref.Remote{
+			Name: "origin", URL: upstream.Dir, Runner: execx.NewSystem(),
+		}},
+		Log:      obs.Discard(),
+		Dir:      local.Dir,
+		Repo:     "klarlabs-studio/kiln",
+		Pipeline: defaultPipeline(t),
 		// Retry backoff is exercised by fortify's own tests; here it would only
 		// add seconds to every negative case.
 		FetchAttempts: 1,
@@ -567,7 +571,7 @@ func TestMissingPullRefsAreNotFatal(t *testing.T) {
 	fake.On("git fetch --prune --quiet origin +refs/pull", execx.Response{
 		ExitCode: 128, Stderr: "couldn't find remote ref refs/pull/*/head",
 	})
-	f.watcher.Git = gitcli.New(fake)
+	f.watcher.Git = f.git(fake)
 
 	res, err := f.watcher.Once(t.Context(), true)
 	if err != nil {
@@ -702,4 +706,9 @@ func (f *fixture) alreadyWatching(t *testing.T) {
 	if err := SaveBaseline(f.watcher.Dir, &Baseline{Tags: map[string]string{}}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// git is the fixture's git over runner, asking the same pinned remote.
+func (f *fixture) git(runner execx.Runner) *gitcli.Git {
+	return &gitcli.Git{Runner: runner, Remote: f.watcher.Git.(*gitcli.Git).Remote}
 }

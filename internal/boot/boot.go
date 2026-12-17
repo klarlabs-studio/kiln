@@ -37,6 +37,7 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/prove"
 	"go.klarlabs.de/kiln/internal/infrastructure/provenance"
 	"go.klarlabs.de/kiln/internal/infrastructure/publish"
+	"go.klarlabs.de/kiln/internal/infrastructure/remoteref"
 	"go.klarlabs.de/kiln/internal/infrastructure/runnerid"
 	"go.klarlabs.de/kiln/internal/infrastructure/service"
 	"go.klarlabs.de/kiln/internal/infrastructure/signingkey"
@@ -85,11 +86,14 @@ type Deps struct {
 	// Never handed to the prover or tasks: the gate runs repository and
 	// dependency code, which must not hold a token.
 	GitRunner execx.Runner
-	Store     *store.File
-	GitHub    *github.Client
-	Checks    ports.Reporter
-	Engine    *engine.Engine
-	Log       ports.Logger
+	// Remote is the watched remote, its URL pinned at boot: every trusted
+	// decision about which commit a branch or tag names asks it (#220).
+	Remote remoteref.Remote
+	Store  *store.File
+	GitHub *github.Client
+	Checks ports.Reporter
+	Engine *engine.Engine
+	Log    ports.Logger
 
 	// output is where subprocess output goes for requests built from this
 	// graph. Unexported so surfaces read it through Output() rather than
@@ -193,6 +197,11 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 	}
 	deps.GitHub = buildClient(env, deps.Repo, app, log)
 	deps.GitRunner = gitcred.WithToken(runner, gitToken(env, app))
+	deps.Remote = pinRemote(ctx, runner, deps.GitRunner, dir, pipeline.Watch.Remote, env.Repository)
+	if deps.Remote.Err != nil {
+		log.Warn("no remote URL pinned: push and tag claims are refused and :latest does not move",
+			"remote", deps.Remote.Name, "err", deps.Remote.Err)
+	}
 	notes := provenance.NewNotes(deps.GitRunner)
 	deps.Checks = buildReporter(deps.GitHub, log)
 
@@ -203,7 +212,7 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 	prover := buildProver(env, runner)
 	deps.Engine = engine.New(engine.Engine{
 		Prover:           prover,
-		Publisher:        buildPublisher(env, runner, log),
+		Publisher:        buildPublisher(env, runner, log, deps.Remote),
 		ReleasePublisher: buildReleasePublisher(ctx, env, runner, deps.GitHub, log),
 		KilnVersion:      version.Version,
 		ToolVersions:     toolVersions(ctx, runner, env),
@@ -250,7 +259,7 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		log.Info("KILN_PROOF_KEY=tree: a trusted proof of an identical tree, policy, toolchain and runner "+
 			"stands in for the gate", "trusted_keys", len(env.TrustedKeys))
 	}
-	wirePipelineSource(deps.Engine, env, runner, opts.PipelinePath, log, deps.Dir)
+	wirePipelineSource(deps.Engine, env, runner, deps.Remote, opts.PipelinePath, log, deps.Dir)
 
 	// The engine does not know about Options.Output; surfaces attach it per
 	// request. Recording it here keeps the plumbing in one place.
@@ -265,9 +274,10 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 // named with --pipeline pins every run to that file, unless the box opted
 // in to commit pipelines outright.
 func wirePipelineSource(
-	eng *engine.Engine, env envconfig.Env, runner execx.Runner, named string, log ports.Logger, dir string,
+	eng *engine.Engine, env envconfig.Env, runner execx.Runner, remote remoteref.Remote,
+	named string, log ports.Logger, dir string,
 ) {
-	eng.Checkout = pipelinefile.Checkout{Runner: runner, Path: named}
+	eng.Checkout = pipelinefile.Checkout{Runner: runner, Path: named, Remote: remote}
 	eng.CommitPipeline = pipelinefile.AtCommit{Runner: runner}
 	switch {
 	case env.PipelineFromCommit():
@@ -403,11 +413,12 @@ func buildReporter(c *github.Client, log ports.Logger) ports.Reporter {
 // buildPublisher honours KILN_DRY. The dry publisher is a rehearsal that
 // reports a placeholder digest and Signed=false, so nothing downstream can
 // mistake it for a real artifact.
-func buildPublisher(env envconfig.Env, runner execx.Runner, log ports.Logger) ports.Publisher {
+func buildPublisher(env envconfig.Env, runner execx.Runner, log ports.Logger, remote remoteref.Remote) ports.Publisher {
 	if env.Dry {
 		return publish.NewDry(log)
 	}
 	d := publish.NewDocker(runner, log)
+	d.Tips = remote
 	d.SigningKey = env.CosignKey
 	if keys := repositoryKey(env, runner); keys != nil {
 		d.SigningKey, d.Keys = "", keys

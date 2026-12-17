@@ -261,7 +261,7 @@ func newWatcher(deps *boot.Deps, branchesOnly bool) *watch.Watcher {
 	return &watch.Watcher{
 		Engine:       deps.Engine,
 		Store:        deps.Store,
-		Git:          gitcli.New(deps.GitRunner),
+		Git:          &gitcli.Git{Runner: deps.GitRunner, Remote: deps.Remote},
 		Forge:        deps.GitHub,
 		Log:          deps.Log,
 		Output:       deps.Output(),

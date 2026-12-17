@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"go.klarlabs.de/kiln/internal/domain/isolation"
-	"go.klarlabs.de/kiln/internal/infrastructure/remoteref"
 	"go.klarlabs.de/kiln/internal/infrastructure/worktree"
 )
 
@@ -28,8 +27,18 @@ func refusedClaim(format string, args ...any) error {
 	return &ClaimError{Refused: true, msg: fmt.Sprintf(format, args...)}
 }
 
+// Claim is a granted claim: the ref the run is recorded under, and the full
+// object id of the commit the claim was checked for. The run builds exactly
+// that commit. A caller that resolved the commit-ish again would read refs a
+// concurrent gate can retarget between the check and the build (#220 review
+// B2): `--sha main` checked as the remote's tip could build a planted commit.
+type Claim struct {
+	Ref string
+	SHA string
+}
+
 // CheckClaim decides whether a remote caller's push or tag claim is true of the
-// clone, and returns the ref the run is recorded under.
+// remote, and returns the claim the run is built from.
 //
 // The event decides the policy: push and tag get the operator's secrets,
 // publish and the provenance skip. A bearer token proves who may ask for a
@@ -44,14 +53,22 @@ func refusedClaim(format string, args ...any) error {
 //   - tag: the remote's tag the ref names peels to the commit.
 //
 // A pull request claims nothing; its trust is the fork decision.
-func (d *Deps) CheckClaim(ctx context.Context, event isolation.Event, ref, commitish string) (string, error) {
-	if event == isolation.EventPullRequest {
-		return ref, nil
-	}
+func (d *Deps) CheckClaim(ctx context.Context, event isolation.Event, ref, commitish string) (Claim, error) {
 	sha, err := worktree.ResolveSHA(ctx, d.Runner, d.Dir, commitish)
 	if err != nil {
-		return "", badClaim("resolve %s: %v", commitish, err)
+		return Claim{}, badClaim("resolve %s: %v", commitish, err)
 	}
+	if event == isolation.EventPullRequest {
+		return Claim{Ref: ref, SHA: sha}, nil
+	}
+	ref, err = d.checkClaim(ctx, event, ref, sha)
+	if err != nil {
+		return Claim{}, err
+	}
+	return Claim{Ref: ref, SHA: sha}, nil
+}
+
+func (d *Deps) checkClaim(ctx context.Context, event isolation.Event, ref, sha string) (string, error) {
 
 	watched, remote := d.Pipeline.Watch.Ref, d.Pipeline.Watch.Remote
 	if watched == "" {
@@ -72,7 +89,7 @@ func (d *Deps) CheckClaim(ctx context.Context, event isolation.Event, ref, commi
 		}
 		// The tip, not any ancestor: rebuilding an old commit as a push
 		// would re-sign it and move :latest back to it (#144).
-		tip, found, err := remoteref.Tip(ctx, d.Runner, d.Dir, remote, ref)
+		tip, found, err := d.Remote.Tip(ctx, remote, ref)
 		switch {
 		case err != nil:
 			return "", refusedClaim("%s could not be asked for the tip of %s; push authority is not granted: %v",
@@ -90,7 +107,7 @@ func (d *Deps) CheckClaim(ctx context.Context, event isolation.Event, ref, commi
 		if !ok || tag == "" {
 			return "", badClaim("a tag run names its tag: ref %q is not refs/tags/<tag>", ref)
 		}
-		tagged, found, err := remoteref.Tip(ctx, d.Runner, d.Dir, remote, ref)
+		tagged, found, err := d.Remote.Tip(ctx, remote, ref)
 		switch {
 		case err != nil:
 			return "", refusedClaim("%s could not be asked for tag %s; tag authority is not granted: %v", remote, tag, err)
@@ -102,4 +119,18 @@ func (d *Deps) CheckClaim(ctx context.Context, event isolation.Event, ref, commi
 		return ref, nil
 	}
 	return "", badClaim("event %q has no claim kilnd can check", event)
+}
+
+// IsObjectID reports whether s is a full SHA-1 or SHA-256 object id in hex:
+// a name no ref can retarget.
+func IsObjectID(s string) bool {
+	if len(s) != 40 && len(s) != 64 {
+		return false
+	}
+	for _, c := range s {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }

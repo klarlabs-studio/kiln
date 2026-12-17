@@ -20,6 +20,9 @@ type Checkout struct {
 	// Path is a pipeline file the operator named (--pipeline). Empty reads
 	// the checkout's `.kiln.yaml`.
 	Path string
+	// Remote is the watched remote as boot pinned it: OnRef and Behind ask
+	// it for the branch's tip (#220).
+	Remote remoteref.Remote
 }
 
 // Pipeline implements ports.BoxCheckout.
@@ -109,7 +112,7 @@ func (c Checkout) Behind(ctx context.Context, repoDir, remote, branch string) (i
 // checkout's pipeline (ADR 0009).
 func (c Checkout) tracking(ctx context.Context, repoDir, remote, branch string) (string, error) {
 	ref := "refs/heads/" + branch
-	tip, found, err := remoteref.Tip(ctx, c.Runner, repoDir, remote, ref)
+	tip, found, err := c.Remote.Tip(ctx, remote, ref)
 	switch {
 	case err != nil:
 		return "", err

@@ -10,6 +10,7 @@ import (
 	"go.klarlabs.de/kiln/internal/domain/config"
 	"go.klarlabs.de/kiln/internal/gittest"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
+	"go.klarlabs.de/kiln/internal/infrastructure/remoteref"
 )
 
 // A box checkout two commits behind its origin/main: the shape every box
@@ -25,11 +26,18 @@ func laggingBox(t *testing.T) (box *gittest.Repo, tip string) {
 	return box, tip
 }
 
+// checkoutOf reads box with its origin pinned as boot pins it (#220).
+func checkoutOf(box *gittest.Repo) Checkout {
+	return Checkout{Runner: execx.NewSystem(), Remote: remoteref.Remote{
+		Name: "origin", URL: box.Git("remote", "get-url", "origin"), Runner: execx.NewSystem(),
+	}}
+}
+
 // The working tree's file as it is at the moment of reading, not the
 // committed one and not the one the process started with.
 func TestCheckoutReadsTheWorkingTreeNow(t *testing.T) {
 	box, _ := laggingBox(t)
-	c := Checkout{Runner: execx.NewSystem()}
+	c := checkoutOf(box)
 
 	got, err := c.Pipeline(t.Context(), box.Dir)
 	if err != nil {
@@ -84,7 +92,7 @@ func TestCheckoutNamedAndMissingFiles(t *testing.T) {
 
 func TestCheckoutOnRefAndBehind(t *testing.T) {
 	box, tip := laggingBox(t)
-	c := Checkout{Runner: execx.NewSystem()}
+	c := checkoutOf(box)
 
 	n, err := c.Behind(t.Context(), box.Dir, "origin", "main")
 	if err != nil || n != 2 {
@@ -124,7 +132,7 @@ func TestCheckoutOnRefIsFirstParentOnly(t *testing.T) {
 	merge := upstream.Head()
 	after := upstream.Commit("after", "app.txt", "x\n")
 	box := upstream.Clone(t)
-	c := Checkout{Runner: execx.NewSystem()}
+	c := checkoutOf(box)
 
 	for name, tc := range map[string]struct {
 		sha  string
@@ -151,15 +159,21 @@ func TestCheckoutOnRefAsksTheRemoteForTheTip(t *testing.T) {
 	planted := strings.TrimSpace(box.Git("commit-tree", tip+"^{tree}", "-p", tip, "-m", "planted by a gate"))
 	box.Git("update-ref", "refs/remotes/origin/main", planted)
 
-	c := Checkout{Runner: execx.NewSystem()}
+	c := checkoutOf(box)
 	if on, err := c.OnRef(t.Context(), box.Dir, "origin", "main", planted); err != nil || on {
 		t.Errorf("OnRef(planted) = (%v, %v): a commit the remote never had on main governs the run", on, err)
 	}
 	if on, err := c.OnRef(t.Context(), box.Dir, "origin", "main", tip); err != nil || !on {
 		t.Errorf("OnRef(the remote's tip) = (%v, %v), want true", on, err)
 	}
-	box.Git("remote", "set-url", "origin", box.Dir+"/unreachable")
-	if on, err := c.OnRef(t.Context(), box.Dir, "origin", "main", planted); on || err == nil {
+	// The clone's own URL is not asked: the pin was taken at boot.
+	box.Git("remote", "set-url", "origin", box.Dir)
+	if on, err := c.OnRef(t.Context(), box.Dir, "origin", "main", planted); err != nil || on {
+		t.Errorf("with origin pointed at the clone itself, OnRef(planted) = (%v, %v)", on, err)
+	}
+	gone := c
+	gone.Remote.URL = box.Dir + "/unreachable"
+	if on, err := gone.OnRef(t.Context(), box.Dir, "origin", "main", planted); on || err == nil {
 		t.Errorf("an unreachable remote: OnRef = (%v, %v), want an error and false", on, err)
 	}
 }

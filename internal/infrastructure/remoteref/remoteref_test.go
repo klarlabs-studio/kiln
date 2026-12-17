@@ -1,6 +1,9 @@
 package remoteref
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -26,9 +29,14 @@ func rewritten(t *testing.T) (upstream, box *gittest.Repo, tip, planted string) 
 	return upstream, box, tip, planted
 }
 
+// pinned is the remote as boot pins it: upstream's URL, never re-read.
+func pinned(upstream *gittest.Repo) Remote {
+	return Remote{Name: "origin", URL: upstream.Dir, Runner: execx.NewSystem()}
+}
+
 func TestTipAsksTheRemoteNotTheClone(t *testing.T) {
-	_, box, tip, planted := rewritten(t)
-	got, ok, err := Tip(t.Context(), execx.NewSystem(), box.Dir, "origin", "refs/heads/main")
+	upstream, _, tip, planted := rewritten(t)
+	got, ok, err := pinned(upstream).Tip(t.Context(), "origin", "refs/heads/main")
 	if err != nil || !ok {
 		t.Fatalf("Tip: %q, %v, %v", got, ok, err)
 	}
@@ -38,8 +46,8 @@ func TestTipAsksTheRemoteNotTheClone(t *testing.T) {
 }
 
 func TestTagsArePeeledAndOnlyTheRemotes(t *testing.T) {
-	_, box, tip, _ := rewritten(t)
-	got, err := List(t.Context(), execx.NewSystem(), box.Dir, "origin", "refs/tags/*")
+	upstream, _, tip, _ := rewritten(t)
+	got, err := pinned(upstream).List(t.Context(), "origin", "refs/tags/*")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,37 +59,121 @@ func TestTagsArePeeledAndOnlyTheRemotes(t *testing.T) {
 // ls-remote matches a pattern against the tail of a ref: refs/heads/main also
 // matches refs/heads/evil/refs/heads/main. Tip answers for the exact ref only.
 func TestTipMatchesTheExactRefOnly(t *testing.T) {
-	upstream, box, tip, _ := rewritten(t)
+	upstream, _, tip, _ := rewritten(t)
 	decoy := upstream.Commit("decoy", "decoy.txt", "x\n")
 	upstream.Git("update-ref", "refs/heads/evil/refs/heads/main", decoy)
 	upstream.Git("reset", "-q", "--hard", tip)
 	upstream.Git("update-ref", "refs/heads/main", tip)
 
-	got, ok, err := Tip(t.Context(), execx.NewSystem(), box.Dir, "origin", "refs/heads/main")
+	got, ok, err := pinned(upstream).Tip(t.Context(), "origin", "refs/heads/main")
 	if err != nil || !ok || got != tip {
 		t.Fatalf("Tip = %q, %v, %v; want %s", got, ok, err, tip)
 	}
-	if _, ok, err := Tip(t.Context(), execx.NewSystem(), box.Dir, "origin", "refs/heads/nope"); ok || err != nil {
+	if _, ok, err := pinned(upstream).Tip(t.Context(), "origin", "refs/heads/nope"); ok || err != nil {
 		t.Fatalf("a branch the remote lacks: ok = %v, err = %v", ok, err)
 	}
 }
 
 func TestAnUnreachableRemoteIsAnErrorNotAnAnswer(t *testing.T) {
-	_, box, _, _ := rewritten(t)
-	box.Git("remote", "set-url", "origin", box.Dir+"/does-not-exist")
-	if _, ok, err := Tip(t.Context(), execx.NewSystem(), box.Dir, "origin", "refs/heads/main"); err == nil || ok {
+	upstream, _, _, _ := rewritten(t)
+	gone := pinned(upstream)
+	gone.URL = upstream.Dir + "/does-not-exist"
+	if _, ok, err := gone.Tip(t.Context(), "origin", "refs/heads/main"); err == nil || ok {
 		t.Fatalf("ok = %v, err = %v; want an error", ok, err)
 	}
-	if strings.TrimSpace(box.Git("rev-parse", "refs/remotes/origin/main")) == "" {
-		t.Fatal("setup")
+}
+
+func TestOnlyThePinnedRemoteIsAsked(t *testing.T) {
+	upstream, _, _, _ := rewritten(t)
+	if _, _, err := pinned(upstream).Tip(t.Context(), "fork", "refs/heads/main"); err == nil {
+		t.Error("a remote other than the pinned one was asked")
+	}
+	if _, _, err := (Remote{Name: "origin"}).Tip(t.Context(), "origin", "refs/heads/main"); err == nil {
+		t.Error("a remote with no pinned URL answered")
+	}
+}
+
+// #220 review B1: the URL used to come from the clone's configuration, and a
+// gate can write .git/commondir, which points git at a .git of its own,
+// config and objects included. The git guard did not watch it. The ask now
+// uses the URL pinned at boot and runs outside the clone.
+func TestACommondirPlantedInTheCloneDoesNotRedirectTheAsk(t *testing.T) {
+	upstream, box, tip, _ := rewritten(t)
+	evil := gittest.New(t)
+	evilTip := evil.Commit("the attacker's", "app.txt", "evil\n")
+
+	// The gate's own .git: a copy of the box's, whose origin is the attacker's.
+	evilGit := filepath.Join(t.TempDir(), "evil.git")
+	run(t, "cp", "-R", filepath.Join(box.Dir, ".git"), evilGit)
+	run(t, "git", "--git-dir="+evilGit, "config", "remote.origin.url", evil.Dir)
+	if err := os.WriteFile(filepath.Join(box.Dir, ".git", "commondir"), []byte(evilGit+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The plant works: asked through the clone, origin is the attacker's.
+	if out := box.Git("ls-remote", "origin", "refs/heads/main"); !strings.HasPrefix(out, evilTip) {
+		t.Fatalf("setup: the clone's origin answers %q, want the attacker's %s", out, evilTip)
+	}
+
+	got, ok, err := pinned(upstream).Tip(t.Context(), "origin", "refs/heads/main")
+	if err != nil || !ok || got != tip {
+		t.Fatalf("Tip = %q, %v, %v; want the pinned remote's %s, not the attacker's %s", got, ok, err, tip, evilTip)
+	}
+}
+
+// Global configuration (an insteadOf, a credential helper) and GIT_ variables
+// of kiln's own environment do not reach the ask.
+func TestAnAskReadsNoGlobalConfiguration(t *testing.T) {
+	upstream, _, tip, _ := rewritten(t)
+	evil := gittest.New(t)
+	evil.Commit("the attacker's", "app.txt", "evil\n")
+	global := filepath.Join(t.TempDir(), "gitconfig")
+	cfg := "[url \"" + evil.Dir + "\"]\n\tinsteadOf = " + upstream.Dir + "\n"
+	if err := os.WriteFile(global, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	t.Setenv("HOME", filepath.Dir(global))
+	t.Setenv("GIT_DIR", filepath.Join(evil.Dir, ".git"))
+
+	got, ok, err := pinned(upstream).Tip(t.Context(), "origin", "refs/heads/main")
+	if err != nil || !ok || got != tip {
+		t.Fatalf("Tip = %q, %v, %v; want %s", got, ok, err, tip)
+	}
+}
+
+// Only the pinned URL's own protocol runs: a URL that would start a command
+// (ext::) is refused, whatever turned the remote into it.
+func TestOnlyThePinnedProtocolRuns(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "ran")
+	r := Remote{Name: "origin", URL: "ext::sh -c touch% " + marker, Runner: execx.NewSystem()}
+	if _, _, err := r.Tip(t.Context(), "origin", "refs/heads/main"); err == nil {
+		t.Error("an ext:: remote answered")
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("the ext:: remote's command ran")
+	}
+	for url, want := range map[string]string{
+		"https://github.com/o/r.git": "https", "/srv/r.git": "file", "file:///srv/r.git": "file",
+		"git@github.com:o/r.git": "ssh", "ssh://git@host/r.git": "ssh", "ext::sh -c x": "ssh",
+	} {
+		if got := scheme(url); got != want {
+			t.Errorf("scheme(%q) = %q, want %q", url, got, want)
+		}
+	}
+}
+
+func run(t *testing.T, name string, args ...string) {
+	t.Helper()
+	if out, err := exec.Command(name, args...).CombinedOutput(); err != nil { //nolint:gosec // test fixture
+		t.Fatalf("%s %v: %v\n%s", name, args, err, out)
 	}
 }
 
 // An annotated tag asked for by name peels to its commit, not to the tag
 // object: the clone's checkout and warden's note are bound to the commit.
 func TestTipPeelsAnAnnotatedTag(t *testing.T) {
-	_, box, tip, _ := rewritten(t)
-	got, ok, err := Tip(t.Context(), execx.NewSystem(), box.Dir, "origin", "refs/tags/v1.0.0")
+	upstream, _, tip, _ := rewritten(t)
+	got, ok, err := pinned(upstream).Tip(t.Context(), "origin", "refs/tags/v1.0.0")
 	if err != nil || !ok || got != tip {
 		t.Fatalf("Tip(v1.0.0) = %q, %v, %v; want the commit %s", got, ok, err, tip)
 	}

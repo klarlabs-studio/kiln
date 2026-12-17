@@ -7,6 +7,7 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 	"go.klarlabs.de/kiln/internal/infrastructure/obs"
 	"go.klarlabs.de/kiln/internal/infrastructure/publish"
+	"go.klarlabs.de/kiln/internal/infrastructure/remoteref"
 	"go.klarlabs.de/kiln/internal/infrastructure/signingkey"
 )
 
@@ -21,7 +22,7 @@ func TestARepositoryKeyIsWiredAsAKeySourceNotACosignReference(t *testing.T) {
 	e.SigningKeyFingerprint = strings.ToUpper(fp[:6]) + fp[6:]
 	runner := execx.NewFake()
 
-	d, ok := buildPublisher(e, runner, obs.Discard()).(*publish.Docker)
+	d, ok := buildPublisher(e, runner, obs.Discard(), remoteref.Remote{}).(*publish.Docker)
 	if !ok {
 		t.Fatal("not the image publisher")
 	}
@@ -52,7 +53,7 @@ func TestARepositoryKeyIsWiredAsAKeySourceNotACosignReference(t *testing.T) {
 func TestAReferenceKeyIsWiredAsBefore(t *testing.T) {
 	e := env(t)
 	e.CosignKey = "/etc/kiln/cosign.key"
-	d := buildPublisher(e, execx.NewFake(), obs.Discard()).(*publish.Docker)
+	d := buildPublisher(e, execx.NewFake(), obs.Discard(), remoteref.Remote{}).(*publish.Docker)
 	if d.SigningKey != "/etc/kiln/cosign.key" || d.Keys != nil {
 		t.Errorf("SigningKey = %q, Keys = %v", d.SigningKey, d.Keys)
 	}
