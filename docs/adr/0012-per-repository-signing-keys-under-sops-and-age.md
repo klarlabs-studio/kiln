@@ -61,35 +61,56 @@ for all of them.
   keychain: service `de.klarlabs.kiln.signing`, account the box name (for
   example `armada`). It is never written to a file, a plist, a shell profile
   or anywhere under a checkout. It is stored through `security -i` on stdin,
-  so it never appears in an argv either.
+  so it never appears in an argv either. kiln runs `/usr/bin/security` by
+  absolute path, never whichever `security` comes first on `PATH`.
 - **The cluster holds only public keys.** RollOps owns them (see "What
   RollOps verifies"). No box holds a credential to any cluster.
 
 ### Configuration
 
-Both settings come from the operator's environment (the launchd unit), never
-from `.kiln.yaml`, which a commit controls:
+All three settings come from the operator's environment (the launchd unit),
+never from `.kiln.yaml`, which a commit controls:
 
 ```text
 KILN_COSIGN_KEY=sops://.kiln/signing/cosign.key.sops.json
 KILN_SIGNING_IDENTITY=keychain:armada
+KILN_SIGNING_KEY_FINGERPRINT=sha256:<hex>
 ```
 
+The fingerprint pins the public key the box signs with, as `kiln signing init`
+prints it (comma-separated for a rotation's overlap). kiln derives the public
+key from what it decrypted and signs only with a pinned one. Without the pin,
+any key the identity opens would do: another repository's key encrypted to
+the same box, or an old one from history. A value of `KILN_SIGNING_IDENTITY`
+that holds an age identity anywhere, in any case, is refused without echoing
+it, and `kiln box install` leaves it out of the unit.
+
 `sops://` takes a path relative to the repository root. kiln reads it from the
-git object store at the commit being published (`git cat-file blob
-<sha>:<path>`), never from the worktree the build ran in. A build step can't
-swap the file mid-run, and a symlink isn't followed.
+git object store at the commit being published (`git ls-tree`, then `git
+cat-file -s` and `git cat-file blob` on that blob), never from the worktree
+the build ran in, and a symlink isn't followed. The object store is not
+beyond a build step's reach, though: the clone's `.git` is shared and
+writable, and a replace ref (`git replace <blob> <other>`) would make git
+answer with another object. kiln runs every git with `core.useReplaceRefs`
+off, so the commit's own blob is what it reads. The same trick against a
+trusted build's content predates this ADR and is #228.
 
 ### Who can read what
 
 | Material | Who reads it | Who must not |
 |---|---|---|
-| age identity | the kiln process, at signing time, from the keychain item | any child process: no task, step, warden, docker, goreleaser, sops, cosign; no file anywhere |
+| age identity | the kiln process, before the build and at signing time, from the keychain item | any child process: no task, step, warden, docker, goreleaser, sops, cosign; no file anywhere |
 | decrypted cosign key | the kiln process (one `[]byte`); the `cosign` child that signs, through an inherited pipe | every other child; the environment of any process; any file, in the workspace or a temp directory |
 | encrypted key and public key | anyone (committed) | — |
 
 ### How the key reaches cosign
 
+0. **Before the build**, kiln runs steps 1 and 2 and the pin check, then
+   zeroes the key. So a box that cannot sign finds out before anything is
+   pushed: a missing or wrong identity, a MAC that doesn't authenticate, a
+   plaintext that isn't a key, a key it doesn't pin. Finding these after
+   `docker push` would leave an unsigned image and a moved tag behind.
+   After the push, steps 1 to 3 run again, for the signing calls.
 1. kiln reads the identity from the keychain item into memory.
 2. kiln decrypts the SOPS document **in-process** with `filippo.io/age`. The
    format is SOPS's own (AES-256-GCM data key, age-wrapped, MAC checked), so
@@ -127,30 +148,35 @@ missing. **None falls back to `k8s://`, `env://`, a key file or keyless.** In
 | `KILN_COSIGN_KEY=sops://…` without `KILN_SIGNING_IDENTITY` | boot | refused |
 | `KILN_SIGNING_IDENTITY` with a non-`sops://` key | boot | refused (a half-done migration) |
 | `sops://` path absolute, or containing `..` | boot | refused |
-| keychain item missing | publish | fails: names the service and account, and the command that creates it |
+| `sops://` key without `KILN_SIGNING_KEY_FINGERPRINT`, or a malformed one | boot | refused |
+| `KILN_SIGNING_IDENTITY` holding an age identity | boot | refused, the value not echoed |
+| keychain item missing | publish, before the build | fails: names the service and account, and the command that creates it |
 | keychain doesn't answer within 5s (a dialog) | publish | fails as blocked, as `credstore` does |
-| file missing at the commit, or not a regular blob | publish | fails |
-| no age stanza decrypts with the identity | publish | fails, naming the identity's **public** recipient |
-| MAC or GCM tag mismatch (tampered) | publish | fails |
-| plaintext isn't a private-key PEM | publish | fails without echoing it |
+| file missing at the commit, not a regular blob, or over 64 KiB (size asked before reading) | publish, before the build | fails |
+| no age stanza decrypts with the identity | publish, before the build | fails, naming the identity's **public** recipient |
+| MAC or GCM tag mismatch (tampered) | publish, before the build | fails |
+| plaintext isn't a private-key PEM | publish, before the build | fails without echoing it |
+| the key's public half isn't pinned | publish, before the build | fails, naming both fingerprints |
 | `binaries` artifact with a `sops://` key | publish preflight | refused (S7) |
 
-`kiln doctor` reports the source, checks the item exists (attributes only,
-no `-w`) and that the encrypted key is committed on the watched branch as
-last fetched (not the box checkout's `HEAD`, which nothing moves; ADR 0009).
+`kiln doctor` reports the source and runs the publish's own check on the
+watched branch as last fetched (not the box checkout's `HEAD`, which nothing
+moves; ADR 0009): the key decrypts with the identity and is the pinned one,
+then it is zeroed.
 It flags a publishing box whose environment still names a cluster credential
 (`KUBECONFIG` other than `/dev/null`, or a `k8s://` key), and fails one that
 carries an age identity in sops's own variables (`SOPS_AGE_KEY`,
 `SOPS_AGE_KEY_FILE`, `SOPS_AGE_KEY_CMD`), which every push and tag build
-step would inherit.
+step would inherit, or has sops's default key file on disk.
 
 ### Rotation and revocation
 
 - **Rotating a repository key** is ADR 0001's overlap. (1) RollOps adds the
-  new public key to that application's verification list. (2) A repository
-  PR replaces `cosign.key.sops.json` and `cosign.pub`. The box signs with
-  the new key from the next tag. (3) Wait out the deploy window. (4) RollOps
-  removes the old public key.
+  new public key to that application's verification list, and the box's
+  `KILN_SIGNING_KEY_FINGERPRINT` lists both keys. (2) A repository PR
+  replaces `cosign.key.sops.json` and `cosign.pub`. The box signs with the
+  new key from the next tag. (3) Wait out the deploy window. (4) RollOps
+  removes the old public key, and the box's pin drops it.
 - **Rotating the age identity** (a box rebuilt, or routine). Create the new
   item, then re-encrypt the repository's file to the new recipient (`sops
   updatekeys`, or `kiln signing init --reencrypt`), merge, delete the old
@@ -197,7 +223,7 @@ finding is fixed or explicitly accepted.
 | S5 | Decrypting with the `sops` binary puts the identity in a child's environment or a file | — | Fixed: in-process decryption; the identity never leaves kiln. An operator who uses the `sops` CLI may still set its identity variables: `SOPS_AGE_KEY`, `SOPS_AGE_KEY_FILE` and `SOPS_AGE_KEY_CMD` are scrubbed from every run without secrets, and `kiln doctor` fails a repository-key box that carries one |
 | S6 | A temp key file is readable by the same uid and survives a crash | — | Fixed: no file is ever written. Tested by a file-system probe of the worktree and `TMPDIR` |
 | S7 | goreleaser runs repository hooks in the process tree that performs `signs:` | — | Fixed: kiln never passes a repository key to goreleaser; `binaries` with `sops://` is refused |
-| S8 | A commit can replace the encrypted key with one of its own, encrypted to the public recipient | Low | kiln then signs with a key no verifier trusts, so the artifact fails verification. That holds only while verifiers never take keys from the repository (handoff). Reading from the object store stops a mid-run swap |
+| S8 | A commit can replace the encrypted key with one of its own, encrypted to the public recipient | Low | Refused: kiln signs only with the key the box pins (`KILN_SIGNING_KEY_FINGERPRINT`), and finds a swapped key before the build. Verifiers are the second line: they never take keys from the repository (handoff). Replace refs are off, so a build step can't swap the blob kiln reads either. `kiln signing init --reencrypt` keeps only the key whose public half is committed and pinned |
 | S9 | A cluster-wide key union lets repository A's key sign what deploys as B | Medium until RollOps binds keys | Handoff: per-application key lists |
 | S10 | Encrypted keys stay in git history forever | Low | Documented: an identity compromise means rotating cosign keys, not only re-encrypting |
 | S11 | Go can't guarantee erasure: age keeps its own copy of the identity, and the GC may have moved buffers | Low | One `[]byte` per secret, zeroed on every exit path; nothing converted to `string`; no key in a log, error or ledger record (tested). A same-uid reader of process memory is S3 anyway |
