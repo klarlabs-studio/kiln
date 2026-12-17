@@ -66,6 +66,28 @@ All notable changes to kiln are documented here. The format follows
 
 ### Security
 
+- **Trusted decisions ask the remote, not refs in the box clone (#220).**
+  An untrusted run can write the clone's `.git`. Push and tag claims (kilnd
+  `POST /v1/run`, MCP `kiln_run`), the watch's branch, tag and pull request
+  discovery, which `.kiln.yaml` governs a push (ADR 0009), whether `:latest`
+  moves, and `kiln doctor`'s signing-key check all read `refs/remotes/*`,
+  `refs/heads/*`, `refs/tags/*` or parked pull request refs there, so a
+  planted commit could be built and published with the box's secrets. They
+  now run `git ls-remote` against the watched remote's URL, pinned when kiln
+  starts (a GitHub remote as `https://github.com/<owner>/<repo>.git`), from
+  outside the clone with no system or global git configuration, only that
+  URL's protocol and a 30-second timeout. A claim builds exactly the commit
+  it was checked for, never a commit-ish resolved again. The git guard now
+  also restores a planted `.git/commondir`, which redirected the clone's
+  whole configuration, `objects/info/alternates` and `shallow`.
+  **Behaviour changes:** with no remote URL and no `GITHUB_REPOSITORY`, or a
+  remote that cannot be reached, push and tag claims are refused and a
+  branch build in that clone no longer moves `:latest` or the version tags
+  (it publishes its `sha-` tag, and the log says why). A private GitHub
+  repository is asked over HTTPS with the box's token, so a box that reaches
+  one only over SSH with no `KILN_GIT_TOKEN` or GitHub App refuses its
+  claims until it has one. A remote's URL changed in the clone takes effect
+  when kiln restarts.
 - **A replace ref or graft in the box clone cannot change a trusted build
   (#228).** An untrusted run can write into the clone's `.git`. A replace
   ref made `worktree add`, `show` and `archive` answer with another object.
