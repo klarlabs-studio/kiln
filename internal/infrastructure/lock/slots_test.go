@@ -1,27 +1,21 @@
 package lock
 
 import (
-	"context"
 	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
 )
 
-func newTestSlots(t *testing.T, n int, wait time.Duration) *Slots {
+func newTestSlots(t *testing.T, n int) *Slots {
 	t.Helper()
-	s := NewSlots(t.TempDir(), n, wait)
-	// Polling every few milliseconds keeps the waiting tests fast; the
-	// production interval is a box's patience, not a test's.
-	s.poll = 5 * time.Millisecond
-	return s
+	return NewSlots(t.TempDir(), n)
 }
 
 func TestSlotsGrantUpToTheLimit(t *testing.T) {
-	s := newTestSlots(t, 2, 0)
+	s := newTestSlots(t, 2)
 
 	a, err := s.TryAcquire("kiln watch a")
 	if err != nil {
@@ -45,7 +39,7 @@ func TestSlotsGrantUpToTheLimit(t *testing.T) {
 }
 
 func TestABusyMachineNamesWhoHoldsTheSlots(t *testing.T) {
-	s := newTestSlots(t, 1, 0)
+	s := newTestSlots(t, 1)
 	held, err := s.TryAcquire("kiln watch /boxes/api")
 	if err != nil {
 		t.Fatal(err)
@@ -58,8 +52,36 @@ func TestABusyMachineNamesWhoHoldsTheSlots(t *testing.T) {
 	}
 }
 
+func TestProbeSaysWhetherASlotIsFreeAndKeepsNone(t *testing.T) {
+	s := newTestSlots(t, 1)
+	if err := s.Probe(); err != nil {
+		t.Fatalf("a never-used machine probed busy: %v", err)
+	}
+	held, err := s.TryAcquire("kiln watch /boxes/api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Probe(); !errors.Is(err, ports.ErrNoBuildSlot) || !strings.Contains(err.Error(), "/boxes/api") {
+		t.Errorf("Probe on a full machine = %v, want ErrNoBuildSlot naming the holder", err)
+	}
+	// The probe left the holder record alone.
+	if h := ReadHolder(filepath.Join(s.dir, "0")); !strings.Contains(h.Command, "/boxes/api") {
+		t.Errorf("holder after a probe = %+v", h)
+	}
+	_ = held.Release()
+	if err := s.Probe(); err != nil {
+		t.Errorf("a released slot probed busy: %v", err)
+	}
+	// And kept nothing: the slot is still there to take.
+	again, err := s.TryAcquire("kiln watch /boxes/web")
+	if err != nil {
+		t.Fatalf("a probe kept the slot: %v", err)
+	}
+	_ = again.Release()
+}
+
 func TestZeroSlotsMeansUnlimited(t *testing.T) {
-	s := newTestSlots(t, 0, 0)
+	s := newTestSlots(t, 0)
 
 	for i := range 20 {
 		if _, err := s.TryAcquire("kiln run"); err != nil {
@@ -68,62 +90,10 @@ func TestZeroSlotsMeansUnlimited(t *testing.T) {
 	}
 }
 
-func TestAcquireWaitsForASlotToFree(t *testing.T) {
-	s := newTestSlots(t, 1, 10*time.Second)
-	held, err := s.TryAcquire("kiln watch a")
-	if err != nil {
-		t.Fatal(err)
-	}
-	go func() {
-		time.Sleep(50 * time.Millisecond)
-		_ = held.Release()
-	}()
-
-	got, err := s.Acquire(t.Context(), "kiln watch b")
-	if err != nil {
-		t.Fatalf("Acquire did not pick up the freed slot: %v", err)
-	}
-	_ = got.Release()
-}
-
-func TestAcquireGivesUpAfterTheWait(t *testing.T) {
-	s := newTestSlots(t, 1, 30*time.Millisecond)
-	held, err := s.TryAcquire("kiln watch a")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = held.Release() }()
-
-	start := time.Now()
-	_, err = s.Acquire(t.Context(), "kiln watch b")
-	if !errors.Is(err, ports.ErrNoBuildSlot) {
-		t.Fatalf("err = %v, want ErrNoBuildSlot", err)
-	}
-	// Bounded: a tick must never queue behind the machine indefinitely.
-	if time.Since(start) > 5*time.Second {
-		t.Errorf("Acquire waited %s", time.Since(start))
-	}
-}
-
-func TestAcquireStopsWhenCancelled(t *testing.T) {
-	s := newTestSlots(t, 1, time.Hour)
-	held, err := s.TryAcquire("kiln watch a")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = held.Release() }()
-
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	if _, err := s.Acquire(ctx, "kiln watch b"); !errors.Is(err, context.Canceled) {
-		t.Errorf("err = %v, want context.Canceled", err)
-	}
-}
-
 // The reason for flock: a box agent that is killed mid-build must give its
 // slot back without anybody deleting a file.
 func TestASlotHeldByADeadProcessIsFreed(t *testing.T) {
-	s := newTestSlots(t, 1, 0)
+	s := newTestSlots(t, 1)
 
 	held := make(chan struct{})
 	cmd := holderSubprocess(t, filepath.Join(s.dir, "0"))

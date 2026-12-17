@@ -48,6 +48,28 @@ func TestProveSummarySaysAnOverloadedResultIsInconclusive(t *testing.T) {
 	}
 }
 
+// A gate kiln retries only daily because it oversubscribes the machine by itself
+// stays red and says what fixes it: the gate's parallelism, not the change
+// and not the machine (#211).
+func TestProveSummaryNamesTheGateWhenItOversubscribesTheMachineItself(t *testing.T) {
+	err := fmt.Errorf("%w: 3 gate runs in a row: %w",
+		ErrSelfOversubscribed, fmt.Errorf("%w (load peaked at 7.0 per core): %w", ErrOversubscribed, ErrGateFailed))
+
+	conclusion, title, body := ProveSummary(false, "", err)
+
+	if conclusion != ConclusionFailure {
+		t.Errorf("conclusion = %v, want failure: an inconclusive is never a pass", conclusion)
+	}
+	if !strings.Contains(title, "inconclusive") || !strings.Contains(title, "by itself") {
+		t.Errorf("title = %q, want it inconclusive and caused by the gate", title)
+	}
+	for _, want := range []string{"7.0", "only once a day", "parallelism", "go test -p", "kiln run"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body should mention %q:\n%s", want, body)
+		}
+	}
+}
+
 func TestProveSummaryStillCallsARejectionAFailure(t *testing.T) {
 	conclusion, title, _ := ProveSummary(false, "", errors.New("lint failed"))
 

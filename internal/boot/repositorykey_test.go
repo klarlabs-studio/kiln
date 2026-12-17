@@ -11,7 +11,7 @@ import (
 
 // A sops:// key is opened by kiln and handed to cosign on fd 3; it is never
 // passed to cosign as --key sops://…, which cosign would read as a path, and
-// never to goreleaser at all (ADR 0008).
+// never to goreleaser at all (ADR 0012).
 func TestARepositoryKeyIsWiredAsAKeySourceNotACosignReference(t *testing.T) {
 	e := env(t)
 	e.CosignKey = "sops://" + signingkey.DefaultPath

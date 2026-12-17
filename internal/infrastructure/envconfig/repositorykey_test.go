@@ -8,7 +8,7 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/signingkey"
 )
 
-// A repository key (ADR 0008) is the key reference and the identity
+// A repository key (ADR 0012) is the key reference and the identity
 // reference together. Either alone is a half-done migration, and the box
 // would otherwise discover it at its first tag, with an image already pushed.
 func TestRepositoryKeyNeedsBothHalves(t *testing.T) {

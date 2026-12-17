@@ -1,0 +1,241 @@
+package provenance
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"go.klarlabs.de/kiln/internal/application/ports"
+	"go.klarlabs.de/kiln/internal/domain/config"
+	"go.klarlabs.de/kiln/internal/domain/isolation"
+	"go.klarlabs.de/kiln/internal/infrastructure/execx"
+	"go.klarlabs.de/kiln/internal/infrastructure/runnerid"
+)
+
+const (
+	mergeSHA  = "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+	headSHA   = "beef0000beef0000beef0000beef0000beef0000"
+	runnerKey = "kiln-runner-v1:sha256:feed"
+	// treeHelp is the line of `warden verify -h` a warden with tree proofs prints.
+	treeHelp = "  -proof-key string\n    \tcommit: accept only the commit's own note; tree: also accept ..."
+)
+
+func treeWarden(fake *execx.Fake, keys ...string) *Tree {
+	return NewTree(fake, "warden", keys, runnerid.Identity{})
+}
+
+func reused(proven string) string {
+	return `{"commit":"` + mergeSHA + `","validated":true,"trusted":true,"external":false,"scope":"full",` +
+		`"validated_workspaces":[],"proof_key":"tree","proven_commit":"` + proven + `"}`
+}
+
+func refused(reasons ...string) execx.Response {
+	return execx.Response{ExitCode: 1, Stdout: `{"commit":"` + mergeSHA + `","validated":false,"trusted":false,` +
+		`"external":false,"scope":"none","validated_workspaces":[],"failures":["no intact, trusted note attests this commit"],` +
+		`"tree_refusals":[{"commit":"` + headSHA + `","reasons":["` + strings.Join(reasons, `","`) + `"]}]}`}
+}
+
+func TestAnExactTreeAndRunnerMatchIsReused(t *testing.T) {
+	fake := execx.NewFake().On("warden verify", execx.Response{Stdout: reused(headSHA)})
+
+	got := treeWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, runnerKey, nil)
+
+	if !got.Skip() || got.ProvenCommit != headSHA {
+		t.Fatalf("verdict = %+v, want skipped, proven by %s", got, headSHA)
+	}
+	if !strings.Contains(got.Reason, headSHA[:7]) {
+		t.Errorf("the reason does not name the proven commit: %s", got.Reason)
+	}
+	line := fake.Find("warden verify").String()
+	for _, want := range []string{
+		"--commit " + mergeSHA, "--proof-key tree", "--branch HEAD", "--runner " + runnerKey, "--key KEY1", "--json",
+	} {
+		if !strings.Contains(line, want) {
+			t.Errorf("verify missing %q: %s", want, line)
+		}
+	}
+}
+
+func TestEveryRefusalFallsBackToTheGate(t *testing.T) {
+	for name, resp := range map[string]execx.Response{
+		"runner changed":         refused("fingerprint differs: runner"),
+		"policy changed":         refused("fingerprint differs: policy_digest"),
+		"toolchain changed":      refused("fingerprint differs: tools"),
+		"commit-scoped step":     refused("step credentials is commit-scoped"),
+		"fork proof, unpinned":   refused("signer is not pinned"),
+		"no proof of the tree":   {ExitCode: 1, Stdout: `{"validated":false,"failures":["no intact, trusted note attests this commit"]}`},
+		"unreadable answer":      {Stdout: "validated c0ffee — proven by beef"},
+		"warden broke":           {ExitCode: 2, Stderr: "warden: --proof-key tree needs --runner"},
+		"no proven commit named": {Stdout: strings.Replace(reused(headSHA), headSHA, "", 1)},
+		"an external run":        {Stdout: strings.Replace(reused(headSHA), `"external":false`, `"external":true`, 1)},
+		"an affected scope":      {Stdout: strings.Replace(reused(headSHA), `"scope":"full"`, `"scope":"affected"`, 1)},
+		"untrusted":              {Stdout: strings.Replace(reused(headSHA), `"trusted":true`, `"trusted":false`, 1)},
+		// warden#436 / ADR 0011: a relocated proof whose commit-scoped steps
+		// were not re-run on this commit is not proven, whatever else the
+		// answer says.
+		"commit-scoped steps not rechecked": {Stdout: strings.Replace(reused(headSHA), `"proven_commit"`,
+			`"not_rechecked":["credentials"],"proven_commit"`, 1)},
+		"the commit's own note": {Stdout: strings.Replace(reused(mergeSHA), `"proof_key":"tree"`, `"proof_key":"commit"`, 1)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := execx.NewFake().On("warden verify", resp)
+			got := treeWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, runnerKey, nil)
+			if got.Skip() || got.Decision != ports.DecisionReprove {
+				t.Fatalf("verdict = %+v, want reprove", got)
+			}
+			if got.Reason == "" {
+				t.Error("a refusal with no reason")
+			}
+		})
+	}
+}
+
+func TestARefusalSaysWhy(t *testing.T) {
+	fake := execx.NewFake().On("warden verify", refused("fingerprint differs: runner"))
+	got := treeWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, runnerKey, nil)
+	if !strings.Contains(got.Reason, "runner") || !strings.Contains(got.Reason, headSHA[:7]) {
+		t.Errorf("reason %q does not say which proof was refused and why", got.Reason)
+	}
+}
+
+func TestNoPinnedKeyNoTreeReuse(t *testing.T) {
+	fake := execx.NewFake()
+	got := treeWarden(fake).Verify(t.Context(), "/repo", mergeSHA, runnerKey, nil)
+	if got.Skip() {
+		t.Fatal("reused a proof with no pinned signer")
+	}
+	if fake.Ran("warden") {
+		t.Errorf("asked warden anyway: %s", fake.Transcript())
+	}
+}
+
+func TestNoRunnerNoTreeReuse(t *testing.T) {
+	fake := execx.NewFake().On("warden verify", execx.Response{Stdout: reused(headSHA)})
+	if got := treeWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, " ", nil); got.Skip() {
+		t.Fatal("reused a proof under an empty runner identity")
+	}
+}
+
+func TestAWardenWithoutTreeProofsMeansTheCommitKey(t *testing.T) {
+	// warden prints its flags on -h and exits 2; an older one has no
+	// -proof-key among them.
+	fake := execx.NewFake().On("warden verify -h", execx.Response{ExitCode: 2, Stderr: "Usage of verify:\n  -commit string\n"})
+	_, err := treeWarden(fake, "KEY1").RunnerID(t.Context(), config.Default(), trusting)
+	if !errors.Is(err, ErrTreeProofsUnsupported) {
+		t.Fatalf("err = %v, want ErrTreeProofsUnsupported", err)
+	}
+}
+
+func TestAMissingWardenMeansTheCommitKey(t *testing.T) {
+	fake := execx.NewFake().Absent("warden")
+	if _, err := treeWarden(fake, "KEY1").RunnerID(t.Context(), config.Default(), trusting); err == nil {
+		t.Fatal("no warden, still a runner identity")
+	}
+}
+
+func TestAWardenWithTreeProofsGetsTheBoxIdentity(t *testing.T) {
+	fake := execx.NewFake().On("warden verify -h", execx.Response{ExitCode: 2, Stderr: treeHelp})
+	bin := filepath.Join(t.TempDir(), "warden")
+	if err := os.WriteFile(bin, []byte("warden\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tree := NewTree(fake, "warden", []string{"KEY1"}, runnerid.Identity{
+		KilnVersion: "test", Platform: "darwin/arm64", Warden: "warden",
+		Environ:  func(isolation.Policy) []string { return []string{"PATH=/usr/bin"} },
+		LookPath: func(string) (string, error) { return bin, nil },
+	})
+	id, err := tree.RunnerID(t.Context(), config.Default(), trusting)
+	if err != nil || !strings.HasPrefix(id, runnerid.Prefix) {
+		t.Fatalf("RunnerID = %q, %v; want a %s digest", id, err, runnerid.Prefix)
+	}
+}
+
+// excludeHelp is the line of `warden verify -h` a warden with --exclude
+// prints (kiln#216).
+const excludeHelp = treeHelp + "\n  -exclude string\n    \twith --proof-key tree: comma-separated commits whose proofs not to lend ..."
+
+func TestAnExcludedCandidateIsPassedToWarden(t *testing.T) {
+	fake := execx.NewFake().
+		On("warden verify -h", execx.Response{ExitCode: 2, Stderr: excludeHelp}).
+		On("warden verify --commit", execx.Response{Stdout: reused(headSHA)})
+	const other = "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
+	got := treeWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, runnerKey, []string{other, "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"})
+	if !got.Skip() || got.ProvenCommit != headSHA {
+		t.Fatalf("verdict = %+v", got)
+	}
+	if line := fake.Find("warden verify --commit").String(); !strings.Contains(line, "--exclude "+other+",5e5e5e5e") {
+		t.Errorf("verify does not exclude the candidates: %s", line)
+	}
+}
+
+// A warden before kiln#216 would reject --exclude, or with a flag of another
+// meaning, misread it: kiln does not ask it, and the search ends.
+func TestAWardenWithoutExcludeIsNotAskedToExclude(t *testing.T) {
+	fake := execx.NewFake().
+		On("warden verify -h", execx.Response{ExitCode: 2, Stderr: treeHelp}).
+		On("warden verify --commit", execx.Response{Stdout: reused(headSHA)})
+	got := treeWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, runnerKey, []string{headSHA})
+	if got.Skip() {
+		t.Fatalf("lent a proof while unable to exclude: %+v", got)
+	}
+	if fake.Ran("warden verify --commit") {
+		t.Errorf("asked warden to verify anyway: %s", fake.Transcript())
+	}
+	if !strings.Contains(got.Reason, "--exclude") {
+		t.Errorf("reason %q does not say warden lacks --exclude", got.Reason)
+	}
+}
+
+// A candidate id is never passed on unchecked: one that is not a full commit
+// id could be read by warden as something else.
+func TestAMalformedExclusionIsRefused(t *testing.T) {
+	fake := execx.NewFake().On("warden verify -h", execx.Response{ExitCode: 2, Stderr: excludeHelp})
+	for _, bad := range []string{"", "HEAD", "--all", headSHA[:12]} {
+		if got := treeWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, runnerKey, []string{bad}); got.Skip() {
+			t.Errorf("exclusion %q: lent %+v", bad, got)
+		}
+	}
+	if fake.Ran("warden verify --commit") {
+		t.Errorf("asked warden with a malformed exclusion: %s", fake.Transcript())
+	}
+}
+
+// The flags are read once per run: RunnerID asks, and every excluding verify
+// of that run uses the answer.
+func TestTheFlagsAreAskedOncePerRun(t *testing.T) {
+	fake := execx.NewFake().
+		On("warden verify -h", execx.Response{ExitCode: 2, Stderr: excludeHelp}).
+		On("warden verify --commit", execx.Response{Stdout: reused(headSHA)})
+	tree := treeWarden(fake, "KEY1")
+	if err := tree.supported(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, ex := range [][]string{{mergeSHA}, {mergeSHA, headSHA}} {
+		if got := tree.Verify(t.Context(), "/repo", mergeSHA, runnerKey, ex); !got.Skip() {
+			t.Fatalf("verdict = %+v", got)
+		}
+	}
+	if n := fake.Count("warden verify -h"); n != 1 {
+		t.Errorf("asked for the flags %d times, want once per run", n)
+	}
+}
+
+func TestOnlyAFlagLineDefinesAFlag(t *testing.T) {
+	for _, c := range []struct {
+		usage string
+		want  bool
+	}{
+		{"Usage of verify:\n  -exclude string\n    \tcommits not to lend", true},
+		{"  -exclude\n    \ta boolean flag", true},
+		{"  -excluded-paths string\n    \tpaths", false},
+		{"  -key string\n    \tsee -exclude for candidates", false},
+		{"warden: unknown flag -exclude", false},
+		{"", false},
+	} {
+		if got := hasFlag(c.usage, "exclude"); got != c.want {
+			t.Errorf("hasFlag(%q) = %v, want %v", c.usage, got, c.want)
+		}
+	}
+}

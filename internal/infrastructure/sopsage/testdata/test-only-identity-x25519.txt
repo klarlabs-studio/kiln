@@ -1,4 +1,4 @@
 # created: 2026-12-13T23:18:13+01:00
 # public key: age17s3yv8unqq3edf5a7ptda2tzstnyhe5ex29zkfl5snl8vahzfdlsmpssy0
-# nox:ignore SEC-077 -- test-only identity: it opens only the fixtures beside it
+# test-only identity: it opens only the fixtures beside it
 AGE-SECRET-KEY-196KP222F979U09EQLSNRJPMFMDY8J4PKGUW5EMC3K0FXSMC48RDQFFQZXX

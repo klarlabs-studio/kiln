@@ -1,6 +1,7 @@
 # ADR 0003: A gate that fails on an oversubscribed machine is inconclusive
 
-- Status: accepted (2026-12-10, #115); amended the same day to add admission
+- Status: accepted (2026-12-10, #115); amended the same day to add admission;
+  amended 2026-12-16 to bound a gate's own load (#211)
 - Deciders: owner
 
 ## Context
@@ -88,7 +89,7 @@ other's gap.
 - A sound change no longer waits a day, or a person, after a load spike. It is
   retried in 15 minutes.
 - A commit whose *own* gate drives the load past the threshold and fails is
-  retried each hour instead of settling. It stays red throughout, so nothing
+  retried until the bound below stops it. It stays red throughout, so nothing
   merges on it. The box log shows the peak each time.
 - Load from elsewhere no longer starts a gate. Load that arrives once a gate
   has started still slows it and can time out a phase; attribution covers the
@@ -102,3 +103,98 @@ other's gap.
   attribution still covers its result.
 - Tasks (`Kiln / <task>`) are not covered. Their failures stay the commit's,
   as before.
+
+## Amendment: a gate's own load (#211, 2026-12-16)
+
+### Context
+
+The consequence above, "retried each hour instead of settling", turned out to
+mean forever. On 2026-12-15 lexora's gate (`parallel: true`, an uncapped
+`go test -race ./...`, golangci-lint, nox, `npm run check`, govulncheck) took
+a 10-core Mac to 3.1–8.7 per core by itself. Admission let each run start,
+because the machine was quiet, and attribution called each failure
+inconclusive. 20 of 22 runs in 7 hours ended that way, each holding the
+machine's only build slot. A retry recreated the load every time.
+
+### Options
+
+1. **Compare the load at the start with the peak.** Below the threshold at
+   the start and at or above it later looks like the gate. But admission only
+   starts a gate below `KILN_ADMIT_LOAD` (2 per core), so nearly every watch
+   run starts quiet by construction. Other work arriving mid-gate (agent test
+   runs at 3.3–3.7 per core, #190's 2026-12-15 measurement) would read as the
+   gate's. Not enough on its own.
+2. **Measure the gate's own CPU.** `getrusage(RUSAGE_CHILDREN)` before and
+   after the gate gives the CPU time of the gate's process tree once it has
+   exited, since each process folds in the children it reaped. Divided by
+   the gate's wall time and the machine's cores, that is the gate's share of
+   the machine. It cannot be subtracted from the load average, which counts
+   runnable processes rather than CPU time. It does separate the two cases:
+   a gate that saturates the machine by itself has a share near 1, and a
+   modest gate beside heavy other work gets a small slice. The figure covers
+   the whole kiln process, so work kiln runs beside the gate counts with it.
+   One build slot per machine keeps that to the gate.
+3. **Bound the inconclusives per commit.** Stop after N in a row, whatever the
+   load's source. Simple, but it would also stop a sound commit on a machine
+   that is busy with other work for an afternoon, which is exactly the case
+   the original decision retries.
+
+### Decision
+
+All three, each covering another's gap. Each inconclusive run records
+`load.start`, `load.peak`, `load.gate_share` and `load.gate_driven`. A run is
+gate-driven when the machine was below the threshold at the start (option 1
+rules runs out but decides nothing) **and** the gate's own processes used at
+least `SelfLoadShare` (half) of the machine's CPU over the gate (option 2
+decides). A share that cannot be read is not gate-driven. Only an unbroken
+run of `SelfOversubscribedLimit` (3) gate-driven inconclusives of one commit
+on one ref, under the same inputs fingerprint, pauses the retries (option 3):
+
+- The run that reaches the bound fails with `ErrSelfOversubscribed`, which
+  wraps `ErrOversubscribed`: still `CauseEnvironment`, still red. The check
+  reads "gate inconclusive: the gate oversubscribes the machine by itself" and
+  names the fix (cap the gate's parallelism) and the hand retry. It never
+  turns into a pass.
+- `Decide` returns `Stopped` and the watch loop holds the commit for
+  `SettledRetry` (24 hours), as for a commit the gate rejected. A misread is
+  never sticky: the daily recheck runs the gate again.
+- A new commit, a changed inputs fingerprint (kiln, tool versions, pipeline),
+  an inconclusive that was not gate-driven, or any other result in between,
+  starts the count again.
+- `kiln run` does not consult `Decide`, so the owner can always retry.
+- `kiln status` shows the readings. `kiln doctor` lists, per ref, the latest
+  run's head when it is held back under the current fingerprint and finished
+  less than a day ago. An older head drops out once the newer head has a run
+  of its own, and a closed pull request once its last run is a day old; until
+  then both are still listed. Doctor computes the fingerprint from its own
+  environment, tool versions from its PATH included, so a `kiln doctor` run
+  from an interactive shell can differ from the box's and list too much or
+  too little.
+
+Half the machine: lexora's gate kept a 10-core Mac at 3.1–8.7 runnable
+processes per core by itself, so it held every core. A gate running four
+processes beside 35 of others gets about a tenth. Three runs because the
+backoff spaces them 15 and 30 minutes apart, which costs about an hour of
+slots, not a day of them.
+
+The start reading is the one-minute average taken just before the gate, after
+the checkout and setup, so it lags. That is acceptable because it only rules
+runs out; the gate's CPU decides.
+
+### Consequences
+
+- A gate like lexora's costs three runs and then one a day, not one an hour,
+  and its check says what to change. Its parallelism cap is a repository
+  change (lexora#62).
+- A sound commit on a machine busy with other work is retried as before when
+  its gate used less than half the machine, even if that work arrives after
+  the gate started.
+- A heavy gate is counted even when other work caused the overload. The share
+  is an average over the whole gate, so an uncapped `go test` holding about
+  one runnable process per core for 20 minutes, followed by a late burst of
+  other work, reads as gate-driven. Its own load is then a real part of the
+  problem, and the daily recheck and `kiln run` still apply.
+- On a system without `getrusage`, no run is gate-driven, and the behaviour
+  is the original decision's.
+- A cap that lives in the repository, not in the pipeline, needs a new
+  commit to take effect, which resets the count anyway.

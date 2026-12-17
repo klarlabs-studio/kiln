@@ -20,7 +20,6 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/github"
 	"go.klarlabs.de/kiln/internal/infrastructure/gocache"
 	"go.klarlabs.de/kiln/internal/infrastructure/health"
-	"go.klarlabs.de/kiln/internal/infrastructure/loadavg"
 	"go.klarlabs.de/kiln/internal/infrastructure/lock"
 	"go.klarlabs.de/kiln/internal/infrastructure/logrotate"
 	"go.klarlabs.de/kiln/internal/infrastructure/prune"
@@ -241,6 +240,9 @@ func watchOne(ctx context.Context, io IO, dir string, opts watchOptions) error {
 	}
 
 	watcher := newWatcher(deps, opts.branchesOnly)
+	if interval, err := parseInterval(opts.every); opts.every != "" && err == nil {
+		watcher.TickEvery = interval
+	}
 
 	if opts.dryRun {
 		return finishTick(ctx, watcher, io, opts.branchesOnly, true)
@@ -259,7 +261,7 @@ func newWatcher(deps *boot.Deps, branchesOnly bool) *watch.Watcher {
 	return &watch.Watcher{
 		Engine:       deps.Engine,
 		Store:        deps.Store,
-		Git:          gitcli.New(deps.Runner),
+		Git:          gitcli.New(deps.GitRunner),
 		Forge:        deps.GitHub,
 		Log:          deps.Log,
 		Output:       deps.Output(),
@@ -279,14 +281,10 @@ func newWatcher(deps *boot.Deps, branchesOnly bool) *watch.Watcher {
 		// ever installed already runs in the repository and writes to this
 		// path, so rotation reaches them all on upgrade, with no reinstall.
 		// Outside a box the file does not exist and rotation does nothing.
-		Logs:    logrotate.New(boxLogPath(deps.Dir)),
-		GoCache: goCacheTrimmer(deps),
-		Slots:   buildSlots(deps),
-		// Before a gate starts, wait for the machine's load to fall below
-		// the start threshold (ADR 0003).
-		Load:       loadavg.System{},
-		AdmitBelow: deps.Env.AdmitLoad,
-		AdmitWait:  deps.Env.AdmitWait,
+		Logs:       logrotate.New(boxLogPath(deps.Dir)),
+		GoCache:    goCacheTrimmer(deps),
+		Admission:  admissionGate(deps),
+		TickEvery:  deps.Env.TickEvery,
 		Health:     health.New(deps.Runner),
 		MinFree:    deps.Env.MinFree,
 		PlanImages: deps.Dry(),
@@ -342,6 +340,13 @@ func printTick(io IO, res watch.Result, dryRun bool) {
 		io.printf("skip    %-24s %s (already built)\n", job.Label, run.ShortSHA(job.SHA))
 	}
 	for _, wait := range res.Waiting {
+		if wait.Stopped {
+			io.printf("stop    %-24s %s (inconclusive %d times: the gate oversubscribes the machine by itself; "+
+				"cap its parallelism and push, or kiln run --ref %s; %s)\n",
+				wait.Job.Label, run.ShortSHA(wait.Job.SHA), engine.SelfOversubscribedLimit, wait.Job.Ref,
+				engine.DescribeBackoff(wait.Retry))
+			continue
+		}
 		why := "failed recently"
 		if wait.Settled {
 			why = "failed on this commit, waiting for a change"
@@ -356,12 +361,31 @@ func printTick(io IO, res watch.Result, dryRun bool) {
 			io.printf("plan    %-24s %s %s\n", job.Label, run.ShortSHA(job.SHA), job.Event)
 		case outcome.Err != nil:
 			io.printf("FAIL    %-24s %s: %v\n", job.Label, run.ShortSHA(job.SHA), outcome.Err)
+		case outcome.Run != nil && outcome.Run.ProvenBy != "":
+			io.printf("reused  %-24s %s (the proof of %s covers this tree; no gate ran)\n",
+				job.Label, run.ShortSHA(job.SHA), run.ShortSHA(outcome.Run.ProvenBy))
+		case outcome.Run != nil && outcome.Run.Republished:
+			io.printf("publish %-24s %s (the proof of an earlier passing gate is on the remote now; no gate ran)\n",
+				job.Label, run.ShortSHA(job.SHA))
 		default:
 			io.printf("built   %-24s %s%s\n", job.Label, run.ShortSHA(job.SHA), digestSuffix(outcome))
 		}
 	}
+	queued := make(map[string]int, len(res.Queued))
+	for _, q := range res.Queued {
+		queued[q.Job.Ref] = q.Place
+	}
 	for _, job := range res.Deferred {
+		if place, ok := queued[job.Ref]; ok {
+			io.printf("queued  %-24s %s (deferred with its place in line kept, %d ahead; next tick)\n",
+				job.Label, run.ShortSHA(job.SHA), place)
+			continue
+		}
 		io.printf("defer   %-24s %s (the box cannot run it now; next tick)\n", job.Label, run.ShortSHA(job.SHA))
+	}
+	for _, job := range res.Superseded {
+		io.printf("skip    %-24s %s (superseded by a newer revision of its ref while it waited)\n",
+			job.Label, run.ShortSHA(job.SHA))
 	}
 }
 

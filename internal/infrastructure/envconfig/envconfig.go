@@ -47,7 +47,7 @@ const (
 	// core. armada #251 failed at 7.0 and passed at 0.3.
 	DefaultOversubscribedLoad = 3.0
 
-	// DefaultAdmitLoad is the load per core a watch build waits to fall below
+	// DefaultAdmitLoad is the load per core a build waits to fall below
 	// before its gate starts. Below DefaultOversubscribedLoad, so a gate that
 	// starts has a core's worth of headroom before its result stops counting.
 	DefaultAdmitLoad = 2.0
@@ -108,7 +108,7 @@ type Env struct {
 	CosignKey string
 	// SigningIdentity names the keychain item holding the box's age identity
 	// (KILN_SIGNING_IDENTITY=keychain:<box>). Set exactly when CosignKey is a
-	// sops:// reference to the repository's encrypted key (ADR 0008). A
+	// sops:// reference to the repository's encrypted key (ADR 0012). A
 	// reference, never the identity itself.
 	SigningIdentity string
 	// CosignSigningConfig and CosignTrustedRoot point cosign at a private
@@ -128,9 +128,13 @@ type Env struct {
 	GitHubAppID             string
 	GitHubAppInstallationID string
 	GitHubAppKeyFile        string
-	// PipelineFrom is KILN_PIPELINE_FROM: "" or "operator" (the box's
-	// checkout authors .kiln.yaml), or "commit" (ADR 0005).
+	// PipelineFrom is KILN_PIPELINE_FROM: "" (a push to the watched ref
+	// follows its commit's .kiln.yaml, ADR 0009), "operator" (the box's
+	// checkout authors it for every run) or "commit" (ADR 0005).
 	PipelineFrom string
+	// ProofKey is KILN_PROOF_KEY: "" or "commit" (a proof covers its own
+	// commit only), or "tree" (#191, warden ADR 0010).
+	ProofKey string
 	// Repository is owner/name, used when the git remote is absent.
 	Repository string
 	// MCPAllowRun opts the MCP surface into push/tag runs (KILN_MCP_ALLOW_RUN=1).
@@ -172,12 +176,18 @@ type Env struct {
 	// failed is inconclusive and retried, not the commit's failure
 	// (KILN_OVERSUBSCRIBED_LOAD). Zero turns the check off.
 	OversubscribedLoad float64
-	// AdmitLoad is the load per core a watch build waits to fall below before
-	// it starts (KILN_ADMIT_LOAD). Zero turns admission off.
+	// AdmitLoad is the load per core a build waits to fall below before it
+	// starts (KILN_ADMIT_LOAD), in line and without a slot. Zero turns
+	// admission off.
 	AdmitLoad float64
 	// AdmitWait bounds that wait (KILN_ADMIT_WAIT). A build still held at the
 	// end is deferred to the next tick; zero defers at once.
 	AdmitWait time.Duration
+	// TickEvery is how often the box's schedule ticks (KILN_TICK_EVERY),
+	// written by `kiln box install` from its --every. A deferred job's place
+	// says when the box is back, so the box that just built waits for it
+	// until then (#217). Zero: not known.
+	TickEvery time.Duration
 	// SlotDir is where the build slots live (KILN_SLOT_DIR). Empty selects the
 	// user's cache directory. Every process meant to share a limit must see
 	// the same directory, so this is for the operator who needs to move it —
@@ -223,6 +233,7 @@ func Load() Env {
 		GitHubAppKeyFile:        strings.TrimSpace(os.Getenv(VarGitHubAppKeyFile)),
 
 		PipelineFrom: loadPipelineFrom(os.Getenv(VarPipelineFrom)),
+		ProofKey:     loadProofKey(os.Getenv(VarProofKey)),
 
 		MCPAllowRun:   truthy(os.Getenv("KILN_MCP_ALLOW_RUN")),
 		Addr:          firstNonEmpty(os.Getenv("KILN_ADDR"), DefaultAddr),
@@ -239,6 +250,7 @@ func Load() Env {
 		OversubscribedLoad: ratio(os.Getenv("KILN_OVERSUBSCRIBED_LOAD"), DefaultOversubscribedLoad),
 		AdmitLoad:          ratio(os.Getenv("KILN_ADMIT_LOAD"), DefaultAdmitLoad),
 		AdmitWait:          duration(os.Getenv("KILN_ADMIT_WAIT"), DefaultAdmitWait),
+		TickEvery:          duration(os.Getenv("KILN_TICK_EVERY"), 0),
 		SlotDir:            strings.TrimSpace(os.Getenv("KILN_SLOT_DIR")),
 		ToolGuardDir:       strings.TrimSpace(os.Getenv("KILN_TOOLGUARD_DIR")),
 		MinFree:            gibibytes(os.Getenv("KILN_MIN_FREE_GB"), DefaultMinFreeGB),
