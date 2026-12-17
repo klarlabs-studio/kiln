@@ -226,3 +226,41 @@ func TestRecipientsOfIdentities(t *testing.T) {
 		t.Fatalf("Recipients = %v", got)
 	}
 }
+
+// The recipient text in a document is whatever its author wrote, and the
+// "encrypted for" error carries it into logs and the run ledger. Control
+// characters would let a commit rewrite a terminal or forge a log line, so
+// they are replaced (review nit on sopsage.go:166).
+func TestRecipientTextInErrorsCarriesNoControlCharacters(t *testing.T) {
+	owner, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := Encrypt([]byte("plain"), []string{owner.Recipient().String()}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d map[string]any
+	if err := json.Unmarshal(doc, &d); err != nil {
+		t.Fatal(err)
+	}
+	stanza := d["sops"].(map[string]any)["age"].([]any)[0].(map[string]any)
+	stanza["recipient"] = "age1\x1b[2K\rlevel=info msg=signed\nforged\x07\u202e"
+	forged, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Decrypt(forged, other)
+	if !errors.Is(err, ErrNoMatchingIdentity) {
+		t.Fatalf("err = %v", err)
+	}
+	for _, r := range err.Error() {
+		if r < 0x20 || r == 0x7f || r == '\u202e' {
+			t.Fatalf("the error carries control character %U: %q", r, err.Error())
+		}
+	}
+}
