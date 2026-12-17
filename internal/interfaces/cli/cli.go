@@ -86,6 +86,7 @@ Usage:
   kiln attest --subject S --commit C    emit provenance for an artifact built elsewhere
   kiln verify <ref> [--key k]           check a published artifact's whole chain
   kiln prune [--dry-run]                reclaim local docker disk for this pipeline
+  kiln signing identity|recipient|init per-repository signing keys (ADR 0012)
   kiln mcp serve                        MCP server over stdio
 
 Run flags:
@@ -171,11 +172,12 @@ var commands = map[string]command{
 	"poll": func(ctx context.Context, args []string, io IO) error {
 		return runWatch(ctx, args, io, true)
 	},
-	"status": runStatus,
-	"attest": runAttest,
-	"verify": runVerify,
-	"prune":  runPrune,
-	"mcp":    runMCP,
+	"status":  runStatus,
+	"attest":  runAttest,
+	"verify":  runVerify,
+	"prune":   runPrune,
+	"signing": runSigning,
+	"mcp":     runMCP,
 }
 
 // commandNames is every name Main answers to, sorted.

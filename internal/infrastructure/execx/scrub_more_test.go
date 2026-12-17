@@ -37,3 +37,23 @@ func TestScrubCoversCredentialPathsAndConnectionStrings(t *testing.T) {
 		t.Errorf("Scrub = %v, want only PATH", got)
 	}
 }
+
+// sops reads an age identity from its own variables (ADR 0012): the identity
+// itself (SOPS_AGE_KEY), a file holding it, or a command that prints it. An
+// operator who keeps the sops CLI for inspecting and re-encrypting a
+// repository key may have any of them set, and none says TOKEN or SECRET.
+// Each opens every repository key encrypted to that identity. A recipient is
+// public and stays.
+func TestScrubCoversSopsAgeIdentities(t *testing.T) {
+	for _, name := range []string{
+		"SOPS_AGE_KEY", "SOPS_AGE_KEY_FILE", "SOPS_AGE_KEY_CMD",
+		"SOPS_AGE_SSH_PRIVATE_KEY_FILE", "sops_age_key",
+	} {
+		if !IsSecretVar(name) {
+			t.Errorf("%s reaches a fork", name)
+		}
+	}
+	if IsSecretVar("SOPS_AGE_RECIPIENTS") {
+		t.Error("SOPS_AGE_RECIPIENTS is scrubbed, but a recipient is public")
+	}
+}

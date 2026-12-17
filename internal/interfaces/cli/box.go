@@ -289,6 +289,11 @@ func (a *agent) install(ctx context.Context, io IO) error {
 			"box's runs now get KUBECONFIG=%s and a k8s:// signer reaches no cluster. To keep it:\n"+
 			"  kiln box install --kubeconfig %s\n", dropped, os.DevNull, dropped)
 	}
+	if names := withheldIdentity(); len(names) > 0 {
+		io.print("\n" + strings.Join(names, ", ") + " held an age identity and was not written into the unit:\n" +
+			"the unit is a plain-text file. Store the identity with `kiln signing identity` and set\n" +
+			"KILN_SIGNING_IDENTITY=keychain:<box>.\n")
+	}
 	if withheldPassword() {
 		io.print("\nCOSIGN_PASSWORD is set but was not written into the unit: it is a secret and the\n" +
 			"unit is a plain-text file. The box will wait on cosign's prompt. Use a KMS or k8s://\n" +

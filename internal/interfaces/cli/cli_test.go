@@ -34,12 +34,19 @@ func repoWith(t *testing.T, pipeline string) *gittest.Repo {
 		repo.Git("commit", "-q", "-m", "add pipeline")
 	}
 	t.Chdir(repo.Dir)
+	// No test reaches the real keychain: a signing command or doctor that is
+	// not given withStubKeychain runs a `security` that does not exist.
+	setSecurityBinary(t, filepath.Join(t.TempDir(), "no-security"))
 
 	// A hermetic environment: an operator's real token or trusted keys must
 	// not change what these tests observe.
 	for _, k := range []string{
 		"GITHUB_TOKEN", "GH_TOKEN", "KILN_TRUSTED_KEYS", "KILN_DRY",
 		"KILN_DB", "KILN_DIR", "GITHUB_REPOSITORY", "KILN_MCP_ALLOW_RUN",
+		// An operator's sops identity makes doctor fail a publishing box.
+		"SOPS_AGE_KEY", "SOPS_AGE_KEY_FILE", "SOPS_AGE_KEY_CMD",
+		"KILN_COSIGN_KEY", "KILN_SIGNING_IDENTITY", "KILN_SIGNING_KEY_FINGERPRINT",
+		"KILN_KUBECONFIG",
 	} {
 		t.Setenv(k, "")
 	}

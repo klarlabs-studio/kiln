@@ -26,6 +26,7 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/attest"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 	"go.klarlabs.de/kiln/internal/infrastructure/obs"
+	"go.klarlabs.de/kiln/internal/infrastructure/signingkey"
 	"go.klarlabs.de/kiln/internal/infrastructure/worktree"
 )
 
@@ -51,6 +52,13 @@ type Docker struct {
 	// See envconfig.Env.CosignKey for what the value may be and why a
 	// self-hosted builder needs one.
 	SigningKey string
+	// Keys, when set, signs with the repository's own key (KILN_COSIGN_KEY=
+	// sops://…, ADR 0012) and SigningKey is not used. The key is decrypted
+	// and zeroed before the build, so a box that cannot sign finds out before
+	// it pushes; decrypted again after the push, handed to each cosign
+	// signing call on fd 3 and to nothing else, and zeroed when the publish
+	// ends. A failure fails the publish; nothing falls back to another key.
+	Keys KeySource
 	// SigningConfig and TrustedRoot point cosign at a private Sigstore
 	// instance (KILN_COSIGN_SIGNING_CONFIG, KILN_COSIGN_TRUSTED_ROOT). Empty
 	// keeps cosign's default, the public one.
@@ -59,6 +67,14 @@ type Docker struct {
 	// Nox is the scanner used to build an SBOM when an artifact asks for one
 	// (KILN_NOX). Only read when artifact.sbom is set.
 	Nox string
+}
+
+// KeySource opens a repository signing key for one publish.
+type KeySource interface {
+	// Check reports whether Open succeeds, holding nothing afterwards.
+	Check(ctx context.Context, repoDir, sha string) error
+	// Open decrypts the key at the commit. The caller closes it.
+	Open(ctx context.Context, repoDir, sha string) (*signingkey.Key, error)
 }
 
 // NewDocker builds a publisher.
@@ -85,6 +101,13 @@ func (d *Docker) signingArgs(args ...string) []string {
 func (d *Docker) Publish(ctx context.Context, req ports.PublishRequest) (ports.PublishResult, error) {
 	if err := d.preflight(); err != nil {
 		return ports.PublishResult{}, err
+	}
+	if d.Keys != nil {
+		// Before anything is built or pushed: a box that cannot sign should
+		// not leave an unsigned image in the registry.
+		if err := d.Keys.Check(ctx, req.RepoDir, req.SHA); err != nil {
+			return ports.PublishResult{}, fmt.Errorf("publish: repository signing key: %w", err)
+		}
 	}
 
 	plan, err := BuildPlan(req.Artifact, req.SHA, req.Ref, movable(ctx, d.Runner, req.RepoDir, req.SHA, req.Ref))
@@ -131,13 +154,21 @@ func (d *Docker) build(ctx context.Context, req ports.PublishRequest, plan Plan,
 	}
 
 	reference := plan.Image + "@" + digest
-	if err := d.sign(ctx, reference, req); err != nil {
+	// Opened only now, after the build and the push, and closed on every path
+	// out: the key is in memory for the signing calls and no longer.
+	key, err := d.openKey(ctx, req)
+	if err != nil {
 		return ports.PublishResult{}, err
 	}
-	if err := d.attest(ctx, plan, plan.Image, digest, reference, req); err != nil {
+	defer key.Close()
+
+	if err := d.sign(ctx, key, reference, req); err != nil {
 		return ports.PublishResult{}, err
 	}
-	if err := d.attachSBOM(ctx, reference, req); err != nil {
+	if err := d.attest(ctx, key, plan, plan.Image, digest, reference, req); err != nil {
+		return ports.PublishResult{}, err
+	}
+	if err := d.attachSBOM(ctx, key, reference, req); err != nil {
 		return ports.PublishResult{}, err
 	}
 	if err := d.attachSourceSummary(ctx, reference, req); err != nil {
@@ -182,7 +213,9 @@ func imageAttestInput(plan Plan, image, digest string, req ports.PublishRequest)
 	return in
 }
 
-func (d *Docker) attest(ctx context.Context, plan Plan, image, digest, reference string, req ports.PublishRequest) error {
+func (d *Docker) attest(
+	ctx context.Context, key *signingkey.Key, plan Plan, image, digest, reference string, req ports.PublishRequest,
+) error {
 	in := imageAttestInput(plan, image, digest, req)
 
 	stmt, err := attest.Build(in)
@@ -195,20 +228,12 @@ func (d *Docker) attest(ctx context.Context, plan Plan, image, digest, reference
 	}
 	defer cleanup()
 
-	err = d.withRetry(ctx, "cosign attest", func(ctx context.Context) error {
-		_, e := d.Runner.Run(ctx, execx.Cmd{
-			Name: d.Cosign,
-			Args: d.signingArgs(
-				"attest", "--yes",
-				"--type", attest.CosignType,
-				"--predicate", path,
-				reference,
-			),
-			Dir:    req.RepoDir,
-			Stdout: req.Output, Stderr: req.Output,
-		})
-		return e
-	})
+	err = d.cosignSign(ctx, "cosign attest", key, req,
+		"attest", "--yes",
+		"--type", attest.CosignType,
+		"--predicate", path,
+		reference,
+	)
 	if err != nil {
 		return fmt.Errorf("publish: cosign attest %s: %w", reference, err)
 	}
@@ -233,7 +258,7 @@ func (d *Docker) attest(ctx context.Context, plan Plan, image, digest, reference
 // quietly skipping the inventory — produces an artifact that looks complete
 // and is missing the half somebody will later assume is there, which is the
 // failure mode this whole chain exists to avoid.
-func (d *Docker) attachSBOM(ctx context.Context, reference string, req ports.PublishRequest) error {
+func (d *Docker) attachSBOM(ctx context.Context, key *signingkey.Key, reference string, req ports.PublishRequest) error {
 	if !req.Artifact.SBOM {
 		return nil
 	}
@@ -261,20 +286,12 @@ func (d *Docker) attachSBOM(ctx context.Context, reference string, req ports.Pub
 		return fmt.Errorf("publish: nox produced no sbom at %s: %w", path, err)
 	}
 
-	if err := d.withRetry(ctx, "cosign attest sbom", func(ctx context.Context) error {
-		_, e := d.Runner.Run(ctx, execx.Cmd{
-			Name: d.Cosign,
-			Args: d.signingArgs(
-				"attest", "--yes",
-				"--type", "cyclonedx",
-				"--predicate", path,
-				reference,
-			),
-			Dir:    req.RepoDir,
-			Stdout: req.Output, Stderr: req.Output,
-		})
-		return e
-	}); err != nil {
+	if err := d.cosignSign(ctx, "cosign attest sbom", key, req,
+		"attest", "--yes",
+		"--type", "cyclonedx",
+		"--predicate", path,
+		reference,
+	); err != nil {
 		return fmt.Errorf("publish: cosign attest sbom %s: %w", reference, err)
 	}
 	d.Log.Info("sbom attached", "reference", reference)
@@ -581,22 +598,69 @@ func (d *Docker) resolveDigest(ctx context.Context, image, ref, dir string) (str
 // sign signs the digest, not a tag. A tag is mutable; signing one would attest
 // to whatever that tag points at when someone checks, which is not a claim
 // worth making.
-func (d *Docker) sign(ctx context.Context, reference string, req ports.PublishRequest) error {
-	err := d.withRetry(ctx, "cosign sign", func(ctx context.Context) error {
-		_, err := d.Runner.Run(ctx, execx.Cmd{
-			Name: d.Cosign,
-			// --yes suppresses the keyless confirmation prompt; an unattended
-			// watch tick has no terminal to answer it on.
-			Args:   d.signingArgs("sign", "--yes", reference),
-			Dir:    req.RepoDir,
-			Stdout: req.Output, Stderr: req.Output,
-		})
-		return err
-	})
+func (d *Docker) sign(ctx context.Context, key *signingkey.Key, reference string, req ports.PublishRequest) error {
+	// --yes suppresses the keyless confirmation prompt; an unattended watch
+	// tick has no terminal to answer it on.
+	err := d.cosignSign(ctx, "cosign sign", key, req, "sign", "--yes", reference)
 	if err != nil {
 		return fmt.Errorf("publish: cosign sign %s: %w", reference, err)
 	}
 	return nil
+}
+
+// openKey decrypts the repository key, or returns nil when the box signs
+// with KILN_COSIGN_KEY as before. Never falls back: with Keys set, a failure
+// here is the publish's failure.
+func (d *Docker) openKey(ctx context.Context, req ports.PublishRequest) (*signingkey.Key, error) {
+	if d.Keys == nil {
+		return nil, nil
+	}
+	key, err := d.Keys.Open(ctx, req.RepoDir, req.SHA)
+	if err != nil {
+		return nil, fmt.Errorf("publish: repository signing key: %w", err)
+	}
+	return key, nil
+}
+
+// cosignSign runs one cosign signing invocation, with retries.
+//
+// With a repository key, each attempt gets its own pipe on fd 3 holding the
+// key, --key names it, and COSIGN_PASSWORD is set empty: the key's protection
+// at rest is SOPS, and an inherited password meant for another key would make
+// cosign fail to decrypt it. The pipe is the only way the key leaves kiln.
+func (d *Docker) cosignSign(
+	ctx context.Context, label string, key *signingkey.Key, req ports.PublishRequest, args ...string,
+) error {
+	return d.withRetry(ctx, label, func(ctx context.Context) error {
+		c := execx.Cmd{
+			Name: d.Cosign, Args: d.signingArgs(args...), Dir: req.RepoDir,
+			Stdout: req.Output, Stderr: req.Output,
+		}
+		if key != nil {
+			pipe, err := key.Pipe()
+			if err != nil {
+				return err
+			}
+			defer func() { _ = pipe.Close() }()
+			c.Args = cosignSigning(signingkey.CosignKeyArg, d.SigningConfig, d.TrustedRoot, args...)
+			c.ExtraFiles = []*os.File{pipe}
+			c.Env = withEnv(os.Environ(), "COSIGN_PASSWORD", "")
+		}
+		_, err := d.Runner.Run(ctx, c)
+		return err
+	})
+}
+
+// withEnv returns environ with name set to value, replacing any value it had.
+func withEnv(environ []string, name, value string) []string {
+	out := make([]string, 0, len(environ)+1)
+	for _, kv := range environ {
+		if k, _, _ := strings.Cut(kv, "="); k == name {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out, name+"="+value)
 }
 
 // withRetry wraps a transient-failure-prone step. Exponential backoff with

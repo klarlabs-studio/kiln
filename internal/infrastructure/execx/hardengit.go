@@ -15,9 +15,14 @@ import (
 // next trusted run, with the operator's secrets (#141). Configuration passed
 // through GIT_CONFIG_COUNT outranks the repository's, and reaches git run by
 // warden and goreleaser as well as kiln's own.
+//
+// Replace refs are off for the same reason: a `git replace` written into the
+// clone makes ls-tree, cat-file and worktree add answer with another object,
+// so a commit's content would no longer be the commit's (review S-1).
 var hardenedGitConfig = [][2]string{
 	{"core.hooksPath", os.DevNull},
 	{"core.fsmonitor", "false"},
+	{"core.useReplaceRefs", "false"},
 }
 
 // HardenGit returns env with hardenedGitConfig appended to any

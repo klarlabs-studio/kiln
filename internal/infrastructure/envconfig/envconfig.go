@@ -106,6 +106,16 @@ type Env struct {
 	// filename, fail, and the failing argument would reach the logs and the
 	// git-tracked run ledger.
 	CosignKey string
+	// SigningIdentity names the keychain item holding the box's age identity
+	// (KILN_SIGNING_IDENTITY=keychain:<box>). Set exactly when CosignKey is a
+	// sops:// reference to the repository's encrypted key (ADR 0012). A
+	// reference, never the identity itself.
+	SigningIdentity string
+	// SigningKeyFingerprint pins the repository key's public half
+	// (KILN_SIGNING_KEY_FINGERPRINT=sha256:<hex>[,…]): a key the identity
+	// opens is signed with only if it is pinned here. Required with a sops://
+	// key.
+	SigningKeyFingerprint string
 	// CosignSigningConfig and CosignTrustedRoot point cosign at a private
 	// Sigstore instance (KILN_COSIGN_SIGNING_CONFIG, KILN_COSIGN_TRUSTED_ROOT):
 	// a box on your own hardware that logs to your own transparency log rather
@@ -219,6 +229,9 @@ func Load() Env {
 		Goreleaser:  firstNonEmpty(os.Getenv("KILN_GORELEASER"), DefaultGoreleaser),
 		TrustedKeys: splitList(os.Getenv("KILN_TRUSTED_KEYS")),
 		CosignKey:   strings.TrimSpace(os.Getenv("KILN_COSIGN_KEY")),
+
+		SigningIdentity:       strings.TrimSpace(os.Getenv(VarSigningIdentity)),
+		SigningKeyFingerprint: strings.TrimSpace(os.Getenv("KILN_SIGNING_KEY_FINGERPRINT")),
 
 		CosignSigningConfig: strings.TrimSpace(os.Getenv("KILN_COSIGN_SIGNING_CONFIG")),
 		CosignTrustedRoot:   strings.TrimSpace(os.Getenv("KILN_COSIGN_TRUSTED_ROOT")),

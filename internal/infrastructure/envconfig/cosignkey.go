@@ -62,6 +62,9 @@ func (e Env) Validate() error {
 	if err := ValidateCosignKey(e.CosignKey); err != nil {
 		return err
 	}
+	if err := e.validateRepositoryKey(); err != nil {
+		return err
+	}
 	if err := e.validateSigstore(); err != nil {
 		return err
 	}
