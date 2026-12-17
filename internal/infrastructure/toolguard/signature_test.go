@@ -143,6 +143,22 @@ func TestInspectChecksTheCodeAgainstItsCodeDirectory(t *testing.T) {
 	}
 }
 
+// SHA-1 is broken for this purpose: a binary whose only code directory
+// is hashed with it is not vouched for, whatever its pages say.
+func TestASHA1CodeDirectoryIsNotTrusted(t *testing.T) {
+	fx := binFixture{ident: "com.anthropic.claude-code", team: "Q6L2SF6YDW", flags: csRuntime, code: "the program, long enough"}
+	body, _ := fx.build()
+	// The code directory follows the super blob's header and one index
+	// entry; its hash type is byte 37.
+	body[codeEnd(t, body)+12+8+37] = 1
+	if id, err := inspectPath(t.Context(), writeFile(t, body)); err == nil {
+		t.Errorf("a SHA-1 code directory inspects: %+v", id)
+	}
+	if d := digest(hashSHA1, []byte("x")); d != nil {
+		t.Errorf("the guard hashes with SHA-1: %x", d)
+	}
+}
+
 // codeEnd is where the signature starts in a fixture.
 func codeEnd(t *testing.T, body []byte) int {
 	t.Helper()

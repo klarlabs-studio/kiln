@@ -3,7 +3,6 @@ package toolguard
 import (
 	"bytes"
 	"context"
-	"crypto/sha1" //nolint:gosec // code directories hashed with SHA-1 still exist; it is what they are checked with
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/binary"
@@ -291,6 +290,9 @@ func inspect(ctx context.Context, r io.ReaderAt, path string, size int64, pages 
 	if err != nil {
 		return identity{}, err
 	}
+	if cds = strongCDs(cds); len(cds) == 0 {
+		return identity{}, fmt.Errorf("%w: only SHA-1 code directories", errCode)
+	}
 	id := identity{arch: archName(cpu)}
 	for i, raw := range cds {
 		cd, err := parseCodeDirectory(raw)
@@ -455,6 +457,20 @@ func superBlob(sig []byte) (cds [][]byte, blobs map[uint32][]byte, err error) {
 	return cds, blobs, nil
 }
 
+// strongCDs are the code directories not hashed with SHA-1, which is
+// broken for this purpose. A binary signed for older macOS carries a SHA-1
+// primary beside a SHA-256 alternate; the kernel validates with the
+// strongest, codesign reports its cdhash, and so does the guard.
+func strongCDs(cds [][]byte) [][]byte {
+	var out [][]byte
+	for _, raw := range cds {
+		if len(raw) > 37 && raw[37] != hashSHA1 {
+			out = append(out, raw)
+		}
+	}
+	return out
+}
+
 // codeDirectory is what the guard reads from one code directory.
 type codeDirectory struct {
 	raw                []byte
@@ -591,12 +607,10 @@ func (cd codeDirectory) checkPages(ctx context.Context, r io.ReaderAt, off, slic
 }
 
 // digest hashes b as a code directory's hash type does; nil for a type
-// the guard does not know.
+// the guard does not trust. SHA-1 is not trusted: a SHA-1 code directory
+// is skipped (strongCDs), as the kernel prefers a stronger one.
 func digest(hashType int, b []byte) []byte {
 	switch hashType {
-	case hashSHA1:
-		s := sha1.Sum(b) //nolint:gosec // see the import
-		return s[:]
 	case hashSHA256, hashSHA256Truncated:
 		s := sha256.Sum256(b)
 		return s[:]
