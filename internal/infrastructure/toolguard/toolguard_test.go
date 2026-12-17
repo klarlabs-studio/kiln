@@ -46,7 +46,7 @@ func watchRun(t *testing.T, g *Guard, repo string, untrustedHead bool, during fu
 		t.Fatalf("Watch: %v", err)
 	}
 	during()
-	changed, err := w.Finish()
+	changed, err := w.Finish(t.Context())
 	if err != nil {
 		t.Fatalf("Finish: %v", err)
 	}

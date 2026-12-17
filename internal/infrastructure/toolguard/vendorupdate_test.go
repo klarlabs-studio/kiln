@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // #224: Claude Code updated itself during an untrusted run, re-pointing
@@ -505,6 +506,66 @@ func TestABundleIsNotDowngraded(t *testing.T) {
 				t.Fatalf("Verify passed, want a refusal")
 			}
 		})
+	}
+}
+
+// The #226 review's attack, end to end: a universal binary with the
+// vendor's genuine plain slice first and a linker-signed slice the kernel
+// prefers (arm64e on Apple silicon, x86_64h on Intel). The guard and
+// codesign would check the genuine slice; the kernel runs the other.
+func TestAnUpdateWithASecondSliceTheKernelPrefersRefuses(t *testing.T) {
+	plain, preferred := [2]uint32{cpuArm64, cpuSubtypeARM64All}, [2]uint32{cpuArm64, cpuSubtypeARM64E}
+	if hostCPU() == cpuAmd64 {
+		plain, preferred = [2]uint32{cpuAmd64, cpuSubtypeX86_64All}, [2]uint32{cpuAmd64, cpuSubtypeX86_64H}
+	}
+	c := newClaudeBox(t)
+	watchAndFinish(t, c.g, func() {})
+	genuine := claudeFixture("2.1.350")
+	genuine.cpu, genuine.subtype = plain[0], plain[1]
+	gb, cdhash := genuine.build()
+	c.cs.sign(cdhash, claudeCode)
+	evil := binFixture{ident: "a.out", flags: csAdhoc | csLinkerSigned, code: "arm64e-EVIL",
+		cpu: preferred[0], subtype: preferred[1]}
+	eb, _ := evil.build()
+	v2 := filepath.Join(c.versions, "2.1.350")
+	if err := os.WriteFile(v2, fatArchs([][2]uint32{plain, preferred}, gb, eb), 0o700); err != nil { //nolint:gosec // test fixture
+		t.Fatal(err)
+	}
+	relink(t, v2, c.link)
+	refuses(t, c.g, c.link)
+	if c.log.said("vendor update") {
+		t.Errorf("accepted as a vendor update: %q", c.log.lines())
+	}
+}
+
+// A lock on a record that another process holds and never lets go (one an
+// untrusted run left behind) cannot hang the guard: past a deadline it
+// refuses instead.
+func TestARecordLockHeldTooLongRefusesInsteadOfHanging(t *testing.T) {
+	c := newClaudeBox(t)
+	watchAndFinish(t, c.g, func() {})
+	path, rec := c.record(t)
+	c.update(t, claudeFixture("2.1.350"), &claudeCode)
+	unlock, err := lockRecord(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	was := lockWait
+	lockWait = 200 * time.Millisecond
+	t.Cleanup(func() { lockWait = was })
+	done := make(chan error, 2)
+	go func() { done <- c.g.Verify(t.Context()) }()
+	go func() { done <- rec.write(path) }()
+	for range 2 {
+		select {
+		case err := <-done:
+			if err == nil || !strings.Contains(err.Error(), "lock") {
+				t.Errorf("with the record locked: %v, want a refusal naming the lock", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("the guard hung on a held record lock")
+		}
 	}
 }
 

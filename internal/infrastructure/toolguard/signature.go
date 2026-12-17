@@ -56,6 +56,9 @@ var (
 	// errNotSigned: the guard's own parser found no embedded signature in a
 	// Mach-O for this machine.
 	errNotSigned = errors.New("no embedded code signature for this machine")
+	// errSlices: a universal binary with more than one slice of this
+	// machine's CPU type, of which the kernel picks its own.
+	errSlices = errors.New("more than one slice of this machine's CPU type (arm64 and arm64e, or x86_64 and x86_64h)")
 	// errCode: the bytes read do not match the code directory they carry.
 	errCode = errors.New("code does not match its code directory")
 )
@@ -172,33 +175,40 @@ func requirement(s Signer, cdhashes [][]byte) (string, error) {
 // Mach-O and code-signing constants (<mach-o/loader.h>, <mach-o/fat.h>,
 // <Kernel/kern/cs_blobs.h>).
 const (
-	mhMagic                  = 0xfeedface
-	mhMagic64                = 0xfeedfacf
-	fatMagic                 = 0xcafebabe
-	fatMagic64               = 0xcafebabf
-	cpuArm64                 = 0x0100000c
-	cpuAmd64                 = 0x01000007
-	lcCodeSignature          = 0x1d
-	csMagicEmbeddedSignature = 0xfade0cc0
-	csMagicCodeDirectory     = 0xfade0c02
-	csSlotCodeDirectory      = 0
-	csSlotInfoPlist          = 1
-	csSlotRequirements       = 2
-	csSlotEntitlements       = 5
-	csSlotEntitlementsDER    = 7
-	csSlotAlternateCD        = 0x1000
-	csAlternateCDs           = 5
-	csAdhoc                  = 0x2
-	csRuntime                = 0x10000
-	csLinkerSigned           = 0x20000
-	csSupportsScatter        = 0x20100
-	csSupportsTeamID         = 0x20200
-	csSupportsCodeLimit64    = 0x20300
-	hashSHA1                 = 1
-	hashSHA256               = 2
-	hashSHA256Truncated      = 3
-	hashSHA384               = 4
-	cdhashLen                = 20
+	mhMagic                    = 0xfeedface
+	mhMagic64                  = 0xfeedfacf
+	fatMagic                   = 0xcafebabe
+	fatMagic64                 = 0xcafebabf
+	cpuArm64                   = 0x0100000c
+	cpuAmd64                   = 0x01000007
+	cpuSubtypeMask             = 0xff000000 // capability bits, such as arm64e's pointer-auth ABI
+	cpuSubtypeARM64All         = 0
+	cpuSubtypeARM64E           = 2
+	cpuSubtypeX86_64All        = 3
+	cpuSubtypeX86_64H          = 8
+	lcCodeSignature            = 0x1d
+	csMagicEmbeddedSignature   = 0xfade0cc0
+	csMagicCodeDirectory       = 0xfade0c02
+	csSlotCodeDirectory        = 0
+	csSlotInfoPlist            = 1
+	csSlotRequirements         = 2
+	csSlotEntitlements         = 5
+	csSlotEntitlementsDER      = 7
+	csSlotLaunchConstraintSelf = 8
+	csSlotLibraryConstraint    = 11
+	csSlotAlternateCD          = 0x1000
+	csAlternateCDs             = 5
+	csAdhoc                    = 0x2
+	csRuntime                  = 0x10000
+	csLinkerSigned             = 0x20000
+	csSupportsScatter          = 0x20100
+	csSupportsTeamID           = 0x20200
+	csSupportsCodeLimit64      = 0x20300
+	hashSHA1                   = 1
+	hashSHA256                 = 2
+	hashSHA256Truncated        = 3
+	hashSHA384                 = 4
+	cdhashLen                  = 20
 )
 
 // Bounds on what is read from a file the box user could have written.
@@ -209,6 +219,8 @@ const (
 	maxSignerField = 256
 	maxBlobs       = 64
 	maxPlist       = 1 << 20
+	minPageShift   = 12
+	maxPageShift   = 16
 )
 
 // identity is what the guard read from a binary: who its code directories
@@ -232,14 +244,19 @@ func hostCPU() uint32 {
 	return 0
 }
 
-// archName is codesign's name for a Mach-O CPU type; empty for one the
-// guard does not check.
-func archName(cpu uint32) string {
-	switch cpu {
-	case cpuArm64:
+// archName is codesign's name for a Mach-O CPU type and subtype, exact:
+// arm64e is not arm64, x86_64h is not x86_64. Empty for one the guard does
+// not check.
+func archName(cpu, subtype uint32) string {
+	switch [2]uint32{cpu, subtype &^ cpuSubtypeMask} {
+	case [2]uint32{cpuArm64, cpuSubtypeARM64All}:
 		return "arm64"
-	case cpuAmd64:
+	case [2]uint32{cpuArm64, cpuSubtypeARM64E}:
+		return "arm64e"
+	case [2]uint32{cpuAmd64, cpuSubtypeX86_64All}:
 		return "x86_64"
+	case [2]uint32{cpuAmd64, cpuSubtypeX86_64H}:
+		return "x86_64h"
 	}
 	return ""
 }
@@ -278,8 +295,11 @@ func inspectPath(ctx context.Context, path string) (identity, error) {
 // bytes read, not only for the code directory. path places an app bundle's
 // Info.plist, whose sealed version it reads.
 func inspect(ctx context.Context, r io.ReaderAt, path string, size int64, pages bool) (identity, error) {
-	off, sliceSize, cpu, ok := hostSliceOf(r, size)
-	if !ok || archName(cpu) == "" {
+	off, sliceSize, cpu, subtype, err := hostSliceOf(r, size)
+	if err != nil {
+		return identity{}, err
+	}
+	if archName(cpu, subtype) == "" {
 		return identity{}, errNotSigned
 	}
 	sig, ok := signatureOf(r, off, sliceSize)
@@ -293,7 +313,7 @@ func inspect(ctx context.Context, r io.ReaderAt, path string, size int64, pages 
 	if cds = strongCDs(cds); len(cds) == 0 {
 		return identity{}, fmt.Errorf("%w: only SHA-1 code directories", errCode)
 	}
-	id := identity{arch: archName(cpu)}
+	id := identity{arch: archName(cpu, subtype)}
 	for i, raw := range cds {
 		cd, err := parseCodeDirectory(raw)
 		if err != nil {
@@ -319,33 +339,44 @@ func inspect(ctx context.Context, r io.ReaderAt, path string, size int64, pages 
 	return id, nil
 }
 
-// hostSliceOf is the offset, size and CPU type of the thin Mach-O in r
-// this machine runs: r itself, the slice of its CPU type in a universal
-// binary, or the only slice of one (which Rosetta runs).
-func hostSliceOf(r io.ReaderAt, size int64) (off, sliceSize int64, cpu uint32, ok bool) {
-	var head [8]byte
+// hostSliceOf is the offset, size, CPU type and subtype of the thin Mach-O
+// in r this machine runs: r itself, the one slice of its CPU type in a
+// universal binary, or the only slice of one (which Rosetta runs).
+//
+// A universal binary with more than one slice of this machine's CPU type
+// is refused (#226 review). The kernel grades them, preferring arm64e over
+// arm64 on Apple silicon and x86_64h over x86_64 on Intel, and codesign -a
+// picks its own best match. With two candidates the slice the guard and
+// codesign check need not be the one that runs; with one, it must be.
+func hostSliceOf(r io.ReaderAt, size int64) (off, sliceSize int64, cpu, subtype uint32, err error) {
+	var head [12]byte
 	if _, err := r.ReadAt(head[:], 0); err != nil {
-		return 0, 0, 0, false
+		return 0, 0, 0, 0, errNotSigned
 	}
 	magic := binary.BigEndian.Uint32(head[:4])
 	if magic != fatMagic && magic != fatMagic64 {
-		// A thin Mach-O: its CPU type follows the magic, in its byte order.
-		return 0, size, binary.LittleEndian.Uint32(head[4:]), true
+		// A thin Mach-O: its CPU type and subtype follow the magic, in its
+		// byte order.
+		return 0, size, binary.LittleEndian.Uint32(head[4:]), binary.LittleEndian.Uint32(head[8:]), nil
 	}
 	n := binary.BigEndian.Uint32(head[4:])
 	if n == 0 || n > maxFatArches {
-		return 0, 0, 0, false // a Java class file shares the magic
+		return 0, 0, 0, 0, errNotSigned // a Java class file shares the magic
 	}
 	archSize := int64(20)
 	if magic == fatMagic64 {
 		archSize = 32
 	}
-	var only [2]int64
-	var onlyCPU uint32
+	type slice struct {
+		off, size    int64
+		cpu, subtype uint32
+	}
+	var host []slice
+	var last slice
 	for i := range int64(n) {
 		arch := make([]byte, archSize)
 		if _, err := r.ReadAt(arch, 8+i*archSize); err != nil {
-			return 0, 0, 0, false
+			return 0, 0, 0, 0, errNotSigned
 		}
 		var o, s uint64
 		if magic == fatMagic64 {
@@ -354,18 +385,23 @@ func hostSliceOf(r io.ReaderAt, size int64) (off, sliceSize int64, cpu uint32, o
 			o, s = uint64(binary.BigEndian.Uint32(arch[8:])), uint64(binary.BigEndian.Uint32(arch[12:]))
 		}
 		if o > uint64(size) || s > uint64(size)-o { //nolint:gosec // size is a file's, not negative
-			return 0, 0, 0, false
+			return 0, 0, 0, 0, errNotSigned
 		}
-		sliceCPU := binary.BigEndian.Uint32(arch[:4])
-		if sliceCPU == hostCPU() {
-			return int64(o), int64(s), sliceCPU, true //nolint:gosec // bounded by size above
+		last = slice{int64(o), int64(s), binary.BigEndian.Uint32(arch[:4]), binary.BigEndian.Uint32(arch[4:])} //nolint:gosec // bounded by size above
+		if last.cpu == hostCPU() {
+			host = append(host, last)
 		}
-		only, onlyCPU = [2]int64{int64(o), int64(s)}, sliceCPU //nolint:gosec // bounded by size above
 	}
-	if n == 1 {
-		return only[0], only[1], onlyCPU, true
+	switch {
+	case len(host) == 1:
+		return host[0].off, host[0].size, host[0].cpu, host[0].subtype, nil
+	case len(host) > 1:
+		return 0, 0, 0, 0, errSlices
+	case n == 1:
+		return last.off, last.size, last.cpu, last.subtype, nil
+	default:
+		return 0, 0, 0, 0, errNotSigned
 	}
-	return 0, 0, 0, false
 }
 
 // signatureOf reads the embedded signature of the thin Mach-O at off.
@@ -525,8 +561,10 @@ func parseCodeDirectory(raw []byte) (codeDirectory, error) {
 	if cd.hashOffset < cd.nSpecial*hs || cd.hashOffset+cd.nCode*hs > uint64(len(raw)) {
 		return bad("hash slots outside the code directory")
 	}
-	if cd.pageShift > 30 {
-		return bad("page size")
+	// codesign writes 4 KiB (12) to 64 KiB (16) pages. 0 would be one page
+	// of the whole code, and anything larger a buffer of the file's choice.
+	if cd.pageShift < minPageShift || cd.pageShift > maxPageShift {
+		return bad(fmt.Sprintf("page size 2^%d is not one codesign writes", cd.pageShift))
 	}
 	return cd, nil
 }
@@ -552,10 +590,15 @@ func (cd codeDirectory) sealed(n uint32) []byte {
 }
 
 // checkSealedBlobs checks the blobs embedded beside the code directory
-// that it seals: requirements and entitlements. A blob that is there and
-// not sealed, or sealed and not there, does not match.
+// that it seals: requirements, entitlements, and launch and library
+// constraints (slots 8 to 11). A blob that is there and not sealed, or
+// sealed and not there, does not match.
 func (cd codeDirectory) checkSealedBlobs(blobs map[uint32][]byte) error {
-	for _, n := range []uint32{csSlotRequirements, csSlotEntitlements, csSlotEntitlementsDER} {
+	slots := []uint32{csSlotRequirements, csSlotEntitlements, csSlotEntitlementsDER}
+	for n := uint32(csSlotLaunchConstraintSelf); n <= csSlotLibraryConstraint; n++ {
+		slots = append(slots, n)
+	}
+	for _, n := range slots {
 		blob, there := blobs[n]
 		want := cd.sealed(n)
 		switch {
@@ -576,23 +619,15 @@ func (cd codeDirectory) checkPages(ctx context.Context, r io.ReaderAt, off, slic
 	if cd.codeLimit > uint64(sliceSize) { //nolint:gosec // a file size
 		return fmt.Errorf("%w: code limit beyond the binary", errCode)
 	}
-	page := cd.codeLimit
-	if cd.pageShift != 0 {
-		page = 1 << cd.pageShift
-	}
-	want := uint64(0)
-	if page > 0 {
-		want = (cd.codeLimit + page - 1) / page
-	}
+	page := uint64(1) << cd.pageShift // 4 to 64 KiB: parseCodeDirectory
+	want := (cd.codeLimit + page - 1) / page
 	if cd.nCode != want {
 		return fmt.Errorf("%w: %d code slots for %d pages", errCode, cd.nCode, want)
 	}
 	buf := make([]byte, page)
 	for i := range cd.nCode {
-		if i%256 == 0 {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		start := i * page
 		n := min(page, cd.codeLimit-start)

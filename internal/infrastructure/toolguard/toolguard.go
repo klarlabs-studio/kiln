@@ -425,8 +425,8 @@ type watch struct {
 //
 // A vendor update during the run is no change: it is recorded, and the run
 // is not failed for it.
-func (w *watch) Finish() ([]string, error) {
-	d, err := w.rec.changed(context.Background(), w.g)
+func (w *watch) Finish(ctx context.Context) ([]string, error) {
+	d, err := w.rec.changed(ctx, w.g)
 	if err != nil {
 		return nil, err
 	}
@@ -670,6 +670,15 @@ func (r record) changed(ctx context.Context, g *Guard) (diff, error) {
 	return d, nil
 }
 
+// checkTimeout bounds one vendor-update check: hashing the code (0.16 s for
+// Claude Code's 200 MB) and codesign with its online notarization check.
+const checkTimeout = 3 * time.Minute
+
+// lockWait is how long a record write waits for another process's lock on
+// the record before it refuses. A process an untrusted run left behind can
+// take the lock and keep it; the guard must not wait for it for ever.
+var lockWait = 30 * time.Second
+
 // trusts reports a team the operator named.
 func (g *Guard) trusts(team string) bool { return slices.Contains(g.VendorTeams, team) }
 
@@ -693,6 +702,10 @@ func (g *Guard) vendorUpdate(ctx context.Context, path string, was, now fingerpr
 	if g.Verifier == nil || was.Signer == nil {
 		return update{}, false
 	}
+	// One deadline for the whole check, whatever the caller's context: the
+	// file is the box user's, and so is how long hashing it takes.
+	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
 	log := g.log()
 	refuse := func(why string, kv ...any) (update, bool) {
 		log.Warn("toolguard: a recorded vendor binary changed, and the new one is not accepted as its update: "+why,

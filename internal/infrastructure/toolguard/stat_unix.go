@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -114,14 +115,24 @@ func fstat(f *os.File) (stat, error) {
 
 // lockRecord takes an exclusive lock beside a record, for a check that
 // reads it, changes it and writes it back while other boxes do the same.
+// It waits at most lockWait, and refuses after: the lock file is in a
+// directory the box user, and so an untrusted run, can write.
 func lockRecord(path string) (unlock func(), err error) {
 	f, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // kiln's own state
 	if err != nil {
 		return nil, fmt.Errorf("toolguard: %w", err)
 	}
-	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX); err != nil { //nolint:gosec // a descriptor fits an int
-		_ = f.Close()
-		return nil, fmt.Errorf("toolguard: lock %s: %w", path, err)
+	deadline := time.Now().Add(lockWait)
+	for {
+		err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB) //nolint:gosec // a descriptor fits an int
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, unix.EWOULDBLOCK) || time.Now().After(deadline) {
+			_ = f.Close()
+			return nil, fmt.Errorf("toolguard: lock %s: held by another process for over %s: %w", path, lockWait, err)
+		}
+		time.Sleep(25 * time.Millisecond)
 	}
 	return func() {
 		_ = unix.Flock(int(f.Fd()), unix.LOCK_UN) //nolint:gosec // a descriptor fits an int
