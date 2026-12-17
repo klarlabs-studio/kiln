@@ -110,7 +110,7 @@ func (d *Docker) Publish(ctx context.Context, req ports.PublishRequest) (ports.P
 		}
 	}
 
-	plan, err := BuildPlan(req.Artifact, req.SHA, req.Ref, movable(ctx, d.Runner, req.RepoDir, req.SHA, req.Ref))
+	plan, err := BuildPlan(req.Artifact, req.SHA, req.Ref, movable(ctx, d.Runner, req.RepoDir, req.Remote, req.SHA, req.Ref))
 	if err != nil {
 		return ports.PublishResult{}, err
 	}

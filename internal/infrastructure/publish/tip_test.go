@@ -45,6 +45,8 @@ func TestMovableIsTheTipOrATag(t *testing.T) {
 	old := repo.Commit("first", "a.txt", "1\n")
 	head := repo.Commit("second", "a.txt", "2\n")
 	repo.Tag("v1.0.0")
+	// The remote the tip is asked of (#220): the repository itself.
+	repo.Git("remote", "add", "origin", repo.Dir)
 	run := execx.NewSystem()
 
 	tests := []struct {
@@ -58,9 +60,37 @@ func TestMovableIsTheTipOrATag(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := movable(t.Context(), run, repo.Dir, tt.sha, tt.ref); got != tt.want {
+			if got := movable(t.Context(), run, repo.Dir, "origin", tt.sha, tt.ref); got != tt.want {
 				t.Errorf("movable = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// #220: :latest and the version tags move for the branch's tip. Read from the
+// clone, an untrusted run that pointed refs/heads/main and origin/main at a
+// commit of its own made a push build of that commit move them. The tip is
+// the remote's; no answer from the remote moves nothing.
+func TestMovableAsksTheRemoteForTheTip(t *testing.T) {
+	upstream := gittest.New(t)
+	tip := upstream.Commit("first", "a.txt", "1\n")
+	box := upstream.Clone(t)
+	planted := strings.TrimSpace(box.Git("commit-tree", tip+"^{tree}", "-p", tip, "-m", "planted by a gate"))
+	box.Git("update-ref", "refs/heads/main", planted)
+	box.Git("update-ref", "refs/remotes/origin/main", planted)
+	run := execx.NewSystem()
+
+	if movable(t.Context(), run, box.Dir, "origin", planted, "refs/heads/main") {
+		t.Error("the planted commit moves :latest")
+	}
+	if !movable(t.Context(), run, box.Dir, "origin", tip, "refs/heads/main") {
+		t.Error("the remote's tip does not move :latest")
+	}
+	if movable(t.Context(), run, box.Dir, "", tip, "refs/heads/main") {
+		t.Error("with no remote to ask, :latest moved")
+	}
+	box.Git("remote", "set-url", "origin", box.Dir+"/unreachable")
+	if movable(t.Context(), run, box.Dir, "origin", tip, "refs/heads/main") {
+		t.Error("with an unreachable remote, :latest moved")
 	}
 }

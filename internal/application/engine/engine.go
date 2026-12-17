@@ -860,6 +860,7 @@ func (e *Engine) publishAll(
 				RepoDir:    req.Dir,
 				SHA:        req.SHA,
 				Ref:        req.Ref,
+				Remote:     remoteOf(req),
 				Artifact:   artifact,
 				Provenance: prov,
 				SourceVSA:  sourceVSA,

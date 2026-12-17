@@ -58,12 +58,14 @@ func mustPlan(t *testing.T, art config.Artifact, commit, ref string) Plan {
 func TestPublishBuildsPushesAndSigns(t *testing.T) {
 	repo := gittest.New(t)
 	head := repo.Commit("first", "Dockerfile", "FROM scratch\n")
+	// :latest moves for the remote's tip (#220): the repository is its own.
+	repo.Git("remote", "add", "origin", repo.Dir)
 	fake := dockerFake(t)
 
 	ref, art := "refs/heads/main", cfg(config.TagSHA, config.TagLatest)
 	plan := mustPlan(t, art, head, ref)
 	res, err := newPublisher(fake).Publish(t.Context(), ports.PublishRequest{
-		RepoDir: repo.Dir, SHA: head, Ref: ref, Artifact: art,
+		RepoDir: repo.Dir, SHA: head, Ref: ref, Remote: "origin", Artifact: art,
 	})
 	if err != nil {
 		t.Fatalf("Publish: %v\n%s", err, fake.Transcript())
@@ -86,12 +88,14 @@ func TestPublishBuildsPushesAndSigns(t *testing.T) {
 func TestPublishTagsEveryPlannedReference(t *testing.T) {
 	repo := gittest.New(t)
 	head := repo.Commit("first", "Dockerfile", "FROM scratch\n")
+	// :latest moves for the remote's tip (#220): the repository is its own.
+	repo.Git("remote", "add", "origin", repo.Dir)
 	fake := dockerFake(t)
 
 	ref, art := "refs/heads/main", cfg(config.TagSHA, config.TagLatest)
 	plan := mustPlan(t, art, head, ref)
 	if _, err := newPublisher(fake).Publish(t.Context(), ports.PublishRequest{
-		RepoDir: repo.Dir, SHA: head, Ref: ref, Artifact: art,
+		RepoDir: repo.Dir, SHA: head, Ref: ref, Remote: "origin", Artifact: art,
 	}); err != nil {
 		t.Fatal(err)
 	}

@@ -5,33 +5,24 @@ import (
 	"strings"
 
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
+	"go.klarlabs.de/kiln/internal/infrastructure/remoteref"
 )
 
 // movable reports whether a build of sha on ref may move :latest and the
 // version tags (#144). A tag names its own commit, so a tag build always
-// may. A branch build may only when sha is the branch's current tip in the
-// clone, local or under any remote; an older commit, or a branch the clone
-// cannot show, publishes only its sha- tag.
-func movable(ctx context.Context, r execx.Runner, dir, sha, ref string) bool {
+// may. A branch build may only when sha is the tip of that branch on remote,
+// asked of the remote now: refs/heads and refs/remotes in the clone are
+// writable by untrusted runs, which could otherwise have a commit of their
+// own move :latest (#220). An older commit, a branch the remote lacks, or a
+// remote that cannot be asked publishes only its sha- tag.
+func movable(ctx context.Context, r execx.Runner, dir, remote, sha, ref string) bool {
 	if strings.HasPrefix(ref, "refs/tags/") {
 		return true
 	}
 	branch, ok := strings.CutPrefix(ref, "refs/heads/")
-	if !ok || branch == "" {
+	if !ok || branch == "" || remote == "" {
 		return false
 	}
-	res, err := r.Run(ctx, execx.Cmd{
-		Name: "git",
-		Args: []string{"for-each-ref", "--format=%(refname)", "--points-at", sha, "refs/heads/", "refs/remotes/"},
-		Dir:  dir,
-	})
-	if err != nil {
-		return false
-	}
-	for _, name := range strings.Fields(res.Stdout) {
-		if name == ref || (strings.HasPrefix(name, "refs/remotes/") && strings.HasSuffix(name, "/"+branch)) {
-			return true
-		}
-	}
-	return false
+	tip, found, err := remoteref.Tip(ctx, r, dir, remote, ref)
+	return err == nil && found && tip == sha
 }
