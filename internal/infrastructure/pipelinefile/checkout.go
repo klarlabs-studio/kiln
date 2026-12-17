@@ -10,6 +10,7 @@ import (
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/domain/config"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
+	"go.klarlabs.de/kiln/internal/infrastructure/remoteref"
 )
 
 // Checkout is the box's own checkout, read when a run starts (#218).
@@ -100,14 +101,25 @@ func (c Checkout) Behind(ctx context.Context, repoDir, remote, branch string) (i
 	return n, nil
 }
 
-// tracking is the remote-tracking ref of the watched branch, which must
-// exist: a ref that was never fetched answers nothing.
+// tracking is the commit the remote's watched branch names, asked of the
+// remote now, and held by this checkout. Not refs/remotes/<remote>/<branch>:
+// an untrusted run in a worktree of the clone can rewrite it, and OnRef
+// decides whether a commit's own pipeline governs a trusted run (#220). A
+// remote that cannot be asked answers nothing, and the caller then runs the
+// checkout's pipeline (ADR 0009).
 func (c Checkout) tracking(ctx context.Context, repoDir, remote, branch string) (string, error) {
-	ref := "refs/remotes/" + remote + "/" + branch
-	if _, err := c.git(ctx, repoDir, "rev-parse", "--verify", "--quiet", ref+"^{commit}"); err != nil {
-		return "", fmt.Errorf("%s is not fetched in this checkout: %w", ref, err)
+	ref := "refs/heads/" + branch
+	tip, found, err := remoteref.Tip(ctx, c.Runner, repoDir, remote, ref)
+	switch {
+	case err != nil:
+		return "", err
+	case !found:
+		return "", fmt.Errorf("%s has no %s", remote, ref)
 	}
-	return ref, nil
+	if _, err := c.git(ctx, repoDir, "rev-parse", "--verify", "--quiet", tip+"^{commit}"); err != nil {
+		return "", fmt.Errorf("%s's %s (%s) is not fetched in this checkout: %w", remote, ref, tip, err)
+	}
+	return tip, nil
 }
 
 func (c Checkout) git(ctx context.Context, dir string, args ...string) (string, error) {

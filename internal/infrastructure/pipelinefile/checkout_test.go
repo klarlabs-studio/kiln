@@ -140,3 +140,26 @@ func TestCheckoutOnRefIsFirstParentOnly(t *testing.T) {
 		}
 	}
 }
+
+// #220: ADR 0009 lets a push on the watched ref run the commit's own
+// .kiln.yaml when the commit is on the ref's first-parent history. Read from
+// refs/remotes in the shared clone, an untrusted run could point origin/main
+// at a commit of its own and have that commit's pipeline govern a trusted
+// run. The tip is the remote's, asked now.
+func TestCheckoutOnRefAsksTheRemoteForTheTip(t *testing.T) {
+	box, tip := laggingBox(t)
+	planted := strings.TrimSpace(box.Git("commit-tree", tip+"^{tree}", "-p", tip, "-m", "planted by a gate"))
+	box.Git("update-ref", "refs/remotes/origin/main", planted)
+
+	c := Checkout{Runner: execx.NewSystem()}
+	if on, err := c.OnRef(t.Context(), box.Dir, "origin", "main", planted); err != nil || on {
+		t.Errorf("OnRef(planted) = (%v, %v): a commit the remote never had on main governs the run", on, err)
+	}
+	if on, err := c.OnRef(t.Context(), box.Dir, "origin", "main", tip); err != nil || !on {
+		t.Errorf("OnRef(the remote's tip) = (%v, %v), want true", on, err)
+	}
+	box.Git("remote", "set-url", "origin", box.Dir+"/unreachable")
+	if on, err := c.OnRef(t.Context(), box.Dir, "origin", "main", planted); on || err == nil {
+		t.Errorf("an unreachable remote: OnRef = (%v, %v), want an error and false", on, err)
+	}
+}
