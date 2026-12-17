@@ -3,6 +3,7 @@ package execx
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -25,11 +26,32 @@ var hardenedGitConfig = [][2]string{
 	{"core.useReplaceRefs", "false"},
 }
 
+// hardenedGitEnv is git's own environment switches for the same (#228):
+//
+//   - GIT_NO_REPLACE_OBJECTS turns replace refs off for every git and every
+//     tool that runs one, whatever its config handling, and with them any
+//     namespace GIT_REPLACE_REF_BASE names;
+//   - GIT_GRAFT_FILE points git at an empty graft file. .git/info/grafts
+//     gives a commit other parents, and neither core.useReplaceRefs nor
+//     GIT_NO_REPLACE_OBJECTS turns it off: a planted graft would change a
+//     trusted run's history (its changelog, the base it diffs against,
+//     whether a commit is on the watched ref).
+//
+// A caller's own values for these, and GIT_REPLACE_REF_BASE, are dropped.
+var hardenedGitEnv = [][2]string{
+	{"GIT_NO_REPLACE_OBJECTS", "1"},
+	{"GIT_GRAFT_FILE", os.DevNull},
+}
+
+// droppedGitEnv are variables HardenGit removes from the caller's
+// environment: hardenedGitEnv's own, and the replace-ref namespace.
+var droppedGitEnv = []string{"GIT_NO_REPLACE_OBJECTS", "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE"}
+
 // HardenGit returns env with hardenedGitConfig appended to any
-// GIT_CONFIG_COUNT entries it already carries.
+// GIT_CONFIG_COUNT entries it already carries, and hardenedGitEnv set.
 func HardenGit(env []string) []string {
 	count := 0
-	out := make([]string, 0, len(env)+2*len(hardenedGitConfig)+1)
+	out := make([]string, 0, len(env)+2*len(hardenedGitConfig)+len(hardenedGitEnv)+1)
 	for _, kv := range env {
 		if v, ok := strings.CutPrefix(kv, "GIT_CONFIG_COUNT="); ok {
 			if n, err := strconv.Atoi(v); err == nil && n > 0 {
@@ -37,7 +59,13 @@ func HardenGit(env []string) []string {
 			}
 			continue
 		}
+		if name, _, _ := strings.Cut(kv, "="); slices.Contains(droppedGitEnv, name) {
+			continue
+		}
 		out = append(out, kv)
+	}
+	for _, kv := range hardenedGitEnv {
+		out = append(out, kv[0]+"="+kv[1])
 	}
 	for i, kv := range hardenedGitConfig {
 		out = append(out,
