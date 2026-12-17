@@ -47,10 +47,7 @@ func discoverBoxes(ctx context.Context) ([]boxInfo, error) {
 		return nil, fmt.Errorf("find the home directory: %w", err)
 	}
 	var boxes []boxInfo
-	for _, pattern := range []string{
-		filepath.Join(home, "Library", "LaunchAgents", boxLabelPrefix+"*.plist"),
-		filepath.Join(home, ".config", "systemd", "user", boxLabelPrefix+"*.service"),
-	} {
+	for _, pattern := range boxUnitPatterns(home) {
 		units, err := filepath.Glob(pattern)
 		if err != nil {
 			return nil, err
@@ -60,7 +57,7 @@ func discoverBoxes(ctx context.Context) ([]boxInfo, error) {
 			if err != nil || dir == "" {
 				continue
 			}
-			name := strings.TrimPrefix(strings.TrimSuffix(filepath.Base(unit), filepath.Ext(unit)), boxLabelPrefix)
+			name := boxUnitName(unit)
 			boxes = append(boxes, boxInfo{
 				Name: name, Dir: dir, Unit: unit,
 				Repository: repositoryOf(ctx, dir),

@@ -138,6 +138,32 @@ func TestGateEnvironIsWhatTheGateRunsWith(t *testing.T) {
 	}
 }
 
+// The runner identity hashes what the gate's process receives, which is the
+// gate environment after execx's hardening: an operator's KUBECONFIG is not
+// part of it, the box's opt-in is, and a fork never has the opt-in (#181,
+// review of #225).
+func TestRunnerEnvironIsWhatTheGateProcessReceives(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("KUBECONFIG", "/home/op/.kube/config")
+	t.Setenv(execx.KubeconfigOptIn, "")
+	w := NewWarden(fakeRepo(), "warden", "nox")
+
+	if got := lookup(w.RunnerEnviron(trusted), "KUBECONFIG"); got != os.DevNull {
+		t.Errorf("trusted runner KUBECONFIG = %q, want %s", got, os.DevNull)
+	}
+	if lookup(w.RunnerEnviron(trusted), "GIT_CONFIG_COUNT") == "" {
+		t.Error("runner environment lacks kiln's git hardening")
+	}
+
+	t.Setenv(execx.KubeconfigOptIn, "/etc/kiln/signer.kubeconfig")
+	if got := lookup(w.RunnerEnviron(trusted), "KUBECONFIG"); got != "/etc/kiln/signer.kubeconfig" {
+		t.Errorf("trusted runner KUBECONFIG = %q, want the opt-in", got)
+	}
+	if got := lookup(w.RunnerEnviron(samePR), "KUBECONFIG"); got != os.DevNull {
+		t.Errorf("pull request runner KUBECONFIG = %q, want %s", got, os.DevNull)
+	}
+}
+
 func lookup(env []string, name string) string {
 	value := ""
 	for _, kv := range env {

@@ -19,11 +19,18 @@ type tools struct {
 	untrustedHead               []bool
 	planted                     []string
 	verifyErr                   error
+	// cancelOnWatch cancels the run's context once the watch starts;
+	// finishCtxErr is what the context Finish got said.
+	cancelOnWatch context.CancelFunc
+	finishCtxErr  error
 }
 
 func (g *tools) Watch(_ context.Context, _ string, untrustedHead bool) (ports.ToolWatch, error) {
 	g.watched++
 	g.untrustedHead = append(g.untrustedHead, untrustedHead)
+	if g.cancelOnWatch != nil {
+		g.cancelOnWatch()
+	}
 	return g, nil
 }
 
@@ -32,9 +39,25 @@ func (g *tools) Verify(context.Context) error {
 	return g.verifyErr
 }
 
-func (g *tools) Finish() ([]string, error) {
+func (g *tools) Finish(ctx context.Context) ([]string, error) {
 	g.finished++
+	g.finishCtxErr = ctx.Err()
 	return g.planted, nil
+}
+
+// A run cancelled midway still finishes its watch, with a context that is
+// not cancelled: the check (and a vendor update's signature check) needs
+// one to run at all, and bounds itself (#226 review).
+func TestACancelledRunStillFinishesItsToolWatch(t *testing.T) {
+	h := newHarness(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	g := &tools{cancelOnWatch: cancel}
+	h.engine.ToolGuard = g
+	_, _ = h.engine.Execute(ctx, req(t, isolation.EventPullRequest, true, "refs/pull/1/head"))
+	if g.finished != 1 || g.finishCtxErr != nil {
+		t.Errorf("finished %d times, with a context that said %v; want once, not cancelled", g.finished, g.finishCtxErr)
+	}
 }
 
 var errPlanted = fmt.Errorf("%w: /Users/box/.local/bin/git", ports.ErrToolTampered)
