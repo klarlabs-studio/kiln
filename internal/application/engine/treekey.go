@@ -139,7 +139,7 @@ func (e *Engine) treeReuseRefusal(ctx context.Context, req Request, policy isola
 	if posts, err := e.Republisher.WardenPostsStatus(ctx, req.Dir, req.SHA); err != nil || posts {
 		return "warden posts its own status for this commit, and only a gate run posts it"
 	}
-	if e.expectsPublishedNote(req, policy) && e.lastFailedOnPublication(req) {
+	if e.expectsPublishedNote(policy) && e.lastFailedOnPublication(req) {
 		return "the last run's note did not reach " + remoteOf(req) +
 			": re-proving so warden publishes it and posts the gate's status"
 	}
@@ -155,7 +155,7 @@ func (e *Engine) treeReuseRefusal(ctx context.Context, req Request, policy isola
 // is where tree reuse is stricter than the commit's own note, which only
 // warns on a local checkout (confirmGateNote).
 func (e *Engine) provenNoteRefusal(ctx context.Context, req Request, policy isolation.Policy, proven, note string) (string, bool) {
-	if !e.expectsPublishedNote(req, policy) {
+	if !e.expectsPublishedNote(policy) {
 		return "", false
 	}
 	held, err := e.remoteHoldsFor(ctx, req, proven, note)

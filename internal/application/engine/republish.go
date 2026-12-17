@@ -52,6 +52,9 @@ const RepublishTimeout = 2 * time.Minute
 // fails the run as a provenance failure, visibly. A crash after the push is
 // recovered by the next attempt: the push is then a no-op.
 func (e *Engine) Republish(ctx context.Context, req Request) (*run.Run, error) {
+	if err := forkClaim(req); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrNotRepublishable, err)
+	}
 	pipeline, err := e.pipelineFor(ctx, req, e.Log)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrNotRepublishable, err)
@@ -120,7 +123,7 @@ func (e *Engine) republishCandidate(req Request, policy isolation.Policy) (*run.
 	if err := validate(req); err != nil {
 		return refuse(err.Error())
 	}
-	if !e.expectsPublishedNote(req, policy) {
+	if !e.expectsPublishedNote(policy) {
 		return refuse("this run's note is not expected on a remote")
 	}
 	if !provesOnly(req.Pipeline, req.Event.String(), policy) {

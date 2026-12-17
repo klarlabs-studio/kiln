@@ -383,6 +383,19 @@ func validate(req Request) error {
 	if strings.TrimSpace(req.Dir) == "" {
 		return errors.New("engine: no repository directory")
 	}
+	return forkClaim(req)
+}
+
+// forkClaim refuses a push or a tag claimed as a fork. A fork is a head kiln
+// does not trust; a push or a tag is granted the box's secrets, publish and
+// the provenance skip (isolation.For). Together they meant a run with
+// secrets whose skip went unconfirmed (review of #240, S1). A fork's commit
+// is built as a pull request.
+func forkClaim(req Request) error {
+	if req.Fork && req.Event != isolation.EventPullRequest {
+		return fmt.Errorf("engine: a %s run cannot be a fork: a fork's head is untrusted, and a %s "+
+			"gets secrets and publishes; build it as a pull_request", req.Event, req.Event)
+	}
 	return nil
 }
 
@@ -409,7 +422,7 @@ func (e *Engine) doProve(
 	// The box's note before warden reads or writes it: the object a skip
 	// verifies, and the one a gate that writes no note of its own leaves
 	// behind (#199, #206).
-	expects := e.expectsPublishedNote(req, policy)
+	expects := e.expectsPublishedNote(policy)
 	var prior priorNote
 	if expects {
 		prior = e.readPriorNote(ctx, req)
@@ -717,8 +730,10 @@ func (e *Engine) publishNote(
 // ones whose notes kiln itself would accept in place of the gate, and the ones
 // warden signs and publishes. A fork's gate runs with nothing to push with, so
 // no note of its is expected anywhere.
-func (e *Engine) expectsPublishedNote(req Request, policy isolation.Policy) bool {
-	return e.Notes != nil && policy.Skip && !req.Fork
+func (e *Engine) expectsPublishedNote(policy isolation.Policy) bool {
+	// policy.Skip alone: no fork is granted a skip, and a run that is
+	// granted one has its note confirmed, whatever else it claims.
+	return e.Notes != nil && policy.Skip
 }
 
 // confirmSkip decides whether a trusted note may still stand in for the gate,
