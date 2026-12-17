@@ -34,5 +34,7 @@ type ToolWatch interface {
 	// nil slice means none. Nothing is restored: kiln keeps no copy of a
 	// binary, and the record stays, so a trusted run keeps refusing until
 	// the operator acknowledges it (kiln box ack-tools).
-	Finish() ([]string, error)
+	// ctx bounds the check; the engine passes one that is not cancelled
+	// with the run, so a cancelled run still finishes its watch.
+	Finish(ctx context.Context) ([]string, error)
 }

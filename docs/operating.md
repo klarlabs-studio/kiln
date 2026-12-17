@@ -407,6 +407,41 @@ Three things the installer handles that are easy to get wrong on your own:
   nobody answers. Tokens and a non-empty `COSIGN_PASSWORD` are never copied:
   the unit is plain text. Change a setting by exporting it and installing
   again.
+- **Cluster access.** A kube client with no `KUBECONFIG` reads
+  `~/.kube/config` and uses its current context, which on an operator's
+  machine is often production, and a pull request can add a `kubectl` call
+  to a gate ([#181](https://github.com/klarlabs-studio/kiln/issues/181)). So
+  the unit pins `KUBECONFIG=/dev/null`, a configuration naming no cluster,
+  and kiln hands every subprocess it starts the same, whatever it inherited:
+  an exported `KUBECONFIG`, `HELM_KUBE*`, `KUBERNETES_SERVICE_*` and
+  Terraform's `KUBE_CONFIG_PATH(S)` are dropped. A box that needs one cluster
+  — a `k8s://` signing key, a test cluster — is installed with `kiln box
+  install --kubeconfig <file>`, naming a dedicated least-privilege
+  kubeconfig kept outside `~/.kube`; the unit records it as
+  `KILN_KUBECONFIG`, trusted runs get that file and no other, and a fork's
+  run never sees it. The installer refuses anything under `~/.kube` and any
+  copy or link of `~/.kube/config`. Three things follow:
+  - `HELM_KUBECONTEXT` is dropped even with an opt-in, so the file's own
+    `current-context` must be the cluster you mean.
+  - Running `kiln box install` again without `--kubeconfig` drops the
+    opt-in. Install prints a warning naming the command that keeps it.
+  - An interactive `kiln` from your shell also gives cosign `/dev/null`;
+    export `KILN_KUBECONFIG` there to sign with a `k8s://` key.
+
+  `kiln doctor` flags every installed box whose unit can reach `~/.kube`, or
+  whose `KUBECONFIG` was added by hand without `KILN_KUBECONFIG`. A box
+  installed before #181 has no pin: run `kiln box install` again (with
+  `--kubeconfig` for a signer).
+
+  **The pin stops an accidental fallback, not a hostile pull request.** A box
+  runs as you, and on macOS a fork's gate keeps your real `HOME` (there is
+  no Landlock). A malicious gate can run `env -u KUBECONFIG kubectl …` or name
+  `~/.kube/config` itself. It can also mint access with `aws eks
+  update-kubeconfig`, `gcloud container clusters get-credentials` or `az aks
+  get-credentials` from `~/.aws`, `~/.config/gcloud` or `~/.azure`. Only
+  running boxes as a separate user, or keeping production credentials off
+  the account that runs them, stops that. `kiln doctor` warns while
+  `~/.kube/config` exists (ADR 0013).
 - **Keychain prompts.** A background job reading the login keychain pops a
   dialog unless the reading binary is on the item's access list. `kiln login`
   puts it there, so the tick does not hang behind a window nobody is looking

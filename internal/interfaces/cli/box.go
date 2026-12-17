@@ -13,7 +13,9 @@ import (
 
 	"go.klarlabs.de/kiln/internal/infrastructure/binpath"
 
+	"go.klarlabs.de/kiln/internal/infrastructure/envconfig"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
+	"go.klarlabs.de/kiln/internal/infrastructure/toolguard"
 )
 
 // runBox installs, inspects and removes the schedule that ticks a repository.
@@ -40,9 +42,18 @@ func runBox(ctx context.Context, args []string, io IO) error {
 	box := fs.String("box", "", "log, ack-tools: the box, by name, or auto for the box watching --dir")
 	all := fs.Bool("all", false, "ack-tools: acknowledge for every box")
 	lines := fs.Int("lines", 200, "log: how many of the last lines to print")
+	kubeconfig := fs.String("kubeconfig", "",
+		"install: the one kubeconfig the box's trusted runs may use, a least-privilege file for a "+
+			"k8s:// signer or a test cluster (default: none; runs get KUBECONFIG="+os.DevNull+")")
+	var trust teamList
+	fs.Var(&trust, "trust-vendor-team",
+		"install: a Developer ID team ID whose notarized self-updates the tool guard accepts on macOS (repeatable)")
 	action, rest := splitAction(args)
 	if err := fs.Parse(rest); err != nil {
 		return wrapExit(ExitUsage, err)
+	}
+	if len(trust) > 0 && action != "install" {
+		return failWith(ExitUsage, "--trust-vendor-team is for kiln box install")
 	}
 	repo, err := boxDir(*dir)
 	if err != nil {
@@ -70,6 +81,12 @@ func runBox(ctx context.Context, args []string, io IO) error {
 		return wrapExit(ExitConfig, err)
 	}
 	agent.keepSSH = *keepSSH
+	if err := agent.useKubeconfig(*kubeconfig); err != nil {
+		return wrapExit(ExitConfig, err)
+	}
+	if err := agent.trustVendorTeams(trust); err != nil {
+		return wrapExit(ExitConfig, err)
+	}
 
 	switch action {
 	case "install":
@@ -79,7 +96,7 @@ func runBox(ctx context.Context, args []string, io IO) error {
 	case "uninstall":
 		return agent.uninstall(ctx, io)
 	default:
-		return failWith(ExitUsage, "usage: kiln box install|status|uninstall [--every 5m] [--keep-ssh] | list [--json] | log [--box name|auto] [--lines N] | ack-tools [--box name|auto | --all]")
+		return failWith(ExitUsage, "usage: kiln box install|status|uninstall [--every 5m] [--keep-ssh] [--kubeconfig file] [--trust-vendor-team TEAMID] | list [--json] | log [--box name|auto] [--lines N] | ack-tools [--box name|auto | --all]")
 	}
 }
 
@@ -160,6 +177,7 @@ func newAgent(repo string, every time.Duration, branchesOnly bool) (*agent, erro
 	// The tick tells the build queue when it is back, so a box that just
 	// built waits for this one's deferred job until then (#217).
 	a.env["KILN_TICK_EVERY"] = every.String()
+	a.pinKubeconfig()
 	a.label = "de.klarlabs.kiln." + sanitise(filepath.Base(repo))
 
 	home, err := os.UserHomeDir()
@@ -185,6 +203,10 @@ func (a *agent) install(ctx context.Context, io IO) error {
 	if err := a.setUpPush(ctx, io); err != nil {
 		return wrapExit(ExitConfig, err)
 	}
+
+	// Read before the unit is rewritten: reinstalling a signer box without
+	// --kubeconfig drops its opt-in, and it should not do that silently.
+	dropped := a.previousOptIn()
 
 	var body string
 	switch a.goos {
@@ -214,6 +236,16 @@ func (a *agent) install(ctx context.Context, io IO) error {
 	if len(a.env) > 0 {
 		io.print("  env   " + strings.Join(slices.Sorted(maps.Keys(a.env)), ", ") + "\n")
 	}
+	if opt := a.env[execx.KubeconfigOptIn]; opt != "" {
+		io.print("  kube  " + opt + " (opted in; its runs use this kubeconfig and no other)\n")
+	} else {
+		io.print("  kube  none: runs get KUBECONFIG=" + os.DevNull + ", never ~/.kube/config\n")
+	}
+	if dropped != "" {
+		io.printf("\nThe unit this replaced opted into the kubeconfig %s; this install did not, so the\n"+
+			"box's runs now get KUBECONFIG=%s and a k8s:// signer reaches no cluster. To keep it:\n"+
+			"  kiln box install --kubeconfig %s\n", dropped, os.DevNull, dropped)
+	}
 	if names := withheldIdentity(); len(names) > 0 {
 		io.print("\n" + strings.Join(names, ", ") + " held an age identity and was not written into the unit:\n" +
 			"the unit is a plain-text file. Store the identity with `kiln signing identity` and set\n" +
@@ -237,6 +269,8 @@ func (a *agent) status(io IO) error {
 		return nil
 	}
 	io.print("installed: " + a.unit + "\n")
+	// Every box's records hold this box's trusted runs to them.
+	printVendorUpdates(io, toolguard.New(envconfig.Load().ToolGuardDir, nil), "")
 
 	// A schedule whose binary has been deleted keeps its unit file, stays
 	// listed by launchctl, and simply never runs again — no log line, no

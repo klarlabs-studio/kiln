@@ -47,6 +47,13 @@ func TestMain(m *testing.M) {
 	// /usr/bin/security by absolute path, so PATH cannot stand a script in for
 	// it. Every test that wants one uses withStubKeychain.
 	securityBinary = filepath.Join(dir, "no-security")
+	// Doctor reads the installed boxes' units and looks for ~/.kube/config
+	// (#181), and box install resolves paths against HOME. The developer's
+	// real home — with live boxes and, often, a production kubeconfig —
+	// must never be what a test reads. Tests that need a home set their own.
+	if err := os.Setenv("HOME", filepath.Join(dir, "home")); err != nil {
+		panic(err)
+	}
 	code := m.Run()
 	_ = os.RemoveAll(dir)
 	os.Exit(code)
