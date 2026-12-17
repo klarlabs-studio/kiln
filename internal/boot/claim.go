@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"go.klarlabs.de/kiln/internal/domain/isolation"
+	"go.klarlabs.de/kiln/internal/infrastructure/remoteref"
 	"go.klarlabs.de/kiln/internal/infrastructure/worktree"
 )
 
@@ -32,13 +33,15 @@ func refusedClaim(format string, args ...any) error {
 //
 // The event decides the policy: push and tag get the operator's secrets,
 // publish and the provenance skip. A bearer token proves who may ask for a
-// build, not what the build is, so the claim is checked against refs only a
-// fetch from the operator's remote can move:
+// build, not what the build is, so the claim is checked against the remote
+// itself, asked now (remoteref, git ls-remote). Not against refs in the
+// clone: a pull request's gate runs in a worktree of it and can rewrite
+// refs/remotes/*, refs/heads/* and refs/tags/* (#220). A remote that cannot be
+// asked grants nothing.
 //
-//   - push: the commit is the tip of the branch the ref names, as the
-//     remote-tracking branch or the local one. No ref is a push on the
-//     watched branch.
-//   - tag: the tag the ref names peels to the commit.
+//   - push: the commit is the tip of the remote's branch the ref names. No
+//     ref is a push on the watched branch.
+//   - tag: the remote's tag the ref names peels to the commit.
 //
 // A pull request claims nothing; its trust is the fork decision.
 func (d *Deps) CheckClaim(ctx context.Context, event isolation.Event, ref, commitish string) (string, error) {
@@ -69,25 +72,32 @@ func (d *Deps) CheckClaim(ctx context.Context, event isolation.Event, ref, commi
 		}
 		// The tip, not any ancestor: rebuilding an old commit as a push
 		// would re-sign it and move :latest back to it (#144).
-		for _, tip := range []string{"refs/remotes/" + remote + "/" + branch, ref} {
-			if at, err := worktree.ResolveSHA(ctx, d.Runner, d.Dir, tip); err == nil && at == sha {
-				return ref, nil
-			}
+		tip, found, err := remoteref.Tip(ctx, d.Runner, d.Dir, remote, ref)
+		switch {
+		case err != nil:
+			return "", refusedClaim("%s could not be asked for the tip of %s; push authority is not granted: %v",
+				remote, ref, err)
+		case !found:
+			return "", refusedClaim("%s has no %s; push authority is not granted", remote, ref)
+		case tip != sha:
+			return "", refusedClaim("%s is not the tip of %s on %s (%s is); push authority is not granted",
+				sha, ref, remote, tip)
 		}
-		return "", refusedClaim("%s is not the tip of %s in this clone; push authority is not granted "+
-			"(fetch the branch first if it was just pushed)", sha, ref)
+		return ref, nil
 
 	case isolation.EventTag:
 		tag, ok := strings.CutPrefix(ref, "refs/tags/")
 		if !ok || tag == "" {
 			return "", badClaim("a tag run names its tag: ref %q is not refs/tags/<tag>", ref)
 		}
-		tagged, err := worktree.ResolveSHA(ctx, d.Runner, d.Dir, ref)
-		if err != nil {
-			return "", refusedClaim("this clone has no tag %s; tag authority is not granted", tag)
-		}
-		if tagged != sha {
-			return "", refusedClaim("tag %s is %s, not %s; tag authority is not granted", tag, tagged, sha)
+		tagged, found, err := remoteref.Tip(ctx, d.Runner, d.Dir, remote, ref)
+		switch {
+		case err != nil:
+			return "", refusedClaim("%s could not be asked for tag %s; tag authority is not granted: %v", remote, tag, err)
+		case !found:
+			return "", refusedClaim("%s has no tag %s; tag authority is not granted", remote, tag)
+		case tagged != sha:
+			return "", refusedClaim("tag %s on %s is %s, not %s; tag authority is not granted", tag, remote, tagged, sha)
 		}
 		return ref, nil
 	}

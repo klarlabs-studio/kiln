@@ -22,6 +22,9 @@ func TestMCPPushClaimsAreCheckedAgainstTheClone(t *testing.T) {
 	stranger := repo.Commit("stranger", "evil.txt", "x\n")
 	repo.Git("update-ref", "refs/kiln/pull/7", stranger)
 	repo.Git("checkout", "-q", "main")
+	// The remote a claim is checked against (#220): the repository itself,
+	// so main's commit is the remote's tip.
+	repo.Git("remote", "add", "origin", repo.Dir)
 	t.Setenv("KILN_MCP_ALLOW_RUN", "1")
 
 	deps, err := boot.Build(t.Context(), boot.Options{Dir: repo.Dir})
@@ -29,8 +32,10 @@ func TestMCPPushClaimsAreCheckedAgainstTheClone(t *testing.T) {
 		t.Fatal(err)
 	}
 	proved := 0
-	deps.Engine.Prover = ports.ProveFunc(func(context.Context, ports.ProveRequest) error {
+	deps.Engine.Prover = ports.ProveFunc(func(_ context.Context, r ports.ProveRequest) error {
 		proved++
+		// warden's note, which the remote (the repository itself) then holds.
+		repo.Git("notes", "--ref=warden", "add", "-f", "-m", "the gate's note", r.SHA)
 		return nil
 	})
 	f := &facade{deps: deps}
@@ -52,5 +57,39 @@ func TestMCPPushClaimsAreCheckedAgainstTheClone(t *testing.T) {
 	}
 	if proved != 1 {
 		t.Errorf("the gate ran %d times, want 1 for the granted claim", proved)
+	}
+}
+
+// #220 on the MCP surface: an untrusted run rewrote the clone's
+// refs/remotes/origin/main and refs/heads/main to its own commit. The claim
+// is checked against the remote, so the commit is still not a push.
+func TestMCPPushClaimsIgnoreRefsRewrittenInTheClone(t *testing.T) {
+	upstream := repoWith(t, "")
+	tip := upstream.Head()
+	box := upstream.Clone(t)
+	t.Chdir(box.Dir)
+	planted := box.Commit("planted by a pull request's gate", "evil.txt", "x\n")
+	box.Git("update-ref", "refs/remotes/origin/main", planted)
+	box.Git("update-ref", "refs/heads/main", planted)
+	t.Setenv("KILN_MCP_ALLOW_RUN", "1")
+
+	deps, err := boot.Build(t.Context(), boot.Options{Dir: box.Dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	proved := 0
+	deps.Engine.Prover = ports.ProveFunc(func(context.Context, ports.ProveRequest) error {
+		proved++
+		return nil
+	})
+	f := &facade{deps: deps}
+	if _, err := f.Run(t.Context(), mcpsrv.RunRequest{SHA: planted, Event: isolation.EventPush}); err == nil {
+		t.Error("the planted commit was granted as a push")
+	}
+	if proved != 0 {
+		t.Fatalf("the gate ran %d times for a refused claim", proved)
+	}
+	if _, err := deps.CheckClaim(t.Context(), isolation.EventPush, "", tip); err != nil {
+		t.Errorf("the remote's tip was refused: %v", err)
 	}
 }

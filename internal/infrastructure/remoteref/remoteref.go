@@ -39,7 +39,15 @@ func List(ctx context.Context, r execx.Runner, dir, remote string, patterns ...s
 	if remote == "" || strings.HasPrefix(remote, "-") {
 		return nil, fmt.Errorf("remoteref: %q is not a remote", remote)
 	}
-	args := append([]string{"ls-remote", "--", remote}, patterns...)
+	args := []string{"ls-remote", "--", remote}
+	for _, p := range patterns {
+		args = append(args, p)
+		// An exact pattern does not match the peeled line of an annotated
+		// tag, ref^{}; ask for it too, or the tag reads as its own object.
+		if !strings.HasSuffix(p, "*") {
+			args = append(args, p+"^{}")
+		}
+	}
 	res, err := r.Run(ctx, execx.Cmd{Name: "git", Args: args, Dir: dir})
 	if err != nil {
 		return nil, fmt.Errorf("remoteref: ask %s for %s: %w", remote, strings.Join(patterns, " "), err)

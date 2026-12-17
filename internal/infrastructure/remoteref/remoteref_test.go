@@ -76,3 +76,13 @@ func TestAnUnreachableRemoteIsAnErrorNotAnAnswer(t *testing.T) {
 		t.Fatal("setup")
 	}
 }
+
+// An annotated tag asked for by name peels to its commit, not to the tag
+// object: the clone's checkout and warden's note are bound to the commit.
+func TestTipPeelsAnAnnotatedTag(t *testing.T) {
+	_, box, tip, _ := rewritten(t)
+	got, ok, err := Tip(t.Context(), execx.NewSystem(), box.Dir, "origin", "refs/tags/v1.0.0")
+	if err != nil || !ok || got != tip {
+		t.Fatalf("Tip(v1.0.0) = %q, %v, %v; want the commit %s", got, ok, err, tip)
+	}
+}
