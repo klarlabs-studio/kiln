@@ -60,6 +60,7 @@ func TestAnOptedInBoxRunsTheCommitsPipeline(t *testing.T) {
 	h := newHarness(t)
 	src := &commitPipelines{pipeline: commitPipeline(t, "ghcr.io/example/from-commit")}
 	h.engine.CommitPipeline = src
+	h.engine.PipelineFrom = PipelineFromCommit
 
 	if _, err := h.engine.Execute(t.Context(), req(t, isolation.EventPush, false, "refs/heads/main")); err != nil {
 		t.Fatal(err)
@@ -77,6 +78,7 @@ func TestAForkNeverSuppliesThePipeline(t *testing.T) {
 	h := newHarness(t)
 	src := &commitPipelines{pipeline: commitPipeline(t, "ghcr.io/example/from-fork")}
 	h.engine.CommitPipeline = src
+	h.engine.PipelineFrom = PipelineFromCommit
 
 	if _, err := h.engine.Execute(t.Context(), req(t, isolation.EventPullRequest, true, "refs/pull/7/head")); err != nil {
 		t.Fatal(err)
@@ -91,6 +93,7 @@ func TestAForkNeverSuppliesThePipeline(t *testing.T) {
 func TestAnUnreadableCommitPipelineFailsTheRun(t *testing.T) {
 	h := newHarness(t)
 	h.engine.CommitPipeline = &commitPipelines{err: errors.New("no .kiln.yaml at abc")}
+	h.engine.PipelineFrom = PipelineFromCommit
 
 	r, err := h.engine.Execute(t.Context(), req(t, isolation.EventPush, false, "refs/heads/main"))
 	if err == nil {

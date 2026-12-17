@@ -3,6 +3,7 @@ package ports
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 // BuildSlot is one held claim on the machine's build capacity, released when
@@ -48,9 +49,10 @@ type BuildSlots interface {
 //
 // A place belongs to a revision of a ref, not to the process waiting in it
 // (#180). A build deferred at the end of its wait, or whose process is
-// restarted, keeps its place as a reservation: nobody waits behind a
-// reservation, and the revision that comes back for it takes it up again
-// instead of joining at the back.
+// restarted, keeps its place as a reservation: the revision that comes back
+// for it takes it up again instead of joining at the back. Nobody waits
+// behind a reservation but the box that just built, and that only while the
+// reservation is fresh (#217).
 //
 // A ref's place goes to its newest revision, never to whichever joined last:
 // the same revision asking again never displaces itself, and a revision older
@@ -98,6 +100,11 @@ type QueueEntry struct {
 	// waiting to SHA. Nil never does, so the entry yields to any other
 	// revision in line. Asked under the queue's lock: it must be quick.
 	Supersedes func(waiting string) bool
+	// Due is when the entry's box asks again if this wait runs out: its
+	// tick's start plus its interval. Zero when the box does not know its
+	// interval. The box that just built waits for a deferred box's
+	// reservation until then, and not much past it (#217).
+	Due time.Time
 }
 
 // Keyed reports whether the entry's place outlives its wait.
@@ -128,9 +135,10 @@ var ErrSuperseded = errors.New("a newer revision of this ref took its place in l
 type QueueTicket interface {
 	// Look reports the line as it stands.
 	Look(ctx context.Context) (QueueView, error)
-	// Start leaves the line because the build took a slot. The same
-	// repository's other reservations move to the back, so a box with a
-	// backlog takes turns with the others rather than running it all.
+	// Start leaves the line because the build took a slot, and makes its
+	// repository the box that just built: its next build goes behind the
+	// other boxes in line and their fresh reservations (#217), so a box with
+	// a backlog takes turns with the others rather than running it all.
 	Start(ctx context.Context) error
 	// Keep stops waiting but keeps the place, for the next time this ref
 	// asks. A place that is not keyed is given up instead.

@@ -240,6 +240,9 @@ func watchOne(ctx context.Context, io IO, dir string, opts watchOptions) error {
 	}
 
 	watcher := newWatcher(deps, opts.branchesOnly)
+	if interval, err := parseInterval(opts.every); opts.every != "" && err == nil {
+		watcher.TickEvery = interval
+	}
 
 	if opts.dryRun {
 		return finishTick(ctx, watcher, io, opts.branchesOnly, true)
@@ -281,6 +284,7 @@ func newWatcher(deps *boot.Deps, branchesOnly bool) *watch.Watcher {
 		Logs:       logrotate.New(boxLogPath(deps.Dir)),
 		GoCache:    goCacheTrimmer(deps),
 		Admission:  admissionGate(deps),
+		TickEvery:  deps.Env.TickEvery,
 		Health:     health.New(deps.Runner),
 		MinFree:    deps.Env.MinFree,
 		PlanImages: deps.Dry(),

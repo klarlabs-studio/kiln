@@ -48,7 +48,7 @@ and a guarantee that untrusted runs are never signed with a pinned key.
 
 4. **Trust.** A fork's gate never records a tree scope and is never offered
    one. Its warden runs with a fresh, empty `WARDEN_CONFIG_DIR`, so its note is
-   signed with a throwaway key that nobody pins (ADR 0010 §6).
+   signed with a throwaway key that nobody pins (warden ADR 0010 §6).
 
 5. **Verify and fall back.** Kiln asks `warden verify --proof-key tree
    --branch HEAD --runner ID --key KILN_TRUSTED_KEYS --json`. `HEAD` because
