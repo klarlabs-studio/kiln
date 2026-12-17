@@ -10,8 +10,10 @@ import (
 const VarSigningIdentity = "KILN_SIGNING_IDENTITY"
 
 // validateRepositoryKey checks a repository signing key (ADR 0012):
-// KILN_COSIGN_KEY=sops://<path> and KILN_SIGNING_IDENTITY=keychain:<box>,
-// both or neither.
+// KILN_COSIGN_KEY=sops://<path>, KILN_SIGNING_IDENTITY=keychain:<box> and
+// KILN_SIGNING_KEY_FINGERPRINT=sha256:<hex>, all three or none. The
+// fingerprint says which key the box signs with; without it, any key the
+// identity opens would do (review S-2).
 //
 // Refused at boot because the alternative is finding out at a tag, after the
 // image is pushed. And because there is no fallback: a sops:// key without an
@@ -29,6 +31,14 @@ func (e Env) validateRepositoryKey() error {
 				VarSigningIdentity, signingkey.DefaultPath)
 		}
 	}
+	fps, err := signingkey.ParseFingerprints(e.SigningKeyFingerprint)
+	if err != nil {
+		return err
+	}
+	if len(fps) > 0 && !sops {
+		return fmt.Errorf("envconfig: %s is set but KILN_COSIGN_KEY is not a sops:// reference; "+
+			"it pins a repository key, which only a sops:// box signs with", signingkey.VarKeyFingerprint)
+	}
 	if !sops {
 		return nil
 	}
@@ -38,6 +48,11 @@ func (e Env) validateRepositoryKey() error {
 	if e.SigningIdentity == "" {
 		return fmt.Errorf("envconfig: KILN_COSIGN_KEY is a sops:// reference but %s is unset; "+
 			"set it to keychain:<box>, the keychain item holding this box's age identity", VarSigningIdentity)
+	}
+	if len(fps) == 0 {
+		return fmt.Errorf("envconfig: KILN_COSIGN_KEY is a sops:// reference but %s is unset; "+
+			"set it to the public-key fingerprint `kiln signing init` printed, so the box signs with that key and no other",
+			signingkey.VarKeyFingerprint)
 	}
 	return nil
 }

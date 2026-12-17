@@ -53,8 +53,9 @@ type Docker struct {
 	// self-hosted builder needs one.
 	SigningKey string
 	// Keys, when set, signs with the repository's own key (KILN_COSIGN_KEY=
-	// sops://…, ADR 0012) and SigningKey is not used. The key is checked
-	// before the build, decrypted only after the push, handed to each cosign
+	// sops://…, ADR 0012) and SigningKey is not used. The key is decrypted
+	// and zeroed before the build, so a box that cannot sign finds out before
+	// it pushes; decrypted again after the push, handed to each cosign
 	// signing call on fd 3 and to nothing else, and zeroed when the publish
 	// ends. A failure fails the publish; nothing falls back to another key.
 	Keys KeySource
@@ -70,7 +71,7 @@ type Docker struct {
 
 // KeySource opens a repository signing key for one publish.
 type KeySource interface {
-	// Check reports, without decrypting, whether Open can succeed.
+	// Check reports whether Open succeeds, holding nothing afterwards.
 	Check(ctx context.Context, repoDir, sha string) error
 	// Open decrypts the key at the commit. The caller closes it.
 	Open(ctx context.Context, repoDir, sha string) (*signingkey.Key, error)

@@ -41,6 +41,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"filippo.io/age"
@@ -177,12 +178,22 @@ func dataKey(stanzas []ageStanza, identities []age.Identity) ([]byte, error) {
 }
 
 // abbreviate shortens a post-quantum recipient, which runs to two thousand
-// characters, to something a person can match by eye.
+// characters, to something a person can match by eye. The text comes from
+// the document, which a commit writes, and goes into errors that reach logs
+// and the run ledger, so anything that is not a printable character is
+// replaced first: no terminal escape, line break or bidi override.
 func abbreviate(r string) string {
-	if len(r) <= 72 {
+	r = strings.Map(func(c rune) rune {
+		if unicode.IsPrint(c) {
+			return c
+		}
+		return '?'
+	}, r)
+	if utf8.RuneCountInString(r) <= 72 {
 		return r
 	}
-	return r[:40] + "…" + r[len(r)-12:]
+	rs := []rune(r)
+	return string(rs[:40]) + "…" + string(rs[len(rs)-12:])
 }
 
 // open authenticates and decrypts one ENC[…] value.

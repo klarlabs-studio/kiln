@@ -3,12 +3,16 @@ package cosignkey
 import (
 	"bytes"
 	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"testing"
+
+	"golang.org/x/crypto/nacl/secretbox"
 )
 
 // TestGeneratedKeysUseCosignsFormat pins the envelope cosign writes, as read
@@ -116,41 +120,84 @@ func TestFingerprintIsStable(t *testing.T) {
 }
 
 // The scrypt parameters are read from the key file, which a commit can
-// replace (ADR 0012, S8). A file that asks for more work than cosign ever
-// writes is refused before scrypt runs: N=2^30 would ask an operator's
-// `kiln signing init --reencrypt` for a terabyte.
-func TestScryptParametersBeyondCosignsAreRefused(t *testing.T) {
-	privPEM, _, err := Generate()
-	if err != nil {
-		t.Fatal(err)
-	}
-	block, _ := pem.Decode(privPEM)
-	for name, set := range map[string]func(*sealed){
-		"N 2^30":     func(s *sealed) { s.KDF.Params.N = 1 << 30 },
-		"N 2^17":     func(s *sealed) { s.KDF.Params.N = 1 << 17 },
-		"r 64":       func(s *sealed) { s.KDF.Params.R = 64 },
-		"p 1024":     func(s *sealed) { s.KDF.Params.P = 1024 },
-		"N not pow2": func(s *sealed) { s.KDF.Params.N = 3 },
+// replace (ADR 0012, S8). Only the three sets sigstore accepts open: N of
+// 2^15, 2^16 or 2^17, with r=8 and p=1. Anything else is refused before
+// scrypt runs: N=2^30 would ask an operator's `kiln signing init
+// --reencrypt` for a terabyte (review nit on cosignkey.go:46,119).
+func TestOnlySigstoresScryptParametersOpen(t *testing.T) {
+	for name, p := range map[string][3]int{
+		"N 2^30": {1 << 30, 8, 1},
+		"N 2^18": {1 << 18, 8, 1},
+		"N 2^14": {1 << 14, 8, 1},
+		"N 3":    {3, 8, 1},
+		"r 4":    {1 << 16, 4, 1},
+		"r 64":   {1 << 16, 64, 1},
+		"p 2":    {1 << 16, 8, 2},
+		"p 1024": {1 << 16, 8, 1024},
 	} {
 		t.Run(name, func(t *testing.T) {
-			var s sealed
-			if err := json.Unmarshal(block.Bytes, &s); err != nil {
-				t.Fatal(err)
-			}
-			set(&s)
-			body, err := json.Marshal(s)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, err = Decrypt(pem.EncodeToMemory(&pem.Block{Type: privateType, Bytes: body}), nil)
+			// Relabelled, not resealed: the parameters are refused before
+			// scrypt would run with them.
+			_, err := Decrypt(relabel(t, p), nil)
 			if !errors.Is(err, ErrKDFParams) {
 				t.Fatalf("err = %v, want ErrKDFParams", err)
 			}
 		})
 	}
+	for _, n := range []int{1 << 15, 1 << 16, 1 << 17} {
+		if _, err := Decrypt(sealAt(t, n), nil); err != nil {
+			t.Errorf("N=%d: %v", n, err)
+		}
+	}
+}
 
-	// A key as Generate writes it still opens.
-	if _, err := Decrypt(privPEM, nil); err != nil {
+// relabel is a generated key whose envelope claims the parameters p.
+func relabel(t *testing.T, p [3]int) []byte {
+	t.Helper()
+	privPEM, _, err := Generate()
+	if err != nil {
 		t.Fatal(err)
 	}
+	block, _ := pem.Decode(privPEM)
+	var s sealed
+	if err := json.Unmarshal(block.Bytes, &s); err != nil {
+		t.Fatal(err)
+	}
+	s.KDF.Params.N, s.KDF.Params.R, s.KDF.Params.P = p[0], p[1], p[2]
+	body, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: privateType, Bytes: body})
+}
+
+// sealAt is a new key sealed, with an empty password, under scrypt N=n.
+func sealAt(t *testing.T, n int) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s sealed
+	s.KDF.Name = "scrypt"
+	s.KDF.Params.N, s.KDF.Params.R, s.KDF.Params.P = n, 8, 1
+	s.KDF.Salt = random(saltLen)
+	s.Cipher.Name = "nacl/secretbox"
+	s.Cipher.Nonce = random(nonceLen)
+	k, err := derive(nil, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var nonce [nonceLen]byte
+	copy(nonce[:], s.Cipher.Nonce)
+	s.Ciphertext = secretbox.Seal(nil, der, &nonce, k)
+	body, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: privateType, Bytes: body})
 }

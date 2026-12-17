@@ -14,17 +14,30 @@ import (
 	"filippo.io/age"
 
 	"go.klarlabs.de/kiln/internal/gittest"
+	"go.klarlabs.de/kiln/internal/infrastructure/cosignkey"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 	"go.klarlabs.de/kiln/internal/infrastructure/sopsage"
 )
 
-// testPEM stands in for a cosign private key. Not a key: the publish path
-// never parses it, cosign does.
-// Built from parts: a literal key header reads as a committed key to a
-// scanner (#156).
+// pemLabel is a cosign private key's PEM type. Built from parts: a literal
+// key header reads as a committed key to a scanner (#156).
 const pemLabel = "ENCRYPTED SIGSTORE " + "PRIVATE KEY"
 
-const testPEM = "-----BEGIN " + pemLabel + "-----\nVEVTVCBGSVhUVVJFIE5PVCBBIEtFWQ==\n-----END " + pemLabel + "-----\n"
+// testPEM is a real cosign private key, made when the tests start and never
+// committed, and testFP its public key's fingerprint, which a Source pins.
+var testPEM, testFP = generated()
+
+func generated() (string, string) {
+	priv, pub, err := cosignkey.Generate()
+	if err != nil {
+		panic(err)
+	}
+	fp, err := cosignkey.Fingerprint(pub)
+	if err != nil {
+		panic(err)
+	}
+	return string(priv), fp
+}
 
 func TestParseKeyRef(t *testing.T) {
 	good := map[string]string{
@@ -77,7 +90,7 @@ func TestKeychainReadsTheNamedItemPrivately(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := execx.NewFake().On("security find-generic-password", execx.Response{Stdout: id.String() + "\n"})
+	f := execx.NewFake().On(SecurityPath+" find-generic-password", execx.Response{Stdout: id.String() + "\n"})
 	got, err := (&Keychain{Runner: f, Account: "armada"}).Identity(t.Context())
 	if err != nil {
 		t.Fatalf("Identity: %v", err)
@@ -85,7 +98,7 @@ func TestKeychainReadsTheNamedItemPrivately(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("got %d identities", len(got))
 	}
-	c := f.Find("security")
+	c := f.Find(SecurityPath)
 	want := []string{"find-generic-password", "-s", KeychainService, "-a", "armada", "-w"}
 	if !equal(c.Args, want) {
 		t.Errorf("args = %v, want %v", c.Args, want)
@@ -110,7 +123,7 @@ func TestKeychainFailuresAreNamedAndClosed(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			f := execx.NewFake().On("security", tc.resp)
+			f := execx.NewFake().On(SecurityPath, tc.resp)
 			k := &Keychain{Runner: f, Account: "armada"}
 			_, err := k.Identity(t.Context())
 			if !errors.Is(err, tc.want) {
@@ -135,7 +148,7 @@ func TestKeychainPresenceNeverReadsTheSecret(t *testing.T) {
 			}
 		}
 	}
-	f = execx.NewFake().On("security", execx.Response{ExitCode: 44})
+	f = execx.NewFake().On(SecurityPath, execx.Response{ExitCode: 44})
 	if err := (&Keychain{Runner: f, Account: "armada"}).Present(t.Context()); !errors.Is(err, ErrIdentityMissing) {
 		t.Fatalf("err = %v", err)
 	}
@@ -184,7 +197,7 @@ func TestOpenDecryptsTheKeyAtTheCommit(t *testing.T) {
 	// from the object store, at the commit being published.
 	repo.Write(keyPath, "swapped by a build step")
 
-	s := &Source{Runner: execx.NewSystem(), Path: keyPath, Identity: ids}
+	s := &Source{Runner: execx.NewSystem(), Path: keyPath, Identity: ids, Fingerprints: []string{testFP}}
 	key, err := s.Open(t.Context(), repo.Dir, head)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -272,7 +285,7 @@ func TestOpenFailsClosed(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := gittest.New(t)
 			sha := tc.setup(repo)
-			s := &Source{Runner: execx.NewSystem(), Path: keyPath, Identity: tc.identity}
+			s := &Source{Runner: execx.NewSystem(), Path: keyPath, Identity: tc.identity, Fingerprints: []string{testFP}}
 			key, err := s.Open(t.Context(), repo.Dir, sha)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("err = %v, want %v", err, tc.want)
@@ -292,32 +305,47 @@ func TestAWrongIdentityIsNamedByItsPublicRecipient(t *testing.T) {
 	other, otherRecipient := newIdentity(t)
 	repo := gittest.New(t)
 	sha := repo.Commit("key", keyPath, encrypted(t, testPEM, recipient))
-	_, err := (&Source{Runner: execx.NewSystem(), Path: keyPath, Identity: other}).Open(t.Context(), repo.Dir, sha)
+	_, err := (&Source{Runner: execx.NewSystem(), Path: keyPath, Identity: other, Fingerprints: []string{testFP}}).Open(t.Context(), repo.Dir, sha)
 	if err == nil || !strings.Contains(err.Error(), otherRecipient) || !strings.Contains(err.Error(), recipient) {
 		t.Fatalf("error should name both recipients: %v", err)
 	}
 }
 
-func TestCheckNeverDecrypts(t *testing.T) {
+// Check finds everything Open would refuse, and holds nothing afterwards
+// (review S-3): the publish calls it before the build.
+func TestCheckFindsWhatOpenWouldRefuse(t *testing.T) {
 	ids, recipient := newIdentity(t)
+	other, _ := newIdentity(t)
+	otherPEM, _ := generated()
 	repo := gittest.New(t)
-	sha := repo.Commit("key", keyPath, encrypted(t, testPEM, recipient))
-	s := &Source{Runner: execx.NewSystem(), Path: keyPath, Identity: ids}
-	if err := s.Check(t.Context(), repo.Dir, sha); err != nil {
+	good := repo.Commit("key", keyPath, encrypted(t, testPEM, recipient))
+	s := &Source{Runner: execx.NewSystem(), Path: keyPath, Identity: ids, Fingerprints: []string{testFP}}
+	if err := s.Check(t.Context(), repo.Dir, good); err != nil {
 		t.Fatalf("Check: %v", err)
 	}
-	if ids.reads != 0 {
-		t.Fatal("Check read the identity")
+
+	for name, tc := range map[string]struct {
+		sha  string
+		ids  *memIdentity
+		want error
+	}{
+		"another box's file": {good, other, sopsage.ErrNoMatchingIdentity},
+		"not a key":          {repo.Commit("not a key", keyPath, encrypted(t, "hunter2\n", recipient)), ids, ErrNotAKey},
+		"an unpinned key":    {repo.Commit("other key", keyPath, encrypted(t, otherPEM, recipient)), ids, ErrKeyNotPinned},
+		"no identity":        {good, &memIdentity{err: ErrIdentityMissing}, ErrIdentityMissing},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := &Source{Runner: execx.NewSystem(), Path: keyPath, Identity: tc.ids, Fingerprints: []string{testFP}}
+			if err := s.Check(t.Context(), repo.Dir, tc.sha); !errors.Is(err, tc.want) {
+				t.Fatalf("Check: err = %v, want %v", err, tc.want)
+			}
+		})
 	}
 
 	repo.Git("rm", "-q", keyPath)
 	repo.Git("commit", "-q", "-m", "drop key")
 	if err := s.Check(t.Context(), repo.Dir, repo.Head()); !errors.Is(err, ErrKeyMissing) {
 		t.Fatalf("Check on a commit without the key: %v", err)
-	}
-	missing := &Source{Runner: execx.NewSystem(), Path: keyPath, Identity: &memIdentity{err: ErrIdentityMissing}}
-	if err := missing.Check(t.Context(), repo.Dir, sha); !errors.Is(err, ErrIdentityMissing) {
-		t.Fatalf("Check with no identity: %v", err)
 	}
 }
 
@@ -331,4 +359,167 @@ func equal(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+// A replace ref (`git replace <blob> <other>`) makes ls-tree and cat-file
+// answer with another object, and a build step can write one into the box
+// clone's .git. kiln reads the key with replace refs off, so the commit's own
+// blob is what it opens (review S-1).
+func TestAReplaceRefDoesNotSwapTheKey(t *testing.T) {
+	ids, recipient := newIdentity(t)
+	repo := gittest.New(t)
+	head := repo.Commit("key", keyPath, encrypted(t, testPEM, recipient))
+	good := strings.TrimSpace(repo.Git("rev-parse", head+":"+keyPath))
+
+	repo.Write("evil.json", encrypted(t, "-----BEGIN "+pemLabel+"-----\nRVZJTA==\n-----END "+pemLabel+"-----\n", recipient))
+	evil := strings.TrimSpace(repo.Git("hash-object", "-w", "evil.json"))
+	repo.Git("replace", good, evil)
+	if got := repo.Git("cat-file", "blob", good); !strings.Contains(got, "ENC[") || got == "" {
+		t.Fatalf("setup: plain git should follow the replace ref")
+	}
+
+	s := &Source{Runner: execx.NewSystem(), Path: keyPath, Identity: ids, Fingerprints: []string{testFP}}
+	key, err := s.Open(t.Context(), repo.Dir, head)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer key.Close()
+	r, err := key.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(r)
+	_ = r.Close()
+	if string(got) != testPEM {
+		t.Fatal("Open followed the replace ref to another key")
+	}
+}
+
+// An identity behind the keychain: prefix used to pass the account syntax,
+// and then reached `security -a` argv, errors, the ledger, the plist and
+// doctor output (review S-4). Anything holding AGE-SECRET-KEY, in any case
+// and anywhere in the value, is refused. No error echoes the value at all.
+func TestAnIdentityIsNeverAcceptedOrEchoedAsAReference(t *testing.T) {
+	secret := "AGE-SECRET-" + "KEY-1" + strings.Repeat("Q", 58)
+	for _, v := range []string{
+		"keychain:" + secret,
+		"keychain:" + strings.ToLower(secret),
+		"keychain:box-" + secret,
+		" " + secret + " ",
+	} {
+		_, err := ParseIdentityRef(v)
+		if !errors.Is(err, ErrIdentityMaterial) {
+			t.Errorf("ParseIdentityRef(<secret>) err = %v, want ErrIdentityMaterial", err)
+		}
+		if err != nil && strings.Contains(strings.ToUpper(err.Error()), "QQQQ") {
+			t.Errorf("error echoes the value: %v", err)
+		}
+	}
+	for _, v := range []string{"file:/QQQQ", "keychain:QQQQ QQQQ", "QQQQ"} {
+		_, err := ParseIdentityRef(v)
+		if err == nil || strings.Contains(err.Error(), "QQQQ") {
+			t.Errorf("ParseIdentityRef: err = %v; want a refusal that does not echo the value", err)
+		}
+	}
+}
+
+// The identity is read, stored and looked up by /usr/bin/security, never by
+// whatever `security` comes first on PATH: a planted one would be handed the
+// identity on its stdout or stdin (review S-6).
+func TestTheKeychainIsReachedOnlyThroughUsrBinSecurity(t *testing.T) {
+	id, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := execx.NewFake().On(SecurityPath, execx.Response{Stdout: id.String() + "\n"})
+	k := &Keychain{Runner: f, Account: "armada"}
+	if _, err := k.Identity(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.Present(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range f.Calls() {
+		if c.Name != "/usr/bin/security" {
+			t.Errorf("ran %q, want /usr/bin/security", c.Name)
+		}
+	}
+	if len(f.Calls()) < 2 {
+		t.Fatalf("calls = %v", f.Lines())
+	}
+}
+
+// Any key the box identity opens used to be signed with: another
+// repository's, or an old one from this repository's history (review S-2).
+// The operator pins the public key's fingerprint; Open derives the public key
+// from what it decrypted and refuses one it does not pin.
+func TestOpenSignsOnlyWithAPinnedKey(t *testing.T) {
+	ids, recipient := newIdentity(t)
+	otherPEM, otherFP := generated()
+	repo := gittest.New(t)
+	foreign := repo.Commit("another repository's key", keyPath, encrypted(t, otherPEM, recipient))
+
+	s := &Source{Runner: execx.NewSystem(), Path: keyPath, Identity: ids, Fingerprints: []string{testFP}}
+	key, err := s.Open(t.Context(), repo.Dir, foreign)
+	if !errors.Is(err, ErrKeyNotPinned) || key != nil {
+		t.Fatalf("err = %v, want ErrKeyNotPinned", err)
+	}
+	if !strings.Contains(err.Error(), otherFP) || !strings.Contains(err.Error(), testFP) {
+		t.Errorf("the refusal should name the key's fingerprint and the pinned one: %v", err)
+	}
+	if strings.Contains(err.Error(), "SIGSTORE") {
+		t.Errorf("the refusal carries key material: %v", err)
+	}
+
+	// Rotation overlap: either pinned key opens.
+	s.Fingerprints = []string{testFP, otherFP}
+	key, err = s.Open(t.Context(), repo.Dir, foreign)
+	if err != nil {
+		t.Fatalf("a pinned key was refused: %v", err)
+	}
+	key.Close()
+
+	// Nothing pinned is a refusal, never "any key".
+	s.Fingerprints = nil
+	if _, err := s.Open(t.Context(), repo.Dir, foreign); !errors.Is(err, ErrKeyNotPinned) {
+		t.Fatalf("an unpinned source opened a key: %v", err)
+	}
+}
+
+func TestParseFingerprints(t *testing.T) {
+	a, b := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("0", 64)
+	got, err := ParseFingerprints(" " + strings.ToUpper(a[:7]) + a[7:] + ", " + b + " ")
+	if err != nil || len(got) != 2 || got[0] != a || got[1] != b {
+		t.Fatalf("ParseFingerprints = %v, %v", got, err)
+	}
+	if got, err := ParseFingerprints(""); err != nil || got != nil {
+		t.Fatalf("empty: %v, %v", got, err)
+	}
+	for _, bad := range []string{"sha256:abc", "md5:" + strings.Repeat("a", 64), strings.Repeat("a", 64), a + ",,", "sha256:" + strings.Repeat("g", 64)} {
+		if _, err := ParseFingerprints(bad); err == nil {
+			t.Errorf("ParseFingerprints(%q) accepted", bad)
+		}
+	}
+}
+
+// The blob's size is asked before its content: a commit can put a file of any
+// size at the key's path, and reading it whole to find out would hold all of
+// it in kiln's memory (review nit). Over the cap, the content is never read.
+func TestAnOversizedKeyFileIsNeverRead(t *testing.T) {
+	ids, _ := newIdentity(t)
+	repo := gittest.New(t)
+	head := repo.Commit("huge", keyPath, strings.Repeat("x", 70<<10))
+	f := execx.NewFake().On("git", execx.Response{Fn: func(c execx.Cmd) (execx.Result, error) {
+		return execx.NewSystem().Run(t.Context(), c)
+	}})
+	s := &Source{Runner: f, Path: keyPath, Identity: ids, Fingerprints: []string{testFP}}
+	if _, err := s.Open(t.Context(), repo.Dir, head); !errors.Is(err, ErrKeyMissing) {
+		t.Fatalf("err = %v, want ErrKeyMissing", err)
+	}
+	if f.Ran("git cat-file blob") {
+		t.Fatalf("read the oversized blob:\n%s", f.Transcript())
+	}
+	if ids.reads != 0 {
+		t.Fatal("read the identity for a file it will not open")
+	}
 }
