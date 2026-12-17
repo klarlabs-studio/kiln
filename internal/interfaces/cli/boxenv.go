@@ -90,7 +90,8 @@ func (a *agent) plistEnv() string {
 func (a *agent) serviceEnv() string {
 	var b strings.Builder
 	for _, k := range slices.Sorted(maps.Keys(a.env)) {
-		v := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(a.env[k])
+		// % starts a systemd specifier (%h, %u, …); %% is a literal one.
+		v := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "%", "%%").Replace(a.env[k])
 		fmt.Fprintf(&b, "Environment=\"%s=%s\"\n", k, v)
 	}
 	return b.String()

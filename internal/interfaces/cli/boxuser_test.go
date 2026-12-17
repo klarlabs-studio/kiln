@@ -1,9 +1,12 @@
 package cli
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -30,7 +33,7 @@ func recordingStubs(t *testing.T) string {
 		t.Fatal(err)
 	}
 	calls := filepath.Join(t.TempDir(), "calls")
-	for _, name := range []string{"sudo", "launchctl", "dscl", "dseditgroup", "useradd", "usermod", "systemctl", "chown"} {
+	for _, name := range []string{"sudo", "launchctl", "dscl", "dseditgroup", "useradd", "usermod", "systemctl", "chown", "runuser"} {
 		body := "#!/bin/sh\necho \"" + name + " $*\" >> " + calls + "\nexit 0\n"
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o700); err != nil { //nolint:gosec // test stub
 			t.Fatal(err)
@@ -40,29 +43,68 @@ func recordingStubs(t *testing.T) string {
 	return calls
 }
 
-func testPlan(t *testing.T, goos, opHome string) *boxUserPlan {
+// installedAgent writes the operator's existing unit for a box at repo, as
+// `kiln box install` would have: the migration reads its settings from it.
+// The unit's PATH is the PATH the test has set.
+func installedAgent(t *testing.T, goos, home, repo string, env map[string]string, poll bool, every time.Duration) *agent {
 	t.Helper()
-	a, err := newAgent(filepath.Join(opHome, "Developer", "boxes", "app"), 5*time.Minute, false)
-	if err != nil {
-		t.Fatal(err)
+	a := &agent{repo: repo, every: every, exe: "/opt/homebrew/bin/kiln", goos: goos, branchesOnly: poll,
+		env: env, label: boxLabelPrefix + sanitise(filepath.Base(repo))}
+	switch goos {
+	case "darwin":
+		a.unit = filepath.Join(home, "Library", "LaunchAgents", a.label+".plist")
+		writeUnit(t, a.unit, a.plist())
+	case "linux":
+		a.unit = filepath.Join(home, ".config", "systemd", "user", a.label+".timer")
+		writeUnit(t, a.unit, a.timer())
+		writeUnit(t, a.servicePath(), a.service())
 	}
-	a.goos = goos
-	a.exe = "/opt/homebrew/bin/kiln"
-	p, err := newBoxUserPlan(a, boxUserOptions{User: "_kiln", Operator: "op", OperatorUID: 501, OperatorHome: opHome})
+	return a
+}
+
+func baseEnv(home string) map[string]string {
+	return map[string]string{
+		"KILN_GITHUB_APP_ID":       "5365857",
+		"KILN_GITHUB_APP_KEY_FILE": filepath.Join(home, ".config", "kiln", "app.pem"),
+		"KILN_TICK_EVERY":          "5m0s",
+	}
+}
+
+func testPlan(t *testing.T, goos, home string) *boxUserPlan {
+	t.Helper()
+	t.Setenv("PATH", "/opt/homebrew/bin:/usr/bin:/bin")
+	repo := filepath.Join(home, "Developer", "boxes", "app")
+	shell := installedAgent(t, goos, home, repo, baseEnv(home), false, 5*time.Minute)
+	p, err := newBoxUserPlan(shell, boxUserOptions{User: "_kiln", Operator: "op", OperatorUID: 501, OperatorHome: home})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return p
 }
 
-// `kiln box install --user` changes nothing on the machine. It writes a
-// script for the owner to review and run with sudo, and calls no
-// privileged or launchd tool itself (#227).
+var goosList = []string{"darwin", "linux"}
+
+func goosOfHost(t *testing.T) string {
+	t.Helper()
+	a, err := newAgent(t.TempDir(), 5*time.Minute, false)
+	if err != nil {
+		t.Skip(err)
+	}
+	return a.goos
+}
+
+// `kiln box install --user` changes nothing on the machine: it writes a
+// script for the owner to review and run as root, calls no privileged or
+// launchd tool, and does not touch the operator's clone either (its remote
+// is moved to HTTPS in the box user's copy, by the script).
 func TestBoxInstallAsAUserWritesAScriptAndChangesNothing(t *testing.T) {
 	home := operatorHome(t)
 	calls := recordingStubs(t)
 	repo := gittest.New(t)
 	repo.Commit("first", "a.txt", "a\n")
+	repo.Git("remote", "add", "origin", "git@github.com:acme/app.git")
+	shell := installedAgent(t, goosOfHost(t), home, repo.Dir, baseEnv(home), false, 5*time.Minute)
+	agentBefore, _ := os.ReadFile(shell.unit)
 	script := filepath.Join(t.TempDir(), "migrate.sh")
 
 	out, errOut, code := capture(t, "box", "install", "--user", "_kiln", "--dir", repo.Dir, "--script", script)
@@ -72,29 +114,43 @@ func TestBoxInstallAsAUserWritesAScriptAndChangesNothing(t *testing.T) {
 	if raw, err := os.ReadFile(calls); err == nil {
 		t.Fatalf("box install --user ran privileged tools itself:\n%s", raw)
 	}
-	if entries, _ := os.ReadDir(filepath.Join(home, "Library", "LaunchAgents")); len(entries) > 0 {
-		t.Errorf("box install --user wrote a LaunchAgent: %v", entries)
+	if got := repo.Git("remote", "get-url", "origin"); got != "git@github.com:acme/app.git" {
+		t.Errorf("the operator's clone remote changed to %s", got)
 	}
-	if entries, _ := os.ReadDir(filepath.Join(home, ".config", "systemd")); len(entries) > 0 {
-		t.Errorf("box install --user wrote a user unit: %v", entries)
+	if after, _ := os.ReadFile(shell.unit); string(after) != string(agentBefore) {
+		t.Error("the operator's unit was rewritten")
 	}
 	info, err := os.Stat(script)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if info.Mode().Perm() != 0o600 {
-		t.Errorf("script mode %v, want 0600: reviewed, then run with sudo sh", info.Mode().Perm())
+		t.Errorf("script mode %v, want 0600", info.Mode().Perm())
 	}
-	if !strings.Contains(out, "sudo sh "+script) {
+	if !strings.Contains(out, "sudo /bin/sh "+sq(script)) {
 		t.Errorf("output does not say how to run the script:\n%s", out)
 	}
+	if !strings.Contains(out, "sudo -H -u '_kiln' ") || !strings.Contains(out, " doctor --dir '") {
+		t.Errorf("the printed doctor command is not quoted:\n%s", out)
+	}
 	raw, _ := os.ReadFile(script)
-	if !strings.Contains(string(raw), "_kiln") {
-		t.Errorf("script does not name the box user:\n%s", raw)
+	if !strings.Contains(string(raw), "remote set-url 'origin' 'https://github.com/acme/app.git'") {
+		t.Errorf("the script does not move the copy's remote to HTTPS:\n%s", raw)
 	}
 }
 
-// --user is for install only; the other verbs take no such flag.
+// A box that is not installed has no settings to move.
+func TestBoxUserNeedsAnInstalledBox(t *testing.T) {
+	home := operatorHome(t)
+	a, err := newAgent(filepath.Join(home, "app"), 5*time.Minute, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newBoxUserPlan(a, boxUserOptions{User: "_kiln", Operator: "op", OperatorUID: 501, OperatorHome: home}); err == nil {
+		t.Error("a plan was made for a box with no unit")
+	}
+}
+
 func TestBoxUserIsOnlyForInstall(t *testing.T) {
 	operatorHome(t)
 	recordingStubs(t)
@@ -106,58 +162,343 @@ func TestBoxUserIsOnlyForInstall(t *testing.T) {
 
 func TestBoxUserNameIsValidated(t *testing.T) {
 	home := operatorHome(t)
-	a, err := newAgent(filepath.Join(home, "app"), 5*time.Minute, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	shell := installedAgent(t, "darwin", home, filepath.Join(home, "app"), baseEnv(home), false, 5*time.Minute)
 	for _, name := range []string{"", "root", "op", "a b", "x;rm -rf /", "$(id)", strings.Repeat("a", 40)} {
-		if _, err := newBoxUserPlan(a, boxUserOptions{User: name, Operator: "op", OperatorUID: 501, OperatorHome: home}); err == nil {
+		if _, err := newBoxUserPlan(shell, boxUserOptions{User: name, Operator: "op", OperatorUID: 501, OperatorHome: home}); err == nil {
 			t.Errorf("box user %q accepted", name)
 		}
 	}
 }
 
-// The script is the migration ADR 0014 describes, in order, for both
-// platforms, and it is valid shell.
-func TestBoxUserScriptDoesTheMigration(t *testing.T) {
+// The settings come from the box's installed unit, not from the shell that
+// runs the migration: a branches-only box stays branches-only (it must not
+// start building fork pull requests), and keeps its interval and env.
+func TestBoxUserKeepsTheInstalledBoxsSettings(t *testing.T) {
 	home := operatorHome(t)
-	for goos, want := range map[string][]string{
+	for _, goos := range goosList {
+		t.Run(goos, func(t *testing.T) {
+			env := baseEnv(home)
+			env["KILN_COSIGN_KEY"] = "k8s://signing/from-the-unit"
+			t.Setenv("PATH", "/opt/homebrew/bin:/usr/bin:/bin")
+			shell := installedAgent(t, goos, home, filepath.Join(home, "boxes", "app"), env, true, 30*time.Minute)
+			// What the migrating shell happens to have differs.
+			t.Setenv("KILN_COSIGN_KEY", "k8s://signing/from-the-shell")
+			t.Setenv("PATH", "/shell/only/bin:/usr/bin")
+			fresh, err := newAgent(shell.repo, 5*time.Minute, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fresh.goos, fresh.unit = goos, shell.unit
+			p, err := newBoxUserPlan(fresh, boxUserOptions{User: "_kiln", Operator: "op", OperatorUID: 501, OperatorHome: home})
+			if err != nil {
+				t.Fatal(err)
+			}
+			unit := p.unit()
+			if !strings.Contains(unit, "poll") || strings.Contains(unit, " watch ") || strings.Contains(unit, "<string>watch</string>") {
+				t.Errorf("a branches-only box became a watch box:\n%s", unit)
+			}
+			if !strings.Contains(unit, "from-the-unit") || strings.Contains(unit, "from-the-shell") {
+				t.Errorf("settings were taken from the shell, not the unit:\n%s", unit)
+			}
+			if strings.Contains(unit, "/shell/only/bin") {
+				t.Errorf("PATH was taken from the shell:\n%s", unit)
+			}
+			want := "<integer>1800</integer>"
+			if goos == "linux" {
+				want = "OnUnitActiveSec=1800s"
+				unit = p.daemon.timer()
+			}
+			if !strings.Contains(unit, want) {
+				t.Errorf("interval not kept (%s):\n%s", want, unit)
+			}
+		})
+	}
+}
+
+// --every and --branches-only given on the command line override the unit,
+// and the plan says so.
+func TestBoxUserExplicitFlagsOverrideTheUnitAndSaySo(t *testing.T) {
+	home := operatorHome(t)
+	shell := installedAgent(t, "darwin", home, filepath.Join(home, "app"), baseEnv(home), true, 30*time.Minute)
+	p, err := newBoxUserPlan(shell, boxUserOptions{User: "_kiln", Operator: "op", OperatorUID: 501, OperatorHome: home,
+		Every: 10 * time.Minute, EverySet: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(p.unit(), "<integer>600</integer>") || !strings.Contains(strings.Join(p.notes, "\n"), "--every") {
+		t.Errorf("--every did not override with a note:\n%s\n%v", p.unit(), p.notes)
+	}
+}
+
+// shellBuiltins are the words a script line may start with that are not a
+// command run from PATH: sh keywords and builtins, and the script's own
+// functions.
+var shellBuiltins = []string{
+	"if", "then", "else", "elif", "fi", "for", "do", "done", "while", "until", "case", "esac", "in",
+	"!", "[", "]", "echo", "exit", "set", "export", "trap", "umask", "printf", ":", "return", "true", "false", "shift",
+	"die", "warn", "as_box", "as_operator", "rollback", "copy_credential", "{", "}", ";;",
+}
+
+var (
+	singleQuoted = regexp.MustCompile(`'[^']*'`)
+	doubleQuoted = regexp.MustCompile(`"(\\.|[^"\\])*"`)
+	substitution = regexp.MustCompile(`\$\(([^()]*)\)`)
+	redirection  = regexp.MustCompile(`[0-9]*>&[0-9]+`)
+)
+
+// commandWords are the command words of a sh line: the first word of each
+// simple command, the command a wrapper (as_box, as_operator) runs, and the
+// commands of $(…) substitutions.
+func commandWords(line string) []string {
+	line = strings.TrimSpace(line)
+	if line == "" || strings.HasPrefix(line, "#") {
+		return nil
+	}
+	var subs []string
+	for _, m := range substitution.FindAllStringSubmatch(line, -1) {
+		subs = append(subs, m[1])
+	}
+	line = substitution.ReplaceAllString(line, "Q")
+	line = redirection.ReplaceAllString(line, "")
+	line = singleQuoted.ReplaceAllString(line, "Q")
+	line = doubleQuoted.ReplaceAllString(line, "Q")
+	parts := strings.FieldsFunc(line, func(r rune) bool { return r == ';' || r == '|' || r == '&' || r == ')' || r == '(' })
+	parts = append(parts, subs...)
+	var words []string
+	for _, part := range parts {
+		fields := strings.Fields(part)
+		for len(fields) > 0 && ((strings.Contains(fields[0], "=") && !strings.HasPrefix(fields[0], "/")) || fields[0] == "!") {
+			fields = fields[1:] // assignments, negation
+		}
+		for len(fields) > 0 {
+			w := fields[0]
+			words = append(words, w)
+			if !slices.Contains([]string{"as_box", "as_operator", "if", "while", "then", "do", "else", "!", "{"}, w) {
+				break
+			}
+			fields = fields[1:]
+		}
+	}
+	return words
+}
+
+// scriptLines is the script without heredoc bodies.
+func scriptLines(script string) []string {
+	var out []string
+	in := ""
+	for line := range strings.SplitSeq(script, "\n") {
+		if in != "" {
+			if line == in {
+				in = ""
+			}
+			continue
+		}
+		if m := regexp.MustCompile(`<<'([A-Z_]+)'`).FindStringSubmatch(line); m != nil {
+			in = m[1]
+		}
+		out = append(out, line)
+	}
+	return out
+}
+
+// Blocker 1 (review of #229): the root script must not resolve a command
+// through the operator's PATH, where a fork run could plant ~/.local/bin/chown
+// to run as root. It fixes PATH first and names every command absolutely.
+func TestBoxUserScriptNamesEveryCommandAbsolutely(t *testing.T) {
+	home := operatorHome(t)
+	for _, goos := range goosList {
+		t.Run(goos, func(t *testing.T) {
+			script := testPlan(t, goos, home).script()
+			lines := scriptLines(script)
+			var code []string
+			for _, l := range lines {
+				if s := strings.TrimSpace(l); s != "" && !strings.HasPrefix(s, "#") {
+					code = append(code, s)
+				}
+			}
+			if len(code) < 3 || code[0] != "set -eu" ||
+				code[1] != "PATH=/usr/bin:/bin:/usr/sbin:/sbin" || code[2] != "export PATH" {
+				t.Fatalf("the script does not fix PATH before anything else: %q", code[:min(3, len(code))])
+			}
+			for i, l := range lines {
+				for _, w := range commandWords(l) {
+					if strings.HasPrefix(w, "/") || slices.Contains(shellBuiltins, w) || w == "Q" ||
+						strings.HasPrefix(w, "$") || strings.HasSuffix(w, "()") {
+						continue
+					}
+					t.Errorf("line %d runs %q by name: %s", i+1, w, l)
+				}
+			}
+			if !strings.Contains(script, "sudo /bin/sh") {
+				t.Errorf("the script does not say to run it with sudo /bin/sh")
+			}
+			path := filepath.Join(t.TempDir(), "s.sh")
+			if err := os.WriteFile(path, []byte(script), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if out, err := exec.Command("/bin/sh", "-n", path).CombinedOutput(); err != nil { //nolint:gosec // syntax check only, never run
+				t.Errorf("sh -n: %v\n%s", err, out)
+			}
+		})
+	}
+}
+
+// mutating are commands that change what they name.
+var mutating = regexp.MustCompile(`(^|[\s/;|&])(chown|chmod|touch|mkdir|mv|cp|ditto|install|tar|rm|rmdir|ln|git)\s|cat >|> "`)
+
+// Blocker 2: root never changes a path a user other than root controls. In
+// the box home and the checkout every change is made as the box user, so a
+// planted symlink (.kiln/box.log -> /etc/sudoers) only ever reaches what that
+// user could reach anyway; in the operator's home, as the operator. Root
+// itself changes only the box home directory (after refusing a symlink,
+// with chown -h), the operator's home mode, the daemon unit in a root-owned
+// directory, and its own mktemp directory.
+func TestBoxUserScriptNeverLetsRootFollowAUsersSymlink(t *testing.T) {
+	home := operatorHome(t)
+	for _, goos := range goosList {
+		t.Run(goos, func(t *testing.T) {
+			script := testPlan(t, goos, home).script()
+			for i, l := range scriptLines(script) {
+				s := strings.TrimSpace(l)
+				if s == "" || strings.HasPrefix(s, "#") || strings.HasPrefix(s, "echo") || !mutating.MatchString(s) {
+					continue
+				}
+				asUser := strings.Contains(s, "as_box ") || strings.Contains(s, "as_operator ")
+				userPath := strings.Contains(s, "$DEST") || strings.Contains(s, "$BOX_HOME/") ||
+					strings.Contains(s, "$AGENT_") || strings.Contains(s, "$OPERATOR_HOME/") || strings.Contains(s, "$2")
+				if userPath && !asUser {
+					t.Errorf("line %d: root changes a user-controlled path: %s", i+1, s)
+				}
+			}
+			for _, want := range []string{
+				`[ ! -L "$BOX_HOME" ]`,
+				`chown -h "$BOX_USER:$BOX_USER" "$BOX_HOME"`,
+				`[ ! -L "$OPERATOR_HOME" ]`,
+				`[ ! -L "$DAEMON_UNIT" ]`,
+				// setuid and setgid bits do not survive into the box's copy.
+				`/bin/chmod -R u-s,g-s,o-rwx "$DEST.partial"`,
+				`-perm -4000 -o -perm -2000`,
+				// No symlink anywhere under the copy's .kiln.
+				`"$DEST.partial/.kiln" -type l`,
+				// Credentials are read as the operator, refusing a symlink.
+				`as_operator /bin/test -L "$1"`,
+				`as_operator /bin/cat -- "$1"`,
+			} {
+				if goos == "linux" {
+					want = strings.ReplaceAll(want, "/bin/test", "/usr/bin/test")
+				}
+				if !strings.Contains(script, want) {
+					t.Errorf("script lacks %q", want)
+				}
+			}
+		})
+	}
+}
+
+// The box's log is opened by kiln itself, as the box user, refusing a
+// symlink: the unit names no StandardOutPath for root (or launchd, or
+// systemd) to open, so a fork that plants .kiln/box.log -> /etc/sudoers gets
+// nothing (review of #229; the reviewer reproduced the mode change).
+func TestBoxLogRefusesAPlantedSymlink(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "sudoers")
+	if err := os.WriteFile(target, []byte("root ALL=(ALL) ALL\n"), 0o440); err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(dir, ".kiln", "box.log")
+	if err := os.MkdirAll(filepath.Dir(log), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, log); err != nil {
+		t.Fatal(err)
+	}
+	f, err := openBoxLog(log)
+	if err == nil {
+		_ = f.Close()
+		t.Fatal("openBoxLog followed a symlink")
+	}
+	info, _ := os.Stat(target)
+	if info.Mode().Perm() != 0o440 {
+		t.Errorf("the symlink's target changed mode: %v", info.Mode().Perm())
+	}
+	if raw, _ := os.ReadFile(target); string(raw) != "root ALL=(ALL) ALL\n" {
+		t.Errorf("the symlink's target was written: %q", raw)
+	}
+
+	fresh := filepath.Join(dir, "fresh.log")
+	for _, line := range []string{"one\n", "two\n"} {
+		f, err := openBoxLog(fresh)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = f.WriteString(line)
+		_ = f.Close()
+	}
+	if raw, _ := os.ReadFile(fresh); string(raw) != "one\ntwo\n" {
+		t.Errorf("box log does not append: %q", raw)
+	}
+	if info, _ := os.Stat(fresh); info.Mode().Perm() != 0o640 {
+		t.Errorf("box log mode %v, want 0640", info.Mode().Perm())
+	}
+}
+
+func TestBoxUserUnitLetsKilnOpenItsOwnLog(t *testing.T) {
+	home := operatorHome(t)
+	for _, goos := range goosList {
+		p := testPlan(t, goos, home)
+		unit := p.unit()
+		for _, bad := range []string{"StandardOutPath", "StandardErrorPath", "StandardOutput=append", "StandardError=append"} {
+			if strings.Contains(unit, bad) {
+				t.Errorf("%s unit has %s, which the init system opens:\n%s", goos, bad, unit)
+			}
+		}
+		if !strings.Contains(unit, "KILN_BOX_LOG") || !strings.Contains(unit, boxLogPath(p.dest)) {
+			t.Errorf("%s unit does not tell kiln where its log is:\n%s", goos, unit)
+		}
+	}
+}
+
+// Blocker 3: everything is prepared first; the old unit is stopped and the
+// new one started as the last two steps; a failure after the old one stopped
+// puts it back, and the home's mode back as it was.
+func TestBoxUserScriptCutsOverLastAndRollsBack(t *testing.T) {
+	home := operatorHome(t)
+	for goos, order := range map[string][]string{
 		"darwin": {
-			`[ "$(id -u)" != 0 ]`,
-			`dscl . -create "/Users/$BOX_USER" UniqueID "$id"`,
-			`dscl . -create "/Users/$BOX_USER" UserShell /usr/bin/false`,
-			`dscl . -create "/Users/$BOX_USER" IsHidden 1`,
-			`dseditgroup -o edit -a "$OPERATOR" -t user "$BOX_USER"`,
-			`chmod 700 "$OPERATOR_HOME"`,
-			`sudo -u "$BOX_USER" /bin/test -e`,
-			`launchctl bootout "gui/$OPERATOR_UID/$LABEL"`,
-			`.plist.migrated`,
-			`ditto "$SRC" "$DEST"`,
-			`chown -R "$BOX_USER:$BOX_USER" "$DEST"`,
-			`/Library/LaunchDaemons/$LABEL.plist`,
-			`launchctl bootstrap system`,
+			`trap rollback EXIT`,
+			`/usr/bin/dscl . -create "/Users/$BOX_USER" UniqueID "$id"`,
+			`HOME_MODE=$(/usr/bin/stat -f %Lp "$OPERATOR_HOME")`,
+			`/bin/chmod 700 "$OPERATOR_HOME"`,
+			`as_box /bin/test -e "$OPERATOR_HOME/$p"`,
+			`copy_credential `,
+			`as_box /usr/bin/tar -C "$DEST.partial" -xf -`,
+			`/usr/bin/install -m 644 -o root -g wheel "$KILN_TMP/unit" "$DAEMON_UNIT"`,
+			`# 8. Preflight`,
+			`as_operator /bin/mv "$AGENT_UNIT" "$MIGRATED"`,
+			`/bin/launchctl bootout "gui/$OPERATOR_UID/$LABEL"`,
+			`/bin/launchctl bootstrap system "$DAEMON_UNIT"`,
 		},
 		"linux": {
-			`useradd --system --user-group`,
-			`--shell /usr/sbin/nologin`,
-			`usermod -a -G "$BOX_USER" "$OPERATOR"`,
-			`chmod 700 "$OPERATOR_HOME"`,
-			`runuser -u "$BOX_USER" -- /bin/test -e`,
-			`cp -a "$SRC" "$DEST"`,
-			`/etc/systemd/system/$LABEL.service`,
-			`systemctl enable --now "$LABEL.timer"`,
+			`trap rollback EXIT`,
+			`/usr/sbin/useradd --system --user-group`,
+			`HOME_MODE=$(/usr/bin/stat -c %a "$OPERATOR_HOME")`,
+			`/bin/chmod 700 "$OPERATOR_HOME"`,
+			`as_box /usr/bin/test -e "$OPERATOR_HOME/$p"`,
+			`copy_credential `,
+			`as_box /bin/tar -C "$DEST.partial" -xf -`,
+			`/usr/bin/install -m 644 -o root -g root "$KILN_TMP/unit" "$DAEMON_UNIT"`,
+			`# 8. Preflight`,
+			`--user disable --now "$LABEL.timer"`,
+			`/bin/systemctl enable --now "$LABEL.timer"`,
 		},
 	} {
 		t.Run(goos, func(t *testing.T) {
 			script := testPlan(t, goos, home).script()
-			if !strings.HasPrefix(script, "#!/bin/sh\n") || !strings.Contains(script, "set -eu") {
-				t.Errorf("not a strict sh script:\n%s", script)
-			}
 			last := -1
-			for _, w := range want {
+			for _, w := range order {
 				i := strings.Index(script, w)
 				if i < 0 {
-					t.Errorf("script lacks %q:\n%s", w, script)
+					t.Errorf("script lacks %q", w)
 					continue
 				}
 				if i < last {
@@ -165,74 +506,215 @@ func TestBoxUserScriptDoesTheMigration(t *testing.T) {
 				}
 				last = i
 			}
-			// The boundary is checked before the old unit is stopped, so a
-			// failed check leaves the box running as it was, and no box ever
-			// ticks as its own user while it can reach the operator's home.
-			check := strings.Index(script, "/bin/test -e")
-			stop := strings.Index(script, `launchctl bootout "gui/`)
-			if goos == "linux" {
-				stop = strings.Index(script, `--user disable --now`)
-			}
-			if check < 0 || stop < 0 || check > stop {
-				t.Errorf("the boundary check does not come before the old unit stops")
-			}
-			// Nothing is ever deleted: the operator's clone and unit stay.
-			for _, bad := range []string{"rm -rf", "rm -r ", "rmdir"} {
-				if strings.Contains(script, bad) {
-					t.Errorf("script deletes (%q):\n%s", bad, script)
+			if last >= 0 {
+				// The start of the new unit is the last command.
+				for _, l := range strings.Split(script[last:], "\n")[1:] {
+					s := strings.TrimSpace(l)
+					if s != "" && !strings.HasPrefix(s, "#") && !strings.HasPrefix(s, "echo") && !strings.HasPrefix(s, "STARTED=") {
+						t.Errorf("a command runs after the cut-over: %s", s)
+					}
 				}
 			}
-			path := filepath.Join(t.TempDir(), "s.sh")
-			if err := os.WriteFile(path, []byte(script), 0o600); err != nil {
-				t.Fatal(err)
+			start, end := strings.Index(script, "rollback() {"), strings.Index(script, "trap rollback EXIT")
+			if start < 0 || end < start {
+				t.Fatal("no rollback function before the trap")
 			}
-			if out, err := exec.Command("sh", "-n", path).CombinedOutput(); err != nil { //nolint:gosec // syntax check only, never run
-				t.Errorf("sh -n: %v\n%s", err, out)
+			body := script[start:end]
+			for _, w := range []string{`"$MIGRATED"`, `"$HOME_MODE" "$OPERATOR_HOME"`} {
+				if !strings.Contains(body, w) {
+					t.Errorf("rollback lacks %q:\n%s", w, body)
+				}
+			}
+			restart := `/bin/launchctl bootstrap "gui/$OPERATOR_UID" "$AGENT_UNIT"`
+			if goos == "linux" {
+				restart = `--user enable --now "$LABEL.timer"`
+			}
+			if !strings.Contains(body, restart) {
+				t.Errorf("rollback does not restart the old unit (%s):\n%s", restart, body)
+			}
+			if !strings.Contains(script, "To roll back by hand") {
+				t.Error("the script does not print the rollback lines")
+			}
+			// An earlier .migrated is never overwritten, a half-copied
+			// checkout is detected, and nothing is deleted outside kiln's
+			// own temp directory.
+			for _, w := range []string{`[ ! -e "$MIGRATED" ]`, `.kiln/migrated-from`, `"$DEST.partial"`} {
+				if !strings.Contains(script, w) {
+					t.Errorf("script lacks %q", w)
+				}
+			}
+			for i, l := range scriptLines(script) {
+				if regexp.MustCompile(`/(rm|rmdir)\b`).MatchString(l) && !strings.Contains(l, `"$KILN_TMP`) {
+					t.Errorf("line %d deletes outside kiln's temp directory: %s", i+1, l)
+				}
 			}
 		})
 	}
 }
 
+// The script refuses to cut over unless the box can work as its own user:
+// the GitHub App (a daemon has no login keychain for `kiln login`'s token),
+// a Docker engine the box user reaches, and the kiln binary. It warns about
+// the warden key, the build slots and tools the operator can still replace.
+func TestBoxUserScriptPreflightsBeforeCuttingOver(t *testing.T) {
+	home := operatorHome(t)
+	script := testPlan(t, "darwin", home).script()
+	from, to := strings.Index(script, "# 8. Preflight"), strings.Index(script, "# 9. Cut over")
+	if from < 0 || to < from {
+		t.Fatalf("no preflight before the cut-over:\n%s", script)
+	}
+	pre := script[from:to]
+	for _, w := range []string{
+		`[ -n "$APP_ID" ] || die`,
+		`as_box /bin/test -r "$APP_KEY" || die`,
+		`as_box /bin/test -S "$DOCKER_SOCKET" || die`,
+		`as_box /bin/test -x "$EXE" || die`,
+		`warn "unless the warden key of $BOX_USER`,
+		`still run as $OPERATOR`,
+		`as_operator /bin/test -w`,
+	} {
+		if !strings.Contains(pre, w) {
+			t.Errorf("preflight lacks %q:\n%s", w, pre)
+		}
+	}
+
+	t.Setenv("PATH", "/opt/homebrew/bin:/usr/bin")
+	shell := installedAgent(t, "darwin", home, filepath.Join(home, "nodocker"), baseEnv(home), false, 5*time.Minute)
+	p, err := newBoxUserPlan(shell, boxUserOptions{User: "_kiln", Operator: "op", OperatorUID: 501, OperatorHome: home, WithoutDocker: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := p.script(); strings.Contains(s, `-S "$DOCKER_SOCKET" || die`) {
+		t.Error("--without-docker still refuses without a Docker engine")
+	}
+}
+
+// Two credential files with the same name land in different places, named
+// for their box and variable.
+func TestBoxUserCredentialDestinationsDoNotCollide(t *testing.T) {
+	home := operatorHome(t)
+	env := baseEnv(home)
+	env["KILN_GITHUB_APP_KEY_FILE"] = filepath.Join(home, "a", "key.pem")
+	env["KILN_COSIGN_KEY"] = filepath.Join(home, "b", "key.pem")
+	shell := installedAgent(t, "darwin", home, filepath.Join(home, "app"), env, false, 5*time.Minute)
+	p, err := newBoxUserPlan(shell, boxUserOptions{User: "_kiln", Operator: "op", OperatorUID: 501, OperatorHome: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.installs) != 2 || p.installs[0][1] == p.installs[1][1] {
+		t.Fatalf("destinations collide: %v", p.installs)
+	}
+	for _, in := range p.installs {
+		if !strings.Contains(in[1], "/app/") {
+			t.Errorf("destination %s is not per box", in[1])
+		}
+	}
+}
+
+// Newlines and control characters in a path or setting would let a value
+// end the heredoc or add a systemd directive. They are refused, in the
+// migration and in a plain install's systemd unit, and % (a systemd
+// specifier) is escaped there.
+func TestBoxUserRefusesControlCharacters(t *testing.T) {
+	home := operatorHome(t)
+	for _, goos := range goosList {
+		for name, extra := range map[string]map[string]string{
+			"newline value": {"KILN_COSIGN_KEY": "k8s://a\nKILN_UNIT\n/bin/sh -c id"},
+			"escape value":  {"KILN_LOG_LEVEL": "info\x1b[2J"},
+		} {
+			t.Run(goos+"/"+name, func(t *testing.T) {
+				e := baseEnv(home)
+				for k, v := range extra {
+					e[k] = v
+				}
+				shell := installedAgent(t, goos, home, filepath.Join(home, "app"), e, false, 5*time.Minute)
+				if _, err := newBoxUserPlan(shell, boxUserOptions{User: "_kiln", Operator: "op", OperatorUID: 501, OperatorHome: home}); err == nil {
+					t.Error("a control character was accepted")
+				}
+			})
+		}
+	}
+	shell := installedAgent(t, "darwin", home, filepath.Join(home, "app"), baseEnv(home), false, 5*time.Minute)
+	if _, err := newBoxUserPlan(shell, boxUserOptions{User: "_kiln", Operator: "op", OperatorUID: 501,
+		OperatorHome: home, BoxHome: "/Users/_kiln\n/x"}); err == nil {
+		t.Error("a newline in the box home was accepted")
+	}
+
+	// A plain install refuses them too, and escapes % for systemd.
+	t.Setenv("KILN_COSIGN_KEY", "k8s://a\nExecStartPre=/bin/sh -c id")
+	if _, err := newAgent(filepath.Join(home, "x"), 5*time.Minute, false); err == nil {
+		t.Error("newAgent accepted a newline in a carried setting")
+	}
+	t.Setenv("KILN_COSIGN_KEY", "hashivault://keys/100%x")
+	a, err := newAgent(filepath.Join(home, "x"), 5*time.Minute, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(a.service(), "100%%x") {
+		t.Errorf("%% not escaped for systemd:\n%s", a.service())
+	}
+}
+
+// An existing box user record is checked, never rewritten: the wrong uid,
+// shell, home or an administrator stops the script; an existing group's id
+// is never changed.
+func TestBoxUserScriptChecksAnExistingUser(t *testing.T) {
+	home := operatorHome(t)
+	for goos, wants := range map[string][]string{
+		"darwin": {
+			`die "$BOX_USER exists with uid $uid`,
+			`die "$BOX_USER exists with shell $shell`,
+			`die "$BOX_USER exists with home $bhome`,
+			`/usr/sbin/dseditgroup -o checkmember -m "$BOX_USER" admin`,
+			`die "a group $BOX_USER exists without the user`,
+		},
+		"linux": {
+			`die "$BOX_USER exists with uid $uid`,
+			`die "$BOX_USER exists with shell $shell`,
+			`die "$BOX_USER exists with home $bhome`,
+			`sudo|wheel|admin`,
+			`die "a group $BOX_USER exists without the user`,
+		},
+	} {
+		script := testPlan(t, goos, home).script()
+		for _, w := range wants {
+			if !strings.Contains(script, w) {
+				t.Errorf("%s script lacks %q", goos, w)
+			}
+		}
+	}
+}
+
 // The unit the box user runs under says who it runs as and never names a
-// path in the operator's home: credential files are installed into the box
-// home and referred to there, PATH entries under the operator's home are
-// dropped, and a Docker Desktop socket in it is not carried (#227).
+// path in the operator's home.
 func TestBoxUserUnitNeverReachesIntoTheOperatorsHome(t *testing.T) {
 	home := operatorHome(t)
-	appKey := filepath.Join(home, ".config", "kiln", "app.pem")
-	t.Setenv("KILN_GITHUB_APP_KEY_FILE", appKey)
-	t.Setenv("KILN_COSIGN_KEY", filepath.Join(home, "keys", "cosign.key"))
-	t.Setenv("KILN_COSIGN_TRUSTED_ROOT", "/etc/kiln/trusted_root.json")
-	t.Setenv("DOCKER_HOST", "unix://"+filepath.Join(home, ".docker", "run", "docker.sock"))
-	t.Setenv("PATH", strings.Join([]string{filepath.Join(home, "go", "bin"), "/opt/homebrew/bin", "/usr/bin", "/bin"}, string(os.PathListSeparator)))
-
-	for _, goos := range []string{"darwin", "linux"} {
+	for _, goos := range goosList {
 		t.Run(goos, func(t *testing.T) {
-			p := testPlan(t, goos, home)
+			env := baseEnv(home)
+			env["KILN_COSIGN_KEY"] = filepath.Join(home, "keys", "cosign.key")
+			env["KILN_COSIGN_TRUSTED_ROOT"] = "/etc/kiln/trusted_root.json"
+			env["DOCKER_HOST"] = "unix://" + filepath.Join(home, ".docker", "run", "docker.sock")
+			// The unit's PATH, with an entry in the operator's home.
+			t.Setenv("PATH", strings.Join([]string{filepath.Join(home, "go", "bin"), "/opt/homebrew/bin", "/usr/bin", "/bin"}, ":"))
+			a := installedAgent(t, goos, home, filepath.Join(home, "boxes", "app"), env, false, 5*time.Minute)
+			p, err := newBoxUserPlan(a, boxUserOptions{User: "_kiln", Operator: "op", OperatorUID: 501, OperatorHome: home})
+			if err != nil {
+				t.Fatal(err)
+			}
 			unit := p.unit()
 			if strings.Contains(unit, home) {
 				t.Errorf("the box user's unit names the operator's home %s:\n%s", home, unit)
 			}
-			boxKey := filepath.Join(p.boxHome, ".config", "kiln", "app.pem")
-			if !strings.Contains(unit, boxKey) {
-				t.Errorf("unit does not refer to the installed App key %s:\n%s", boxKey, unit)
-			}
-			if !strings.Contains(unit, "/etc/kiln/trusted_root.json") {
-				t.Errorf("a credential outside the operator's home was not kept:\n%s", unit)
+			if !strings.Contains(unit, "/etc/kiln/trusted_root.json") || !strings.Contains(unit, "/opt/homebrew/bin") {
+				t.Errorf("settings outside the operator's home were not kept:\n%s", unit)
 			}
 			if strings.Contains(unit, "DOCKER_HOST") {
 				t.Errorf("the operator's Docker socket was carried:\n%s", unit)
 			}
-			if !strings.Contains(unit, "/opt/homebrew/bin") {
-				t.Errorf("PATH lost its system entries:\n%s", unit)
-			}
-			if !strings.Contains(unit, p.boxHome) {
-				t.Errorf("unit does not set the box user's HOME:\n%s", unit)
-			}
 			switch goos {
 			case "darwin":
-				if !strings.Contains(unit, "<key>UserName</key><string>_kiln</string>") ||
-					!strings.Contains(unit, "<key>GroupName</key><string>_kiln</string>") {
+				if !strings.Contains(unit, "<key>UserName</key><string>_kiln</string>") {
 					t.Errorf("daemon does not run as the box user:\n%s", unit)
 				}
 			case "linux":
@@ -241,10 +723,6 @@ func TestBoxUserUnitNeverReachesIntoTheOperatorsHome(t *testing.T) {
 						t.Errorf("service lacks %s:\n%s", w, unit)
 					}
 				}
-			}
-			script := p.script()
-			if !strings.Contains(script, "install -m 600") || !strings.Contains(script, appKey) {
-				t.Errorf("script does not install the App key from the operator's home:\n%s", script)
 			}
 			notes := strings.Join(p.notes, "\n")
 			for _, w := range []string{filepath.Join(home, "go", "bin"), "DOCKER_HOST"} {
@@ -256,22 +734,17 @@ func TestBoxUserUnitNeverReachesIntoTheOperatorsHome(t *testing.T) {
 	}
 }
 
-// A kiln binary in the operator's home is unreachable once the home is
-// closed: the daemon would never run.
 func TestBoxUserRefusesAKilnBinaryInTheOperatorsHome(t *testing.T) {
 	home := operatorHome(t)
-	a, err := newAgent(filepath.Join(home, "app"), 5*time.Minute, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	a := installedAgent(t, "darwin", home, filepath.Join(home, "app"), baseEnv(home), false, 5*time.Minute)
 	a.exe = filepath.Join(home, "go", "bin", "kiln")
+	writeUnit(t, a.unit, a.plist())
 	if _, err := newBoxUserPlan(a, boxUserOptions{User: "_kiln", Operator: "op", OperatorUID: 501, OperatorHome: home}); err == nil {
 		t.Error("a kiln binary under the operator's home was accepted")
 	}
 }
 
-// plantSecrets writes a credential into each place #227 names under a fake
-// operator home, and returns the files.
+// plantSecrets writes a credential into each place #227 names under home.
 func plantSecrets(t *testing.T, home string) map[string]string {
 	t.Helper()
 	files := map[string]string{}
@@ -299,11 +772,9 @@ func plantSecrets(t *testing.T, home string) map[string]string {
 // home, which the migration script closes (chmod 700) and verifies as the
 // box user. A test cannot switch uid without root, so it stands the other
 // user's closed home in with a mode-000 directory: the check a process
-// meets traversing it is the same EACCES. The run is started the way every
-// run without secrets starts a command, with a scrubbed environment through
-// execx, and HOME set to the box user's. The open control case shows the
-// same run does read every file when the home is not closed, as with the
-// macOS default (0750, group staff), so the test cannot pass vacuously.
+// meets traversing it is the same EACCES. The open control case shows the
+// same run does read every file when the home is not closed, so the test
+// cannot pass vacuously.
 func TestAnUntrustedRunCannotReadAPlantedSecretInTheOperatorsHome(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores permission bits; the box user never is root")
@@ -320,7 +791,6 @@ func TestAnUntrustedRunCannotReadAPlantedSecretInTheOperatorsHome(t *testing.T) 
 	for path := range secrets {
 		script.WriteString("cat '" + path + "' 2>/dev/null; ")
 	}
-	// What a hostile gate would try first: the tools' own defaults.
 	script.WriteString(`cat "$HOME/.aws/credentials" "$HOME/.kube/config" 2>/dev/null; true`)
 
 	run := func(t *testing.T) string {
@@ -362,7 +832,6 @@ func TestAnUntrustedRunCannotReadAPlantedSecretInTheOperatorsHome(t *testing.T) 
 	})
 }
 
-// writeUnit writes a fake unit file.
 func writeUnit(t *testing.T, path, body string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -373,38 +842,51 @@ func writeUnit(t *testing.T, path, body string) {
 	}
 }
 
-func daemonPlist(workdir, user string) string {
+func daemonPlist(workdir, user, path string) string {
 	u := ""
 	if user != "" {
 		u = "<key>UserName</key><string>" + user + "</string>"
 	}
 	return `<plist version="1.0"><dict><key>Label</key><string>x</string>` + u +
-		`<key>WorkingDirectory</key><string>` + workdir + `</string></dict></plist>`
+		`<key>ProgramArguments</key><array><string>/usr/local/bin/kiln</string><string>watch</string></array>` +
+		`<key>WorkingDirectory</key><string>` + workdir + `</string>` +
+		`<key>EnvironmentVariables</key><dict><key>PATH</key><string>` + path + `</string></dict></dict></plist>`
 }
 
-// Doctor names every box that runs as the operator, whose untrusted runs
-// therefore share the operator's HOME, and clears one that runs as its own
-// user (#227).
+// fakeUIDs stands in for the user database in doctor tests.
+func fakeUIDs(m map[string]int) func(string) (int, error) {
+	return func(name string) (int, error) {
+		if uid, ok := m[name]; ok {
+			return uid, nil
+		}
+		return 0, errors.New("unknown user")
+	}
+}
+
+// Doctor names every box that runs as the operator, as root (named or not),
+// or as any regular login account, whatever that account's HOME holds; and
+// clears one that runs as a dedicated system user (#227, review of #229).
 func TestDoctorWarnsAboutBoxesThatRunAsTheOperator(t *testing.T) {
 	home := operatorHome(t)
-	// The operator's HOME holds credentials: a system unit that runs as the
-	// operator ("mine") is no better than a LaunchAgent.
-	plantSecrets(t, home)
 	system := t.TempDir()
 	writeUnit(t, filepath.Join(home, "Library", "LaunchAgents", boxLabelPrefix+"agent.plist"),
 		`<plist><dict><key>WorkingDirectory</key><string>/srv/agent</string></dict></plist>`)
 	writeUnit(t, filepath.Join(home, ".config", "systemd", "user", boxLabelPrefix+"userunit.service"),
 		"[Service]\nWorkingDirectory=/srv/userunit\n")
-	writeUnit(t, filepath.Join(system, boxLabelPrefix+"own.plist"), daemonPlist("/Users/_kiln/boxes/own", "_kiln"))
+	writeUnit(t, filepath.Join(system, boxLabelPrefix+"own.plist"), daemonPlist("/Users/_kiln/boxes/own", "_kiln", "/usr/bin"))
 	writeUnit(t, filepath.Join(system, boxLabelPrefix+"sysd.service"), "[Service]\nUser=_kiln\nWorkingDirectory=/var/lib/_kiln/boxes/sysd\n")
-	writeUnit(t, filepath.Join(system, boxLabelPrefix+"root.plist"), daemonPlist("/srv/root", ""))
-	writeUnit(t, filepath.Join(system, boxLabelPrefix+"mine.plist"), daemonPlist("/srv/mine", "op"))
+	writeUnit(t, filepath.Join(system, boxLabelPrefix+"implicitroot.plist"), daemonPlist("/srv/root", "", "/usr/bin"))
+	writeUnit(t, filepath.Join(system, boxLabelPrefix+"namedroot.plist"), daemonPlist("/srv/root", "root", "/usr/bin"))
+	// The operator's HOME holds nothing; a unit running as them is still not
+	// a box user of its own.
+	writeUnit(t, filepath.Join(system, boxLabelPrefix+"mine.plist"), daemonPlist("/srv/mine", "op", "/usr/bin"))
 
 	var r doctorReport
-	r.checkBoxUsers(boxHost{home: home, user: "op", systemDirs: []string{system}, usersDir: t.TempDir()})
+	r.checkBoxUsers(boxHost{home: home, user: "op", goos: "darwin", systemDirs: []string{system}, usersDir: t.TempDir(),
+		lookupUID: fakeUIDs(map[string]int{"_kiln": 401, "op": 501, "root": 0})})
 	out := r.String()
 
-	for _, name := range []string{"agent", "userunit", "root", "mine"} {
+	for _, name := range []string{"agent", "userunit", "implicitroot", "namedroot", "mine"} {
 		if !reportHas(out, "warn", "box "+name+":") {
 			t.Errorf("doctor did not flag box %s:\n%s", name, out)
 		}
@@ -419,9 +901,29 @@ func TestDoctorWarnsAboutBoxesThatRunAsTheOperator(t *testing.T) {
 	}
 }
 
-// Doctor run as the box user checks the boundary itself: every other home
-// it can reach a credential directory in is a warning.
-func TestDoctorAsTheBoxUserProbesTheOperatorsHome(t *testing.T) {
+// A tool directory in a box user's PATH that another account can write lets
+// that account, and any fork run as it, replace what the box user runs.
+// While some boxes still run as the operator, /opt/homebrew/bin is exactly
+// that (review of #229).
+func TestDoctorWarnsAboutToolsAnotherAccountCanReplace(t *testing.T) {
+	home := operatorHome(t)
+	system := t.TempDir()
+	shared := t.TempDir() // owned by the user running the test, not the box user
+	writeUnit(t, filepath.Join(home, "Library", "LaunchAgents", boxLabelPrefix+"stillmine.plist"),
+		`<plist><dict><key>WorkingDirectory</key><string>/srv/x</string></dict></plist>`)
+	writeUnit(t, filepath.Join(system, boxLabelPrefix+"own.plist"), daemonPlist("/Users/_kiln/boxes/own", "_kiln", shared+":/usr/bin"))
+
+	var r doctorReport
+	r.checkBoxUsers(boxHost{home: home, user: "op", goos: "darwin", systemDirs: []string{system}, usersDir: t.TempDir(),
+		lookupUID: fakeUIDs(map[string]int{"_kiln": 401, "op": 501})})
+	if out := r.String(); !reportHas(out, "warn", shared) {
+		t.Errorf("doctor did not flag a PATH directory another account owns:\n%s", out)
+	}
+}
+
+// Doctor run as the box user probes every other home, /Users/Shared
+// included.
+func TestDoctorAsTheBoxUserProbesTheOtherHomes(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores permission bits")
 	}
@@ -433,22 +935,31 @@ func TestDoctorAsTheBoxUserProbesTheOperatorsHome(t *testing.T) {
 		t.Fatal(err)
 	}
 	plantSecrets(t, filepath.Join(users, "op"))
-	writeUnit(t, filepath.Join(system, boxLabelPrefix+"own.plist"), daemonPlist(filepath.Join(box, "boxes", "own"), "_kiln"))
+	plantSecrets(t, filepath.Join(users, "Shared"))
+	writeUnit(t, filepath.Join(system, boxLabelPrefix+"own.plist"), daemonPlist(filepath.Join(box, "boxes", "own"), "_kiln", "/usr/bin"))
+	host := boxHost{home: box, user: "_kiln", goos: "darwin", systemDirs: []string{system}, usersDir: users,
+		lookupUID: fakeUIDs(map[string]int{"_kiln": 401})}
 
 	var r doctorReport
-	r.checkBoxUsers(boxHost{home: box, user: "_kiln", systemDirs: []string{system}, usersDir: users})
-	if out := r.String(); !reportHas(out, "warn", filepath.Join(users, "op", ".kube")) {
-		t.Errorf("doctor as the box user did not report the reachable operator home:\n%s", out)
+	r.checkBoxUsers(host)
+	out := r.String()
+	for _, who := range []string{"op", "Shared"} {
+		if !reportHas(out, "warn", filepath.Join(users, who, ".kube")) {
+			t.Errorf("doctor as the box user did not report %s's reachable credentials:\n%s", who, out)
+		}
 	}
 
-	if err := os.Chmod(filepath.Join(users, "op"), 0o000); err != nil {
-		t.Fatal(err)
+	for _, who := range []string{"op", "Shared"} {
+		dir := filepath.Join(users, who)
+		if err := os.Chmod(dir, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 	}
-	t.Cleanup(func() { _ = os.Chmod(filepath.Join(users, "op"), 0o700) })
 	r = doctorReport{}
-	r.checkBoxUsers(boxHost{home: box, user: "_kiln", systemDirs: []string{system}, usersDir: users})
-	if out := r.String(); strings.Contains(out, "warn") || !reportHas(out, "ok", "no other home") {
-		t.Errorf("doctor as the box user should clear a closed home:\n%s", out)
+	r.checkBoxUsers(host)
+	if out := r.String(); strings.Contains(out, "can reach") || !reportHas(out, "ok", "no other home") {
+		t.Errorf("doctor as the box user should clear closed homes:\n%s", out)
 	}
 }
 
@@ -460,11 +971,40 @@ func TestBoxListShowsWhoEachBoxRunsAs(t *testing.T) {
 	prev := boxSystemUnitDirs
 	boxSystemUnitDirs = []string{system}
 	t.Cleanup(func() { boxSystemUnitDirs = prev })
-	writeUnit(t, filepath.Join(system, boxLabelPrefix+"own.plist"), daemonPlist(t.TempDir(), "_kiln"))
+	writeUnit(t, filepath.Join(system, boxLabelPrefix+"own.plist"), daemonPlist(t.TempDir(), "_kiln", "/usr/bin"))
 
 	out, _, code := capture(t, "box", "list", "--json")
 	if code != ExitOK || !strings.Contains(out, `"user": "_kiln"`) {
 		t.Errorf("box list does not show the daemon box and its user (code %d):\n%s", code, out)
+	}
+}
+
+// `kiln box uninstall` on a box that runs as its own user cannot boot out a
+// system daemon without root: it prints the commands, and runs nothing.
+func TestBoxUninstallOfADaemonBoxPrintsTheCommands(t *testing.T) {
+	operatorHome(t)
+	calls := recordingStubs(t)
+	system := t.TempDir()
+	prev := boxSystemUnitDirs
+	boxSystemUnitDirs = []string{system}
+	t.Cleanup(func() { boxSystemUnitDirs = prev })
+	repo := t.TempDir()
+	label := boxLabelPrefix + sanitise(filepath.Base(repo))
+	unit := filepath.Join(system, label+".plist")
+	writeUnit(t, unit, daemonPlist(repo, "_kiln", "/usr/bin"))
+
+	out, _, code := capture(t, "box", "uninstall", "--dir", repo)
+	if code != ExitOK {
+		t.Fatalf("code %d:\n%s", code, out)
+	}
+	if raw, err := os.ReadFile(calls); err == nil {
+		t.Fatalf("uninstall ran tools:\n%s", raw)
+	}
+	if _, err := os.Stat(unit); err != nil {
+		t.Error("uninstall removed the daemon unit itself")
+	}
+	if !strings.Contains(out, "bootout system/"+label) && !strings.Contains(out, "disable --now "+label) {
+		t.Errorf("uninstall does not print the commands:\n%s", out)
 	}
 }
 

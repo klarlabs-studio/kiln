@@ -39,10 +39,17 @@ not by an environment variable or a profile kiln has to keep complete.
   account never logs in. A `user/<uid>` background domain exists but is not
   set up again at boot without a login. A daemon with `UserName`,
   `GroupName` and an explicit `HOME` starts at boot with no session, which
-  is how a box should run. The plist carries the same `PATH` and kiln
-  settings as before (with #225, also `KUBECONFIG=/dev/null`). The plist
-  holds references only (B6-I1), so 0644 is acceptable, and it lets the
-  operator and `kiln doctor` read it.
+  is how a box should run. The plist carries the installed box's own
+  `PATH`, command (`watch` or `poll`), interval and kiln settings, read from
+  its existing LaunchAgent, not from the migrating shell (with #225, also
+  `KUBECONFIG=/dev/null`). The plist holds references only (B6-I1), so 0644
+  is acceptable, and it lets the operator and `kiln doctor` read it.
+- **No `StandardOutPath`.** launchd and systemd may open a unit's output
+  file as root, and the log lives in the box user's checkout, where a
+  fork's run can replace `.kiln/box.log` with a symlink to `/etc/sudoers`.
+  The unit names the log in `KILN_BOX_LOG` instead. kiln opens it itself,
+  as the box user, with `O_NOFOLLOW`, refusing anything but a regular file,
+  and points its stdout and stderr at it. Rotation is unchanged.
 - **Linux: a system unit** `/etc/systemd/system/de.klarlabs.kiln.<name>.service`
   plus `.timer`, with `User=`/`Group=`, `ProtectHome=yes` (hides `/home`,
   `/root` and `/run/user` from the box entirely), `PrivateTmp=yes` and
@@ -66,10 +73,10 @@ not by an environment variable or a profile kiln has to keep complete.
 
 | Path | Owner | Mode |
 |---|---|---|
-| Operator home | operator | **0700** (macOS default is 0750 with group `staff`, and new users are in `staff`) |
+| Operator home | operator | **0700** (macOS default is 0750 with group `staff`, and new users are in `staff`). The script records the mode it found (0755 with an ACL on the dogfood machine) and puts it back exactly on any failure. An ACL is left as it is: `chmod` with a number keeps it, and the boundary check measures the effect, ACL included |
 | Box home, `boxes/`, each checkout | `_kiln:_kiln` | 0750, readable by group `_kiln` |
 | `<box home>/.config/kiln/*` (App key, key files) | `_kiln:_kiln` | 0600 |
-| `.kiln/box.log` | `_kiln:_kiln` | 0640 |
+| `.kiln/box.log` | `_kiln:_kiln`, created by kiln as `_kiln` | 0640 |
 | LaunchDaemon plist / system unit | `root:wheel` (`root:root`) | 0644 |
 
 The box user has no login shell (`/usr/bin/false`, or `nologin` on Linux),
@@ -87,50 +94,92 @@ operator's.
 
 ### What stays shared
 
-Everything outside the two homes: `/opt/homebrew` and the toolchain (read and
-execute only), the network, the CPU and the system load the admission gate
-measures. The GitHub App installation and its repositories stay shared too.
-The App key is copied, not split, so a run with the box's secrets can use
-it, exactly as before. **The box user's own secrets are shared by every box
-and every run of that user**, which is S3 below.
+Everything outside the two homes: the network, the CPU, the system load the
+admission gate measures, and the toolchain. The GitHub App installation and
+its repositories stay shared too. The App key is copied, not split, so a run
+with the box's secrets can use it, exactly as before. **The box user's own
+secrets are shared by every box and every run of that user**, which is S3
+below.
+
+**Shared tool paths.** `/opt/homebrew/bin`, and kiln itself at
+`/opt/homebrew/bin/kiln`, are owned and writable by the operator, and they
+are in the daemon's `PATH`. While any box still runs as the operator, a fork
+of that box can replace a tool the box user runs next, which hands it the
+box user's secrets (the box user's S3, not the operator's credentials). That
+risk ends when every box on the machine has moved, or when the tools the
+box user runs are root-owned. The script warns about every directory in the
+daemon's `PATH` the operator can write. Doctor warns about one owned by
+another account while boxes still run as the operator.
 
 ### Migration
 
-`kiln box install --user _kiln` never changes the machine. It writes a
-shell script for the owner to review and run with `sudo` (or prints it),
-for the box in the current directory. Run as root, the script:
+`kiln box install --user _kiln` never changes the machine, not even the
+operator's clone. It reads the box's installed unit, so a `poll` box stays
+`poll`; `--every` and `--branches-only` given on the command line replace
+the unit's, and say so. It writes a shell script for the owner to review and
+run with `sudo /bin/sh`. The script fixes `PATH` to the system directories
+and names every command absolutely, because the operator's `PATH` holds
+directories a fork running as the operator can write. Root changes only the
+box user's record, the box home directory itself (after refusing a symlink,
+with `chown -h`), the operator's home mode and the new unit. Everything
+inside the box home is done as the box user, and everything inside the
+operator's home as the operator, so a planted symlink reaches only what its
+planter could reach anyway. In order:
 
 1. Creates the group and user if missing: a free id in 400–499, no shell,
-   no password, hidden.
-2. Creates the box home (0750), and adds the operator to the box group.
-3. Closes the operator's home (`chmod 700`).
-4. **Checks the boundary as the box user**: `sudo -u _kiln test -e` on the
-   operator's `.kube`, `.aws`, `.config/gcloud`, `.azure`, `.ssh`,
-   `.config/gh` and `Library/Keychains`, and that the home itself cannot be
-   listed. If anything is reachable it stops here, and the box keeps
-   running as the operator, unchanged.
-5. Stops the operator's LaunchAgent for this box and moves its plist aside
-   to `*.migrated` (nothing is deleted).
-6. Copies the checkout to the box home, unless already there, chowns it,
-   and prunes worktree records that point at the old location.
-7. Installs the credential files the box references from under the
-   operator's home.
-8. Writes and bootstraps the LaunchDaemon.
+   no password, hidden. An existing user must already have that uid range,
+   shell and home, and must not be an administrator; an existing group
+   without the user stops the script. Neither is ever changed.
+2. Creates the box home (0750) in a root-owned parent, and adds the
+   operator to the box group.
+3. Records the operator's home mode, then closes it (`chmod 700`).
+4. **Checks the boundary as the box user**: `test -e` on the operator's
+   `.kube`, `.aws`, `.config/gcloud`, `.azure`, `.ssh`, `.config/gh` and
+   `Library/Keychains`, and that the home itself cannot be listed.
+5. Copies the credential files the box refers to from the operator's home:
+   read as the operator (a symlink is refused), written by the box user to
+   `<box home>/.config/kiln/<box>/<variable>-<name>`, so two files with the
+   same name never collide.
+6. Copies the checkout, read as the operator (`tar`) and written as the box
+   user into `<dest>.partial`. setuid and setgid bits are removed and
+   checked for, a symlink under `.kiln` is refused, worktree records are
+   pruned, the remote moves to HTTPS, and a `.kiln/migrated-from` marker is
+   written. Only then is it moved into place. An existing destination
+   without the marker, or a leftover `.partial`, stops the script.
+7. Writes the new unit (checked with `plutil -lint`) without loading it. An
+   existing unit or a symlink there stops the script.
+8. **Preflight**. It refuses without `KILN_GITHUB_APP_ID` and a key the box
+   user can read (a daemon has no login keychain for `kiln login`'s token),
+   without a Docker socket the box user reaches (unless `--without-docker`),
+   or without a kiln binary it can run. It warns about the warden key, the
+   build slots of boxes that still run as the operator, and tool directories
+   the operator can write.
+9. **Cut over, last**: moves the LaunchAgent plist aside to
+   `*.migrated-<time>` (never over an existing one), boots it out, and
+   bootstraps the daemon.
 
-Afterwards `sudo -H -u _kiln kiln doctor --dir <checkout>` checks the same
-boundary from the box user's side. The script is idempotent: a second box reuses the user. Rolling back means
-booting out the daemon and moving the `*.migrated` plist back.
+An `EXIT` trap puts back what changed on any failure: it boots out and
+moves aside the new unit, moves the old plist back and bootstraps it, and
+restores the home's mode. The box user and its home stay, since they hold
+nothing of the operator's. The script ends by printing the rollback commands
+for later use. Afterwards `sudo -H -u _kiln kiln doctor --dir <checkout>`
+checks the boundary from the box user's side. A second box reuses the user.
+`kiln box uninstall` on a migrated box prints the root commands that remove
+its unit, and runs none of them.
 
 ### What doctor reports
 
 - A box whose unit is a LaunchAgent or systemd user unit runs as the
   operator: **warn**, because its untrusted runs share the operator's
   HOME. It names the migration command.
-- A daemon box with no `UserName` (root), or the operator's own user:
-  **warn**.
-- Doctor run as a box user probes every other home under `/Users` (or
-  `/home`) for the credential directories above, and warns about each one
-  it can reach.
+- A daemon box that runs as root (no `UserName`, or `root`), or as any
+  login account, including the operator, whatever its HOME holds (uid
+  ≥ 500 on macOS, ≥ 1000 on Linux): **warn**.
+- A daemon box's tool directory owned by another account, while boxes still
+  run as the operator: **warn**.
+- Doctor run as a box user probes every other directory under `/Users`
+  (or `/home`), `/Users/Shared` included, for the credential directories
+  above, and warns about each one it can reach.
 
 ## Considered: the operator's uid with a sandbox profile
 
@@ -168,9 +217,17 @@ S3 is "builds and signing share a uid, so any build step can obtain the
 signing identity". A box user changes **whose** uid that is, not whether
 builds share it:
 
-- **Cleared:** the operator's credentials and login keychain are out of
-  reach of every box process at every trust level. So is the production
-  kube context. The keychain-dialog problem measured for S3 disappears,
+- **Cleared, with conditions:** the credentials *inside the operator's
+  closed home*, and the operator's login keychain, are out of reach of every
+  process of a migrated box, at every trust level. So is the production kube
+  context when it lives in `~/.kube`. This holds only if the box user does
+  not use the operator's Docker Desktop (which mounts `/Users` into
+  containers as the operator), and only for credentials in that home: a
+  credential the operator keeps elsewhere world-readable, or in
+  `/Users/Shared`, is not covered, and doctor's probe looks for it. While
+  some boxes still run as the operator, their forks can replace tools in
+  operator-writable `PATH` directories that the box user runs (see *Shared
+  tool paths*). The keychain-dialog problem measured for S3 disappears,
   since a daemon uses a 0600 file or a dedicated keychain, not the
   operator's login keychain.
 - **Not cleared:** every build step of every trust level still runs as
@@ -187,10 +244,12 @@ still blocking**, not cleared.
 
 ## Consequences
 
-- The operator's account can keep production credentials. Kiln's boxes,
-  trusted or not, cannot reach them. This meets #227 and the org rule for
-  files and the keychain, provided no box uses the operator's Docker
-  Desktop.
+- Once every box on a machine has moved, the operator's account can keep
+  production credentials in its home and keychain, and Kiln's boxes,
+  trusted or not, cannot read them. That meets #227 and the org rule,
+  under the conditions above: no box on the operator's Docker Desktop, and
+  no credentials outside the closed home. Part-way through a migration it
+  does not fully hold yet.
 - Migrating needs root once per machine. That is a reviewable script run
   by the owner, never kiln calling `sudo`.
 - `chmod 700` on the operator's home ends guest access to `~/Public` and
