@@ -268,7 +268,9 @@ func (e *Engine) guarded(ctx context.Context, req Request, r *run.Run, policy is
 		}
 	}
 	if tools != nil {
-		planted, err := tools.Finish()
+		// Not cancelled with the run: a cancelled run must still finish
+		// its watch. The guard bounds its own checks.
+		planted, err := tools.Finish(context.WithoutCancel(ctx))
 		finishErrs = append(finishErrs, err)
 		if len(planted) > 0 {
 			log.Error("an untrusted run planted or changed a binary on PATH that a trusted run would execute; "+

@@ -77,7 +77,7 @@ func TestABoxCheckDuringARunOutsideABoxRefusesItsPlant(t *testing.T) {
 	exe(t, planted, "planted, longer than the operator's")
 	refuses(t, boxGuard, planted)
 	refuses(t, boxGuard, scratch)
-	if changed, err := w.Finish(); err != nil || len(changed) != 1 {
+	if changed, err := w.Finish(t.Context()); err != nil || len(changed) != 1 {
 		t.Errorf("Finish = %q, %v", changed, err)
 	}
 }

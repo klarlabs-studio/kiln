@@ -139,6 +139,9 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 	runner := execx.Resolve(toolNames(env)...)
 	tools := toolguard.New(env.ToolGuardDir, runner.Resolved())
 	tools.Log = log
+	if tools.VendorTeams, err = toolguard.ParseVendorTeams(env.ToolGuardVendorTeams); err != nil {
+		return nil, fmt.Errorf("boot: KILN_TOOLGUARD_VENDOR_TEAMS: %w", err)
+	}
 	if err := tools.Verify(ctx); err != nil {
 		return nil, err
 	}
