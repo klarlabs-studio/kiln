@@ -3,10 +3,15 @@ package toolguard
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -24,114 +29,125 @@ const (
 
 var claudeCode = Signer{Team: anthropic, Identifier: "com.anthropic.claude-code"}
 
-// signing is how a fixture binary is signed.
-type signing int
+// fakeCodesign stands in for /usr/bin/codesign. It checks what codesign
+// checks, of the file at the path when it reads it: the file's pages and
+// sealed blobs against its code directory (with the guard's own parser),
+// whether Apple issued a Developer ID signature over that code directory
+// (the genuine registry, by cdhash), and the requirement it was given,
+// clause by clause. A requirement that leaves a clause out checks less, as
+// codesign would.
+type fakeCodesign struct {
+	mu      sync.Mutex
+	genuine map[string]genuineSig
+	// verifying runs before the file is read, verified after: the windows
+	// a swap around codesign would use.
+	verifying, verified func(path string)
+	broken              bool
+	calls               []string
+}
 
-const (
-	// developerID: a valid signature from a Developer ID certificate Apple
-	// issued to the team it names.
-	developerID signing = iota
-	// adHoc: signed without an identity, so it names no team.
-	adHoc
-	// forged: names a team, but its signature does not verify as that
-	// team's Developer ID (a self-signed certificate with the team in its
-	// OU, or a binary altered after signing).
-	forged
+type genuineSig struct {
+	signer    Signer
+	notarized bool
+}
+
+func newFakeCodesign() *fakeCodesign {
+	return &fakeCodesign{genuine: map[string]genuineSig{}}
+}
+
+// sign registers cdhash as signed by Apple's Developer ID for s, and
+// notarized.
+func (f *fakeCodesign) sign(cdhash []byte, s Signer) { f.register(cdhash, s, true) }
+
+func (f *fakeCodesign) register(cdhash []byte, s Signer, notarized bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.genuine[hex.EncodeToString(cdhash)] = genuineSig{signer: Signer{Team: s.Team, Identifier: s.Identifier}, notarized: notarized}
+}
+
+var (
+	reqTeam   = regexp.MustCompile(`certificate leaf\[subject\.OU\] = "([^"]*)"`)
+	reqIdent  = regexp.MustCompile(`(?:^|[ (])identifier "([^"]*)"`)
+	reqCDHash = regexp.MustCompile(`cdhash H"([0-9a-f]+)"`)
 )
 
-// signedFile is a fixture's signature, bound to the bytes it signed: as
-// with a real one, rewriting the file breaks it.
-type signedFile struct {
-	signer Signer
-	how    signing
-	body   string
-}
-
-// fakeSignatures stands in for the platform's code-signing check: each
-// fixture file is signed as the test says, and nothing shells out.
-type fakeSignatures struct {
-	mu    sync.Mutex
-	files map[string]signedFile
-	// verifying, when set, runs while a file is being verified: the window
-	// a swap during the check would use.
-	verifying func(path string)
-	// broken makes Verify fail as if the check itself could not run.
-	broken   bool
-	verified []string
-}
-
-func newFakeSignatures() *fakeSignatures {
-	return &fakeSignatures{files: map[string]signedFile{}}
-}
-
-// key is the file at path, links followed: the guard checks the file a
-// link resolves to (on macOS, /var is itself a link to /private/var).
-func key(path string) string {
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		return resolved
-	}
-	return path
-}
-
-func (f *fakeSignatures) sign(path string, s Signer, how signing) {
+func (f *fakeCodesign) Verify(ctx context.Context, path, arch, req string) error {
 	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.files[key(path)] = signedFile{signer: s, how: how, body: read(path)}
-}
-
-func read(path string) string {
-	raw, err := os.ReadFile(path) //nolint:gosec // test fixture
-	if err != nil {
-		return ""
-	}
-	return string(raw)
-}
-
-func (f *fakeSignatures) Signer(path string) (Signer, bool) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	sf, ok := f.files[key(path)]
-	if !ok || sf.how == adHoc || sf.signer.Team == "" {
-		return Signer{}, false
-	}
-	return sf.signer, true
-}
-
-func (f *fakeSignatures) Verify(_ context.Context, path string, want Signer) error {
-	f.mu.Lock()
-	f.verified = append(f.verified, path)
-	sf, ok := f.files[key(path)]
-	hook, broken := f.verifying, f.broken
+	f.calls = append(f.calls, path)
+	before, after, broken := f.verifying, f.verified, f.broken
 	f.mu.Unlock()
-	if hook != nil {
-		hook(path)
+	if before != nil {
+		before(path)
 	}
-	switch {
-	case broken:
+	if after != nil {
+		defer after(path)
+	}
+	if broken {
 		return errors.New("codesign: could not run")
-	case !ok:
+	}
+	id, err := inspectPath(ctx, path)
+	if errors.Is(err, errNotSigned) {
 		return errUnsigned
-	case read(path) != sf.body:
-		return errors.New("a sealed resource is missing or invalid")
-	case sf.how != developerID || sf.signer != want:
+	}
+	if err != nil {
+		return err
+	}
+	if arch != id.arch {
+		return fmt.Errorf("codesign -a %s: no such slice in %s (it has %s)", arch, path, id.arch)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var g genuineSig
+	var known bool
+	for _, h := range id.cdhashes {
+		if g, known = f.genuine[hex.EncodeToString(h)]; known {
+			break
+		}
+	}
+	unmet := !known || !strings.HasPrefix(req, developerIDAnchor)
+	if m := reqTeam.FindStringSubmatch(req); m != nil && (!known || m[1] != g.signer.Team) {
+		unmet = true
+	}
+	if m := reqIdent.FindStringSubmatch(req); m != nil && (!known || m[1] != g.signer.Identifier) {
+		unmet = true
+	}
+	if strings.Contains(req, "notarized") && !g.notarized {
+		unmet = true
+	}
+	if pins := reqCDHash.FindAllStringSubmatch(req, -1); pins != nil {
+		pinned := false
+		for _, p := range pins {
+			for _, h := range id.cdhashes {
+				pinned = pinned || p[1] == hex.EncodeToString(h)
+			}
+		}
+		unmet = unmet || !pinned
+	}
+	if unmet {
 		return errRequirementUnmet
 	}
 	return nil
 }
 
-func (f *fakeSignatures) verifications() int {
+func (f *fakeCodesign) verifications() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return len(f.verified)
+	return len(f.calls)
+}
+
+// claudeFixture is a Claude Code build: Anthropic's, hardened runtime.
+func claudeFixture(version string) binFixture {
+	return binFixture{ident: claudeCode.Identifier, team: anthropic, flags: csRuntime,
+		code: "claude code " + version + ", the program itself"}
 }
 
 // claudeBox lays out the update the issue saw: bin/claude ->
-// versions/<v>, a user-writable PATH directory, version 1 signed by
-// Anthropic.
+// versions/<v>, a user-writable PATH directory, version 2.1.349 signed by
+// Anthropic, and a guard that trusts Anthropic's team.
 type claudeBox struct {
 	bin, versions, link, v1 string
 	g                       *Guard
-	sigs                    *fakeSignatures
+	cs                      *fakeCodesign
 	log                     *recordingLog
 }
 
@@ -140,23 +156,24 @@ func newClaudeBox(t *testing.T) *claudeBox {
 	bin, g := box(t)
 	versions := filepath.Join(filepath.Dir(bin), "share", "claude", "versions")
 	v1 := filepath.Join(versions, "2.1.349")
-	exe(t, v1, "claude 2.1.349")
+	cs := newFakeCodesign()
+	cs.sign(claudeFixture("2.1.349").put(t, v1), claudeCode)
 	link := filepath.Join(bin, "claude")
 	symlink(t, v1, link)
-	sigs := newFakeSignatures()
-	sigs.sign(v1, claudeCode, developerID)
 	log := &recordingLog{}
-	g.Signatures, g.Log = sigs, log
-	return &claudeBox{bin: bin, versions: versions, link: link, v1: v1, g: g, sigs: sigs, log: log}
+	g.Verifier, g.VendorTeams, g.Log = cs, []string{anthropic}, log
+	return &claudeBox{bin: bin, versions: versions, link: link, v1: v1, g: g, cs: cs, log: log}
 }
 
-// update installs a new version signed as given and re-points the link at
-// it, as Claude Code's updater does.
-func (c *claudeBox) update(t *testing.T, s Signer, how signing) string {
+// update installs fx as 2.1.350, Apple-signed for signer when signer is
+// not nil, and re-points the link at it, as Claude Code's updater does.
+func (c *claudeBox) update(t *testing.T, fx binFixture, signer *Signer) string {
 	t.Helper()
 	v2 := filepath.Join(c.versions, "2.1.350")
-	exe(t, v2, "claude 2.1.350")
-	c.sigs.sign(v2, s, how)
+	cdhash := fx.put(t, v2)
+	if signer != nil {
+		c.cs.sign(cdhash, *signer)
+	}
 	relink(t, v2, c.link)
 	return v2
 }
@@ -174,12 +191,14 @@ func (c *claudeBox) record(t *testing.T) (string, record) {
 	return paths[0], rec
 }
 
+func ptr(s Signer) *Signer { return &s }
+
 // The acceptance: the target changes to another binary signed by the same
 // team and identifier. The run is not failed, trusted runs continue, and
 // the log says why and names the team.
 func TestAVendorUpdateDuringTheRunIsNotAPlant(t *testing.T) {
 	c := newClaudeBox(t)
-	if changed := watchAndFinish(t, c.g, func() { c.update(t, claudeCode, developerID) }); changed != nil {
+	if changed := watchAndFinish(t, c.g, func() { c.update(t, claudeFixture("2.1.350"), &claudeCode) }); changed != nil {
 		t.Fatalf("Finish = %q, want a vendor update to pass", changed)
 	}
 	passes(t, c.g)
@@ -188,14 +207,13 @@ func TestAVendorUpdateDuringTheRunIsNotAPlant(t *testing.T) {
 	}
 }
 
-// The update in the issue landed while the run was in progress, but an
-// updater daemon can as well run after it; the record outlives the run.
-// Another box, reading the same record, passes too.
+// An updater daemon can as well run after the run finished; the record
+// outlives the run. Another box that trusts the team passes too.
 func TestAVendorUpdateAfterTheRunFinishedIsNotAPlant(t *testing.T) {
 	c := newClaudeBox(t)
 	watchAndFinish(t, c.g, func() {})
-	c.update(t, claudeCode, developerID)
-	other := &Guard{StateDir: c.g.StateDir, PATH: "/usr/bin", Signatures: c.sigs, Log: c.log}
+	c.update(t, claudeFixture("2.1.350"), &claudeCode)
+	other := &Guard{StateDir: c.g.StateDir, PATH: "/usr/bin", Verifier: c.cs, VendorTeams: []string{anthropic}, Log: c.log}
 	passes(t, other)
 	passes(t, c.g)
 	if !c.log.said("vendor update", "team", anthropic) {
@@ -203,57 +221,56 @@ func TestAVendorUpdateAfterTheRunFinishedIsNotAPlant(t *testing.T) {
 	}
 }
 
-// An accepted update is recorded: the new binary is the baseline from then
-// on, so the signature is checked once, not on every trusted run, and a
-// later plant over the new version is still seen.
+// An accepted update is recorded with the signer codesign verified and
+// the cdhash it was pinned to: the new binary is the baseline from then
+// on, the signature is checked once, and a later plant over the new
+// version is still seen.
 func TestAnAcceptedUpdateIsRecorded(t *testing.T) {
 	c := newClaudeBox(t)
 	watchAndFinish(t, c.g, func() {})
-	v2 := c.update(t, claudeCode, developerID)
+	v2 := c.update(t, claudeFixture("2.1.350"), &claudeCode)
 	passes(t, c.g)
-	n := c.sigs.verifications()
-	if n != 1 {
+	if n := c.cs.verifications(); n != 1 {
 		t.Fatalf("verifications = %d, want 1", n)
 	}
 	_, rec := c.record(t)
 	fp := rec.Files[c.link]
-	if fp.Resolved != key(v2) || fp.Signer == nil || *fp.Signer != claudeCode {
+	if fp.Resolved != key(v2) || fp.Signer == nil || !fp.Signer.sameVendor(claudeCode) {
 		t.Errorf("record of %s = %+v, want it re-recorded at %s, signed %v", c.link, fp, v2, claudeCode)
 	}
-	passes(t, c.g)
-	if got := c.sigs.verifications(); got != n {
-		t.Errorf("verifications = %d after a second check, want %d: the update was not re-recorded", got, n)
+	if fp.Update == nil || fp.Update.Team != anthropic || len(fp.Update.CDHash) != 40 {
+		t.Errorf("record of %s names no accepted update: %+v", c.link, fp.Update)
 	}
-	exe(t, v2, "planted over 2.1.350, longer")
+	passes(t, c.g)
+	if got := c.cs.verifications(); got != 1 {
+		t.Errorf("verifications = %d after a second check, want 1: the update was not re-recorded", got)
+	}
+	flipCode(t, v2)
 	refuses(t, c.g, c.link)
 }
 
-// A vendor binary that is a file in the PATH directory, not a link, and is
+// A vendor binary that is a file in the PATH directory, not a link,
 // replaced by its updater with a new file.
 func TestAVendorUpdateOfAFileIsNotAPlant(t *testing.T) {
 	bin, g := box(t)
 	ollama := filepath.Join(bin, "ollama")
-	exe(t, ollama, "ollama 0.13")
-	sigs := newFakeSignatures()
 	signer := Signer{Team: "3MU9H2V9Y9", Identifier: "ai.ollama.ollama"}
-	sigs.sign(ollama, signer, developerID)
+	fx := binFixture{ident: signer.Identifier, team: signer.Team, flags: csRuntime, code: "ollama 0.13, the program"}
+	cs := newFakeCodesign()
+	cs.sign(fx.put(t, ollama), signer)
 	log := &recordingLog{}
-	g.Signatures, g.Log = sigs, log
+	g.Verifier, g.VendorTeams, g.Log = cs, []string{signer.Team}, log
 	watchAndFinish(t, g, func() {})
-	tmp := ollama + ".new"
-	exe(t, tmp, "ollama 0.14, a different length")
-	if err := os.Rename(tmp, ollama); err != nil {
-		t.Fatal(err)
-	}
-	sigs.sign(ollama, signer, developerID)
+	fx.code = "ollama 0.14, a different program"
+	cs.sign(fx.put(t, ollama), signer)
 	passes(t, g)
 	if !log.said("vendor update", ollama, "3MU9H2V9Y9") {
 		t.Errorf("not reported: %q", log.lines())
 	}
 }
 
-// Everything that is not the same vendor's validly signed binary still
-// refuses, as before #224.
+// Everything that is not the same trusted vendor's genuine, notarized,
+// hardened binary still refuses, as before #224.
 func TestAChangeThatIsNotTheSameVendorsSignedBinaryStillRefuses(t *testing.T) {
 	for name, plant := range map[string]func(t *testing.T, c *claudeBox){
 		"unsigned": func(t *testing.T, c *claudeBox) {
@@ -262,28 +279,42 @@ func TestAChangeThatIsNotTheSameVendorsSignedBinaryStillRefuses(t *testing.T) {
 			relink(t, v2, c.link)
 		},
 		"ad-hoc signed": func(t *testing.T, c *claudeBox) {
-			c.update(t, claudeCode, adHoc)
+			fx := claudeFixture("2.1.350")
+			fx.flags |= csAdhoc
+			c.update(t, fx, nil)
 		},
 		"signed by another team": func(t *testing.T, c *claudeBox) {
-			c.update(t, Signer{Team: docker, Identifier: claudeCode.Identifier}, developerID)
+			fx := claudeFixture("2.1.350")
+			fx.team = docker
+			c.update(t, fx, ptr(Signer{Team: docker, Identifier: claudeCode.Identifier}))
 		},
 		"signed by the same team under another identifier": func(t *testing.T, c *claudeBox) {
-			c.update(t, Signer{Team: anthropic, Identifier: "com.anthropic.claude-desktop"}, developerID)
+			fx := claudeFixture("2.1.350")
+			fx.ident = "com.anthropic.claude-desktop"
+			c.update(t, fx, ptr(Signer{Team: anthropic, Identifier: fx.ident}))
 		},
 		"naming the team without its Developer ID signature": func(t *testing.T, c *claudeBox) {
-			c.update(t, claudeCode, forged)
+			c.update(t, claudeFixture("2.1.350"), nil)
+		},
+		"genuine, but not notarized": func(t *testing.T, c *claudeBox) {
+			fx := claudeFixture("2.1.350")
+			v2 := filepath.Join(c.versions, "2.1.350")
+			c.cs.register(fx.put(t, v2), claudeCode, false)
+			relink(t, v2, c.link)
+		},
+		"genuine, but without the hardened runtime": func(t *testing.T, c *claudeBox) {
+			fx := claudeFixture("2.1.350")
+			fx.flags = 0
+			c.update(t, fx, &claudeCode)
 		},
 		"the recorded file rewritten in place": func(t *testing.T, c *claudeBox) {
-			exe(t, c.v1, "planted, longer than claude 2.1.349")
+			flipCode(t, c.v1)
+		},
+		"a clone of a genuine update with its code changed": func(t *testing.T, c *claudeBox) {
+			flipCode(t, c.update(t, claudeFixture("2.1.350"), &claudeCode))
 		},
 		"a new name, signed by the vendor": func(t *testing.T, c *claudeBox) {
-			other := filepath.Join(c.bin, "git-credential-claude")
-			exe(t, other, "signed, but never recorded")
-			c.sigs.sign(other, claudeCode, developerID)
-		},
-		"the new version rewritten after it was signed": func(t *testing.T, c *claudeBox) {
-			v2 := c.update(t, claudeCode, developerID)
-			exe(t, v2, "planted into the signed 2.1.350")
+			c.cs.sign(claudeFixture("x").put(t, filepath.Join(c.bin, "git-credential-claude")), claudeCode)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -300,44 +331,189 @@ func TestAChangeThatIsNotTheSameVendorsSignedBinaryStillRefuses(t *testing.T) {
 	}
 }
 
-// Residual, pinned so that changing it is deliberate (ADR 0012): the rule
-// vouches for the signer, not the version. A genuine binary of the same
-// vendor and identifier, put there by an untrusted run (an older release,
-// or a copy), passes as an update.
-func TestAnyGenuineBinaryOfTheSameVendorAndIdentifierPasses(t *testing.T) {
+// A team is trusted only when the operator named it: by default every
+// change refuses, as before #224, and the log says what would have let it
+// through.
+func TestAnUpdateFromATeamTheOperatorDidNotNameRefuses(t *testing.T) {
+	c := newClaudeBox(t)
+	c.g.VendorTeams = nil
+	watchAndFinish(t, c.g, func() { c.update(t, claudeFixture("2.1.350"), &claudeCode) })
+	refuses(t, c.g, c.link)
+	if !c.log.said("WARN", c.link, anthropic, "KILN_TOOLGUARD_VENDOR_TEAMS") {
+		t.Errorf("the untrusted team was not reported: %q", c.log.lines())
+	}
+	if c.cs.verifications() != 0 {
+		t.Errorf("codesign ran for a team nobody trusts")
+	}
+}
+
+// Records are shared by every box. One box that trusts a team accepts its
+// update into the record; a box whose operator did not name the team still
+// refuses it.
+func TestABoxThatDoesNotTrustTheTeamRefusesAnUpdateAnotherAccepted(t *testing.T) {
+	c := newClaudeBox(t)
+	watchAndFinish(t, c.g, func() {})
+	c.update(t, claudeFixture("2.1.350"), &claudeCode)
+	passes(t, c.g)
+	strict := &Guard{StateDir: c.g.StateDir, PATH: "/usr/bin", Verifier: c.cs}
+	refuses(t, strict, c.link)
+}
+
+// Residual, pinned so that changing it is deliberate (ADR 0012): for a bare
+// Mach-O the rule vouches for the signer, not the version. A genuine
+// binary of the same vendor and identifier, put there by an untrusted run
+// (an older release, or a copy), passes as an update. App bundles are
+// held to their version (TestABundleIsNotDowngraded).
+func TestAnyGenuineBareBinaryOfTheSameVendorAndIdentifierPasses(t *testing.T) {
 	c := newClaudeBox(t)
 	watchAndFinish(t, c.g, func() {
 		if err := os.Remove(c.link); err != nil {
 			t.Fatal(err)
 		}
-		exe(t, c.link, "a genuine claude 2.0.0, copied")
-		c.sigs.sign(c.link, claudeCode, developerID)
+		c.cs.sign(claudeFixture("2.0.0, an old release").put(t, c.link), claudeCode)
 	})
 	passes(t, c.g)
 }
 
-// The file checked is the file recorded: a swap while the signature is
-// checked (a genuine binary in place for codesign, a plant once it is done)
-// is never accepted.
-func TestASwapWhileTheSignatureIsCheckedRefuses(t *testing.T) {
-	c := newClaudeBox(t)
-	watchAndFinish(t, c.g, func() {})
-	v2 := c.update(t, claudeCode, developerID)
-	var once sync.Once
-	c.sigs.verifying = func(path string) {
-		if path == key(v2) {
-			once.Do(func() { exe(t, v2, "planted once codesign has read it") })
+// moveAside renames dir away and puts a new directory in its place holding
+// fx at name, Apple-signed: what codesign then reads under that path is
+// another file. The returned func undoes it.
+func moveAside(t *testing.T, dir, name string, fx binFixture, cs *fakeCodesign) (back func()) {
+	t.Helper()
+	aside := dir + ".aside"
+	if err := os.Rename(dir, aside); err != nil {
+		t.Fatal(err)
+	}
+	cs.sign(fx.put(t, filepath.Join(dir, name)), claudeCode)
+	return func() {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(aside, dir); err != nil {
+			t.Fatal(err)
 		}
 	}
+}
+
+// The review's attack, the other way round: the binary is a clone of a
+// genuine update with its code changed and its code directory intact, so
+// it names Anthropic and has the genuine cdhash. While codesign runs, the
+// genuine binary is put at the path through a parent-directory rename;
+// afterwards the clone is back, with its own inode and ctime. Only
+// checking the clone's own pages against the code directory sees it.
+func TestTheCodeCheckedIsTheCodeThatRuns(t *testing.T) {
+	c := newClaudeBox(t)
+	watchAndFinish(t, c.g, func() {})
+	genuine := claudeFixture("2.1.350")
+	v2 := c.update(t, genuine, &claudeCode)
+	flipCode(t, v2)
+	var back func()
+	c.cs.verifying = func(string) { back = moveAside(t, c.versions, "2.1.350", genuine, c.cs) }
+	c.cs.verified = func(string) { back() }
 	refuses(t, c.g, c.link)
+}
+
+// codesign must judge the code directory the guard read, not whatever the
+// path names when codesign opens it. A self-consistent binary that names
+// Anthropic but was never signed by Apple is at the path; a genuine one is
+// shown to codesign through a parent-directory rename and the forgery put
+// back after. Only the cdhash clause in the requirement sees it.
+func TestCodesignIsPinnedToTheCodeDirectoryRead(t *testing.T) {
+	c := newClaudeBox(t)
+	watchAndFinish(t, c.g, func() {})
+	forged := claudeFixture("2.1.350")
+	forged.code = "planted, self-consistent, signed by nobody Apple knows"
+	c.update(t, forged, nil)
+	var back func()
+	c.cs.verifying = func(string) { back = moveAside(t, c.versions, "2.1.350", claudeFixture("2.1.350"), c.cs) }
+	c.cs.verified = func(string) { back() }
+	refuses(t, c.g, c.link)
+}
+
+// After codesign, the path is read again: one re-pointed at another file
+// while codesign ran is not accepted for the file that was checked.
+func TestThePathIsReadAgainAfterCodesign(t *testing.T) {
+	c := newClaudeBox(t)
+	watchAndFinish(t, c.g, func() {})
+	c.update(t, claudeFixture("2.1.350"), &claudeCode)
+	planted := filepath.Join(c.versions, "planted")
+	exe(t, planted, "planted")
+	c.cs.verified = func(string) { relink(t, planted, c.link) }
+	refuses(t, c.g, c.link)
+}
+
+// bundleBox is Claude Code laid out as it really is: each version an app
+// bundle whose Contents/Info.plist, sealed by the signature, names its
+// version. install puts one in place and points the link at it.
+func bundleBox(t *testing.T, version string) (*claudeBox, func(v string, fx binFixture, plist []byte) string) {
+	t.Helper()
+	c := newClaudeBox(t)
+	install := func(v string, fx binFixture, plist []byte) string {
+		app := filepath.Join(c.versions, "bundles", v, "claude.app", "Contents")
+		if err := os.MkdirAll(app, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if plist == nil {
+			plist = plistVersion(v)
+		}
+		if err := os.WriteFile(filepath.Join(app, "Info.plist"), plist, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if fx.plist == nil {
+			fx.plist = plist
+		}
+		exePath := filepath.Join(app, "MacOS", "claude")
+		c.cs.sign(fx.put(t, exePath), claudeCode)
+		relink(t, exePath, c.link)
+		return exePath
+	}
+	install(version, claudeFixture(version), nil)
+	return c, install
+}
+
+// An app bundle's version is sealed in its Info.plist: an update may keep
+// it or raise it, never lower it. Genuine old Claude Code builds sit in
+// the box-writable versions directory, so a downgrade is one link away.
+func TestABundleIsNotDowngraded(t *testing.T) {
+	for name, tc := range map[string]struct {
+		to     string
+		plist  []byte // the file on disk; nil: the version's own
+		sealed []byte // what the signature seals; nil: the file on disk
+		passes bool
+	}{
+		"to a newer version":                {to: "2.1.351", passes: true},
+		"to the same version, reinstalled":  {to: "2.1.350", passes: true},
+		"to an older version":               {to: "2.1.349"},
+		"to an older major":                 {to: "1.9.999"},
+		"to a version that is not a number": {to: "2.1.351", plist: plistVersion("2.1.x")},
+		"with an Info.plist the seal does not cover": {
+			to: "2.1.351", sealed: plistVersion("2.1.349"), plist: plistVersion("2.1.351"),
+		},
+		"to a bundle without a version": {to: "2.1.351", plist: []byte("<plist><dict></dict></plist>")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, install := bundleBox(t, "2.1.350")
+			watchAndFinish(t, c.g, func() {})
+			fx := claudeFixture(tc.to)
+			fx.plist = tc.sealed
+			install(tc.to, fx, tc.plist)
+			err := c.g.Verify(t.Context())
+			if tc.passes && err != nil {
+				t.Fatalf("Verify = %v, want the update to pass", err)
+			}
+			if !tc.passes && err == nil {
+				t.Fatalf("Verify passed, want a refusal")
+			}
+		})
+	}
 }
 
 // When the check itself cannot run, nothing is accepted.
 func TestAFailedSignatureCheckRefuses(t *testing.T) {
 	c := newClaudeBox(t)
 	watchAndFinish(t, c.g, func() {})
-	c.update(t, claudeCode, developerID)
-	c.sigs.broken = true
+	c.update(t, claudeFixture("2.1.350"), &claudeCode)
+	c.cs.broken = true
 	refuses(t, c.g, c.link)
 	if !c.log.said("WARN", c.link) {
 		t.Errorf("the failed check was not reported: %q", c.log.lines())
@@ -348,8 +524,8 @@ func TestAFailedSignatureCheckRefuses(t *testing.T) {
 func TestWithoutASignatureCheckAnUpdateRefuses(t *testing.T) {
 	c := newClaudeBox(t)
 	watchAndFinish(t, c.g, func() {})
-	c.update(t, claudeCode, developerID)
-	c.g.Signatures = nil
+	c.update(t, claudeFixture("2.1.350"), &claudeCode)
+	c.g.Verifier = nil
 	refuses(t, c.g, c.link)
 }
 
@@ -357,9 +533,11 @@ func TestWithoutASignatureCheckAnUpdateRefuses(t *testing.T) {
 // followed by the same vendor's: it refuses.
 func TestAnUnsignedRecordedBinaryCannotBeUpdated(t *testing.T) {
 	c := newClaudeBox(t)
-	c.sigs.sign(c.v1, claudeCode, adHoc)
+	fx := claudeFixture("2.1.349")
+	fx.flags |= csAdhoc
+	fx.put(t, c.v1)
 	watchAndFinish(t, c.g, func() {})
-	c.update(t, claudeCode, developerID)
+	c.update(t, claudeFixture("2.1.350"), &claudeCode)
 	refuses(t, c.g, c.link)
 }
 
@@ -394,7 +572,7 @@ func TestARecordWithoutSignersRefusesAnUpdate(t *testing.T) {
 	}
 	passes(t, c.g) // nothing changed: an old record still matches
 
-	c.update(t, claudeCode, developerID)
+	c.update(t, claudeFixture("2.1.350"), &claudeCode)
 	refuses(t, c.g, c.link)
 
 	if _, err := c.g.Ack(t.Context(), ""); err != nil {
@@ -402,12 +580,11 @@ func TestARecordWithoutSignersRefusesAnUpdate(t *testing.T) {
 	}
 	passes(t, c.g)
 	_, rec = c.record(t)
-	if fp := rec.Files[c.link]; fp.Signer == nil || *fp.Signer != claudeCode {
+	if fp := rec.Files[c.link]; fp.Signer == nil || !fp.Signer.sameVendor(claudeCode) {
 		t.Fatalf("after ack-tools, record of %s = %+v, want signer %v", c.link, fp, claudeCode)
 	}
 	v3 := filepath.Join(c.versions, "2.1.351")
-	exe(t, v3, "claude 2.1.351")
-	c.sigs.sign(v3, claudeCode, developerID)
+	c.cs.sign(claudeFixture("2.1.351").put(t, v3), claudeCode)
 	relink(t, v3, c.link)
 	passes(t, c.g)
 }
@@ -418,7 +595,7 @@ func TestAnUpdateDoesNotOverwriteARecordTakenSince(t *testing.T) {
 	c := newClaudeBox(t)
 	watchAndFinish(t, c.g, func() {})
 	path, old := c.record(t)
-	c.update(t, claudeCode, developerID)
+	c.update(t, claudeFixture("2.1.350"), &claudeCode)
 	now, ok, err := fingerprintOf(c.link)
 	if err != nil || !ok {
 		t.Fatalf("fingerprint: %v %v", ok, err)
@@ -434,4 +611,36 @@ func TestAnUpdateDoesNotOverwriteARecordTakenSince(t *testing.T) {
 	if _, got := c.record(t); !got.Started.Equal(fresh.Started) {
 		t.Errorf("record started %s, want the re-taken record (%s) kept", got.Started, fresh.Started)
 	}
+}
+
+// What the guard accepted is there to read, not only in the box log.
+func TestAcceptedUpdatesAreListed(t *testing.T) {
+	c, install := bundleBox(t, "2.1.350")
+	watchAndFinish(t, c.g, func() {})
+	exePath := install("2.1.351", claudeFixture("2.1.351"), nil)
+	passes(t, c.g)
+	got, err := c.g.Updates("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("Updates = %+v, want one", got)
+	}
+	u := got[0]
+	if u.Path != c.link || u.File != key(exePath) || u.Team != anthropic ||
+		u.Identifier != claudeCode.Identifier || u.Version != "2.1.351" || u.At.IsZero() || len(u.CDHash) != 40 {
+		t.Errorf("Updates[0] = %+v", u)
+	}
+	if !slices.ContainsFunc(c.log.lines(), func(l string) bool { return strings.Contains(l, "2.1.351") }) {
+		t.Errorf("the accepted version was not logged: %q", c.log.lines())
+	}
+}
+
+// key is the file at path, links followed (on macOS, /var is itself a
+// link to /private/var).
+func key(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	return path
 }

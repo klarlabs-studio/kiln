@@ -4,6 +4,7 @@ package toolguard
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 
@@ -65,4 +66,65 @@ func (s stat) isLink() bool {
 // isRegular reports a regular file.
 func (s stat) isRegular() bool {
 	return s.Mode&unix.S_IFMT == unix.S_IFREG
+}
+
+// errNotRegular: what is at a path the guard would read as a binary is a
+// FIFO, a device, a directory or a link.
+var errNotRegular = errors.New("not a regular file")
+
+// openBinary opens path to read it as a binary: without following a final
+// link (the caller passes a path with every link resolved) and without
+// blocking, so a FIFO swapped in cannot hang the guard. It refuses anything
+// but a regular file and returns the descriptor's own stat, which pins the
+// file whatever later happens to the path.
+func openBinary(path string) (*os.File, stat, error) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, stat{}, &fs.PathError{Op: "open", Path: path, Err: err}
+	}
+	f := os.NewFile(uintptr(fd), path)
+	st, err := fstat(f)
+	if err != nil {
+		_ = f.Close()
+		return nil, stat{}, err
+	}
+	if !st.isRegular() {
+		_ = f.Close()
+		return nil, stat{}, &fs.PathError{Op: "open", Path: path, Err: errNotRegular}
+	}
+	return f, st, nil
+}
+
+// fstat reads what the kernel keeps about an open file, as lstat does for
+// a path.
+func fstat(f *os.File) (stat, error) {
+	var st unix.Stat_t
+	if err := unix.Fstat(int(f.Fd()), &st); err != nil { //nolint:gosec // a descriptor fits an int
+		return stat{}, &fs.PathError{Op: "fstat", Path: f.Name(), Err: err}
+	}
+	return stat{
+		Mode:  widen(st.Mode),
+		Size:  st.Size,
+		Mtime: st.Mtim.Nano(),
+		Ctime: st.Ctim.Nano(),
+		Ino:   st.Ino,
+		Dev:   widen(st.Dev),
+	}, nil
+}
+
+// lockRecord takes an exclusive lock beside a record, for a check that
+// reads it, changes it and writes it back while other boxes do the same.
+func lockRecord(path string) (unlock func(), err error) {
+	f, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // kiln's own state
+	if err != nil {
+		return nil, fmt.Errorf("toolguard: %w", err)
+	}
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX); err != nil { //nolint:gosec // a descriptor fits an int
+		_ = f.Close()
+		return nil, fmt.Errorf("toolguard: lock %s: %w", path, err)
+	}
+	return func() {
+		_ = unix.Flock(int(f.Fd()), unix.LOCK_UN) //nolint:gosec // a descriptor fits an int
+		_ = f.Close()
+	}, nil
 }
