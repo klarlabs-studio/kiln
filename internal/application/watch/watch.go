@@ -1079,7 +1079,7 @@ func (w *Watcher) branchJob(ctx context.Context) (Job, error) {
 // annotated tag's own object id is not something a worktree can check out and
 // not something a warden note is bound to.
 func (w *Watcher) tagJobs(ctx context.Context) ([]Job, error) {
-	tags, err := w.Git.Tags(ctx, w.Dir)
+	tags, err := w.Git.Tags(ctx, w.Dir, w.remote())
 	if err != nil {
 		return nil, fmt.Errorf("watch: list tags: %w", err)
 	}
@@ -1129,10 +1129,24 @@ func (w *Watcher) baselinePulls(ctx context.Context, authoritative bool) (map[st
 // the API. Without one, every pull request is treated as a fork — the only
 // safe reading of "I cannot tell", since the alternative hands an unknown
 // author the operator's credentials.
+//
+// The parked heads say which pull requests to look at; the commit each job
+// builds is the remote's refs/pull/N/head, asked now. A parked ref is in the
+// shared clone, where an untrusted run can point a same-repository pull
+// request's at a fork's commit and have it built without the fork's approval
+// (#220).
 func (w *Watcher) pullJobs(ctx context.Context, branchTip string, pulls openPulls) ([]Job, error) {
 	refs, err := w.Git.PullRefs(ctx, w.Dir)
 	if err != nil {
 		return nil, fmt.Errorf("watch: list pull request refs: %w", err)
+	}
+	remoteRefs, err := w.Git.RemotePullRefs(ctx, w.Dir, w.remote())
+	if err != nil {
+		return nil, fmt.Errorf("watch: ask %s for its pull request heads: %w", w.remote(), err)
+	}
+	onRemote := make(map[string]string, len(remoteRefs))
+	for _, r := range remoteRefs {
+		onRemote[r.Name] = r.SHA
 	}
 
 	open, authoritative := pulls.fork, pulls.authoritative
@@ -1146,7 +1160,15 @@ func (w *Watcher) pullJobs(ctx context.Context, branchTip string, pulls openPull
 			log.Debug("skipping unparsable pull ref", "ref", r.Name)
 			continue
 		}
-		sha := r.SHA
+		sha, ok := onRemote[r.Name]
+		if !ok {
+			log.Debug("skipping a parked pull ref the remote no longer has", "ref", r.Name)
+			continue
+		}
+		if sha != r.SHA {
+			log.Warn("a parked pull request head differs from the remote's; building the remote's",
+				"ref", r.Name, "parked", r.SHA, "remote", sha)
+		}
 
 		fork, build := pullDecision(number, open, authoritative, func() bool {
 			return w.mergedIntoBranch(ctx, sha, branchTip)

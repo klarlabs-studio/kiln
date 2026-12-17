@@ -32,10 +32,12 @@ type Git interface {
 	// hundred open pull requests would otherwise pay a few hundred round trips
 	// a tick. How many fit on one command line is the adapter's problem.
 	Fetch(ctx context.Context, dir, remote string, refspecs ...string) error
-	// HeadSHA resolves a remote-tracking branch to its commit.
+	// HeadSHA is the commit the remote's branch names now, asked of the
+	// remote: refs in the clone are writable by untrusted runs (#220).
 	HeadSHA(ctx context.Context, dir, remote, branch string) (string, error)
-	// Tags lists every tag, resolved to the commit it covers.
-	Tags(ctx context.Context, dir string) ([]Ref, error)
+	// Tags lists the remote's tags, each resolved to the commit it covers,
+	// asked of the remote for the same reason.
+	Tags(ctx context.Context, dir, remote string) ([]Ref, error)
 	// PullRefs lists the parked pull request heads, keyed by the ref a job
 	// carries rather than by wherever they happen to be stored locally.
 	PullRefs(ctx context.Context, dir string) ([]Ref, error)
