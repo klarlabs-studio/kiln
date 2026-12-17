@@ -104,8 +104,8 @@ func TestLogoutRemovesIt(t *testing.T) {
 
 func TestTheKeychainIsUsedOnMacOS(t *testing.T) {
 	f := execx.NewFake()
-	f.On("security add-generic-password", execx.Response{})
-	f.On("security find-generic-password", execx.Response{Stdout: "ghp_from_keychain\n"})
+	f.On(credstore.SecurityPath+" add-generic-password", execx.Response{})
+	f.On(credstore.SecurityPath+" find-generic-password", execx.Response{Stdout: "ghp_from_keychain\n"})
 
 	s := &credstore.Store{Runner: f, Dir: t.TempDir(), GOOS: "darwin"}
 	kind, err := s.Set(t.Context(), "ghp_example")
@@ -119,7 +119,7 @@ func TestTheKeychainIsUsedOnMacOS(t *testing.T) {
 	// -U so a second login replaces rather than erroring, and -T so a
 	// background schedule can read the item without popping a dialog on a
 	// machine nobody is watching.
-	line := findCall(t, f, "security add-generic-password")
+	line := findCall(t, f, credstore.SecurityPath+" add-generic-password")
 	for _, want := range []string{"-U", "-T"} {
 		if !strings.Contains(line, " "+want+" ") {
 			t.Errorf("keychain write = %q, want %s", line, want)
@@ -137,7 +137,7 @@ func TestTheKeychainIsUsedOnMacOS(t *testing.T) {
 
 func TestAFailedKeychainFallsBackRatherThanLosingTheToken(t *testing.T) {
 	f := execx.NewFake()
-	f.On("security add-generic-password", execx.Response{ExitCode: 1, Stderr: "SecKeychainItemCreateFromContent"})
+	f.On(credstore.SecurityPath+" add-generic-password", execx.Response{ExitCode: 1, Stderr: "SecKeychainItemCreateFromContent"})
 
 	dir := t.TempDir()
 	s := &credstore.Store{Runner: f, Dir: dir, GOOS: "darwin"}

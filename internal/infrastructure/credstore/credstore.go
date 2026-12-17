@@ -35,6 +35,21 @@ const (
 	Account = "github-token"
 )
 
+// The keychain tools credstore runs, by absolute path and never from PATH
+// (#230). A box's PATH puts directories its user can write (~/.local/bin,
+// ~/bin, ~/.cargo/bin, /opt/homebrew/bin) ahead of /usr/bin, and an
+// untrusted run is that user: a `security` or `secret-tool` it planted
+// there would be handed the token on the next login or trusted read, the
+// class of #167. signingkey pins /usr/bin/security for the same reason.
+const (
+	// SecurityPath is macOS's keychain tool.
+	SecurityPath = "/usr/bin/security"
+	// SecretToolPath is libsecret's secret-tool where Debian, Ubuntu and
+	// Fedora install it. A Linux box that has it elsewhere (NixOS) uses the
+	// 0600 file fallback, which kiln names, rather than whatever PATH holds.
+	SecretToolPath = "/usr/bin/secret-tool"
+)
+
 // ErrNotFound reports that no token has been stored.
 var ErrNotFound = errors.New("no stored token")
 
@@ -62,6 +77,9 @@ type Store struct {
 	Dir string
 	// GOOS overrides the platform, for tests.
 	GOOS string
+	// Installed reports a keychain tool present at its fixed path. Nil
+	// checks the file system; tests set it.
+	Installed func(path string) bool
 }
 
 // New builds a store.
@@ -140,12 +158,12 @@ func (s *Store) Delete(ctx context.Context) error {
 	switch s.platform() {
 	case "darwin":
 		_, _ = s.Runner.Run(ctx, execx.Cmd{
-			Name: "security",
+			Name: SecurityPath,
 			Args: []string{"delete-generic-password", "-s", Service, "-a", Account},
 		})
 	case "linux":
 		_, _ = s.Runner.Run(ctx, execx.Cmd{
-			Name: "secret-tool",
+			Name: SecretToolPath,
 			Args: []string{"clear", "service", Service, "account", Account},
 		})
 	}
@@ -172,7 +190,7 @@ func (s *Store) keychainSet(ctx context.Context, token string) error {
 	// scripted. It is a local, momentary exposure against a token that is
 	// otherwise about to be written to disk in the fallback path.
 	_, err := s.Runner.Run(ctx, execx.Cmd{
-		Name: "security",
+		Name: SecurityPath,
 		Args: append([]string{
 			"add-generic-password", "-U",
 			"-s", Service, "-a", Account,
@@ -244,7 +262,7 @@ func (s *Store) keychainGet(ctx context.Context) (string, error) {
 	defer cancel()
 
 	res, err := s.Runner.Run(ctx, execx.Cmd{
-		Name: "security",
+		Name: SecurityPath,
 		Args: []string{"find-generic-password", "-s", Service, "-a", Account, "-w"},
 	})
 	if err != nil {
@@ -267,7 +285,7 @@ func (s *Store) keychainGet(ctx context.Context) (string, error) {
 
 func (s *Store) secretToolSet(ctx context.Context, token string) error {
 	_, err := s.Runner.Run(ctx, execx.Cmd{
-		Name:  "secret-tool",
+		Name:  SecretToolPath,
 		Args:  []string{"store", "--label=kiln GitHub token", "service", Service, "account", Account},
 		Stdin: strings.NewReader(token),
 	})
@@ -276,7 +294,7 @@ func (s *Store) secretToolSet(ctx context.Context, token string) error {
 
 func (s *Store) secretToolGet(ctx context.Context) (string, error) {
 	res, err := s.Runner.Run(ctx, execx.Cmd{
-		Name: "secret-tool",
+		Name: SecretToolPath,
 		Args: []string{"lookup", "service", Service, "account", Account},
 	})
 	if err != nil {
@@ -319,16 +337,27 @@ func (s *Store) fileGet() (string, error) {
 
 // Describe says where a token would be kept on this machine, for the message
 // `kiln login` prints before asking for one.
+//
+// It asks whether the tool is at its fixed path, never PATH: that is the
+// only one kiln runs.
 func (s *Store) Describe() Kind {
 	switch s.platform() {
 	case "darwin":
-		if _, err := s.Runner.LookPath("security"); err == nil {
+		if s.installed(SecurityPath) {
 			return KindKeychain
 		}
 	case "linux":
-		if _, err := s.Runner.LookPath("secret-tool"); err == nil {
+		if s.installed(SecretToolPath) {
 			return KindSecretService
 		}
 	}
 	return KindFile
+}
+
+func (s *Store) installed(path string) bool {
+	if s.Installed != nil {
+		return s.Installed(path)
+	}
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular()
 }
