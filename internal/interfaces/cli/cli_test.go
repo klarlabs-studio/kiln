@@ -670,6 +670,7 @@ func TestWatchOnceOnAFreshClone(t *testing.T) {
 	upstream := gittest.New(t)
 	upstream.Commit("first", "app.txt", "one\n")
 	local := upstream.Clone(t)
+	t.Setenv("KILN_REMOTE_URL", upstream.Dir) // the remote the operator names (#220)
 	t.Chdir(local.Dir)
 	for _, k := range []string{"GITHUB_TOKEN", "GH_TOKEN", "KILN_DB", "KILN_DIR"} {
 		t.Setenv(k, "")
@@ -705,6 +706,7 @@ func TestWatchOnceFailsAPassingGateWhoseNoteStayedOnTheBox(t *testing.T) {
 	upstream := gittest.New(t)
 	upstream.Commit("first", "app.txt", "one\n")
 	local := upstream.Clone(t)
+	t.Setenv("KILN_REMOTE_URL", upstream.Dir) // the remote the operator names (#220)
 	local.Git("remote", "set-url", "--push", "origin", filepath.Join(t.TempDir(), "gone.git"))
 	t.Chdir(local.Dir)
 	for _, k := range []string{"GITHUB_TOKEN", "GH_TOKEN", "KILN_DB", "KILN_DIR"} {
@@ -738,6 +740,7 @@ func TestWatchPublishesTheNoteWardenCouldNotPush(t *testing.T) {
 	upstream := gittest.New(t)
 	sha := upstream.Commit("first", "app.txt", "one\n")
 	local := upstream.Clone(t)
+	t.Setenv("KILN_REMOTE_URL", upstream.Dir) // the remote the operator names (#220)
 	t.Chdir(local.Dir)
 	for _, k := range []string{"GITHUB_TOKEN", "GH_TOKEN", "KILN_DB", "KILN_DIR"} {
 		t.Setenv(k, "")
@@ -765,6 +768,7 @@ func TestWatchPublishesNoNoteItCannotVerify(t *testing.T) {
 	upstream := gittest.New(t)
 	upstream.Commit("first", "app.txt", "one\n")
 	local := upstream.Clone(t)
+	t.Setenv("KILN_REMOTE_URL", upstream.Dir) // the remote the operator names (#220)
 	t.Chdir(local.Dir)
 	for _, k := range []string{"GITHUB_TOKEN", "GH_TOKEN", "KILN_DB", "KILN_DIR", "KILN_TRUSTED_KEYS"} {
 		t.Setenv(k, "")
@@ -807,6 +811,7 @@ func TestWatchDryRunRunsNothing(t *testing.T) {
 	upstream := gittest.New(t)
 	upstream.Commit("first", "app.txt", "one\n")
 	local := upstream.Clone(t)
+	t.Setenv("KILN_REMOTE_URL", upstream.Dir) // the remote the operator names (#220)
 	t.Chdir(local.Dir)
 	t.Setenv("KILN_LOG_LEVEL", "fatal")
 	t.Setenv("KILN_WARDEN", "kiln-no-such-warden")
@@ -961,6 +966,7 @@ func TestQuietWatchDoesNotBreakACommandThatPrints(t *testing.T) {
 	upstream := gittest.New(t)
 	upstream.Commit("first", "app.txt", "one\n")
 	local := upstream.Clone(t)
+	t.Setenv("KILN_REMOTE_URL", upstream.Dir) // the remote the operator names (#220)
 	t.Chdir(local.Dir)
 	for _, k := range []string{"GITHUB_TOKEN", "GH_TOKEN", "KILN_DB", "KILN_DIR"} {
 		t.Setenv(k, "")
@@ -1105,6 +1111,7 @@ func TestABusyRepositoryIsNotAWatchFailure(t *testing.T) {
 	upstream := gittest.New(t)
 	upstream.Commit("first", "app.txt", "one\n")
 	local := upstream.Clone(t)
+	t.Setenv("KILN_REMOTE_URL", upstream.Dir) // the remote the operator names (#220)
 	t.Chdir(local.Dir)
 	for _, k := range []string{"GITHUB_TOKEN", "GH_TOKEN", "KILN_DB", "KILN_DIR"} {
 		t.Setenv(k, "")
@@ -1129,6 +1136,7 @@ func TestADryRunIgnoresTheLock(t *testing.T) {
 	upstream := gittest.New(t)
 	upstream.Commit("first", "app.txt", "one\n")
 	local := upstream.Clone(t)
+	t.Setenv("KILN_REMOTE_URL", upstream.Dir) // the remote the operator names (#220)
 	t.Chdir(local.Dir)
 	t.Setenv("KILN_LOG_LEVEL", "fatal")
 	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-pass", passingWarden))
@@ -1162,6 +1170,7 @@ func TestReadOnlyCommandsIgnoreTheLock(t *testing.T) {
 func fleet(t *testing.T, n int) (root string, dirs []string) {
 	t.Helper()
 	root = t.TempDir()
+	var pins []string
 	for i := range n {
 		upstream := gittest.New(t)
 		upstream.Commit("first", "app.txt", "one\n")
@@ -1173,7 +1182,12 @@ func fleet(t *testing.T, n int) (root string, dirs []string) {
 			t.Fatalf("clone: %v\n%s", err, out)
 		}
 		dirs = append(dirs, dir)
+		pins = append(pins, dir+"="+upstream.Dir)
 	}
+	// Each member's remote, as the operator names it for a fleet (#220). A
+	// single KILN_REMOTE_URL would not do: it cannot be every member's.
+	t.Setenv("KILN_REMOTE_URLS", strings.Join(pins, ";"))
+	t.Setenv("KILN_REMOTE_URL", dirs[0])
 	for _, k := range []string{"GITHUB_TOKEN", "GH_TOKEN", "KILN_DB", "KILN_DIR"} {
 		t.Setenv(k, "")
 	}

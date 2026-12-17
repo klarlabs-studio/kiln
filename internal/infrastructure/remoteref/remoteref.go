@@ -8,8 +8,8 @@
 // the tip of that ref" asks the remote here instead: `git ls-remote`, at the
 // moment of the decision.
 //
-// Nothing about the ask is read from the clone either. The URL is pinned when
-// kiln boots (boot.pinRemote), and git runs from the root directory with no
+// Nothing about the ask is read from the clone either. The URL is the
+// operator's, from the box's own settings (boot.pinRemote), and git runs from the root directory with no
 // system or global configuration and only the pinned URL's own protocol: a
 // gate that writes .git/commondir, .git/config, an insteadOf or a credential
 // helper while the ask is made cannot redirect it.
@@ -44,8 +44,10 @@ type Remote struct {
 	// Name is the remote's name in the clone, as the pipeline gives it. A
 	// caller naming another remote is refused rather than redirected.
 	Name string
-	// URL is what is asked. Never read again from the clone.
+	// URL is what is asked: the operator's, never read from the clone.
 	URL string
+	// From names the setting URL came from, for doctor and the logs.
+	From string
 	// Runner runs git; the box's token runner (boot's GitRunner), so a
 	// private repository answers.
 	Runner execx.Runner
@@ -90,7 +92,9 @@ func (r Remote) List(ctx context.Context, name string, patterns ...string) ([]Re
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	res, err := r.Runner.Run(ctx, execx.Cmd{Name: "git", Args: args, Dir: neutralDir, Env: askEnv(os.Environ())})
+	res, err := r.Runner.Run(ctx, execx.Cmd{
+		Name: "git", Args: args, Dir: neutralDir, Env: askEnv(os.Environ(), scheme(r.URL)),
+	})
 	if err != nil {
 		return nil, fmt.Errorf("remoteref: ask %s for %s: %w", r.Name, strings.Join(patterns, " "), err)
 	}
@@ -164,7 +168,10 @@ func (r Remote) usable(name string) error {
 // set (GIT_DIR, GIT_CONFIG_*, GIT_ASKPASS, ...), and with system and global
 // configuration off and no prompt. The token runner adds its credential
 // helper after this, as command-line configuration.
-func askEnv(env []string) []string {
+//
+// Over ssh, ssh reads no configuration file either: a ProxyCommand or a
+// LocalCommand in ~/.ssh/config is the box user's to write.
+func askEnv(env []string, protocol string) []string {
 	out := make([]string, 0, len(env)+3)
 	for _, kv := range env {
 		if strings.HasPrefix(kv, "GIT_") {
@@ -172,10 +179,14 @@ func askEnv(env []string) []string {
 		}
 		out = append(out, kv)
 	}
-	return append(out,
+	out = append(out,
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_CONFIG_GLOBAL="+os.DevNull,
 		"GIT_TERMINAL_PROMPT=0")
+	if protocol == "ssh" {
+		out = append(out, "GIT_SSH_COMMAND=ssh -F "+os.DevNull+" -o BatchMode=yes")
+	}
+	return out
 }
 
 // scheme is the protocol git uses for url, the only one an ask may use:

@@ -41,9 +41,11 @@ func newServer(t *testing.T) (*Server, *gittest.Repo) {
 	return newServerAt(t, repo), repo
 }
 
-// newServerAt serves the repository at repo, which has its remote already.
+// newServerAt serves the repository at repo, which has its remote already;
+// the operator names that remote's URL, as kiln box install records it.
 func newServerAt(t *testing.T, repo *gittest.Repo) *Server {
 	t.Helper()
+	t.Setenv("KILN_REMOTE_URL", repo.Git("remote", "get-url", "origin"))
 
 	env := envconfig.Load()
 	env.DB = t.TempDir() + "/state.json"

@@ -56,6 +56,9 @@ type Options struct {
 	// Output receives subprocess output. Nil keeps builds quiet, which is what
 	// the MCP and HTTP surfaces want; the CLI passes os.Stderr.
 	Output io.Writer
+	// Fleet marks one repository of `kiln watch --repos`: only its own
+	// KILN_REMOTE_URLS entry pins its remote, never the single settings.
+	Fleet bool
 	// Env overrides the process environment, for tests.
 	Env *envconfig.Env
 	// Log overrides the logger.
@@ -197,7 +200,7 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 	}
 	deps.GitHub = buildClient(env, deps.Repo, app, log)
 	deps.GitRunner = gitcred.WithToken(runner, gitToken(env, app))
-	deps.Remote = pinRemote(ctx, runner, deps.GitRunner, dir, pipeline.Watch.Remote, env.Repository)
+	deps.Remote = pinRemote(runner, deps.GitRunner, dir, pipeline.Watch.Remote, env, opts.Fleet)
 	if deps.Remote.Err != nil {
 		log.Warn("no remote URL pinned: push and tag claims are refused and :latest does not move",
 			"remote", deps.Remote.Name, "err", deps.Remote.Err)

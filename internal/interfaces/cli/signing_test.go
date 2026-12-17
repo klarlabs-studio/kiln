@@ -369,6 +369,7 @@ func TestDoctorChecksTheKeyOnTheWatchedBranchNotTheStaleCheckout(t *testing.T) {
 	remote := filepath.Join(t.TempDir(), "remote.git")
 	repo.Git("clone", "-q", "--bare", repo.Dir, remote)
 	repo.Git("remote", "add", "origin", remote)
+	t.Setenv("KILN_REMOTE_URL", remote)
 	repo.Git("reset", "-q", "--hard", before)
 
 	out, _, _ := capture(t, "doctor")

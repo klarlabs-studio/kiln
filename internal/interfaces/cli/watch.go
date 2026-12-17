@@ -234,6 +234,9 @@ func watchOne(ctx context.Context, io IO, dir string, opts watchOptions) error {
 		Dir:          dir,
 		PipelinePath: opts.pipelinePath,
 		Output:       quietOr(opts.quiet, os.Stderr),
+		// Each repository's remote comes from its own KILN_REMOTE_URLS
+		// entry, never from one URL for all of them (#220).
+		Fleet: true,
 	})
 	if err != nil {
 		return err

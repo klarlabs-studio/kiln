@@ -246,6 +246,7 @@ func (a *agent) install(ctx context.Context, io IO) error {
 	if err := a.setUpPush(ctx, io); err != nil {
 		return wrapExit(ExitConfig, err)
 	}
+	a.recordRemoteURL(ctx, io)
 
 	// Read before the unit is rewritten: reinstalling a signer box without
 	// --kubeconfig drops its opt-in, and it should not do that silently.

@@ -1,54 +1,72 @@
 package boot
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strings"
 
+	"go.klarlabs.de/kiln/internal/infrastructure/envconfig"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 	"go.klarlabs.de/kiln/internal/infrastructure/gitcred"
 	"go.klarlabs.de/kiln/internal/infrastructure/github"
 	"go.klarlabs.de/kiln/internal/infrastructure/remoteref"
 )
 
-// pinRemote fixes, once at boot, the URL every trusted "which commit is that
-// ref" question asks (#220). Later the clone's configuration is never read
-// for it: a gate can write .git/config or .git/commondir while kilnd or
-// kiln watch runs, and an ask that resolved the remote's name through the
-// clone would then be redirected to the attacker.
+// errNoOperatorURL is why nothing is pinned when the operator named no URL.
+var errNoOperatorURL = errors.New("the operator named no URL for it: set KILN_REMOTE_URL " +
+	"(kiln box install records it in the unit) or GITHUB_REPOSITORY, or for kiln watch --repos " +
+	"an entry in KILN_REMOTE_URLS")
+
+// pinRemote fixes the URL every trusted "which commit is that ref" question
+// asks (#220), from the operator's own settings and nothing else:
 //
-// The URL is the watched remote's as the clone names it now, before this
-// process starts any run, from configuration the git guard restores after
-// every untrusted run (#141). A GitHub remote is pinned as the canonical
-// https://github.com/<owner>/<repo>.git, so the box's token answers and no
-// other host or protocol is involved. Without a remote URL, GITHUB_REPOSITORY
-// names the repository. Otherwise nothing is pinned, and every ask fails.
-func pinRemote(ctx context.Context, read, ask execx.Runner, dir, name, envRepo string) remoteref.Remote {
+//  1. this directory's KILN_REMOTE_URLS entry;
+//  2. KILN_REMOTE_URL, except in a fleet (kiln watch --repos), where one URL
+//     cannot be every repository's;
+//  3. GITHUB_REPOSITORY, likewise not in a fleet.
+//
+// The clone is never read for it: its .git/config, .git/commondir and the
+// includes and insteadOf rules they bring are the untrusted runs' to write,
+// and a process a gate left behind can rewrite them after the git guard
+// finished. A GitHub URL is pinned as https://github.com/<owner>/<repo>.git,
+// asked with the box's token (token); any other URL with the plain runner,
+// so the token never reaches another host. With no setting nothing is
+// pinned, and every ask fails.
+func pinRemote(plain, token execx.Runner, dir, name string, env envconfig.Env, fleet bool) remoteref.Remote {
 	if name == "" {
 		name = "origin"
 	}
-	r := remoteref.Remote{Name: name, Runner: ask}
-	res, err := read.Run(ctx, execx.Cmd{Name: "git", Args: []string{"remote", "get-url", "--", name}, Dir: dir})
-	switch url := strings.TrimSpace(res.Stdout); {
-	case err == nil && url != "":
-		r.URL = canonical(url)
-	case envRepo != "":
-		repo, perr := github.ParseRepo(envRepo)
-		if perr != nil {
-			r.Err = fmt.Errorf("GITHUB_REPOSITORY %q: %w", envRepo, perr)
-			break
+	r := remoteref.Remote{Name: name}
+	url, from := env.RemoteURLs[envconfig.CanonicalDir(dir)], "KILN_REMOTE_URLS"
+	switch {
+	case url != "":
+	case fleet:
+	case env.RemoteURL != "":
+		url, from = env.RemoteURL, "KILN_REMOTE_URL"
+	case env.Repository != "":
+		repo, err := github.ParseRepo(env.Repository)
+		if err != nil {
+			r.Err = fmt.Errorf("GITHUB_REPOSITORY %q: %w", env.Repository, err)
+			return r
 		}
-		r.URL = githubURL(repo)
-	default:
-		r.Err = errors.New("the clone has no URL for " + name + " and GITHUB_REPOSITORY is unset")
+		url, from = githubURL(repo), "GITHUB_REPOSITORY"
+	}
+	if url == "" {
+		r.Err = errNoOperatorURL
+		return r
+	}
+	r.URL, r.From = CanonicalRemoteURL(url), from
+	r.Runner = plain
+	if strings.HasPrefix(r.URL, "https://") {
+		r.Runner = token
 	}
 	return r
 }
 
-// canonical is a github.com remote's https URL, over SSH or HTTPS alike, or
-// any other URL as it is.
-func canonical(url string) string {
+// CanonicalRemoteURL is a github.com remote's https URL, over SSH or HTTPS
+// alike, or any other URL as it is.
+func CanonicalRemoteURL(url string) string {
+	url = strings.TrimSpace(url)
 	if https, ok := gitcred.GitHubHTTPS(url); ok {
 		return https
 	}

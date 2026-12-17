@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
+	"go.klarlabs.de/kiln/internal/boot"
 	"go.klarlabs.de/kiln/internal/domain/config"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 	"go.klarlabs.de/kiln/internal/infrastructure/gitcred"
@@ -65,4 +67,33 @@ func watchedRemote(repo string) (string, error) {
 		return "origin", nil
 	}
 	return p.Watch.Remote, nil
+}
+
+// recordRemoteURL writes the watched remote's URL into the unit as
+// KILN_REMOTE_URL (#220). It is the only URL the box's trusted decisions
+// ask; boot never reads one from the clone, whose configuration untrusted
+// runs can write. A URL exported in the installing shell wins; otherwise the
+// clone's, read now with the operator here to see it. A GitHub URL is
+// recorded as https so the box's token answers.
+func (a *agent) recordRemoteURL(ctx context.Context, io IO) {
+	if url := a.env["KILN_REMOTE_URL"]; url != "" {
+		a.env["KILN_REMOTE_URL"] = boot.CanonicalRemoteURL(url)
+		io.printf("  remote %s (KILN_REMOTE_URL): trusted decisions ask this URL only\n", a.env["KILN_REMOTE_URL"])
+		return
+	}
+	remote, err := watchedRemote(a.repo)
+	if err == nil {
+		var res execx.Result
+		res, err = execx.NewSystem().Run(ctx, execx.Cmd{
+			Name: "git", Args: []string{"remote", "get-url", "--", remote}, Dir: a.repo,
+		})
+		if url := strings.TrimSpace(res.Stdout); err == nil && url != "" {
+			a.env["KILN_REMOTE_URL"] = boot.CanonicalRemoteURL(url)
+			io.printf("  remote %s, recorded as KILN_REMOTE_URL: trusted decisions ask this URL only.\n"+
+				"         Check it is the repository you mean; reinstall to change it\n", gitcred.RedactURL(a.env["KILN_REMOTE_URL"]))
+			return
+		}
+	}
+	io.print("  remote none recorded: push and tag claims are refused and :latest does not move\n" +
+		"         until KILN_REMOTE_URL is set and the box reinstalled\n")
 }

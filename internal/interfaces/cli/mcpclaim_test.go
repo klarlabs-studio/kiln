@@ -27,8 +27,8 @@ func TestMCPPushClaimsAreCheckedAgainstTheClone(t *testing.T) {
 	repo.Git("update-ref", "refs/kiln/pull/7", stranger)
 	repo.Git("checkout", "-q", "main")
 	// The remote a claim is checked against (#220): the repository itself,
-	// so main's commit is the remote's tip.
-	repo.Git("remote", "add", "origin", repo.Dir)
+	// so main's commit is the remote's tip, named as the operator names it.
+	t.Setenv("KILN_REMOTE_URL", repo.Dir)
 	t.Setenv("KILN_MCP_ALLOW_RUN", "1")
 
 	deps, err := boot.Build(t.Context(), boot.Options{Dir: repo.Dir})
@@ -71,6 +71,7 @@ func TestMCPPushClaimsIgnoreRefsRewrittenInTheClone(t *testing.T) {
 	upstream := repoWith(t, "")
 	tip := upstream.Head()
 	box := upstream.Clone(t)
+	t.Setenv("KILN_REMOTE_URL", upstream.Dir) // the remote the operator names (#220)
 	t.Chdir(box.Dir)
 	planted := box.Commit("planted by a pull request's gate", "evil.txt", "x\n")
 	box.Git("update-ref", "refs/remotes/origin/main", planted)
@@ -120,6 +121,7 @@ func TestMCPBuildsTheCommitItsClaimWasCheckedFor(t *testing.T) {
 	upstream := repoWith(t, "")
 	tip := upstream.Head()
 	box := upstream.Clone(t)
+	t.Setenv("KILN_REMOTE_URL", upstream.Dir) // the remote the operator names (#220)
 	t.Chdir(box.Dir)
 	t.Setenv("KILN_MCP_ALLOW_RUN", "1")
 	deps, err := boot.Build(t.Context(), boot.Options{Dir: box.Dir})
