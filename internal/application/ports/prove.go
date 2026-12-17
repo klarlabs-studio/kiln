@@ -32,6 +32,10 @@ type ProveRequest struct {
 	// gate is usually what needs them — a test suite talking to the database
 	// beside it — so they have to survive the environment scrubbing below.
 	ServiceEnv []string
+	// TreeRunner, when set, asks warden to record a tree-scoped proof bound
+	// to this runner identity (#191). Honoured only for a trusted head: a
+	// fork's run never records one, whatever the request says.
+	TreeRunner string
 }
 
 // Prover gates a commit.

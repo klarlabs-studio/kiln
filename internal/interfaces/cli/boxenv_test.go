@@ -80,3 +80,22 @@ func TestPlistValuesAreEscaped(t *testing.T) {
 		t.Errorf("value not escaped:\n%s", a.plist())
 	}
 }
+
+// A box's tick tells the build queue when it is back, so the box that just
+// built waits for this one's deferred job until then (#217). The interval is
+// the box's own --every, whatever the installing shell says.
+func TestBoxTellsItsTickHowOftenItRuns(t *testing.T) {
+	t.Setenv("KILN_TICK_EVERY", "1h")
+	a, err := newAgent("/srv/app", 30*time.Minute, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for goos, unit := range map[string]string{"darwin": a.plist(), "linux": a.service()} {
+		if !strings.Contains(unit, "KILN_TICK_EVERY") || !strings.Contains(unit, "30m0s") {
+			t.Errorf("%s unit does not say the tick runs every 30m:\n%s", goos, unit)
+		}
+		if strings.Contains(unit, "1h") {
+			t.Errorf("%s unit carried the shell's KILN_TICK_EVERY:\n%s", goos, unit)
+		}
+	}
+}

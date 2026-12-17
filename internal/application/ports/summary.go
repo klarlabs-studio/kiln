@@ -81,7 +81,29 @@ const oversubscribedRecovery = "The gate failed while the build machine was runn
 	"result says nothing about the change.\n\n" +
 	"Kiln retries on its own, on its usual backoff (15 minutes, doubling to hourly), and this check " +
 	"turns green once the gate passes. If it keeps coming back inconclusive, the machine is " +
-	"persistently overloaded: see docs/operating.md, \"Inconclusive: the machine was oversubscribed\"."
+	"persistently overloaded: see docs/operating.md, \"Inconclusive: the machine was oversubscribed\". " +
+	"If the gate itself takes a quiet machine past the threshold, kiln stops retrying after " +
+	"a few runs and says so."
+
+// selfOversubscribedRecovery is what a reader of a check kiln stopped
+// retrying needs: that the load was the gate's own, that retrying cannot
+// help, and what can (#211).
+const selfOversubscribedRecovery = "In several runs in a row of this commit, the gate's own processes used most " +
+	"of the build machine's CPU while its load went past the oversubscription threshold. The load is " +
+	"most likely the gate's own, so a retry recreates it, and the result still says nothing about the " +
+	"change.\n\n" +
+	"Kiln now retries this commit only once a day. Cap the gate's parallelism: GOMAXPROCS and " +
+	"`go test -p` for Go, a test runner's worker count, or `parallel: false` in the warden config, " +
+	"then push. A new commit, or a change to kiln, its tools or the pipeline, is gated again. " +
+	"To retry this commit as it is, run `kiln run --ref <ref>` on the box. " +
+	"See docs/operating.md, \"Inconclusive: the gate oversubscribes the machine by itself\"."
+
+// ReusedProofTitle is the prove check's title when another commit's proof
+// stands for this one (#191): the check names the commit that was proven, so
+// nobody reads it as this commit's own gate.
+func ReusedProofTitle(proven string) string {
+	return "gate satisfied by the proof of " + run.ShortSHA(proven) + " (identical tree)"
+}
 
 // ProveSummary renders the body of the prove check.
 func ProveSummary(skipped bool, reason string, err error) (Conclusion, string, string) {
@@ -94,6 +116,11 @@ func ProveSummary(skipped bool, reason string, err error) (Conclusion, string, s
 		// the body says what is wrong and what happens next.
 		return ConclusionFailure, "gate passed, provenance not published",
 			"```\n" + strings.TrimSpace(err.Error()) + "\n```\n\n" + unpublishedRecovery
+	case errors.Is(err, ErrSelfOversubscribed):
+		// Still red, for the same reason as below. The title moves the blame
+		// from the machine to the gate's own parallelism.
+		return ConclusionFailure, "gate inconclusive: the gate oversubscribes the machine by itself",
+			"```\n" + strings.TrimSpace(err.Error()) + "\n```\n\n" + selfOversubscribedRecovery
 	case errors.Is(err, ErrOversubscribed):
 		// Red, like every commit that has not passed; ConclusionNeutral would
 		// post a success commit status. What changes is the claim: the gate

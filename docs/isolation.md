@@ -27,14 +27,32 @@ the rules, because the rules are not applied at the edge.
 
 ## Who authors `.kiln.yaml`
 
-The box's checkout, not the commit being built
-([ADR 0005](adr/0005-the-box-checkout-authors-the-pipeline.md)). A pull request
-head, a pushed branch or a tag cannot change the rules of its own run; a
-change to `.kiln.yaml` takes effect once it is merged and fetched into the box's
-checkout. An operator can opt a box in to commit-authored pipelines with
-`KILN_PIPELINE_FROM=commit`. Even then a fork's head never authors its
-pipeline. The box logs a warning at every boot and on every run that follows a
-commit's file, and a commit without a readable `.kiln.yaml` fails its run.
+The box's checkout, except for a trusted push to the watched ref
+([ADR 0005](adr/0005-the-box-checkout-authors-the-pipeline.md),
+[ADR 0009](adr/0009-the-watched-ref-authors-its-own-pipeline.md)). A pull
+request head, a pushed side branch or a tag cannot change the rules of its own
+run. A push to the watched ref (`watch.ref` on `watch.remote`, as the
+checkout's file names them) whose commit is on that ref's first-parent history
+as fetched follows its own commit's `.kiln.yaml`, except its `watch:` block,
+which is always the checkout's: whoever can put a commit there already authors the
+pipeline the checkout would hold, and nothing moves the checkout. If that
+commit has no `.kiln.yaml` the checkout's governs; if its file is broken, the
+run fails.
+
+The file is read when the run starts, not when the process starts, and every
+run logs which pipeline governed it (`pipeline from="commit <sha>"` or
+`from="box checkout at <sha>"`, with `+dirty` when the file has uncommitted
+edits). A checkout behind the watched ref is reported
+on every run; kiln never moves it.
+
+`KILN_PIPELINE_FROM=operator` pins every run to the checkout, and so does
+naming a file with `--pipeline`, unless the box also sets
+`KILN_PIPELINE_FROM=commit`, which wins. Branch protection on the watched ref
+is therefore the trust boundary for the pipeline its pushes run. `KILN_PIPELINE_FROM=commit` opts a box in to
+commit-authored pipelines for every run not from a fork. Even then a fork's
+head never authors its pipeline. The box logs a warning at every boot and on
+every run that follows a commit's file, and a commit without a readable
+`.kiln.yaml` fails its run.
 
 ## Why a pull request never publishes
 
@@ -159,6 +177,34 @@ waiting on that check must be satisfied, or every provenance skip would block a
 merge. The check summary says how it was satisfied, and the run ledger records
 `prove_skipped: true`, so an auditor can tell which runs executed the checks
 and which inherited them.
+
+### Tree-keyed reuse (`KILN_PROOF_KEY=tree`)
+
+A box that opts in also lets a trusted proof of *another* commit with the same
+tree stand in (#191, [ADR 0008](adr/0008-tree-keyed-proofs.md)). Only after the
+commit's own note did not, only for a trusted head, and only when
+`warden verify --proof-key tree` accepts it: same tree, same resolved policy,
+warden version, tools, platform and runner identity, a pinned signer, a full
+local proof, and no commit-scoped step. The runner identity hashes the
+environment the gate runs with, so a same-repo pull request's isolated gate
+and a push's gate are different runners.
+
+The proven commit's note must be on the remote, exactly as the box verified
+it, so anyone can check the reuse. A box with no remote therefore never
+reuses a proof across commits, although a commit's own note only warns
+there. When several commits share the tree and the one warden lends first
+has no published note, kiln excludes it and asks again, up to 8 candidates
+([ADR 0011](adr/0011-tree-reuse-tries-every-published-candidate.md)).
+
+A fork's run never records a tree-scoped proof, is never offered one, and is
+never signed with the box's warden key: its gate gets a fresh, empty
+`WARDEN_CONFIG_DIR`, so warden signs with a throwaway key nobody pins, which is
+what warden's tree reuse relies on to refuse a fork's proof. On a host without
+confinement (macOS) a fork's code can still read files the box user can,
+warden's key file included; that is the gap confinement closes, not this.
+
+The ledger records the reuse as `proven_by: <commit>` beside `skipped`, and the
+`Kiln / Prove` check names the proven commit.
 
 ## Worktrees
 

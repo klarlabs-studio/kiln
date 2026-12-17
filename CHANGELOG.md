@@ -6,8 +6,115 @@ All notable changes to kiln are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Tree-keyed reuse tries every published candidate (#216).** When several
+  commits share a tree and the proof warden lends first has no note on the
+  remote, or a different one, kiln excludes it and asks again, so a published
+  proof of the same tree stands instead of a gate run. Needs a warden with
+  `verify --exclude`; an older one keeps the first candidate deciding. Every
+  other refusal still runs the gate, and tree reuse refuses on a box with no
+  remote. See [ADR 0011](docs/adr/0011-tree-reuse-tries-every-published-candidate.md).
+- **Tree-keyed proofs, opt-in per box (#191).** `KILN_PROOF_KEY=tree` lets a
+  trusted warden proof of one commit stand in for the gate of another commit
+  with the identical tree, the usual case being the push to main after an
+  up-to-date merge. warden decides the match (ADR 0010): tree, resolved
+  policy, warden version, tools, platform, a pinned signer, a full local
+  proof, no commit-scoped step, and the runner identity kiln passes. That
+  identity hashes kiln's version, the gate's environment under the run's
+  isolation (secret values excluded), the warden binary, the toolchain on
+  PATH and the pipeline's prove and services sections, so a change to any of
+  them refuses the reuse. A refusal of any kind runs the gate. A warden
+  without tree proofs keeps the box on the commit key. Reuse also needs the
+  proven commit's note on the remote and a warden configuration that does
+  not post its own status. The `Kiln / Prove` check names the proven commit
+  and the ledger records it as `proven_by`. Default behaviour is unchanged.
+
+### Security
+
+- **A fork's gate is never signed with the box's warden key.** It runs with a
+  fresh, empty `WARDEN_CONFIG_DIR`, so warden signs its note with a throwaway
+  key, and it never records a tree-scoped proof (warden ADR 0010 §6).
+
 ### Fixed
 
+- **A gate that oversubscribes the machine by itself is no longer retried
+  every hour.** Kiln could not tell load the gate caused from other work, so a
+  gate whose own parallelism took the machine past `KILN_OVERSUBSCRIBED_LOAD`
+  came back inconclusive and was retried every hour, recreating the load each
+  time (lexora: 20 runs in 7 hours). Kiln now measures the CPU the gate's own
+  process tree used. A run counts against the gate only when the machine was
+  below the threshold at the start and the gate used at least half of its CPU.
+  Other work's load, even when it arrives mid-gate, is retried as before.
+  After 3 such runs in a row of one commit, under the same inputs, the watch
+  loop rechecks the commit only once a day. The check reads "gate
+  inconclusive: the gate oversubscribes the machine by itself", names the fix
+  (cap the gate's parallelism) and stays red. A new commit or new inputs are
+  gated again, and `kiln run` still retries by hand. `kiln status` shows the
+  load and the gate's share; doctor lists the held-back heads (#211).
+- **A deferred build keeps its place in the machine's line.** A watcher that
+  waited its bound and deferred gave up its turn. Its next tick joined at the
+  back, so an eligible pull request could be passed over tick after tick
+  while other boxes took the only slot. A place now belongs to the revision
+  of a ref and survives deferral, restart and a killed box as a reservation
+  that holds nobody up. The default branch and release tags go ahead of pull
+  requests. A newer head of a ref, newer by the ref's history, takes over the
+  older one's place, and the older one is not built. The same revision asking
+  again supersedes nothing, an older one yields (unless a tick just fetched it
+  and nobody waits in the place, as after a rewind), and a tick that only
+  reserves never displaces a build waiting. A repository whose build starts sends its other
+  reservations behind the boxes already waiting, so boxes take turns. Ticks
+  report `queued` with the places ahead (#180).
+- **Joining the build queue no longer waits blindly on its lock.** A stopped
+  process holding it delayed every join on the machine indefinitely. Every
+  queue operation now gives up with its caller's context or after 10 seconds,
+  whichever is first. A build that gives up still stops holding its place
+  (#205).
+
+- **A proof that could not be published is published, not re-gated (#188).**
+  When a gate passed and only the push of its signed note failed, the next
+  attempt ran the whole gate again; on netrun that was about 20 minutes per
+  retry. The next tick now publishes the note the box holds, without a build
+  slot. It does so only for a trusted, prove-only run under unchanged inputs
+  whose recorded note (by object id) the box still holds and `warden verify`
+  accepts as signed by a pinned key and full scope, after the tool and git
+  guards,
+  and only where the commit's `.warden.yaml` does not have warden post its
+  own status. The note is added on top of the remote's notes and pushed
+  without force. `Kiln / Prove` is posted only after the remote holds that
+  same note. Anything else runs the gate on the usual backoff, and a refusal
+  is recorded so it is not asked again. Runs record
+  `timing` (queue, gate, publication) in the ledger.
+
+- **A box publishes its proof notes without an SSH agent (#193).** A box
+  whose remote was `git@github.com:` passed its gate and could not push
+  `refs/notes/warden` under launchd ("Permission denied (publickey)") because
+  the login agent did not hold its passphrase-protected key, and each failure
+  reran the whole gate. `kiln box install` now moves a github.com SSH remote
+  (fetch and push URL) to HTTPS, and refuses when git rewrites it back.
+  Kiln's own git reaches it with kiln's token (stored, `GITHUB_TOKEN`, or a
+  GitHub App installation token), given only to those commands and never to
+  the gate. When warden's push fails, kiln pushes the note warden wrote in
+  that run, on top of the remote's notes and never forced, unless warden posts
+  its own status. `--keep-ssh` keeps SSH for a key that needs no agent.
+  `kiln doctor` dry-runs the push with no terminal and no agent, flags a
+  remote only the agent gets through, and never prints a URL's credentials.
+  Existing boxes are not changed: see "Moving an existing box off SSH" in
+  `docs/operating.md`. A personal token now needs Contents: write.
+
+- **A box waiting for the machine's load no longer holds the build slot.**
+  A build took the slot first and then waited for the load to drop, so one
+  box held a 10-core Mac's only slot for 2h29m while fourteen others waited
+  behind it. Builds now wait in a first-come line shared by every box and
+  process of the user (`<slot dir>/queue`). The build at the head reads the
+  load and takes a slot only when it can start at once. While it waits for
+  the load it keeps its place and holds no slot. A box with a backlog rejoins
+  at the back after each job, so boxes take turns. A high load while a
+  slot is held counts as waiting for the slot, since the running build
+  causes it. `kiln run` and MCP
+  `kiln_run` use the same admission and now also wait for the load
+  (`KILN_ADMIT_LOAD`, `KILN_ADMIT_WAIT`). A run still held at the end exits
+  75 (#182).
 - **A tool re-linked to the same, untouched file no longer stops every box.**
   Codex's app-server daemon re-creates `~/.local/bin/codex` now and then,
   pointing at the same release. Each time, trusted runs on every box

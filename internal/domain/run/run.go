@@ -50,9 +50,9 @@ const (
 	CauseEnvironment Cause = "environment"
 	// CauseProvenance means the gate passed but its note did not reach the
 	// remote, so nobody else can verify the commit and the gate's status was
-	// never posted. Retried like an environment failure; the retry re-runs the
-	// gate rather than trusting the note, because only a run in which warden
-	// publishes the note posts its status.
+	// never posted. Retried at once by publishing the note the box holds, when
+	// that note is a trusted proof of this commit under the same inputs
+	// (#188); otherwise like an environment failure, by re-running the gate.
 	CauseProvenance Cause = "provenance"
 )
 
@@ -74,6 +74,30 @@ type Run struct {
 	// reading the ledger needs to know which runs executed the checks and
 	// which inherited them.
 	Skipped bool `json:"skipped"`
+
+	// Republished records a run that ran no gate and published the signed
+	// note an earlier run of the same commit and inputs had left on the box
+	// (#188). Skipped is set beside it: the checks were inherited.
+	Republished bool `json:"republished,omitempty"`
+
+	// ProvenBy is the commit whose proof stood in for this run's gate when
+	// it is another commit with the same tree: a tree-keyed reuse (#191).
+	// Skipped is set beside it. Empty when the commit's own note did, or
+	// when the gate ran.
+	ProvenBy string `json:"proven_by,omitempty"`
+
+	// Note is the object id of the warden note this run's gate wrote, when
+	// the note did not reach the remote: a republish pushes this note and no
+	// other (#188).
+	Note string `json:"note,omitempty"`
+
+	// RepublishRefused says why this failed run's note may not be
+	// republished, once Republish has found it so. Its retry is a gate.
+	RepublishRefused string `json:"republish_refused,omitempty"`
+
+	// Timing splits the run's wall time, so a slow result can be read as a
+	// queue, a gate or a publication problem (#188). Nil on older runs.
+	Timing *Timing `json:"timing,omitempty"`
 
 	// Artifacts are what the run published. A single commit routinely yields
 	// several — an image RollOps deploys and the release binaries a human
@@ -105,8 +129,42 @@ type Run struct {
 	// that failed on its own merits is retried when this changes.
 	Inputs string `json:"inputs,omitempty"`
 
+	// Load is the machine's load around a gate whose result was inconclusive
+	// because the machine was oversubscribed. Nil otherwise.
+	Load *Load `json:"load,omitempty"`
+
 	StartedAt  time.Time `json:"started_at"`
 	FinishedAt time.Time `json:"finished_at,omitzero"`
+}
+
+// Load is the machine's load per core around one gate (#211).
+type Load struct {
+	// Start is the reading when the gate started.
+	Start float64 `json:"start"`
+	// Peak is the highest reading while it ran.
+	Peak float64 `json:"peak"`
+	// GateShare is the share of the machine's CPU the gate's own process
+	// tree used over the gate: 1.0 is every core, all the gate's. Zero when
+	// it could not be read.
+	GateShare float64 `json:"gate_share,omitempty"`
+	// GateDriven says the gate itself drove the load: the machine was below
+	// the oversubscription threshold when the gate started, and the gate's
+	// own processes used at least half its CPU. One such run is retried like
+	// any other inconclusive; only a run of them on one commit pauses the
+	// retries.
+	GateDriven bool `json:"gate_driven,omitempty"`
+}
+
+// Timing is where a run's time went, as Go durations. A phase the run did
+// not reach is empty.
+type Timing struct {
+	// Queue is the wait for a build slot and the machine's load before the
+	// run started.
+	Queue string `json:"queue,omitempty"`
+	// Gate is the gate itself.
+	Gate string `json:"gate,omitempty"`
+	// Publication is pushing the proof note and confirming it on the remote.
+	Publication string `json:"publication,omitempty"`
 }
 
 // Task is one automation the run executed.

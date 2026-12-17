@@ -27,6 +27,7 @@ import (
 
 	"go.klarlabs.de/fortify/retry"
 
+	"go.klarlabs.de/kiln/internal/application/admission"
 	"go.klarlabs.de/kiln/internal/application/engine"
 	"go.klarlabs.de/kiln/internal/domain/config"
 	"go.klarlabs.de/kiln/internal/domain/forge"
@@ -123,21 +124,20 @@ type Watcher struct {
 	// disables it — kiln manages no cache when the operator set GOCACHE or
 	// KILN_GOCACHE=off.
 	GoCache ports.CacheTrimmer
-	// Slots bounds concurrent builds across every repository on the machine.
-	// Nil means no limit, which is what a test should get.
-	Slots ports.BuildSlots
-	// Load reads the machine's load per core for admission. Nil admits every
-	// build, which is what a test that is not about load should get.
-	Load ports.MachineLoad
-	// AdmitBelow is the load per core a build waits to fall below before it
-	// starts (KILN_ADMIT_LOAD). Zero turns admission off.
-	AdmitBelow float64
-	// AdmitWait bounds that wait; a build still held at the end is deferred
-	// to the next tick (KILN_ADMIT_WAIT). Zero defers at once.
-	AdmitWait time.Duration
-	// AdmitPoll is how often a waiting build reads the load. Zero uses
-	// DefaultAdmitPoll.
-	AdmitPoll time.Duration
+	// Admission decides when each build may start: its place in the
+	// machine's queue, the machine's load and a build slot. The same gate
+	// `kiln run` asks, so a build started by hand and a box's tick wait in
+	// one line. The zero Gate admits every build at once, which is what a
+	// test that is not about admission should get.
+	Admission admission.Gate
+	// TickEvery is how often this box ticks, when it knows: the interval of
+	// `kiln watch --every`, or KILN_TICK_EVERY, which `kiln box install`
+	// writes into the schedule. A job deferred to the next tick says when
+	// that is due, so the box that just built waits for it until then (#217).
+	// Zero says nothing, and the queue falls back to its grace.
+	TickEvery time.Duration
+	// tickStarted is when the current tick began.
+	tickStarted time.Time
 	// Health answers whether the box can build at all. Nil skips the checks,
 	// which is what a test that is not about them should get.
 	Health ports.BoxHealth
@@ -168,6 +168,21 @@ type Result struct {
 	// and the daemon is not answering. They are not failures and nothing is
 	// recorded against them, so a later tick builds them.
 	Deferred []Job
+	// Queued are the deferred jobs that kept a place in the machine's line
+	// (#180): the next tick that asks for them takes up the same place
+	// rather than joining at the back. A subset of Deferred.
+	Queued []Queued
+	// Superseded are the jobs a newer revision of the same ref took the
+	// place of while they waited. Not built and not recorded: only the
+	// current head of a ref is worth a slot.
+	Superseded []Job
+}
+
+// Queued is a deferred job holding a place in the machine's line.
+type Queued struct {
+	Job Job
+	// Place is how many places in line are ahead of it, waiting or not.
+	Place int
 }
 
 // Wait is a job held back by the retry backoff.
@@ -178,6 +193,10 @@ type Wait struct {
 	// Settled means the commit failed on its own merits and waits for its
 	// inputs to change; otherwise it is the ordinary backoff.
 	Settled bool
+	// Stopped means the gate oversubscribed the machine by itself too often
+	// for this commit, and the loop retries it only once a day (#211). A new
+	// commit, new inputs or `kiln run` moves it sooner.
+	Stopped bool
 }
 
 // Outcome pairs a job with what happened to it.
@@ -204,6 +223,7 @@ func (r Result) Failures() int {
 // stop main from building — that would let anybody with push access to a fork
 // halt the pipeline by opening a PR that fails to check out.
 func (w *Watcher) Once(ctx context.Context, dryRun bool) (Result, error) {
+	w.tickStarted = w.now()
 	if !dryRun {
 		w.rotateLog(ctx)
 		w.reap(ctx)
@@ -255,12 +275,27 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 	docker := w.dockerProbe(ctx)
 	for _, job := range jobs {
 		verdict, wait := w.coverage(job)
+		if verdict == engine.Republish && !dryRun {
+			// A proof that only failed to publish is published without the
+			// gate, and without a build slot: it is a push, not a build
+			// (#188). Refused, it is a gate again, on the usual backoff.
+			if outcome, ok := w.republish(ctx, job); ok {
+				result.Executed = append(result.Executed, outcome)
+				if ctx.Err() != nil {
+					return result, ctx.Err()
+				}
+				continue
+			}
+			verdict, wait = engine.DecideGate(w.Store, job.SHA, job.Ref, w.now(), w.Engine.Inputs(w.Pipeline))
+		}
 		switch {
 		case verdict == engine.Built:
 			result.Skipped = append(result.Skipped, job)
 			continue
-		case verdict == engine.Backoff || verdict == engine.Settled:
-			result.Waiting = append(result.Waiting, Wait{Job: job, Retry: wait, Settled: verdict == engine.Settled})
+		case verdict == engine.Backoff || verdict == engine.Settled || verdict == engine.Stopped:
+			result.Waiting = append(result.Waiting, Wait{
+				Job: job, Retry: wait, Settled: verdict == engine.Settled, Stopped: verdict == engine.Stopped,
+			})
 			continue
 		case dryRun:
 			result.Executed = append(result.Executed, Outcome{Job: job})
@@ -268,8 +303,10 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 		case full || loaded:
 			// The machine was full or loaded a moment ago. Waiting the whole
 			// bound again per job would hold this repository's lock for an
-			// hour behind a machine already known to be busy.
-			result.Deferred = append(result.Deferred, job)
+			// hour behind a machine already known to be busy. The job still
+			// takes its place in line, so the next tick does not ask from the
+			// back (#180).
+			w.reserve(ctx, job, &result)
 			continue
 		}
 		if w.Pipeline.NeedsDocker(job.Event.String(), !w.PlanImages) && docker() != nil {
@@ -277,33 +314,34 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 			continue
 		}
 
-		slot, err := w.acquireSlot(ctx, job)
-		if errors.Is(err, ports.ErrNoBuildSlot) {
+		// Admission: a gate started on a loaded machine fails on deadlines
+		// that have nothing to do with the change (ADR 0003). The wait for
+		// the load holds a place in the queue and no slot (#182). The time
+		// spent here is the run's queue time.
+		queued := time.Now()
+		slot, err := w.admit(ctx, job)
+		switch {
+		case errors.Is(err, ports.ErrNoBuildSlot):
 			full = true
 			w.logger().Info("deferring to the next tick: no build slot free",
 				"ref", job.Ref, "sha", run.ShortSHA(job.SHA), "busy", err)
-			result.Deferred = append(result.Deferred, job)
+			w.deferred(job, err, &result)
 			continue
-		}
-		if err != nil {
+		case errors.Is(err, ports.ErrMachineLoaded):
+			loaded = true
+			w.logger().Info("deferring to the next tick: machine load",
+				"ref", job.Ref, "sha", run.ShortSHA(job.SHA), "busy", err)
+			w.deferred(job, err, &result)
+			continue
+		case errors.Is(err, ports.ErrSuperseded):
+			// Not the machine's state, so the rest of the tick still asks.
+			result.Superseded = append(result.Superseded, job)
+			continue
+		case err != nil:
 			return result, err
 		}
 
-		// Admission: a gate started on a loaded machine fails on deadlines
-		// that have nothing to do with the change (ADR 0003).
-		if err := w.admit(ctx, job); err != nil {
-			_ = slot.Release()
-			if errors.Is(err, ports.ErrMachineLoaded) {
-				loaded = true
-				w.logger().Info("deferring to the next tick: machine load",
-					"ref", job.Ref, "sha", run.ShortSHA(job.SHA), "busy", err)
-				result.Deferred = append(result.Deferred, job)
-				continue
-			}
-			return result, err
-		}
-
-		outcome := w.execute(ctx, job)
+		outcome := w.execute(ctx, job, time.Since(queued))
 		_ = slot.Release()
 		result.Executed = append(result.Executed, outcome)
 
@@ -338,38 +376,113 @@ func (w *Watcher) coverage(job Job) (engine.Verdict, time.Duration) {
 		// same kiln, tools and pipeline would only repeat the verdict.
 		log.Debug("failed on this commit, waiting for a change", "ref", job.Ref,
 			"sha", run.ShortSHA(job.SHA), "wait", engine.DescribeBackoff(wait))
+	case engine.Stopped:
+		// Info, like a backoff: an operator wondering why a commit is never
+		// gated again has to find the answer in the box log (#211).
+		log.Info("not retrying: the gate oversubscribes the machine by itself; "+
+			"cap its parallelism and push, or retry by hand with kiln run",
+			"ref", job.Ref, "sha", run.ShortSHA(job.SHA), "runs", engine.SelfOversubscribedLimit,
+			"wait", engine.DescribeBackoff(wait))
 	}
 	return verdict, wait
 }
 
-// acquireSlot claims one of the machine's build slots for job.
+// admit waits for job's turn on the machine and returns a held build slot.
 //
 // Per job, and only around the build: discovery and a fetch cost the machine
 // nothing worth limiting, and a tick holding a slot across several jobs would
-// starve every other box for as long as it ran.
+// starve every other box for as long as it ran. Each job joins the back of
+// the line, so a box with a backlog takes turns with the others.
 //
-// No free slot is ErrNoBuildSlot, which the caller turns into a deferral — not
-// a failure. Nothing is recorded, so the commit is neither blamed nor backed
-// off, and the next tick finds it unbuilt. Any other error is the machine's
-// fault and fails the tick loudly: building anyway would quietly remove the
-// limit, and recording it would blame the commit.
-func (w *Watcher) acquireSlot(ctx context.Context, job Job) (ports.BuildSlot, error) {
-	if w.Slots == nil {
-		return noSlot{}, nil
+// ErrNoBuildSlot and ErrMachineLoaded are deferrals, not failures: nothing is
+// recorded, so the commit is neither blamed nor backed off and the next tick
+// finds it unbuilt. Any other error is the machine's fault and fails the tick
+// loudly: building anyway would quietly remove the limit, and recording it
+// would blame the commit.
+func (w *Watcher) admit(ctx context.Context, job Job) (ports.BuildSlot, error) {
+	return w.gate().Admit(ctx, w.queueEntry(ctx, job), "ref", job.Ref, "sha", run.ShortSHA(job.SHA))
+}
+
+func (w *Watcher) gate() admission.Gate {
+	gate := w.Admission
+	gate.Log = w.logger()
+	return gate
+}
+
+// queueEntry is job's place in the machine's line: its repository and ref,
+// so the place is the ref's across ticks and restarts, and a newer head of
+// the ref takes it over (#180). The tick just fetched job's revision as the
+// ref's head, which settles a force-push the history cannot.
+func (w *Watcher) queueEntry(ctx context.Context, job Job) ports.QueueEntry {
+	repo := w.Repo
+	if repo == "" {
+		repo = w.Dir
 	}
-	holder := "kiln watch " + w.Dir + " " + job.Label
-	slot, err := w.Slots.TryAcquire(holder)
-	if !errors.Is(err, ports.ErrNoBuildSlot) {
-		return slot, err
+	return ports.QueueEntry{
+		Holder:     "kiln watch " + w.Dir + " " + job.Label,
+		Repo:       repo,
+		Ref:        job.Ref,
+		SHA:        job.SHA,
+		Priority:   admission.PriorityFor(job.Event),
+		Fetched:    true,
+		Supersedes: admission.Supersedes(ctx, w.ancestry(), w.Dir, job.SHA, true),
+		Due:        w.nextTick(),
 	}
-	// Said before the wait, so a tick that sits quiet for minutes explains
-	// itself while it does.
-	w.logger().Info("waiting for a build slot", "ref", job.Ref, "busy", err)
-	return w.Slots.Acquire(ctx, holder)
+}
+
+// nextTick is when this box's next tick is due, or zero when it does not
+// know its interval.
+func (w *Watcher) nextTick() time.Time {
+	if w.TickEvery <= 0 || w.tickStarted.IsZero() {
+		return time.Time{}
+	}
+	return w.tickStarted.Add(w.TickEvery)
+}
+
+// ancestry is the watcher's git, or nil without one.
+func (w *Watcher) ancestry() admission.Ancestry {
+	if w.Git == nil {
+		return nil
+	}
+	return w.Git
+}
+
+// deferred records a job whose wait ran out, with its place in line when it
+// kept one.
+func (w *Watcher) deferred(job Job, err error, result *Result) {
+	result.Deferred = append(result.Deferred, job)
+	var d *admission.Deferral
+	if errors.As(err, &d) && d.Kept {
+		result.Queued = append(result.Queued, Queued{Job: job, Place: d.Place})
+	}
+}
+
+// reserve defers a job without waiting, keeping its place in line. A place
+// that cannot be kept is logged, not fatal: the job is deferred either way.
+// A job whose ref has a newer revision in line is stale, not deferred.
+func (w *Watcher) reserve(ctx context.Context, job Job, result *Result) {
+	if w.Admission.Queue == nil {
+		result.Deferred = append(result.Deferred, job)
+		return
+	}
+	place, err := w.gate().Reserve(ctx, w.queueEntry(ctx, job))
+	switch {
+	case errors.Is(err, ports.ErrSuperseded):
+		w.logger().Info("superseded: a newer revision of this ref is already in line; not building",
+			"ref", job.Ref, "sha", run.ShortSHA(job.SHA))
+		result.Superseded = append(result.Superseded, job)
+		return
+	case err != nil:
+		w.logger().Warn("could not keep a place in the build queue", "ref", job.Ref, "err", err)
+		result.Deferred = append(result.Deferred, job)
+		return
+	}
+	result.Deferred = append(result.Deferred, job)
+	result.Queued = append(result.Queued, Queued{Job: job, Place: place})
 }
 
 // execute builds one job.
-func (w *Watcher) execute(ctx context.Context, job Job) Outcome {
+func (w *Watcher) execute(ctx context.Context, job Job, queued time.Duration) Outcome {
 	log := w.logger()
 	log.Info("building", "ref", job.Ref, "sha", run.ShortSHA(job.SHA),
 		"event", job.Event.String(), "fork", job.Fork)
@@ -383,6 +496,7 @@ func (w *Watcher) execute(ctx context.Context, job Job) Outcome {
 		Dir:      w.Dir,
 		Pipeline: w.Pipeline,
 		Output:   w.Output,
+		Queued:   queued,
 	})
 	if runErr != nil {
 		log.Error("job failed", "ref", job.Ref, "sha", run.ShortSHA(job.SHA), "err", runErr)
@@ -390,10 +504,25 @@ func (w *Watcher) execute(ctx context.Context, job Job) Outcome {
 	return Outcome{Job: job, Run: r, Err: runErr}
 }
 
-// noSlot stands in when no limit is configured.
-type noSlot struct{}
-
-func (noSlot) Release() error { return nil }
+// republish publishes the proof an earlier run of the job left on the box.
+// ok is false when the engine refused before doing anything, and the job
+// goes back to the gate.
+func (w *Watcher) republish(ctx context.Context, job Job) (Outcome, bool) {
+	log := w.logger()
+	r, err := w.Engine.Republish(ctx, engine.Request{
+		SHA: job.SHA, Event: job.Event, Fork: job.Fork, Ref: job.Ref,
+		Repo: w.Repo, Dir: w.Dir, Pipeline: w.Pipeline, Output: w.Output,
+	})
+	if errors.Is(err, engine.ErrNotRepublishable) {
+		log.Info("proof not republishable; the gate runs instead", "ref", job.Ref,
+			"sha", run.ShortSHA(job.SHA), "why", err)
+		return Outcome{}, false
+	}
+	if err != nil {
+		log.Error("republish failed", "ref", job.Ref, "sha", run.ShortSHA(job.SHA), "err", err)
+	}
+	return Outcome{Job: job, Run: r, Err: err}, true
+}
 
 // Every loops Once until the context is cancelled. The first tick runs
 // immediately: an operator who starts a watcher wants to know now whether it
@@ -402,6 +531,7 @@ func (w *Watcher) Every(ctx context.Context, interval time.Duration, dryRun bool
 	if interval <= 0 {
 		return errors.New("watch: interval must be positive")
 	}
+	w.TickEvery = interval
 	log := w.logger()
 
 	ticker := time.NewTicker(interval)

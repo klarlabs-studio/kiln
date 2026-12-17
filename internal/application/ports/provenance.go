@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"go.klarlabs.de/kiln/internal/domain/config"
 	"go.klarlabs.de/kiln/internal/domain/isolation"
 )
 
@@ -29,6 +30,10 @@ const (
 type ProvenanceResult struct {
 	Decision Decision
 	Reason   string
+	// ProvenCommit is the commit whose proof stands in for the gate, when it
+	// is not the commit asked about: a tree-keyed proof of a commit with the
+	// same tree (#191). Empty for a commit's own note.
+	ProvenCommit string
 }
 
 // ProvenanceVerifier answers whether a commit carries trustworthy provenance.
@@ -47,7 +52,43 @@ func (a AlwaysProvenance) Verify(context.Context, string, string, isolation.Poli
 	if reason == "" {
 		reason = "provenance skip disabled"
 	}
-	return ProvenanceResult{DecisionReprove, reason}
+	return ProvenanceResult{Decision: DecisionReprove, Reason: reason}
+}
+
+// TreeProofs is the proof key `tree`: a box's opt-in (KILN_PROOF_KEY=tree)
+// to let a trusted proof of one commit stand for another commit with the
+// same tree, under the same resolved policy, tools and runner (#191, warden
+// ADR 0010). The usual case is the push to main after an up-to-date merge,
+// whose tree is the pull request head's that the box has just proved.
+//
+// The engine asks it only for a run whose head is trusted. A fork's run never
+// records a tree-scoped proof, never has one reused for it, and is never
+// signed with the box's pinned key.
+type TreeProofs interface {
+	// RunnerID is this box's runner identity for a gate under pipeline and
+	// policy: a hash of the box's configuration, its toolchain and the
+	// environment the gate runs with, which
+	// warden binds into the proof and compares on reuse. An error says why
+	// tree proofs cannot be used for this run, a warden without them say, and
+	// the run is proved under the commit key instead.
+	RunnerID(ctx context.Context, pipeline config.Pipeline, policy isolation.Policy) (string, error)
+	// Verify asks whether a trusted, tree-scoped proof covers sha under
+	// runner. Skipped only when warden accepts one, and then ProvenCommit
+	// names the commit that was proven. Anything else is a reprove.
+	//
+	// exclude names commits whose proofs the caller has ruled out (#216); the
+	// next tree-identical candidate is tried instead. A warden that cannot
+	// exclude answers a non-empty exclude with a reprove, never by ignoring it.
+	Verify(ctx context.Context, repoDir, sha, runner string, exclude []string) ProvenanceResult
+}
+
+// NoteVerifier verifies one exact note object for a commit: signed by a
+// trusted key, for exactly that commit, covering the full scope — what
+// ProvenanceVerifier asks of the box's note, asked of a note named by its
+// object id. Whatever else the box's refs/notes/warden holds, or comes to
+// hold while warden runs, cannot change the answer (#199, #206, #210).
+type NoteVerifier interface {
+	VerifyNote(ctx context.Context, repoDir, sha, note string, policy isolation.Policy) ProvenanceResult
 }
 
 // NotePublication answers whether a commit's warden note has reached the
@@ -65,14 +106,48 @@ type NotePublication interface {
 	Published(ctx context.Context, repoDir, remote, sha string) (bool, error)
 }
 
+// NoteRepublisher publishes a warden note the box already holds, for a gate
+// that passed and whose note did not reach the remote (#193, #188).
+//
+// None of it decides whether the note deserves publishing: the engine asks
+// the ProvenanceVerifier that first, and only for the exact commit.
+type NoteRepublisher interface {
+	// LocalNote is the object id of the box's note for sha, "" when the box
+	// holds none: what a gate's run records, so that a later republish
+	// pushes that note and no other, and what binds a trusted skip to the
+	// note warden verified (#199, #206). A full commit id the box does not
+	// hold has no note either, so reads as "". An error means git could not
+	// answer: sha is not an object name, or the repository is unreadable.
+	LocalNote(ctx context.Context, repoDir, sha string) (string, error)
+	// PushNote publishes note, the box's note for sha, on remote, on top of
+	// the notes the remote already holds for other commits, never forced.
+	// The box no longer holding exactly note for sha is an error; so is a
+	// remote holding another note for sha. A remote already holding note is
+	// success.
+	PushNote(ctx context.Context, repoDir, remote, sha, note string) error
+	// RemoteNoteMatches reports whether remote holds note for sha.
+	// Present-but-different is false.
+	RemoteNoteMatches(ctx context.Context, repoDir, remote, sha, note string) (bool, error)
+	// RemoteNote is the object id of remote's note for sha, "" for none.
+	// The note's object is left in the box's object store, so it can be
+	// verified by id.
+	RemoteNote(ctx context.Context, repoDir, remote, sha string) (string, error)
+	// WardenPostsStatus reports whether the commit's warden configuration
+	// publishes warden's own commit status, which only a warden run that
+	// pushed the note itself posts. Unknown is reported as true.
+	WardenPostsStatus(ctx context.Context, repoDir, sha string) (bool, error)
+}
+
 // ErrProvenanceUnpublished reports a gate that passed but whose note is not on
 // the remote, or could not be confirmed there.
 //
 // Neither the commit's fault nor proof of anything: the change passed, but
 // nobody except this box can verify that it did, and the gate's status was
-// never posted. The run fails so the ledger keeps retrying it, and the retry
-// re-runs the gate, because warden posts its status only from a run in which
-// it published the note.
+// never posted. The run fails so the ledger keeps retrying it. The retry
+// publishes the note the box holds when it is an exact, trusted, full-scope
+// proof under the same inputs (#188); otherwise it re-runs the gate, which is
+// also the only way when warden posts its own status, since warden posts it
+// only from a run in which it published the note.
 var ErrProvenanceUnpublished = errors.New("gate passed, but its provenance note is not on the remote")
 
 // ErrNoRemote reports that the repository has no such remote at all: a local

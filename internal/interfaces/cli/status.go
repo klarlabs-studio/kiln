@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"path/filepath"
 	"time"
@@ -140,7 +141,10 @@ func printStatus(io IO, r *run.Run) {
 	}
 	io.printf("\nphase   %s\n", phaseLabel(r))
 
-	if r.Skipped {
+	switch {
+	case r.ProvenBy != "":
+		io.printf("prove   satisfied by the trusted proof of %s (identical tree; no gate ran)\n", run.ShortSHA(r.ProvenBy))
+	case r.Skipped:
 		io.print("prove   satisfied by a trusted warden note\n")
 	}
 	if r.Digest != "" {
@@ -151,6 +155,20 @@ func printStatus(io IO, r *run.Run) {
 	}
 	if r.Error != "" {
 		io.printf("error   %s\n", r.Error)
+	}
+	if r.Load != nil {
+		whose := "other work on the machine"
+		if r.Load.GateDriven {
+			whose = "the gate's own parallelism"
+		}
+		// Zero is a share that could not be read: a gate that ran at all
+		// used some CPU.
+		share := "unknown"
+		if r.Load.GateShare > 0 {
+			share = fmt.Sprintf("%.0f%%", 100*r.Load.GateShare)
+		}
+		io.printf("load    %.1f per core at the gate's start, peaked at %.1f; the gate's share of the CPU %s (%s)\n",
+			r.Load.Start, r.Load.Peak, share, whose)
 	}
 	io.printf("started %s\n", r.StartedAt.Format(time.RFC3339))
 	if !r.FinishedAt.IsZero() {

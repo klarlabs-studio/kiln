@@ -1,10 +1,12 @@
 package boot
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"go.klarlabs.de/kiln/internal/application/engine"
 	"go.klarlabs.de/kiln/internal/application/ports"
 
 	"go.klarlabs.de/kiln/internal/gittest"
@@ -276,20 +278,44 @@ func TestALocalRemoteNamesNoSource(t *testing.T) {
 	}
 }
 
-// The box's checkout authors the pipeline unless this box's operator opted
-// in (ADR 0005); only then does the engine get a commit source.
-func TestBuildWiresTheCommitPipelineOnlyWhenOptedIn(t *testing.T) {
+// Every box reads its checkout at run start and can read a commit's
+// pipeline; KILN_PIPELINE_FROM and --pipeline decide which runs follow a
+// commit's (ADR 0005, ADR 0009).
+func TestBuildWiresThePipelineSource(t *testing.T) {
 	repo := gittest.New(t)
 	repo.Commit("first", "app.txt", "one\n")
-
-	if deps := build(t, repo.Dir, env(t)); deps.Engine.CommitPipeline != nil {
-		t.Error("a box that did not opt in reads pipelines from commits")
+	named := filepath.Join(t.TempDir(), "box.yaml")
+	if err := os.WriteFile(named, []byte(pipeline), 0o600); err != nil {
+		t.Fatal(err)
 	}
 
-	opted := env(t)
-	opted.PipelineFrom = "commit"
-	if deps := build(t, repo.Dir, opted); deps.Engine.CommitPipeline == nil {
-		t.Error("KILN_PIPELINE_FROM=commit was ignored")
+	cases := []struct {
+		name string
+		from string
+		path string
+		want engine.PipelineSource
+	}{
+		{"default: the watched ref", "", "", engine.PipelineFromWatchedRef},
+		{"operator pins the checkout", "operator", "", engine.PipelineFromCheckout},
+		{"commit opts in", "commit", "", engine.PipelineFromCommit},
+		{"a named file pins it", "", named, engine.PipelineFromCheckout},
+		{"a named file does not undo an opt-in", "commit", named, engine.PipelineFromCommit},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := env(t)
+			e.PipelineFrom = tc.from
+			deps, err := Build(t.Context(), Options{Dir: repo.Dir, PipelinePath: tc.path, Env: &e, Log: obs.Discard()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if deps.Engine.PipelineFrom != tc.want {
+				t.Errorf("PipelineFrom = %v, want %v", deps.Engine.PipelineFrom, tc.want)
+			}
+			if deps.Engine.CommitPipeline == nil || deps.Engine.Checkout == nil {
+				t.Error("the engine cannot read the checkout at run start, or a commit's pipeline")
+			}
+		})
 	}
 }
 

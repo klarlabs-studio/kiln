@@ -338,9 +338,11 @@ var secretMarkers = []string{
 // secretNames are dropped whole, either because they do not match a marker or
 // because they are worth naming for the reader.
 var secretNames = map[string]bool{
-	"GITHUB_TOKEN":        true,
-	"GH_TOKEN":            true,
-	"KILN_TOKEN":          true,
+	"GITHUB_TOKEN": true,
+	"GH_TOKEN":     true,
+	"KILN_TOKEN":   true,
+	// The token a trusted gate's git pushes the note with (#193).
+	"KILN_GIT_TOKEN":      true,
 	"KILN_WEBHOOK_SECRET": true,
 	// The trusted-key list is not itself a secret, but a fork head that can
 	// read it learns exactly which signature to try to forge.
