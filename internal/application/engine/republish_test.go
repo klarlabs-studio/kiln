@@ -214,8 +214,10 @@ func TestOnlyAnExactTrustedProofIsRepublished(t *testing.T) {
 		setup func(*harness, *box) Request
 	}{
 		{"untrusted, unsigned, partial or missing note", func(h *harness, _ *box) Request {
+			// The exact note object is what a republish verifies (#213).
 			h.verdict = ports.ProvenanceResult{Decision: ports.DecisionReprove,
 				Reason: "unverified: the note attests an affected-scope run"}
+			h.noteVerdict = h.verdict
 			return req(t, isolation.EventPullRequest, false, prRef)
 		}},
 		{"changed inputs", func(h *harness, _ *box) Request {
@@ -297,6 +299,13 @@ func (v *countingVerifier) Verify(context.Context, string, string, isolation.Pol
 	return v.result
 }
 
+// VerifyNote counts warden verify of one exact note object, which is what a
+// republish asks (#213).
+func (v *countingVerifier) VerifyNote(context.Context, string, string, string, isolation.Policy) ports.ProvenanceResult {
+	v.calls++
+	return v.result
+}
+
 // Review of #202: warden verify and git run with the box's credentials. A
 // binary or git configuration an untrusted run planted must stop the
 // republish before either runs, as it stops Execute.
@@ -308,7 +317,7 @@ func TestARepublishChecksTheGuardsBeforeRunningAnything(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h, b := unpublished(t)
 			v := &countingVerifier{result: h.verdict}
-			h.engine.Provenance = v
+			h.engine.Provenance, h.engine.NoteVerifier = v, v
 			set(h)
 
 			_, err := h.engine.Republish(t.Context(), req(t, isolation.EventPullRequest, false, prRef))
@@ -338,12 +347,33 @@ func TestANoteChangedSinceTheFailedRunIsNotRepublished(t *testing.T) {
 	}
 }
 
+// #213: the ref-based verify passing says only that the box's notes ref held
+// a trusted note when warden read it. The note republished is the failed run's
+// exact object, so that object is what must verify.
+func TestARepublishRefusesWhenTheExactNoteDoesNotVerify(t *testing.T) {
+	h, b := unpublished(t)
+	h.engine.NoteVerifier = noteVerifierFunc(func(note string) ports.ProvenanceResult {
+		if note == "note-777240e" {
+			return ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: "unsigned note"}
+		}
+		return ports.ProvenanceResult{Decision: ports.DecisionSkipped, Reason: "signed by a trusted key"}
+	})
+
+	_, err := h.engine.Republish(t.Context(), req(t, isolation.EventPullRequest, false, prRef))
+	if !errors.Is(err, ErrNotRepublishable) {
+		t.Fatalf("err = %v, want ErrNotRepublishable", err)
+	}
+	if b.pushes != 0 || b.remote != "" {
+		t.Errorf("pushed %d times", b.pushes)
+	}
+}
+
 // A refusal is recorded on the failed run, so the next tick goes to the gate
 // rather than asking warden verify the same question again.
 func TestARefusalIsRememberedUntilTheGateRunsAgain(t *testing.T) {
 	h, _ := unpublished(t)
 	v := &countingVerifier{result: ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: "untrusted signer"}}
-	h.engine.Provenance = v
+	h.engine.Provenance, h.engine.NoteVerifier = v, v
 
 	if _, err := h.engine.Republish(t.Context(), req(t, isolation.EventPullRequest, false, prRef)); !errors.Is(err, ErrNotRepublishable) {
 		t.Fatalf("err = %v", err)
