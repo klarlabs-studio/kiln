@@ -74,5 +74,8 @@ func (e Env) Validate() error {
 	if err := e.validatePipelineFrom(); err != nil {
 		return err
 	}
+	if err := e.validateProofKey(); err != nil {
+		return err
+	}
 	return e.validateGitHubApp()
 }

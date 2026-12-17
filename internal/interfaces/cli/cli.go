@@ -86,7 +86,7 @@ Usage:
   kiln attest --subject S --commit C    emit provenance for an artifact built elsewhere
   kiln verify <ref> [--key k]           check a published artifact's whole chain
   kiln prune [--dry-run]                reclaim local docker disk for this pipeline
-  kiln signing identity|recipient|init per-repository signing keys (ADR 0008)
+  kiln signing identity|recipient|init per-repository signing keys (ADR 0012)
   kiln mcp serve                        MCP server over stdio
 
 Run flags:
@@ -226,7 +226,8 @@ func report(io IO, err error) int {
 }
 
 // ExitBusy reports that another kiln process holds the repository, or that
-// every machine build slot stayed taken for the whole wait.
+// the machine did not admit the build within the wait: every build slot stayed
+// taken, or the load stayed at or above KILN_ADMIT_LOAD.
 //
 // Distinct from ExitError because it is not a fault: on a cron schedule an
 // overlap is expected, and an operator alerting on failures should not be

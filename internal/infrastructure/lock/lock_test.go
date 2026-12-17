@@ -214,6 +214,10 @@ func TestSubprocessLockHelper(t *testing.T) {
 		t.Skip("helper process entry point")
 	}
 	path := os.Getenv("KILN_LOCK_PATH")
+	if mode == "join" {
+		helperJoin(t, path)
+		return
+	}
 
 	l, err := TryAcquire(path, "helper")
 	if errors.Is(err, ErrBusy) {

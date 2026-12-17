@@ -9,7 +9,7 @@ import (
 // VarSigningIdentity names the keychain item holding the box's age identity.
 const VarSigningIdentity = "KILN_SIGNING_IDENTITY"
 
-// validateRepositoryKey checks a repository signing key (ADR 0008):
+// validateRepositoryKey checks a repository signing key (ADR 0012):
 // KILN_COSIGN_KEY=sops://<path> and KILN_SIGNING_IDENTITY=keychain:<box>,
 // both or neither.
 //

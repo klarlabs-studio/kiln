@@ -14,6 +14,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
@@ -26,6 +27,7 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/envconfig"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 	"go.klarlabs.de/kiln/internal/infrastructure/gitcli"
+	"go.klarlabs.de/kiln/internal/infrastructure/gitcred"
 	"go.klarlabs.de/kiln/internal/infrastructure/gitguard"
 	"go.klarlabs.de/kiln/internal/infrastructure/github"
 	"go.klarlabs.de/kiln/internal/infrastructure/gocache"
@@ -35,6 +37,7 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/prove"
 	"go.klarlabs.de/kiln/internal/infrastructure/provenance"
 	"go.klarlabs.de/kiln/internal/infrastructure/publish"
+	"go.klarlabs.de/kiln/internal/infrastructure/runnerid"
 	"go.klarlabs.de/kiln/internal/infrastructure/service"
 	"go.klarlabs.de/kiln/internal/infrastructure/signingkey"
 	"go.klarlabs.de/kiln/internal/infrastructure/store"
@@ -77,11 +80,16 @@ type Deps struct {
 	Source string
 
 	Runner execx.Runner
-	Store  *store.File
-	GitHub *github.Client
-	Checks ports.Reporter
-	Engine *engine.Engine
-	Log    ports.Logger
+	// GitRunner is Runner for git commands kiln itself runs against the
+	// remote: it gives them, and only them, the box's GitHub token (#193).
+	// Never handed to the prover or tasks: the gate runs repository and
+	// dependency code, which must not hold a token.
+	GitRunner execx.Runner
+	Store     *store.File
+	GitHub    *github.Client
+	Checks    ports.Reporter
+	Engine    *engine.Engine
+	Log       ports.Logger
 
 	// output is where subprocess output goes for requests built from this
 	// graph. Unexported so surfaces read it through Output() rather than
@@ -181,14 +189,17 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		deps.Source = discoverSource(ctx, runner, dir, pipeline.Watch.Remote)
 	}
 	deps.GitHub = buildClient(env, deps.Repo, app, log)
+	deps.GitRunner = gitcred.WithToken(runner, gitToken(env, app))
+	notes := provenance.NewNotes(deps.GitRunner)
 	deps.Checks = buildReporter(deps.GitHub, log)
 
 	// One warden binding serves both roles: deciding whether a re-prove can be
 	// skipped, and carrying warden's verdict onto the artifact.
 	wardenProvenance := provenance.NewWarden(runner, env.Warden, env.TrustedKeys)
 
+	prover := buildProver(env, runner)
 	deps.Engine = engine.New(engine.Engine{
-		Prover:           buildProver(env, runner),
+		Prover:           prover,
 		Publisher:        buildPublisher(env, runner, log),
 		ReleasePublisher: buildReleasePublisher(ctx, env, runner, deps.GitHub, log),
 		KilnVersion:      version.Version,
@@ -198,13 +209,24 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		// held against the commit (ports.ErrOversubscribed).
 		Load:             loadavg.System{},
 		OversubscribedAt: env.OversubscribedLoad,
-		Provenance:       wardenProvenance,
-		SourceAttester:   wardenProvenance,
+		// What the gate's own process tree used, so a gate that loads the
+		// machine by itself is told apart from one that ran beside other
+		// work (#211).
+		GateCPU:        loadavg.Children{},
+		Provenance:     wardenProvenance,
+		SourceAttester: wardenProvenance,
 		// A passing gate counts once its note is on the remote: warden exits 0
 		// when its notes push fails, and never posts its status then (#79).
-		Notes:     provenance.NewNotes(runner),
-		Tasks:     buildTasks(env, runner),
-		Worktrees: worktree.NewTrees(runner),
+		Notes: notes,
+		// Kiln publishes the note itself when warden's push, which holds no
+		// kiln token, fails (#193), and republishes one whose push failed
+		// without running its gate again (#188).
+		Republisher: notes,
+		// Every note kiln publishes or accepts is verified as that exact
+		// object first (#206, #210).
+		NoteVerifier: wardenProvenance,
+		Tasks:        buildTasks(env, runner),
+		Worktrees:    worktree.NewTrees(runner),
 		// A run without secrets is watched for git configuration it plants
 		// in the shared clone or the user's config; a trusted run refuses
 		// to start on any it left (#141).
@@ -219,21 +241,56 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		Store:     deps.Store,
 		Log:       log,
 	})
-	if env.PipelineFromCommit() {
-		// Opt-in, per box, and said at every boot: from here on a commit
-		// that is not from a fork chooses its own routing, services, tasks
-		// and publish targets, under this box's credentials (ADR 0005).
-		deps.Engine.CommitPipeline = pipelinefile.AtCommit{Runner: runner}
-		log.Warn("KILN_PIPELINE_FROM=commit: runs follow the .kiln.yaml of the commit being built, "+
-			"not this checkout; forks still get this checkout's",
-			"dir", deps.Dir, "adr", "docs/adr/0005-the-box-checkout-authors-the-pipeline.md")
+	if env.TreeProofs() {
+		// Opt-in, per box, never per pipeline (#191, warden ADR 0010).
+		deps.Engine.TreeProofs = buildTreeProofs(env, runner, prover)
+		log.Info("KILN_PROOF_KEY=tree: a trusted proof of an identical tree, policy, toolchain and runner "+
+			"stands in for the gate", "trusted_keys", len(env.TrustedKeys))
 	}
+	wirePipelineSource(deps.Engine, env, runner, opts.PipelinePath, log, deps.Dir)
 
 	// The engine does not know about Options.Output; surfaces attach it per
 	// request. Recording it here keeps the plumbing in one place.
 	deps.output = opts.Output
 
 	return deps, nil
+}
+
+// wirePipelineSource decides which runs follow their own commit's
+// pipeline (ADR 0005, ADR 0009). Every engine reads the box checkout when a
+// run starts, not when this process did (#218). A pipeline the operator
+// named with --pipeline pins every run to that file, unless the box opted
+// in to commit pipelines outright.
+func wirePipelineSource(
+	eng *engine.Engine, env envconfig.Env, runner execx.Runner, named string, log ports.Logger, dir string,
+) {
+	eng.Checkout = pipelinefile.Checkout{Runner: runner, Path: named}
+	eng.CommitPipeline = pipelinefile.AtCommit{Runner: runner}
+	switch {
+	case env.PipelineFromCommit():
+		// Said at every boot: from here on a commit that is not from a
+		// fork chooses its own routing, services, tasks and publish
+		// targets, under this box's credentials (ADR 0005).
+		eng.PipelineFrom = engine.PipelineFromCommit
+		log.Warn("KILN_PIPELINE_FROM=commit: runs follow the .kiln.yaml of the commit being built, "+
+			"not this checkout; forks still get this checkout's",
+			"dir", dir, "adr", "docs/adr/0005-the-box-checkout-authors-the-pipeline.md")
+	case env.PipelineFromOperator() || named != "":
+		eng.PipelineFrom = engine.PipelineFromCheckout
+	default:
+		eng.PipelineFrom = engine.PipelineFromWatchedRef
+	}
+}
+
+// gitToken is the box's GitHub token for kiln's own git (#193): a GitHub App
+// installation token, renewed as it nears its hour, or the stored or
+// exported token. Empty when the box holds neither.
+func gitToken(env envconfig.Env, app *github.AppTokens) func(context.Context) (string, error) {
+	if app != nil {
+		return app.Token
+	}
+	token := env.Token
+	return func(context.Context) (string, error) { return token, nil }
 }
 
 // Output is where subprocess output should be streamed for requests built
@@ -387,6 +444,21 @@ func buildProver(env envconfig.Env, runner execx.Runner) *prove.Warden {
 	return p
 }
 
+// buildTreeProofs binds the tree key to the box: its warden, its pinned
+// keys, and a runner identity over the environment the prover gives a gate,
+// so the identity describes exactly what the gate runs with.
+func buildTreeProofs(env envconfig.Env, runner execx.Runner, prover *prove.Warden) *provenance.Tree {
+	return provenance.NewTree(runner, env.Warden, env.TrustedKeys, runnerid.Identity{
+		KilnVersion: version.Version,
+		Platform:    runtime.GOOS + "/" + runtime.GOARCH,
+		Warden:      env.Warden,
+		Nox:         env.Nox,
+		Tools:       runnerid.DefaultTools,
+		Environ:     prover.GateEnviron,
+		LookPath:    runner.LookPath,
+	})
+}
+
 func buildTasks(env envconfig.Env, runner execx.Runner) *task.Runner {
 	t := task.New(runner)
 	t.GoCache = env.GoCache
@@ -439,7 +511,7 @@ func buildReleasePublisher(
 	}
 	g.SigningKey = env.CosignKey
 	if signingkey.IsSopsRef(env.CosignKey) {
-		// Never handed to goreleaser (ADR 0008, S7): the release refuses.
+		// Never handed to goreleaser (ADR 0012, S7): the release refuses.
 		g.SigningKey, g.RepositoryKey = "", true
 	}
 	g.SigningConfig = env.CosignSigningConfig

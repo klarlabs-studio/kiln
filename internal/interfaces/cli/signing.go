@@ -33,7 +33,7 @@ const signingUsage = `usage:
 // pubPath is where init writes the public key, beside the encrypted one.
 var pubPath = filepath.Join(filepath.Dir(signingkey.DefaultPath), "cosign.pub")
 
-// runSigning dispatches `kiln signing <verb>` (ADR 0008).
+// runSigning dispatches `kiln signing <verb>` (ADR 0012).
 //
 // Nothing here prints, logs or writes key material: not the age identity,
 // which goes from memory to the keychain on stdin; not the cosign private key,

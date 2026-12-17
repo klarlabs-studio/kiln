@@ -98,6 +98,10 @@ depends on whose failure it was:
   retried as soon as kiln, a tool version or the pipeline changes, and
   otherwise once a day. Re-running it unchanged would only repeat the verdict.
   Push a fix, or change what it depends on, to retry it sooner.
+- **The gate's own load** is 3 inconclusive runs in a row in which the gate's
+  own processes used most of the machine's CPU. It waits for the commit or its
+  inputs to change, and otherwise is retried once a day. See
+  [the gate oversubscribes the machine by itself](#inconclusive-the-gate-oversubscribes-the-machine-by-itself).
 
 A task that does not apply to the commit — an old pull request that predates
 the script the task runs, see [`tasks`](configuration.md#tasks) — is not a run
@@ -200,7 +204,7 @@ Runs nothing, prints the job list. Safe even on a box with no gate installed.
 | 3 | configuration or toolchain — a broken machine |
 | 64 | usage |
 | 69 | the box cannot build right now — too little free disk |
-| 75 | another kiln holds this repository, or every build slot stayed taken (`kiln run`) |
+| 75 | another kiln holds this repository, or the machine did not admit the build within the wait: every build slot stayed taken, or the load stayed high (`kiln run`) |
 
 2 and 3 are separated on purpose: 2 needs a developer to fix their code, 3
 needs an operator to fix a machine. Alert on 3 and 69.
@@ -240,11 +244,78 @@ So builds also take a **machine build slot**. `KILN_MAX_PARALLEL` (default
 repository lock it is released by the kernel when a build dies however it
 dies. A slot is held around the build only — fetching and discovery are free.
 
+Builds waiting to start wait **in line**, across every repository and process
+of the user: one file per place in `<slot dir>/queue`, numbered by a counter
+kept there (not the clock, so a clock stepped back cannot let a newcomer in
+ahead). Only the build at the head of the line takes a slot; a build that joins
+later, or happens to look the moment a slot frees, does not start ahead of one
+that has waited.
+
+The line is ordered by priority first, then by place:
+
+- **The default branch and release tags go ahead of pull requests.** Every
+  pull request is measured against the default branch, and tags ship.
+- **A place belongs to a revision of a ref, not to the process waiting in it.**
+  A build whose wait runs out, a job a tick defers without waiting, or a box
+  stopped or killed while it waits keeps its place as a *reservation*. The
+  next time that ref asks, it takes the same place again instead of joining at
+  the back. A reservation only says where its ref stands: nobody waits
+  behind it, except the box that just built (see *Boxes take turns*). A
+  reservation nobody comes back for is dropped after 24 hours.
+- **Only the current head of a ref is built.** A newer revision of a ref takes
+  over the older one's place. If the older one is still waiting, for example
+  in a second checkout of the same repository, it leaves the line unbuilt.
+  Nothing is recorded for it (`skip ... superseded` in the tick's output).
+  "Newer" is the ref's history, never the order processes asked in:
+  - The same revision asking again, from another checkout or another tick,
+    supersedes nothing.
+  - A revision older than the one in line yields to it at once. This covers a
+    box that fetched before a push, or `kiln run --sha` of an older commit.
+  - A box's tick is authoritative about the ref it just fetched. If nobody is
+    waiting in the ref's place, and it is only a reservation, the fetched head
+    takes it even when it is older. That way a pull request rewound with
+    `reset --hard HEAD~1` and force-pushed is built at once instead of after
+    the reservation's 24 hours.
+  - A box's tick settles a force-push in favour of the head it just fetched,
+    unless the revision in line is one its checkout has never fetched.
+  - A run asked for by hand never displaces an unrelated revision.
+  - A tick that only reserves, because the machine was already full, never
+    displaces a build waiting in line. That build starts.
+- **Boxes take turns.** When one of a repository's builds starts, that
+  repository becomes the box that just built. Until another repository's
+  build starts, its next build goes behind every other box's place of the
+  same priority, whatever the numbers say. It also waits for another box's
+  reservation while that box is due back: a box that found the machine full
+  and will ask again at its next tick. A box installed by `kiln box install`
+  knows its interval (`KILN_TICK_EVERY`), and its reservation says when its
+  next tick is due. That time and 5 minutes of slack are waited for, never
+  more than 35 minutes after the reservation was kept. A reservation from a
+  box that does not know its interval is waited for 20 minutes after it was
+  kept. So a box with a backlog of pull requests builds one, then lets the
+  boxes that waited during it go first, even if they were between ticks when
+  the slot freed (#217). The default branch still goes ahead of another box's
+  pull requests, and no other build waits for a reservation. See
+  [ADR 0010](adr/0010-boxes-take-turns-for-the-build-slot.md).
+
+A tick reports each deferred job that kept its place as `queued`, with how many
+places are ahead of it. A job that could not keep one is reported as `defer`.
+
+Every operation on the line holds its lock for a directory read and a few
+renames. A process stopped while holding it (`SIGSTOP`, a suspended laptop)
+delays the others by at most 10 seconds: a join then fails the tick loudly. A
+build that already has its slot starts anyway, and a box that gives its place
+up stops waiting in it either way.
+
+Upgrade every box sharing a slot directory together. The release before this
+one names its places by bare number and does not see this release's places.
+While both run, a box not yet upgraded can start ahead of the upgraded ones,
+which still wait behind it. Neither removes the other's places.
+
 | Caller | Every slot taken |
 |---|---|
-| `kiln watch` / `poll` | waits up to 15 minutes for one, then **defers** the job: exit 0, `defer` in the output, nothing written to the ledger, so the commit is neither blamed nor backed off and the next tick builds it. Remaining jobs in the tick are deferred without waiting again. |
-| `kiln run` | waits up to 15 minutes, then refuses, exit 75, naming the holders |
-| `kilnd`, MCP | not limited |
+| `kiln watch` / `poll` | waits in line up to 15 minutes, then **defers** the job, keeping its place: exit 0, `queued` in the output, nothing written to the ledger, so the commit is neither blamed nor backed off and the next tick builds it from the same place. Remaining jobs in the tick take their places without waiting again. |
+| `kiln run`, MCP `kiln_run` | waits in line up to 15 minutes, then refuses, exit 75, naming the holders or the build first in line |
+| `kilnd` | not limited |
 
 Every process sharing the limit must agree on `KILN_MAX_PARALLEL` and the slot
 directory: a kiln with `KILN_MAX_PARALLEL=2` uses slots 0 and 1, one with `1`
@@ -259,24 +330,32 @@ competes with the gate. Admission and the inconclusive verdict are for that.
 
 ### Admission: waiting for the machine's load
 
-With its slot in hand, a `kiln watch` / `poll` build reads the machine's
-one-minute load per core before the gate starts. At or above
-`KILN_ADMIT_LOAD` (default `2`; `0` turns admission off) it waits, reading the
-load every 15 seconds, for up to `KILN_ADMIT_WAIT` (default `10m`; `0` defers
-at once). The box log says so before it waits (`waiting for the machine load to
-drop`, with the load, the threshold and the bound) and again when it starts
-(`machine load dropped; starting`, with how long it waited).
+At the head of the line and **before it takes a slot**, a `kiln watch` /
+`poll` build, a `kiln run` and an MCP `kiln_run` read the machine's one-minute
+load per core. At or above `KILN_ADMIT_LOAD` (default `2`; `0` turns admission
+off) the build waits, keeping its place in line and holding no slot, for up to
+`KILN_ADMIT_WAIT` (default `10m`; `0` defers at once). The log says so before it
+waits (`waiting for the machine load to drop`, with the load, the threshold and
+the bound) and again when it starts (`machine load dropped; starting`, with how
+long it waited).
 
-If the load is still high at the end, the build gives back its slot and is
+If the load is still high at the end, the build leaves the line and is
 **deferred** exactly like a full machine: exit 0, `defer` in the output,
 nothing in the ledger, the rest of the tick deferred without waiting again,
-and the next tick tries again. The 10-minute bound plus the 15-minute slot
-wait keeps a tick inside the half-hour box interval.
+and the next tick tries again; `kiln run` exits 75. The 10-minute bound plus
+the 15-minute wait for a turn keeps a tick inside the half-hour box interval.
 
-The box waits holding its slot, so the boxes on a machine do not all queue for
-the same dip in load and start together. A load kiln cannot read (a platform
-other than macOS or Linux) admits the build. `kiln run`, `kilnd`, MCP and
-scheduled tasks are not held: an operator who asked for a run by name gets it.
+A high load while a slot is held counts as waiting for the slot, not for the
+load: the running build is most likely what loads the machine. Only a high load
+with a slot free counts against `KILN_ADMIT_WAIT`, and a build deferred for it
+says `machine load`. That holds for the builds further back in line too.
+
+The waiting build holds its turn, not a slot. Before #182 it waited with the
+slot in hand, and one box waiting out load from work that was not kiln's held
+the machine's only slot for 2h29m while fourteen boxes waited behind it. The
+line is what keeps the boxes from all starting together on the same dip in
+load: only its head may start. A load kiln cannot read (a platform other than
+macOS or Linux) admits the build. `kilnd` and scheduled tasks are not held.
 
 The start threshold sits below `KILN_OVERSUBSCRIBED_LOAD` (default `3`), so a
 gate that starts has headroom before its result would stop counting. Admission
@@ -332,6 +411,26 @@ Three things the installer handles that are easy to get wrong on your own:
   dialog unless the reading binary is on the item's access list. `kiln login`
   puts it there, so the tick does not hang behind a window nobody is looking
   at.
+- **The proof push.** After a passing gate, warden pushes its signed note to
+  `refs/notes/warden`. Under launchd an SSH remote whose key has a passphrase
+  works only while the login agent holds the key, and a box whose push fails
+  reruns the whole gate to try again
+  ([#193](https://github.com/klarlabs-studio/kiln/issues/193)). So
+  `box install` moves a `git@github.com:` remote (the pipeline's
+  `watch.remote`, `origin` by default; fetch and push URL) to HTTPS, and fails
+  if git still pushes over SSH afterwards (a global `url.….insteadOf`).
+  Kiln's own git reaches it with kiln's token: the one `kiln login` stored,
+  `GITHUB_TOKEN`, or a GitHub App installation token. The token is given to
+  those git commands only, in their own environment with a credential helper;
+  it is never in kiln's process environment, so no gate step, dependency
+  script or task sees it. Warden's push keeps using your own credentials; when
+  it fails, kiln pushes the note warden wrote in that run itself, on top of the
+  remote's notes and never forced, and confirms the remote holds it. Not where
+  the commit's `.warden.yaml` turns on warden's own `status:`, which warden
+  posts only after pushing the note itself. `--keep-ssh` leaves an SSH remote
+  alone, for a deploy key without a passphrase. `kiln doctor` dry-runs kiln's
+  push with no terminal and no agent, and flags a remote only the agent gets
+  through.
 
 ### Is a box worth it?
 
@@ -438,9 +537,9 @@ runs in one afternoon, the first time this ran for real.
 ### What the token needs
 
 `kiln login` prints this and links a pre-filled form, so it is here only for
-reference: **Commit statuses: write**, **Contents: read** (write if a task
-opens pull requests), **Pull requests: write** for the same, **Metadata:
-read**. Scope it to the repositories kiln watches, and give kiln its own token
+reference: **Commit statuses: write**, **Contents: write** (the proof note is
+a git push over HTTPS, and a task's pull request a branch push), **Pull
+requests: write** for tasks, **Metadata: read**. Scope it to the repositories kiln watches, and give kiln its own token
 rather than your personal one — it runs unattended and executes
 repository-authored commands.
 
@@ -948,12 +1047,53 @@ Only a gate *rejection* changes. A pass under load is still a pass: load makes
 a sound change miss a deadline, not an unsound one pass. A gate that could not
 run, or timed out, keeps its own cause.
 
+Kiln also records the load when the gate started and the gate's own share of
+the CPU, and `kiln status` shows them. Load from other work, whether there at
+the start or arriving later, is retried however often it happens.
+
 If the check keeps coming back inconclusive, something on the box is
 persistently using more CPU than it has. Find it (`top -o cpu`), move it, or
 lower its parallelism. Raising `KILN_OVERSUBSCRIBED_LOAD` hides the problem
-without fixing it, and `0` turns the check off. A commit whose own gate drives
-the load past the threshold is retried each hour, and stays red throughout, so
-nothing merges on it; the box log shows the peak each time.
+without fixing it, and `0` turns the check off. If that something is the gate
+itself, see the next section.
+
+## Inconclusive: the gate oversubscribes the machine by itself
+
+**`Kiln / Prove` fails with "gate inconclusive: the gate oversubscribes the
+machine by itself", and the box log says `not retrying`.** In 3 runs in a row
+of the same commit, under the same kiln, tools and pipeline, the gate failed
+while the load was at or above `KILN_OVERSUBSCRIBED_LOAD`. Each time the
+machine was below it when the gate started, and the gate's own processes used
+at least half of the machine's CPU while it ran. Kiln reads that from the CPU
+time of the gate's finished process tree. The load is the gate's own, so a
+retry recreates it. The watch loop holds the commit for a day instead of
+retrying it every hour, and `kiln watch` prints `stop` for it each tick.
+`kiln status` shows the load and the gate's share of the CPU. `kiln doctor`
+lists the held-back heads. It judges them with its own environment's tool
+versions, so run it the way the box runs, or a different PATH can make it list
+too much or too little.
+
+lexora's gate ran 20 times in 7 hours this way before this rule (#211):
+`parallel: true` with an uncapped `go test -race ./...`, golangci-lint, nox,
+`npm run check` and govulncheck took a 10-core Mac to 3.1–8.7 per core.
+
+The check stays red: an inconclusive result is never a pass. To fix it, cap
+the gate's parallelism in the repository and push:
+
+- Go: `GOMAXPROCS=2` and `go test -p 2` (lexora#62 did this).
+- A JavaScript test runner: its worker count (for example `--maxWorkers`).
+- warden: `parallel: false`, so the gate's steps run one at a time.
+
+A new commit is gated again; so is the same commit once kiln, a tool version
+or the pipeline changes, and once a day in case the reading was wrong. To
+retry the commit as it is now, run `kiln run --ref <ref>` on the box. That is
+the owner's retry and does not consult the bound.
+
+Load from other work is not counted, even when it arrives after the gate
+started: a gate that ran beside it got only a small part of the CPU. A run
+like that, or any other result in between, starts the count again. Kiln
+reads the CPU of everything it ran, not only the gate. One build slot per
+machine (`KILN_MAX_PARALLEL=1`) keeps that to the gate.
 
 ## Provenance not published
 
@@ -966,14 +1106,44 @@ as built and the pull request waited forever on a status nobody would post
 
 Kiln now confirms the note is on the remote before a trusted run counts —
 branch pushes, tags and same-repository pull requests; forks publish nothing.
-When it is not, the run fails with the reason, `kiln watch` prints `wait` with
-the retry time, and the box retries on its usual backoff (15 minutes, doubling
-to hourly). The retry re-runs the gate rather than trusting the local note,
-because warden posts `warden/gate` only from a run in which it published the
-note itself. Nothing needs posting by hand.
+When it is not, the run fails with the reason, and the next tick retries it.
+
+**The retry publishes the proof the box already holds, without the gate
+([#188](https://github.com/klarlabs-studio/kiln/issues/188)),** when all of
+these hold. Otherwise the gate runs again on the usual backoff (15 minutes,
+doubling to hourly):
+
+- the run is trusted and proves only (no artifacts or tasks on that event);
+- kiln, its tools and the pipeline are unchanged since the gate ran;
+- the failed run recorded the object id of the note its gate wrote, and the
+  box still holds exactly that note: a note rewritten since, by an older or
+  newer gate, is not pushed;
+- `warden verify --require-signed --key <KILN_TRUSTED_KEYS>` accepts the box's
+  note for that exact commit: signed by a pinned key, full scope, not an
+  external or affected-scope note;
+- the commit's `.warden.yaml` does not turn on warden's own `status:`, which
+  warden posts only from a run in which it published the note itself. A config
+  that `extends:` another without saying is treated as posting.
+
+The tool and git guards run before any of the checks that execute warden or
+git, as for a gate. A refusal is recorded on the failed run
+(`republish_refused`), so the next tick runs the gate on its backoff instead of
+asking again. The republish takes no build slot and is bounded to two minutes. It fetches the
+remote's notes, adds this commit's note on top in a scratch ref
+(`refs/notes/kiln-republish`) and pushes that as a fast-forward, never forced.
+The box's own `refs/notes/warden` is not rewritten. It then reads the remote's
+notes again and posts `Kiln / Prove` only once the remote holds the very note
+the box verified. `kiln watch` prints `publish` for it, and the run is recorded
+with `"republished": true`. A remote holding a different note for the commit
+fails the run visibly (see below). If the box dies after the push and before
+the status, the next tick finds the note already there and posts.
+
+Every run records `timing` in the ledger: `queue` (waiting for a build slot and
+the machine's load), `gate`, and `publication` (pushing or confirming the note).
 
 A transient failure (a network blip, an SSH host-key prompt) heals on the next
-retry. One that keeps failing with a non-fast-forward or "the remote holds a
+retry. `Permission denied (publickey)` that comes and goes is the SSH agent: see
+[Moving an existing box off SSH](#moving-an-existing-box-off-ssh). One that keeps failing with a non-fast-forward or "the remote holds a
 different note for a commit this run also attested" means the box and the
 remote hold two notes for the same commit — a developer's push and a box
 re-prove, say. warden deliberately refuses to pick one. Reconcile in the box's
@@ -993,6 +1163,22 @@ git update-ref -d refs/notes/warden-incoming
 The next retry completes; `kiln run --ref refs/pull/N/head` does it now. A
 `kiln run` in a checkout with no remote at all is not affected: there is
 nowhere to publish to, and kiln logs that the note stays local.
+
+### Moving an existing box off SSH
+
+A box installed before #193 keeps the remote it was cloned with. Check it,
+and move it once, from its own clone:
+
+```sh
+kiln doctor                    # "proof publication" dry-runs the notes push
+kiln box install               # moves git@github.com: to HTTPS
+kiln doctor                    # the push now needs no agent
+```
+
+Install with the same flags and shell environment the box was installed with:
+it rewrites the unit as well. To stay on SSH, give the box a key without a
+passphrase (`git config core.sshCommand "ssh -i ~/.ssh/kiln-box"`, a deploy key
+with write access) and install with `--keep-ssh`.
 
 ## Troubleshooting
 

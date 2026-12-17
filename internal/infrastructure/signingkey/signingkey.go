@@ -1,6 +1,6 @@
 // Package signingkey opens a repository's cosign key: SOPS-encrypted in the
 // repository, decrypted with the box's age identity from the keychain, and
-// handed to cosign through a pipe (ADR 0008).
+// handed to cosign through a pipe (ADR 0012).
 //
 // What never happens here, and the tests hold it to: the identity or the
 // decrypted key in an environment variable, in a file, in a string that could
@@ -117,7 +117,7 @@ type IdentitySource interface {
 // KeychainService/Account.
 //
 // Through /usr/bin/security, which is therefore on the item's access list;
-// see ADR 0008 finding S3 for what that means on a box whose builds run as
+// see ADR 0012 finding S3 for what that means on a box whose builds run as
 // the same user.
 type Keychain struct {
 	Runner  execx.Runner
@@ -151,7 +151,7 @@ func (k *Keychain) Identity(ctx context.Context) ([]age.Identity, error) {
 // replace is set: every key encrypted to the old one becomes unreadable.
 //
 // The item trusts /usr/bin/security, which is how Identity reads it
-// unattended. That also lets every process of this user read it (ADR 0008,
+// unattended. That also lets every process of this user read it (ADR 0012,
 // S3).
 func (k *Keychain) Store(ctx context.Context, identity []byte, replace bool) error {
 	if !replace {

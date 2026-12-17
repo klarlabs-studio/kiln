@@ -71,7 +71,8 @@ func runRun(ctx context.Context, args []string, io IO) error {
 	holder := "kiln run " + deps.Dir + " --sha " + run.ShortSHA(resolved)
 	return withRepoLock(deps.Dir, "kiln run --sha "+run.ShortSHA(resolved), busyRefusal,
 		func() error {
-			return withBuildSlot(ctx, deps, holder, func() error {
+			entry := handEntry(ctx, deps, holder, defaultRef(*ref, parsedEvent, prNum), resolved, parsedEvent)
+			return withBuildSlot(ctx, deps, entry, func() error {
 				return executeRun(ctx, deps, io, parsedEvent, resolved,
 					resolveFork(ctx, deps, parsedEvent, *fork, prNum),
 					defaultRef(*ref, parsedEvent, prNum))
@@ -224,7 +225,10 @@ func printRun(io IO, r *run.Run) {
 	}
 	io.printf("\nphase   %s\n", r.Phase)
 
-	if r.Skipped {
+	switch {
+	case r.ProvenBy != "":
+		io.printf("prove   satisfied by the trusted proof of %s (identical tree; no gate ran)\n", run.ShortSHA(r.ProvenBy))
+	case r.Skipped:
 		io.print("prove   satisfied by a trusted warden note\n")
 	}
 	if r.Digest != "" {

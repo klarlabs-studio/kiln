@@ -9,12 +9,17 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
+	"go.klarlabs.de/kiln/internal/application/engine"
 	"go.klarlabs.de/kiln/internal/application/ports"
+	"go.klarlabs.de/kiln/internal/infrastructure/gitcred"
 	"go.klarlabs.de/kiln/internal/infrastructure/github"
+	"go.klarlabs.de/kiln/internal/infrastructure/provenance"
 
 	"go.klarlabs.de/kiln/internal/boot"
 	"go.klarlabs.de/kiln/internal/domain/config"
+	"go.klarlabs.de/kiln/internal/domain/run"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 	"go.klarlabs.de/kiln/internal/infrastructure/policyfile"
 	"go.klarlabs.de/kiln/internal/infrastructure/publish"
@@ -25,7 +30,7 @@ import (
 // runDoctor validates without executing.
 //
 // The point of doctor is that it is safe: it runs no gate, builds no image and
-// pushes nothing, so an operator can run it on a production box at any time.
+// pushes nothing (its one push is a dry run), so an operator can run it on a production box at any time.
 // Everything it reports is something that would otherwise be discovered
 // halfway through a real run, when a worktree is already checked out and a
 // registry is already half-written.
@@ -123,6 +128,9 @@ func (r *doctorReport) collect(ctx context.Context, deps *boot.Deps, sha, ref st
 
 	r.section("pipeline")
 	r.checkGate(deps)
+	if deps.Store != nil && deps.Engine != nil {
+		r.checkGateLoad(deps.Store, deps.Engine.Inputs(deps.Pipeline), time.Now())
+	}
 	r.checkPipeline(deps)
 
 	if !r.configOnly {
@@ -131,6 +139,9 @@ func (r *doctorReport) collect(ctx context.Context, deps *boot.Deps, sha, ref st
 
 		r.section("credentials")
 		r.checkCredentials(ctx, deps)
+
+		r.section("proof publication")
+		r.checkNotesPush(ctx, deps)
 	}
 
 	if len(deps.Pipeline.Publish) > 0 {
@@ -216,6 +227,21 @@ func (r *doctorReport) checkGate(deps *boot.Deps) {
 	}
 	r.warn("no .warden.yaml: the gate runs only warden's built-in credential scan, so a green " +
 		"Kiln / Prove means no tests ran — `warden init` writes one for this repository")
+}
+
+// checkGateLoad warns about commits the watch loop stopped retrying because
+// their gate took a quiet machine past KILN_OVERSUBSCRIBED_LOAD by itself, run
+// after run (#211). The fix is in the gate, so it belongs beside the gate.
+func (r *doctorReport) checkGateLoad(ledger ports.Ledger, inputs string, now time.Time) {
+	for _, stopped := range engine.StoppedBySelfLoad(ledger, inputs, now) {
+		r.warn("gate oversubscribes the machine by itself: %s %s came back inconclusive %d times in a row "+
+			"(peak load %.1f per core, the gate's own processes %.0f%% of the CPU), so kiln retries it only "+
+			"once a day; cap the gate's parallelism (GOMAXPROCS, go test -p, a test runner's workers, or "+
+			"parallel: false) and push, or retry it with kiln run --ref %s (judged with this shell's tool "+
+			"versions; the box's PATH may differ)",
+			truncateRef(stopped.Ref), run.ShortSHA(stopped.SHA), engine.SelfOversubscribedLimit,
+			stopped.Load.Peak, 100*stopped.Load.GateShare, stopped.Ref)
+	}
 }
 
 func (r *doctorReport) checkPipeline(deps *boot.Deps) {
@@ -408,7 +434,7 @@ func (r *doctorReport) checkSigningMode(ctx context.Context, deps *boot.Deps) {
 				"(the passphrase comes from the secret's own cosign.password field, " +
 				"not COSIGN_PASSWORD)")
 			// But a credential to the cluster does, and every trusted build
-			// step inherits it (ADR 0008, S1).
+			// step inherits it (ADR 0012, S1).
 			r.warn("k8s:// means this box holds a credential to the cluster the secret is in, "+
 				"which every push and tag build step inherits: sign with a repository key instead "+
 				"(KILN_COSIGN_KEY=sops://%s, `kiln signing init`)", signingkey.DefaultPath)
@@ -422,7 +448,7 @@ func (r *doctorReport) checkSigningMode(ctx context.Context, deps *boot.Deps) {
 	r.warnIfNoCosignPassword()
 }
 
-// checkRepositoryKey reports a sops:// key (ADR 0008): the identity item is
+// checkRepositoryKey reports a sops:// key (ADR 0012): the identity item is
 // there and the encrypted key is committed at HEAD. Nothing is decrypted;
 // the identity's attributes are read, never its value.
 func (r *doctorReport) checkRepositoryKey(ctx context.Context, deps *boot.Deps) {
@@ -445,7 +471,7 @@ func (r *doctorReport) checkRepositoryKey(ctx context.Context, deps *boot.Deps) 
 	}
 	if slices.ContainsFunc(deps.Pipeline.Publish, func(a config.Artifact) bool { return a.Kind == config.KindBinaries }) {
 		r.fail("a binaries artifact is never signed with a repository key: goreleaser runs the " +
-			"repository's hooks where it signs (ADR 0008); the release would be refused")
+			"repository's hooks where it signs (ADR 0012); the release would be refused")
 	}
 }
 
@@ -453,7 +479,7 @@ func (r *doctorReport) checkRepositoryKey(ctx context.Context, deps *boot.Deps) 
 //
 // Only RollOps touches the cluster. A KUBECONFIG in a box's environment is
 // inherited by every push and tag build step, and on macOS any step can read
-// the file it names (ADR 0008, S1).
+// the file it names (ADR 0012, S1).
 func (r *doctorReport) checkClusterCredential() {
 	v := os.Getenv("KUBECONFIG")
 	if v == "" {
@@ -576,6 +602,38 @@ func (r *doctorReport) checkCredentials(ctx context.Context, deps *boot.Deps) {
 	} else {
 		r.ok("%d trusted signing key(s) pinned: a matching warden note may skip the re-prove",
 			len(deps.Env.TrustedKeys))
+	}
+}
+
+// checkNotesPush dry-runs the push warden makes after a passing gate, the way
+// a scheduled box makes it: no terminal, no SSH agent (#193).
+//
+// The one check here that contacts a remote, because nothing short of the
+// push answers it: a passphrase-protected key works from the operator's
+// shell, where the agent holds it, and fails under launchd, where the agent
+// may not. Each such failure cost a box a full gate rerun. A dry run writes
+// nothing to the remote.
+func (r *doctorReport) checkNotesPush(ctx context.Context, deps *boot.Deps) {
+	remote := deps.Pipeline.Watch.Remote
+	if remote == "" {
+		remote = "origin"
+	}
+	res := gitcred.Probe(ctx, deps.GitRunner, deps.Dir, remote)
+	const remedy = "`kiln box install` moves a github.com SSH remote to HTTPS with kiln's token; " +
+		"or give the box a deploy key without a passphrase (core.sshCommand)"
+	switch res.Verdict {
+	case gitcred.ProbeOK:
+		r.ok("%s accepts a dry-run push of %s with no terminal and no SSH agent (%s)",
+			remote, provenance.NotesRef, res.Transport)
+	case gitcred.ProbeNoRemote:
+		r.note("no remote %q: a gate's note stays on this box", remote)
+	case gitcred.ProbeNeedsAgent:
+		r.warn("%s (%s) accepts a push of %s only through this shell's SSH agent: a scheduled box "+
+			"may not have it, and then passes its gate and cannot publish the proof. %s",
+			remote, gitcred.RedactURL(res.URL), provenance.NotesRef, remedy)
+	default:
+		r.fail("%s (%s) refused a dry-run push of %s with no terminal and no SSH agent: %s. %s",
+			remote, gitcred.RedactURL(res.URL), provenance.NotesRef, res.Detail, remedy)
 	}
 }
 

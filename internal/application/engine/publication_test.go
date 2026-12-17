@@ -13,12 +13,16 @@ import (
 	"go.klarlabs.de/kiln/internal/domain/run"
 )
 
-// remoteNotes is a scripted answer to "has the note reached the remote".
+// remoteNotes is a scripted answer to "has the note reached the remote":
+// published means the remote holds the box's note, whichever gate wrote it.
+// Each gate writes a new note, and warden posts its own status, so kiln never
+// pushes one itself.
 type remoteNotes struct {
 	published bool
 	err       error
 	asked     int
 	remote    string
+	gates     int
 }
 
 func (n *remoteNotes) Published(_ context.Context, _, remote, _ string) (bool, error) {
@@ -27,8 +31,35 @@ func (n *remoteNotes) Published(_ context.Context, _, remote, _ string) (bool, e
 	return n.published, n.err
 }
 
+func (n *remoteNotes) LocalNote(context.Context, string, string) (string, error) {
+	if n.gates == 0 {
+		return "", nil
+	}
+	return fmt.Sprintf("note-of-gate-%d", n.gates), nil
+}
+
+func (n *remoteNotes) PushNote(context.Context, string, string, string, string) error {
+	return errors.New("remoteNotes: kiln does not push where warden posts its status")
+}
+
+func (n *remoteNotes) RemoteNoteMatches(context.Context, string, string, string, string) (bool, error) {
+	return n.published, n.err
+}
+
+func (n *remoteNotes) RemoteNote(context.Context, string, string, string) (string, error) {
+	if !n.published {
+		return "", n.err
+	}
+	return n.LocalNote(context.Background(), "", "")
+}
+
+func (n *remoteNotes) WardenPostsStatus(context.Context, string, string) (bool, error) {
+	return true, nil
+}
+
 func withNotes(h *harness, n *remoteNotes) *harness {
-	h.engine.Notes = n
+	h.engine.Notes, h.engine.Republisher = n, n
+	h.onProve = func() { n.gates++ }
 	return h
 }
 
@@ -135,6 +166,7 @@ func TestATrustedNoteThatIsOnlyLocalDoesNotSkipTheGate(t *testing.T) {
 	// The re-prove is what publishes it: warden pushes the note it writes.
 	h.engine.Prover = ports.ProveFunc(func(context.Context, ports.ProveRequest) error {
 		h.proved++
+		notes.gates++
 		notes.published = true
 		return nil
 	})
@@ -149,7 +181,7 @@ func TestATrustedNoteThatIsOnlyLocalDoesNotSkipTheGate(t *testing.T) {
 }
 
 func TestATrustedPublishedNoteStillSkipsTheGate(t *testing.T) {
-	h := withNotes(newHarness(t), &remoteNotes{published: true})
+	h := withNotes(newHarness(t), &remoteNotes{published: true, gates: 1})
 	h.verdict = ports.ProvenanceResult{Decision: ports.DecisionSkipped, Reason: "signed by a trusted key"}
 
 	r, err := h.engine.Execute(t.Context(), req(t, isolation.EventPush, false, "refs/heads/main"))
@@ -190,20 +222,34 @@ func TestTheRetryAfterAPublicationFailureReprovesEvenIfTheNoteArrived(t *testing
 }
 
 // Recovery has to come back on its own, and not spin: a publication failure is
-// not the commit's fault, so it is retried on the box's backoff, not settled.
-func TestAPublicationFailureIsRetriedOnTheBackoff(t *testing.T) {
-	h := withNotes(newHarness(t), &remoteNotes{published: false})
+// not the commit's fault. Under the same inputs it is retried at once by
+// republishing the proof (#188); the gate is the fallback, on the backoff,
+// once the inputs have changed.
+func TestAPublicationFailureIsRetriedByRepublishing(t *testing.T) {
+	h := withNoteBox(t, &noteBox{pushErr: errors.New("could not resolve host")})
 	ref := "refs/pull/605/head"
 	if _, err := h.engine.Execute(t.Context(), req(t, isolation.EventPullRequest, false, ref)); err == nil {
 		t.Fatal("want the publication failure")
 	}
 	inputs := h.engine.Inputs(pipeline(t))
 
-	if v, _ := Decide(h.store, sha, ref, time.Now(), inputs); v != Backoff {
-		t.Errorf("immediately after: verdict = %v, want Backoff", v)
+	if v, _ := Decide(h.store, sha, ref, time.Now(), inputs); v != Republish {
+		t.Errorf("immediately after: verdict = %v, want Republish", v)
 	}
-	if v, _ := Decide(h.store, sha, ref, time.Now().Add(RetryBase+time.Minute), inputs); v != Build {
-		t.Errorf("after the first backoff: verdict = %v, want Build", v)
+	// Without the note's id recorded there is nothing to republish: the
+	// gate, on the backoff.
+	h2 := withNotes(newHarness(t), &remoteNotes{published: false})
+	if _, err := h2.engine.Execute(t.Context(), req(t, isolation.EventPullRequest, false, ref)); err == nil {
+		t.Fatal("want the publication failure")
+	}
+	if v, _ := Decide(h2.store, sha, ref, time.Now(), inputs); v != Backoff {
+		t.Errorf("no recorded note: verdict = %v, want Backoff", v)
+	}
+	if v, _ := Decide(h.store, sha, ref, time.Now(), "changed"); v != Backoff {
+		t.Errorf("changed inputs, immediately after: verdict = %v, want Backoff", v)
+	}
+	if v, _ := Decide(h.store, sha, ref, time.Now().Add(RetryBase+time.Minute), "changed"); v != Build {
+		t.Errorf("changed inputs, after the first backoff: verdict = %v, want Build", v)
 	}
 }
 
