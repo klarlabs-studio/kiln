@@ -227,7 +227,7 @@ func (k *Keychain) Store(ctx context.Context, identity []byte, replace bool) err
 
 	var discard bytes.Buffer
 	if _, err := k.Runner.Run(ctx, execx.Cmd{
-		Name: "security", Args: []string{"-i"}, Stdin: bytes.NewReader(line.Bytes()),
+		Name: k.security(), Args: []string{"-i"}, Stdin: bytes.NewReader(line.Bytes()),
 		Stdout: &discard, SensitiveStdout: true,
 	}); err != nil {
 		return fmt.Errorf("signingkey: store %s: %w", k.item(), err)
