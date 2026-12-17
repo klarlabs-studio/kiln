@@ -2,7 +2,7 @@
 // in memory.
 //
 // `cosign generate-key-pair` writes the private key to a file, and on a box
-// that is the one thing a repository key must never touch (ADR 0008). The
+// that is the one thing a repository key must never touch (ADR 0012). The
 // format is small and stable: a PKCS#8 ECDSA P-256 key, sealed with NaCl
 // secretbox under a scrypt-derived key, as JSON inside an "ENCRYPTED SIGSTORE
 // PRIVATE KEY" PEM block. kiln writes it with an empty password, because the

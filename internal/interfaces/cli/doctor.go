@@ -434,7 +434,7 @@ func (r *doctorReport) checkSigningMode(ctx context.Context, deps *boot.Deps) {
 				"(the passphrase comes from the secret's own cosign.password field, " +
 				"not COSIGN_PASSWORD)")
 			// But a credential to the cluster does, and every trusted build
-			// step inherits it (ADR 0008, S1).
+			// step inherits it (ADR 0012, S1).
 			r.warn("k8s:// means this box holds a credential to the cluster the secret is in, "+
 				"which every push and tag build step inherits: sign with a repository key instead "+
 				"(KILN_COSIGN_KEY=sops://%s, `kiln signing init`)", signingkey.DefaultPath)
@@ -448,7 +448,7 @@ func (r *doctorReport) checkSigningMode(ctx context.Context, deps *boot.Deps) {
 	r.warnIfNoCosignPassword()
 }
 
-// checkRepositoryKey reports a sops:// key (ADR 0008): the identity item is
+// checkRepositoryKey reports a sops:// key (ADR 0012): the identity item is
 // there and the encrypted key is committed at HEAD. Nothing is decrypted;
 // the identity's attributes are read, never its value.
 func (r *doctorReport) checkRepositoryKey(ctx context.Context, deps *boot.Deps) {
@@ -471,7 +471,7 @@ func (r *doctorReport) checkRepositoryKey(ctx context.Context, deps *boot.Deps) 
 	}
 	if slices.ContainsFunc(deps.Pipeline.Publish, func(a config.Artifact) bool { return a.Kind == config.KindBinaries }) {
 		r.fail("a binaries artifact is never signed with a repository key: goreleaser runs the " +
-			"repository's hooks where it signs (ADR 0008); the release would be refused")
+			"repository's hooks where it signs (ADR 0012); the release would be refused")
 	}
 }
 
@@ -479,7 +479,7 @@ func (r *doctorReport) checkRepositoryKey(ctx context.Context, deps *boot.Deps) 
 //
 // Only RollOps touches the cluster. A KUBECONFIG in a box's environment is
 // inherited by every push and tag build step, and on macOS any step can read
-// the file it names (ADR 0008, S1).
+// the file it names (ADR 0012, S1).
 func (r *doctorReport) checkClusterCredential() {
 	v := os.Getenv("KUBECONFIG")
 	if v == "" {

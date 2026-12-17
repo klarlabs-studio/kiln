@@ -151,7 +151,7 @@ func (k *Keychain) Identity(ctx context.Context) ([]age.Identity, error) {
 // replace is set: every key encrypted to the old one becomes unreadable.
 //
 // The item trusts /usr/bin/security, which is how Identity reads it
-// unattended. That also lets every process of this user read it (ADR 0008,
+// unattended. That also lets every process of this user read it (ADR 0012,
 // S3).
 func (k *Keychain) Store(ctx context.Context, identity []byte, replace bool) error {
 	if !replace {
