@@ -550,8 +550,8 @@ func toolNames(env envconfig.Env) []string {
 	return []string{
 		"git", "sh", "go", "docker", "cosign",
 		env.Warden, env.Nox, env.Goreleaser,
-		// The keychain and the secret service, for the stored token.
-		"security", "secret-tool",
+		// Not security or secret-tool: credstore runs them by their fixed
+		// system paths, never by a name PATH resolves (#230).
 	}
 }
 

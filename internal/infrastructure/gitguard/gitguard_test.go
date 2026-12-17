@@ -156,3 +156,26 @@ func TestIncludesResolveLikeGit(t *testing.T) {
 		t.Errorf("includes = %q, want %q", got, want)
 	}
 }
+
+// #228: .git/info/grafts gives a commit other parents for every git that
+// does not set GIT_GRAFT_FILE. An untrusted run that writes it has it
+// restored, and the run is told.
+func TestPlantedGraftsAreRestored(t *testing.T) {
+	repo, _, g := box(t)
+	w, err := g.Watch(t.Context(), repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grafts := filepath.Join(repo, ".git", "info", "grafts")
+	write(t, grafts, "1111111111111111111111111111111111111111 2222222222222222222222222222222222222222\n")
+	changed, err := w.Finish()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(changed) != 1 || changed[0] != grafts {
+		t.Errorf("changed = %q, want the planted grafts", changed)
+	}
+	if _, err := os.Stat(grafts); !os.IsNotExist(err) {
+		t.Errorf("%s was planted and should be gone", grafts)
+	}
+}

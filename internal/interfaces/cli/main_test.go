@@ -54,6 +54,8 @@ func TestMain(m *testing.M) {
 	if err := os.Setenv("HOME", filepath.Join(dir, "home")); err != nil {
 		panic(err)
 	}
+	boxSystemUnitDirs = []string{filepath.Join(dir, "system-units")}
+	boxUsersDir = filepath.Join(dir, "users")
 	code := m.Run()
 	_ = os.RemoveAll(dir)
 	os.Exit(code)

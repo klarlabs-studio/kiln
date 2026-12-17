@@ -7,6 +7,7 @@ import (
 
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/infrastructure/credstore"
+	"go.klarlabs.de/kiln/internal/infrastructure/envconfig"
 	"go.klarlabs.de/kiln/internal/infrastructure/obs"
 )
 
@@ -50,5 +51,16 @@ func TestStoredToken_NothingStoredIsQuiet(t *testing.T) {
 	}
 	if got := storedToken(t.Context(), fakeTokens{token: "t"}, log); got != "t" {
 		t.Errorf("token = %q, want t", got)
+	}
+}
+
+// #230: the keychain tools are run by fixed system paths. Resolving them
+// by name at boot would pin whatever PATH held then, a user-writable
+// directory first.
+func TestTheKeychainToolsAreNotResolvedFromPATH(t *testing.T) {
+	for _, name := range toolNames(envconfig.Env{}) {
+		if name == "security" || name == "secret-tool" {
+			t.Errorf("boot resolves %q from PATH", name)
+		}
 	}
 }

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"maps"
 	"os"
@@ -42,6 +43,13 @@ func runBox(ctx context.Context, args []string, io IO) error {
 	box := fs.String("box", "", "log, ack-tools: the box, by name, or auto for the box watching --dir")
 	all := fs.Bool("all", false, "ack-tools: acknowledge for every box")
 	lines := fs.Int("lines", 200, "log: how many of the last lines to print")
+	runAs := fs.String("user", "",
+		"install: run the box as this dedicated user (ADR 0015); writes the privileged steps as a "+
+			"script to review and run with sudo, and changes nothing itself")
+	boxHome := fs.String("box-home", "", "install --user: the box user's home (default /Users/<user>, /var/lib/<user> on Linux)")
+	scriptPath := fs.String("script", "", "install --user: write the script here instead of printing it")
+	withoutDocker := fs.Bool("without-docker", false,
+		"install --user: the box needs no Docker engine; the script warns instead of refusing without one")
 	kubeconfig := fs.String("kubeconfig", "",
 		"install: the one kubeconfig the box's trusted runs may use, a least-privilege file for a "+
 			"k8s:// signer or a test cluster (default: none; runs get KUBECONFIG="+os.DevNull+")")
@@ -58,6 +66,10 @@ func runBox(ctx context.Context, args []string, io IO) error {
 	repo, err := boxDir(*dir)
 	if err != nil {
 		return wrapExit(ExitConfig, err)
+	}
+
+	if *runAs != "" && action != "install" {
+		return failWith(ExitUsage, "--user is for `kiln box install` only")
 	}
 
 	switch action {
@@ -90,13 +102,31 @@ func runBox(ctx context.Context, args []string, io IO) error {
 
 	switch action {
 	case "install":
+		if *runAs != "" {
+			o, err := currentOperator()
+			if err != nil {
+				return wrapExit(ExitConfig, err)
+			}
+			o.User, o.BoxHome, o.WithoutDocker = *runAs, *boxHome, *withoutDocker
+			// The installed box's own settings are moved as they are; only
+			// what was named on this command line replaces them.
+			fs.Visit(func(f *flag.Flag) {
+				switch f.Name {
+				case "every":
+					o.Every, o.EverySet = *every, true
+				case "branches-only":
+					o.BranchesOnly, o.BranchesOnlySet = *branchesOnly, true
+				}
+			})
+			return agent.installAsUser(ctx, io, o, *scriptPath)
+		}
 		return agent.install(ctx, io)
 	case "status":
 		return agent.status(io)
 	case "uninstall":
 		return agent.uninstall(ctx, io)
 	default:
-		return failWith(ExitUsage, "usage: kiln box install|status|uninstall [--every 5m] [--keep-ssh] [--kubeconfig file] [--trust-vendor-team TEAMID] | list [--json] | log [--box name|auto] [--lines N] | ack-tools [--box name|auto | --all]")
+		return failWith(ExitUsage, "usage: kiln box install|status|uninstall [--every 5m] [--keep-ssh] [--kubeconfig file] [--trust-vendor-team TEAMID] [--user name [--script file]] | list [--json] | log [--box name|auto] [--lines N] | ack-tools [--box name|auto | --all]")
 	}
 }
 
@@ -177,6 +207,19 @@ func newAgent(repo string, every time.Duration, branchesOnly bool) (*agent, erro
 	// The tick tells the build queue when it is back, so a box that just
 	// built waits for this one's deferred job until then (#217).
 	a.env["KILN_TICK_EVERY"] = every.String()
+	// A value with a newline would end a plist string or add a systemd
+	// directive: refused, never written (review of #229).
+	if err := printable("directory", repo); err != nil {
+		return nil, err
+	}
+	if err := printable("PATH", a.path()); err != nil {
+		return nil, err
+	}
+	for k, v := range a.env {
+		if err := printable(k, v); err != nil {
+			return nil, err
+		}
+	}
 	a.pinKubeconfig()
 	a.label = "de.klarlabs.kiln." + sanitise(filepath.Base(repo))
 
@@ -302,6 +345,10 @@ func (a *agent) status(io IO) error {
 }
 
 func (a *agent) uninstall(ctx context.Context, io IO) error {
+	if unit := daemonUnitFor(a.label); unit != "" {
+		a.uninstallDaemon(io, unit)
+		return nil
+	}
 	_ = a.unload(ctx)
 	removed := false
 	for _, path := range []string{a.unit, a.servicePath()} {
@@ -434,11 +481,11 @@ Description=kiln tick for %s
 [Service]
 Type=oneshot
 WorkingDirectory=%s
-Environment=PATH=%s
+%s
 %sExecStart=%s %s --once
 StandardOutput=append:%s
 StandardError=append:%s
-`, a.repo, a.repo, a.path(), a.serviceEnv(), a.exe, a.command(), a.logPath(), a.logPath())
+`, a.repo, systemdEscape(a.repo), systemdEnvironment("PATH", a.path()), a.serviceEnv(), systemdEscape(a.exe), a.command(), a.logPath(), a.logPath())
 }
 
 func (a *agent) timer() string {

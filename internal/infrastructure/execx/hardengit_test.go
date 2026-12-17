@@ -65,3 +65,33 @@ func TestHardenGitOnAnEmptyConfig(t *testing.T) {
 func configEnv(key, value string) []string {
 	return []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=" + key, "GIT_CONFIG_VALUE_0=" + value}
 }
+
+// #228: replace refs are also off through GIT_NO_REPLACE_OBJECTS, which
+// every git honours, whatever its config handling. Grafts are only turned
+// off by GIT_GRAFT_FILE: core.useReplaceRefs and GIT_NO_REPLACE_OBJECTS
+// leave .git/info/grafts on. An inherited GIT_REPLACE_REF_BASE, or a
+// caller's own GIT_GRAFT_FILE or GIT_NO_REPLACE_OBJECTS, does not survive.
+func TestHardenGitTurnsOffReplaceRefsAndGrafts(t *testing.T) {
+	env := HardenGit([]string{
+		"PATH=/bin",
+		"GIT_REPLACE_REF_BASE=refs/planted/",
+		"GIT_GRAFT_FILE=/tmp/planted-grafts",
+		"GIT_NO_REPLACE_OBJECTS=",
+	})
+	vars := map[string][]string{}
+	for _, kv := range env {
+		name, value, _ := strings.Cut(kv, "=")
+		vars[name] = append(vars[name], value)
+	}
+	for name, want := range map[string]string{"GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": "/dev/null"} {
+		if got := vars[name]; len(got) != 1 || got[0] != want {
+			t.Errorf("%s = %q, want exactly %q", name, got, want)
+		}
+	}
+	if got, ok := vars["GIT_REPLACE_REF_BASE"]; ok {
+		t.Errorf("GIT_REPLACE_REF_BASE survived: %q", got)
+	}
+	if !slices.Contains(env, "PATH=/bin") {
+		t.Errorf("the rest of the environment was dropped: %v", env)
+	}
+}

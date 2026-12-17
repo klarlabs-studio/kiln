@@ -164,7 +164,8 @@ func boxUnitName(unit string) string {
 // the way of a cluster. Of each unit it reads KUBECONFIG and KILN_KUBECONFIG,
 // which are paths, and nothing else.
 func (r *doctorReport) checkBoxKube(home string) {
-	units := boxUnits(home)
+	// Boxes that run as their own user (ADR 0015) count too.
+	units := append(boxUnits(home), systemUnits(boxSystemUnitDirs)...)
 	_, statErr := os.Stat(defaultKubeconfig(home))
 	haveDefault := statErr == nil
 	if len(units) == 0 && !haveDefault {
@@ -205,7 +206,7 @@ func (r *doctorReport) checkBoxKube(home string) {
 // unit, not this shell, says whether there is one.
 func (r *doctorReport) checkK8sSignerKube(home, dir string) {
 	var found bool
-	for _, unit := range boxUnits(home) {
+	for _, unit := range append(boxUnits(home), systemUnits(boxSystemUnitDirs)...) {
 		workdir, err := unitWorkdir(unit)
 		if err != nil || !sameDir(workdir, dir) {
 			continue
