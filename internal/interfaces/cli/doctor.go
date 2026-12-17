@@ -348,6 +348,7 @@ func (r *doctorReport) checkPublishTools(ctx context.Context, deps *boot.Deps) {
 
 	r.checkSigningMode(ctx, deps)
 	r.checkClusterCredential()
+	r.checkAgeIdentityEnv(signingkey.IsSopsRef(deps.Env.CosignKey))
 	r.checkTransparencyLog(deps)
 }
 
@@ -493,6 +494,30 @@ func (r *doctorReport) checkClusterCredential() {
 			r.warn("KUBECONFIG names %s: a cluster credential on a build box, inherited by every push and "+
 				"tag build step; remove it from the box's unit (only RollOps touches the cluster)", p)
 		}
+	}
+}
+
+// ageIdentityVars are sops's ways to an age identity: the identity itself, a
+// file holding it, and a command that prints it.
+var ageIdentityVars = []string{"SOPS_AGE_KEY", "SOPS_AGE_KEY_FILE", "SOPS_AGE_KEY_CMD"}
+
+// checkAgeIdentityEnv reports an age identity in a publishing box's
+// environment, which every push and tag build step inherits unscrubbed. On a
+// box that signs with a repository key, the identity belongs only in the
+// keychain item (ADR 0012), so that is a failure; elsewhere a warning. Only
+// the variable's name is printed, never its value.
+func (r *doctorReport) checkAgeIdentityEnv(repositoryKey bool) {
+	for _, name := range ageIdentityVars {
+		if os.Getenv(name) == "" {
+			continue
+		}
+		msg := name + " is set: an age identity in the box's environment reaches every push and tag " +
+			"build step, and opens every key encrypted to it; remove it from the box's unit"
+		if repositoryKey {
+			r.fail("%s (the identity belongs only in the keychain item, KILN_SIGNING_IDENTITY)", msg)
+			continue
+		}
+		r.warn("%s", msg)
 	}
 }
 

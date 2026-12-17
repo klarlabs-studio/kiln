@@ -253,6 +253,41 @@ func TestDoctorWarnsAboutAClusterCredentialOnABox(t *testing.T) {
 	}
 }
 
+// An age identity in the box's environment reaches every push and tag build
+// step, which inherit kiln's environment unscrubbed. On a box that signs with
+// a repository key that is the identity the keychain item exists to hold
+// (ADR 0012), so doctor fails; elsewhere it warns. The value is never echoed.
+func TestDoctorFlagsAnAgeIdentityInTheEnvironment(t *testing.T) {
+	repoWith(t, publishingPipeline)
+	withStubKeychain(t)
+	stubTool(t, "docker")
+	stubTool(t, "cosign")
+	t.Setenv("KUBECONFIG", "")
+	// Built from parts, so a scanner reading the source sees no key (#156).
+	t.Setenv("SOPS_AGE_KEY", "AGE-SECRET-"+"KEY-1"+strings.Repeat("Q", 58))
+	t.Setenv("SOPS_AGE_KEY_FILE", "")
+
+	t.Setenv("KILN_COSIGN_KEY", "sops://"+signingkey.DefaultPath)
+	t.Setenv("KILN_SIGNING_IDENTITY", "keychain:armada")
+	out, _, _ := capture(t, "doctor")
+	if !strings.Contains(out, "FAIL  SOPS_AGE_KEY is set") {
+		t.Errorf("doctor should fail an age identity in a repository-key box's environment:\n%s", out)
+	}
+	if strings.Contains(out, "SOPS_AGE_KEY_FILE is set") {
+		t.Errorf("an empty variable is not set:\n%s", out)
+	}
+	noMaterial(t, out)
+
+	t.Setenv("KILN_COSIGN_KEY", "cosign.key")
+	t.Setenv("KILN_SIGNING_IDENTITY", "")
+	t.Setenv("COSIGN_PASSWORD", "")
+	out, _, _ = capture(t, "doctor")
+	if !strings.Contains(out, "warn  SOPS_AGE_KEY is set") {
+		t.Errorf("doctor should warn about an age identity on any publishing box:\n%s", out)
+	}
+	noMaterial(t, out)
+}
+
 // The command is `kiln signing init`; keygen was its draft name and is not
 // kept as an alias.
 func TestSigningKeygenIsNotACommand(t *testing.T) {
