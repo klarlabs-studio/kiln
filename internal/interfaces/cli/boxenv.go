@@ -39,6 +39,9 @@ var carried = []string{
 	"KILN_GITHUB_APP_ID",
 	"KILN_GITHUB_APP_INSTALLATION_ID",
 	"KILN_GITHUB_APP_KEY_FILE",
+	// The remote's URL, which trusted decisions ask (#220); install records
+	// the clone's when the shell names none.
+	"KILN_REMOTE_URL",
 	"KILN_PIPELINE_FROM",
 	"KILN_PROOF_KEY",
 	"KILN_WARDEN",

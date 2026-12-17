@@ -66,6 +66,46 @@ All notable changes to kiln are documented here. The format follows
 
 ### Security
 
+- **Trusted decisions ask the remote, not refs in the box clone (#220).**
+  An untrusted run can write the clone's `.git`. Push and tag claims (kilnd
+  `POST /v1/run`, MCP `kiln_run`), the watch's branch, tag and pull request
+  discovery, which `.kiln.yaml` governs a push (ADR 0009), whether `:latest`
+  moves, and `kiln doctor`'s signing-key check all read `refs/remotes/*`,
+  `refs/heads/*`, `refs/tags/*` or parked pull request refs there, so a
+  planted commit could be built and published with the box's secrets. They
+  now run `git ls-remote` against the watched remote's URL, pinned when kiln
+  starts (a GitHub remote as `https://github.com/<owner>/<repo>.git`), from
+  outside the clone with no system or global git configuration, only that
+  URL's protocol and a 30-second timeout. A claim builds exactly the commit
+  it was checked for, never a commit-ish resolved again. The git guard now
+  also restores a planted `.git/commondir`, which redirected the clone's
+  whole configuration, `objects/info/alternates` and `shallow`.
+  **Behaviour changes:** with no remote URL and no `GITHUB_REPOSITORY`, or a
+  remote that cannot be reached, push and tag claims are refused and a
+  branch build in that clone no longer moves `:latest` or the version tags
+  (it publishes its `sha-` tag, and the log says why). A private GitHub
+  repository is asked over HTTPS with the box's token, so a box that reaches
+  one only over SSH with no `KILN_GIT_TOKEN` or GitHub App refuses its
+  claims until it has one.
+  **Upgrade note:** the URL comes only from the operator's settings: the
+  directory's `KILN_REMOTE_URLS` entry (`kiln watch --repos`), then
+  `KILN_REMOTE_URL`, then `GITHUB_REPOSITORY`. It is never read from the
+  clone. `kiln box install` records `KILN_REMOTE_URL` in the unit (the
+  installing shell's value, or the clone's URL read once and printed), so
+  **reinstall each box** after upgrading, or add the variable to its unit.
+  A box with none of them fails its watch ticks, refuses push and tag
+  claims, and publishes only `sha-` tags. `kiln doctor` shows the pinned URL
+  and where it came from, and warns when the clone names another.
+  `kiln run --sha <commit-ish>` still resolves a branch or tag name in the
+  local clone: it is the operator's own command at the box, and it makes no
+  claim check. Pass a full commit id when it matters.
+  The git guard also snapshots with `lstat` and restores by rename: a
+  dangling symlink is a change, a config swapped for a symlink is a change,
+  a restore never writes through a link, and a planted directory is removed.
+  It also watches the `commondir`, `gitdir` and `config.worktree` of existing
+  worktrees and the `config` of submodules. A tick asks the remote once.
+  Follow-ups: #236 (`deps.Repo` is still read from the clone), #237
+  (a process that leaves its group outlives the run), #238 (filter drivers).
 - **A replace ref or graft in the box clone cannot change a trusted build
   (#228).** An untrusted run can write into the clone's `.git`. A replace
   ref made `worktree add`, `show` and `archive` answer with another object.

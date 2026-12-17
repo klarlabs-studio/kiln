@@ -243,19 +243,26 @@ func (w *Watcher) Once(ctx context.Context, dryRun bool) (Result, error) {
 		return Result{}, err
 	}
 
+	// After the fetch, so every commit it names is here; once, because the
+	// tick holds the repository lock while it waits (#220).
+	remote, err := w.askRemote(ctx)
+	if err != nil {
+		return Result{}, err
+	}
+
 	// After the fetch, so a scheduled task runs against the head that exists
 	// now rather than whatever was last pulled.
 	if !dryRun {
-		w.runScheduled(ctx)
+		w.runScheduled(ctx, remote)
 	}
 
-	jobs, err := w.discover(ctx, pulls)
+	jobs, err := w.discover(ctx, remote, pulls)
 	if err != nil {
 		return Result{}, err
 	}
 
 	all := jobs
-	jobs, base, err := w.applyBaseline(ctx, jobs, pulls.authoritative, dryRun)
+	jobs, base, err := w.applyBaseline(ctx, jobs, remote, pulls.authoritative, dryRun)
 	if err != nil {
 		return Result{}, err
 	}
@@ -910,7 +917,7 @@ func (w *Watcher) fetchWithRetry(ctx context.Context, remote string, refspecs ..
 //
 // The baseline is returned, nil when the box has none, because it is also a
 // watermark: dropSuperseded counts an inherited release as shipped.
-func (w *Watcher) applyBaseline(ctx context.Context, jobs []Job, authoritative, dryRun bool) ([]Job, *Baseline, error) {
+func (w *Watcher) applyBaseline(ctx context.Context, jobs []Job, remote ports.RemoteRefs, authoritative, dryRun bool) ([]Job, *Baseline, error) {
 	base, err := LoadBaseline(w.Dir)
 	if err != nil {
 		return nil, nil, err
@@ -921,7 +928,7 @@ func (w *Watcher) applyBaseline(ctx context.Context, jobs []Job, authoritative, 
 			// underneath it would silence one that is mid-backoff.
 			return jobs, nil, nil
 		}
-		pulls, err := w.baselinePulls(ctx, authoritative)
+		pulls, err := w.baselinePulls(ctx, remote, authoritative)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -953,28 +960,22 @@ func (w *Watcher) applyBaseline(ctx context.Context, jobs []Job, authoritative, 
 	return kept, base, nil
 }
 
-// discover builds the job list from local refs.
-func (w *Watcher) discover(ctx context.Context, pulls openPulls) ([]Job, error) {
+// discover builds the job list from the remote's answer (#220) and, for
+// which pull requests to look at, the parked refs.
+func (w *Watcher) discover(ctx context.Context, remote ports.RemoteRefs, pulls openPulls) ([]Job, error) {
 	jobs := make([]Job, 0, 8)
 
-	branchJob, err := w.branchJob(ctx)
-	if err != nil {
-		return nil, err
-	}
+	branchJob := w.branchJob(remote)
 	jobs = append(jobs, branchJob)
 
 	if w.BranchesOnly {
 		return jobs, nil
 	}
 	if w.Pipeline.WatchTags() {
-		tagJobs, err := w.tagJobs(ctx)
-		if err != nil {
-			return nil, err
-		}
-		jobs = append(jobs, tagJobs...)
+		jobs = append(jobs, w.tagJobs(remote)...)
 	}
 	if w.Pipeline.WatchPullRequests() {
-		prJobs, err := w.pullJobs(ctx, branchJob.SHA, pulls)
+		prJobs, err := w.pullJobs(ctx, remote, branchJob.SHA, pulls)
 		if err != nil {
 			return nil, err
 		}
@@ -1005,7 +1006,7 @@ func (w *Watcher) now() time.Time {
 // Never fatal to the tick. A remediation job that cannot run is a problem, but
 // stopping the watcher from discovering and building commits because of it
 // would turn a broken errand into a stopped pipeline.
-func (w *Watcher) runScheduled(ctx context.Context) {
+func (w *Watcher) runScheduled(ctx context.Context, remote ports.RemoteRefs) {
 	log := w.logger()
 	if w.Schedule == nil {
 		return
@@ -1030,11 +1031,7 @@ func (w *Watcher) runScheduled(ctx context.Context) {
 		return
 	}
 
-	head, err := w.branchJob(ctx)
-	if err != nil {
-		log.Warn("scheduled tasks skipped: cannot resolve the tracked branch", "err", err)
-		return
-	}
+	head := w.branchJob(remote)
 
 	// Marked as fired before running, not after. A task that takes down the
 	// process would otherwise re-fire on every restart until it stopped doing
@@ -1056,36 +1053,41 @@ func (w *Watcher) runScheduled(ctx context.Context) {
 	}
 }
 
-func (w *Watcher) branchJob(ctx context.Context) (Job, error) {
-	remote := w.remote()
-	branch := w.Pipeline.Watch.Ref
-	if branch == "" {
-		branch = "main"
+// branch is the watched branch's name.
+func (w *Watcher) branch() string {
+	if w.Pipeline.Watch.Ref == "" {
+		return "main"
 	}
+	return w.Pipeline.Watch.Ref
+}
 
-	sha, err := w.Git.HeadSHA(ctx, w.Dir, remote, branch)
+// askRemote is the tick's one question to the remote: the branch, and the
+// tags and pull request heads a box that builds them needs.
+func (w *Watcher) askRemote(ctx context.Context) (ports.RemoteRefs, error) {
+	tags := !w.BranchesOnly && w.Pipeline.WatchTags()
+	pulls := !w.BranchesOnly
+	refs, err := w.Git.RemoteRefs(ctx, w.Dir, w.remote(), w.branch(), tags, pulls)
 	if err != nil {
-		return Job{}, fmt.Errorf("watch: resolve %s/%s: %w", remote, branch, err)
+		return ports.RemoteRefs{}, fmt.Errorf("watch: resolve %s/%s: %w", w.remote(), w.branch(), err)
 	}
+	return refs, nil
+}
+
+func (w *Watcher) branchJob(remote ports.RemoteRefs) Job {
 	return Job{
-		SHA:   sha,
-		Ref:   "refs/heads/" + branch,
+		SHA:   remote.Head,
+		Ref:   "refs/heads/" + w.branch(),
 		Event: isolation.EventPush,
-		Label: branch,
-	}, nil
+		Label: w.branch(),
+	}
 }
 
 // tagJobs lists tags, peeling annotated ones to the commit they point at. An
 // annotated tag's own object id is not something a worktree can check out and
 // not something a warden note is bound to.
-func (w *Watcher) tagJobs(ctx context.Context) ([]Job, error) {
-	tags, err := w.Git.Tags(ctx, w.Dir)
-	if err != nil {
-		return nil, fmt.Errorf("watch: list tags: %w", err)
-	}
-
-	jobs := make([]Job, 0, len(tags))
-	for _, t := range tags {
+func (w *Watcher) tagJobs(remote ports.RemoteRefs) []Job {
+	jobs := make([]Job, 0, len(remote.Tags))
+	for _, t := range remote.Tags {
 		jobs = append(jobs, Job{
 			SHA:   t.SHA,
 			Ref:   t.Name,
@@ -1093,7 +1095,7 @@ func (w *Watcher) tagJobs(ctx context.Context) ([]Job, error) {
 			Label: strings.TrimPrefix(t.Name, "refs/tags/"),
 		})
 	}
-	return jobs, nil
+	return jobs
 }
 
 // baselinePulls lists every pull request head the repository has, whatever its
@@ -1105,16 +1107,13 @@ func (w *Watcher) tagJobs(ctx context.Context) ([]Job, error) {
 // what the baseline exists to remember for the day the token stops answering.
 // The remote still has them, and listing them costs no objects. Without one,
 // the wildcard just parked everything, as it always has.
-func (w *Watcher) baselinePulls(ctx context.Context, authoritative bool) (map[string]string, error) {
-	var refs []ports.Ref
-	var err error
-	if authoritative {
-		refs, err = w.Git.RemotePullRefs(ctx, w.Dir, w.remote())
-	} else {
-		refs, err = w.Git.PullRefs(ctx, w.Dir)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("watch: list pull request refs: %w", err)
+func (w *Watcher) baselinePulls(ctx context.Context, remote ports.RemoteRefs, authoritative bool) (map[string]string, error) {
+	refs := remote.Pulls
+	if !authoritative {
+		var err error
+		if refs, err = w.Git.PullRefs(ctx, w.Dir); err != nil {
+			return nil, fmt.Errorf("watch: list pull request refs: %w", err)
+		}
 	}
 	out := make(map[string]string, len(refs))
 	for _, r := range refs {
@@ -1129,10 +1128,20 @@ func (w *Watcher) baselinePulls(ctx context.Context, authoritative bool) (map[st
 // the API. Without one, every pull request is treated as a fork — the only
 // safe reading of "I cannot tell", since the alternative hands an unknown
 // author the operator's credentials.
-func (w *Watcher) pullJobs(ctx context.Context, branchTip string, pulls openPulls) ([]Job, error) {
+//
+// The parked heads say which pull requests to look at; the commit each job
+// builds is the remote's refs/pull/N/head, asked now. A parked ref is in the
+// shared clone, where an untrusted run can point a same-repository pull
+// request's at a fork's commit and have it built without the fork's approval
+// (#220).
+func (w *Watcher) pullJobs(ctx context.Context, remote ports.RemoteRefs, branchTip string, pulls openPulls) ([]Job, error) {
 	refs, err := w.Git.PullRefs(ctx, w.Dir)
 	if err != nil {
 		return nil, fmt.Errorf("watch: list pull request refs: %w", err)
+	}
+	onRemote := make(map[string]string, len(remote.Pulls))
+	for _, r := range remote.Pulls {
+		onRemote[r.Name] = r.SHA
 	}
 
 	open, authoritative := pulls.fork, pulls.authoritative
@@ -1146,7 +1155,15 @@ func (w *Watcher) pullJobs(ctx context.Context, branchTip string, pulls openPull
 			log.Debug("skipping unparsable pull ref", "ref", r.Name)
 			continue
 		}
-		sha := r.SHA
+		sha, ok := onRemote[r.Name]
+		if !ok {
+			log.Debug("skipping a parked pull ref the remote no longer has", "ref", r.Name)
+			continue
+		}
+		if sha != r.SHA {
+			log.Warn("a parked pull request head differs from the remote's; building the remote's",
+				"ref", r.Name, "parked", r.SHA, "remote", sha)
+		}
 
 		fork, build := pullDecision(number, open, authoritative, func() bool {
 			return w.mergedIntoBranch(ctx, sha, branchTip)

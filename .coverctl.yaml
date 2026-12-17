@@ -88,6 +88,10 @@ policy:
       # platform-specific tests.
       match: ["./internal/infrastructure/cosignkey", "./internal/infrastructure/cosignkey/..."]
       min: 81
+    - name: remoteref
+      # New in #220, measured at 90% on macOS with real git only.
+      match: ["./internal/infrastructure/remoteref", "./internal/infrastructure/remoteref/..."]
+      min: 87
     - name: daemon
       match: ["./internal/interfaces/daemon", "./internal/interfaces/daemon/..."]
       min: 84

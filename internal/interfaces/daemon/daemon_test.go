@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -33,6 +34,18 @@ func newServer(t *testing.T) (*Server, *gittest.Repo) {
 	t.Helper()
 	repo := gittest.New(t)
 	repo.Commit("first", "app.txt", "one\n")
+	// The remote a claim is checked against (#220). Itself, so a commit or
+	// tag a test makes is the remote's too; TestAClaimIsCheckedAgainstTheRemote
+	// uses a separate upstream to show the clone's own refs are not asked.
+	repo.Git("remote", "add", "origin", repo.Dir)
+	return newServerAt(t, repo), repo
+}
+
+// newServerAt serves the repository at repo, which has its remote already;
+// the operator names that remote's URL, as kiln box install records it.
+func newServerAt(t *testing.T, repo *gittest.Repo) *Server {
+	t.Helper()
+	t.Setenv("KILN_REMOTE_URL", repo.Git("remote", "get-url", "origin"))
 
 	env := envconfig.Load()
 	env.DB = t.TempDir() + "/state.json"
@@ -58,7 +71,14 @@ func newServer(t *testing.T) (*Server, *gittest.Repo) {
 	}
 	// The gate and the publisher are stubbed: this package's job is the HTTP
 	// contract, not the build.
-	deps.Engine.Prover = ports.ProveFunc(func(context.Context, ports.ProveRequest) error { return nil })
+	// The stand-in gate leaves a note, as warden does. When the repository is
+	// its own remote (newServer), that is also the note on the remote.
+	gates := 0
+	deps.Engine.Prover = ports.ProveFunc(func(_ context.Context, r ports.ProveRequest) error {
+		gates++
+		repo.Git("notes", "--ref=warden", "add", "-f", "-m", fmt.Sprintf("gate %d", gates), r.SHA)
+		return nil
+	})
 	deps.Engine.Publisher = ports.PublishFunc(func(_ context.Context, r ports.PublishRequest) (ports.PublishResult, error) {
 		return ports.PublishResult{Digest: "sha256:abc", Tags: []string{"ghcr.io/x/y:latest"}, Signed: true}, nil
 	})
@@ -67,7 +87,7 @@ func newServer(t *testing.T) (*Server, *gittest.Repo) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	return srv, repo
+	return srv
 }
 
 // stubGate puts an always-succeeding executable on PATH and returns its name.

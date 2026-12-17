@@ -48,6 +48,7 @@ func TestAFullMachineDefersAWatchTickWithoutFailingIt(t *testing.T) {
 	upstream := gittest.New(t)
 	upstream.Commit("first", "app.txt", "one\n")
 	local := upstream.Clone(t)
+	t.Setenv("KILN_REMOTE_URL", upstream.Dir) // the remote the operator names (#220)
 	t.Chdir(local.Dir)
 	for _, k := range []string{"GITHUB_TOKEN", "GH_TOKEN", "KILN_DB", "KILN_DIR"} {
 		t.Setenv(k, "")

@@ -18,6 +18,7 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/attest"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 	"go.klarlabs.de/kiln/internal/infrastructure/obs"
+	"go.klarlabs.de/kiln/internal/infrastructure/remoteref"
 )
 
 const digest = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
@@ -44,6 +45,13 @@ func newPublisher(f execx.Runner) *Docker {
 	return d
 }
 
+// pinnedTo has d ask the repository at dir for the branch tip, as boot pins
+// the watched remote (#220); git itself, not the fake.
+func pinnedTo(d *Docker, dir string) *Docker {
+	d.Tips = remoteref.Remote{Name: "origin", URL: dir, Runner: execx.NewSystem()}
+	return d
+}
+
 // mustPlan resolves the plan a test wants to assert against. The publisher
 // derives its own from the same inputs, so the two cannot drift.
 func mustPlan(t *testing.T, art config.Artifact, commit, ref string) Plan {
@@ -62,8 +70,8 @@ func TestPublishBuildsPushesAndSigns(t *testing.T) {
 
 	ref, art := "refs/heads/main", cfg(config.TagSHA, config.TagLatest)
 	plan := mustPlan(t, art, head, ref)
-	res, err := newPublisher(fake).Publish(t.Context(), ports.PublishRequest{
-		RepoDir: repo.Dir, SHA: head, Ref: ref, Artifact: art,
+	res, err := pinnedTo(newPublisher(fake), repo.Dir).Publish(t.Context(), ports.PublishRequest{
+		RepoDir: repo.Dir, SHA: head, Ref: ref, Remote: "origin", Artifact: art,
 	})
 	if err != nil {
 		t.Fatalf("Publish: %v\n%s", err, fake.Transcript())
@@ -90,8 +98,8 @@ func TestPublishTagsEveryPlannedReference(t *testing.T) {
 
 	ref, art := "refs/heads/main", cfg(config.TagSHA, config.TagLatest)
 	plan := mustPlan(t, art, head, ref)
-	if _, err := newPublisher(fake).Publish(t.Context(), ports.PublishRequest{
-		RepoDir: repo.Dir, SHA: head, Ref: ref, Artifact: art,
+	if _, err := pinnedTo(newPublisher(fake), repo.Dir).Publish(t.Context(), ports.PublishRequest{
+		RepoDir: repo.Dir, SHA: head, Ref: ref, Remote: "origin", Artifact: art,
 	}); err != nil {
 		t.Fatal(err)
 	}

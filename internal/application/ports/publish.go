@@ -18,6 +18,10 @@ type PublishRequest struct {
 	// Ref is the ref the commit was found on. The image publisher reads it for
 	// the semver tag; the binaries publisher requires it to be a tag at all.
 	Ref string
+	// Remote is the watched remote. A branch build moves :latest and the
+	// version tags only when the commit is that remote's tip of Ref, asked of
+	// the remote: the clone's refs are writable by untrusted runs (#220).
+	Remote string
 	// Artifact is the pipeline entry being published. Each publisher plans
 	// from it, so the plan cannot drift from the configuration that produced
 	// it.

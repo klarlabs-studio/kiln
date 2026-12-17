@@ -13,6 +13,7 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/gitcli"
 	"go.klarlabs.de/kiln/internal/infrastructure/github"
 	"go.klarlabs.de/kiln/internal/infrastructure/obs"
+	"go.klarlabs.de/kiln/internal/infrastructure/remoteref"
 	"go.klarlabs.de/kiln/internal/infrastructure/store"
 )
 
@@ -32,8 +33,11 @@ func newWatcher(t *testing.T) (*watch.Watcher, *gittest.Repo) {
 			Store: s,
 			Log:   obs.Discard(),
 		}),
-		Store:         s,
-		Git:           gitcli.New(execx.NewSystem()),
+		Store: s,
+		// The remote pinned as boot pins it (#220).
+		Git: &gitcli.Git{Runner: execx.NewSystem(), Remote: remoteref.Remote{
+			Name: "origin", URL: upstream.Dir, Runner: execx.NewSystem(),
+		}},
 		Log:           obs.Discard(),
 		Dir:           local.Dir,
 		Pipeline:      config.Default(),

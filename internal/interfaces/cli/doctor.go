@@ -125,6 +125,7 @@ func (r *doctorReport) collect(ctx context.Context, deps *boot.Deps, sha, ref st
 	} else {
 		r.ok("github repository %s", deps.Repo)
 	}
+	r.checkRemotePin(ctx, deps)
 	r.ok("run ledger %s", deps.Store.Path())
 
 	r.section("pipeline")
@@ -495,11 +496,13 @@ func (r *doctorReport) checkRepositoryKey(ctx context.Context, deps *boot.Deps) 
 	}
 }
 
-// keyCommit is where doctor looks for the encrypted key: the watched branch as
-// last fetched, which the next push and tag on it are built from. Not the
-// checkout's HEAD, which nothing moves (ADR 0009), so on a box it lags the
-// merged key PR. HEAD only when the branch was never fetched, as on a laptop
-// with no remote.
+// keyCommit is where doctor looks for the encrypted key: the watched branch's
+// tip, which the next push and tag on it are built from. Asked of the remote,
+// not read from refs/remotes in the clone, which an untrusted run can rewrite
+// (#220); and not the checkout's HEAD, which nothing moves (ADR 0009), so on a
+// box it lags the merged key PR. HEAD only when the remote cannot be asked or
+// its tip is not fetched yet, as on a laptop with no remote, and the report
+// says so.
 func keyCommit(ctx context.Context, deps *boot.Deps) (sha, where string) {
 	remote, branch := deps.Pipeline.Watch.Remote, strings.TrimPrefix(deps.Pipeline.Watch.Ref, "refs/heads/")
 	if remote == "" {
@@ -508,11 +511,15 @@ func keyCommit(ctx context.Context, deps *boot.Deps) (sha, where string) {
 	if branch == "" {
 		branch = "main"
 	}
-	tracking := "refs/remotes/" + remote + "/" + branch
-	if sha, err := worktree.ResolveSHA(ctx, deps.Runner, deps.Dir, tracking); err == nil {
-		return sha, tracking
+	ref := "refs/heads/" + branch
+	tip, found, err := deps.Remote.Tip(ctx, remote, ref)
+	if err != nil || !found {
+		return "HEAD", "HEAD (" + remote + " could not be asked for " + ref + ")"
 	}
-	return "HEAD", "HEAD"
+	if _, err := worktree.ResolveSHA(ctx, deps.Runner, deps.Dir, tip); err != nil {
+		return "HEAD", "HEAD (" + ref + " on " + remote + " is not fetched yet)"
+	}
+	return tip, ref + " on " + remote
 }
 
 // checkClusterCredential warns about a cluster credential a publishing box's
@@ -896,4 +903,24 @@ func checkPolicy(io IO, path string) error {
 		io.print("  - " + c + "\n")
 	}
 	return nil
+}
+
+// checkRemotePin reports the URL trusted decisions ask (#220) and where it
+// came from. The clone's own URL is read only to say when the two disagree:
+// it is never what is asked.
+func (r *doctorReport) checkRemotePin(ctx context.Context, deps *boot.Deps) {
+	pin := deps.Remote
+	if pin.Err != nil {
+		r.warn("remote %s: no URL pinned (%v): push and tag claims are refused, :latest does not "+
+			"move and the watch cannot discover the branch", pin.Name, pin.Err)
+		return
+	}
+	r.ok("remote %s asked at %s (%s): trusted decisions never read the clone's URL",
+		pin.Name, gitcred.RedactURL(pin.URL), pin.From)
+	res, err := deps.Runner.Run(ctx, execx.Cmd{Name: "git", Args: []string{"remote", "get-url", "--", pin.Name}, Dir: deps.Dir})
+	if clone := strings.TrimSpace(res.Stdout); err == nil && clone != "" && boot.CanonicalRemoteURL(clone) != pin.URL {
+		r.warn("the clone's %s is %s, not the pinned URL: if that is the repository you mean, "+
+			"set KILN_REMOTE_URL to it and reinstall the box; if not, the clone's configuration was changed",
+			pin.Name, gitcred.RedactURL(clone))
+	}
 }

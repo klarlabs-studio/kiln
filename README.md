@@ -299,7 +299,9 @@ See [`examples/pipeline.example.yaml`](examples/pipeline.example.yaml) for the G
 | `KILN_TOKEN` | kilnd bearer token — **required to boot** |
 | `KILN_WEBHOOK_SECRET` | GitHub webhook HMAC |
 | `KILN_DIR` | Repository directory for kilnd |
-| `GITHUB_REPOSITORY` | `owner/name`, when the git remote is absent |
+| `GITHUB_REPOSITORY` | `owner/name`, when the git remote is absent. Also the remote's URL for trusted decisions (`https://github.com/<owner/name>.git`) when `KILN_REMOTE_URL` is unset |
+| `KILN_REMOTE_URL` | The URL every trusted decision asks which commit a branch or tag names: push and tag claims, the watch's discovery, ADR 0009, `:latest` (#220). Never read from the clone, which untrusted runs can write. `kiln box install` records it in the unit |
+| `KILN_REMOTE_URLS` | For `kiln watch --repos`: `<dir>=<url>` entries separated by `;` or newlines, one per repository. A fleet ignores `KILN_REMOTE_URL` and `GITHUB_REPOSITORY` |
 | `KILN_PHASE_TIMEOUT` | Bound on each phase (default `45m`; `0` disables) |
 | `KILN_CONFINE` | Landlock confinement of a run without secrets (pull requests) on Linux: `auto` (default; confine when the kernel can), `required` (refuse to run unconfined), `off`. Never available on macOS. See [isolation](docs/isolation.md#confinement-on-linux). |
 | `KILN_CONFINE_READ` | Extra read-only directories for a confined run, separated like `PATH`, for a toolchain outside the system directories. Absolute; none may contain the home directory. |

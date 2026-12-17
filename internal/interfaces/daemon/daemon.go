@@ -205,11 +205,12 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ref, err := s.Deps.CheckClaim(r.Context(), event, req.Ref, req.SHA)
+	claim, err := s.Deps.CheckClaim(r.Context(), event, req.Ref, req.SHA)
 	if err != nil {
 		writeClaimError(w, err)
 		return
 	}
+	ref := claim.Ref
 
 	pr := req.PR
 	if fromRef := forge.PullFromRef(req.Ref); fromRef > 0 {
@@ -233,8 +234,10 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The commit the claim was checked for, never req.SHA again: a
+	// commit-ish like "main" resolved twice can name two commits.
 	run, err := s.execute(r.Context(), github.Job{
-		SHA: req.SHA, Ref: ref, Event: event, Fork: req.Fork,
+		SHA: claim.SHA, Ref: ref, Event: event, Fork: req.Fork,
 	}, pr)
 	if err != nil && run.ID == "" {
 		// Nothing ran: a bad commit, an unreadable repository.
@@ -293,7 +296,7 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	eventType := r.Header.Get(github.EventHeader)
 	job, err := github.ParseDelivery(eventType, body)
 	if err == nil {
-		err = s.admitDelivery(r.Context(), job)
+		job, err = s.admitDelivery(r.Context(), job)
 	}
 	if errors.Is(err, github.ErrIgnored) {
 		// Accepted and deliberately not acted on. A 4xx here would show up as
@@ -349,6 +352,12 @@ func (s *Server) startBackground(job github.Job) {
 func (s *Server) execute(ctx context.Context, job github.Job, pr int) (mcpsrv.RunOutput, error) {
 	d := s.Deps
 
+	// A push or tag job carries the full object id its claim was checked
+	// for (boot.Claim); anything else could resolve to another commit now.
+	if job.Event != isolation.EventPullRequest && !boot.IsObjectID(job.SHA) {
+		return mcpsrv.RunOutput{}, fmt.Errorf("a %s run builds the commit its claim was checked for, not %q",
+			job.Event, job.SHA)
+	}
 	sha, err := worktree.ResolveSHA(ctx, d.Runner, d.Dir, job.SHA)
 	if err != nil {
 		return mcpsrv.RunOutput{}, fmt.Errorf("resolve %s: %w", job.SHA, err)
@@ -483,14 +492,17 @@ func writeError(w http.ResponseWriter, status int, message string) {
 // (#144). The webhook secret may be shared across repositories, so the HMAC
 // says GitHub sent it, not that it is for this clone; and a push to a branch
 // the box does not watch is not a reviewed tip.
-func (s *Server) admitDelivery(ctx context.Context, job github.Job) error {
+//
+// It returns the job to build: for a push or a tag, at the commit the claim
+// check resolved.
+func (s *Server) admitDelivery(ctx context.Context, job github.Job) (github.Job, error) {
 	own := s.Deps.RepoName()
 	if own == "" {
-		return fmt.Errorf("%w: this box does not know its repository, so it cannot tell whose delivery this is",
+		return job, fmt.Errorf("%w: this box does not know its repository, so it cannot tell whose delivery this is",
 			github.ErrIgnored)
 	}
 	if !strings.EqualFold(job.Repo, own) {
-		return fmt.Errorf("%w: delivery for %s, this box builds %s", github.ErrIgnored, job.Repo, own)
+		return job, fmt.Errorf("%w: delivery for %s, this box builds %s", github.ErrIgnored, job.Repo, own)
 	}
 	if job.Event == isolation.EventPush {
 		watched := s.Deps.Pipeline.Watch.Ref
@@ -498,7 +510,7 @@ func (s *Server) admitDelivery(ctx context.Context, job github.Job) error {
 			watched = "main"
 		}
 		if job.Ref != "refs/heads/"+watched {
-			return fmt.Errorf("%w: push to %s; this box builds pushes to refs/heads/%s", github.ErrIgnored, job.Ref, watched)
+			return job, fmt.Errorf("%w: push to %s; this box builds pushes to refs/heads/%s", github.ErrIgnored, job.Ref, watched)
 		}
 	}
 	if job.Event == isolation.EventPush || job.Event == isolation.EventTag {
@@ -506,9 +518,11 @@ func (s *Server) admitDelivery(ctx context.Context, job github.Job) error {
 		// tip, a tag names the commit. A replayed old delivery names a commit
 		// that is no longer the tip, and building it would re-sign it and
 		// move :latest back.
-		if _, err := s.Deps.CheckClaim(ctx, job.Event, job.Ref, job.SHA); err != nil {
-			return fmt.Errorf("%w: %v", github.ErrIgnored, err)
+		claim, err := s.Deps.CheckClaim(ctx, job.Event, job.Ref, job.SHA)
+		if err != nil {
+			return job, fmt.Errorf("%w: %v", github.ErrIgnored, err)
 		}
+		job.SHA = claim.SHA
 	}
-	return nil
+	return job, nil
 }

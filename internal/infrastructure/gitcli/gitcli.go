@@ -16,6 +16,7 @@ import (
 
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
+	"go.klarlabs.de/kiln/internal/infrastructure/remoteref"
 )
 
 // PullRefNamespace is where pull request heads are parked locally. A private
@@ -26,6 +27,9 @@ const PullRefNamespace = "refs/kiln/pr/"
 // Git implements ports.Git over the git command line.
 type Git struct {
 	Runner execx.Runner
+	// Remote is the watched remote as boot pinned it. HeadSHA, Tags and
+	// RemotePullRefs ask it, never the clone (#220); unset, they fail.
+	Remote remoteref.Remote
 }
 
 // New returns a Git backed by the given runner.
@@ -48,47 +52,87 @@ func (g *Git) Fetch(ctx context.Context, dir, remote string, refspecs ...string)
 	return nil
 }
 
-func (g *Git) HeadSHA(ctx context.Context, dir, remote, branch string) (string, error) {
-	res, err := g.Runner.Run(ctx, execx.Cmd{
-		Name: "git",
-		Args: []string{"rev-parse", "--verify", fmt.Sprintf("refs/remotes/%s/%s", remote, branch)},
-		Dir:  dir,
-	})
-	if err != nil {
-		return "", fmt.Errorf("gitcli: resolve %s/%s: %w", remote, branch, err)
+// RemoteRefs asks the pinned remote once for the branch, and for its tags
+// and pull request heads when asked (#220). The branch's commit must be in
+// the clone, which the fetch brought; a tag whose commit is not is left for
+// a later tick.
+func (g *Git) RemoteRefs(ctx context.Context, dir, remote, branch string, tags, pulls bool) (ports.RemoteRefs, error) {
+	head := "refs/heads/" + branch
+	patterns := []string{head}
+	if tags {
+		patterns = append(patterns, "refs/tags/*")
 	}
-	return strings.TrimSpace(res.Output()), nil
-}
-
-func (g *Git) Tags(ctx context.Context, dir string) ([]ports.Ref, error) {
-	res, err := g.Runner.Run(ctx, execx.Cmd{
-		Name: "git",
-		Args: []string{"for-each-ref", "--format=%(refname)\t%(objecttype)\t%(objectname)\t%(*objectname)", "refs/tags/"},
-		Dir:  dir,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("gitcli: list tags: %w", err)
+	if pulls {
+		patterns = append(patterns, "refs/pull/*/head")
 	}
-
-	var out []ports.Ref
-	for line := range strings.SplitSeq(res.Output(), "\n") {
-		if strings.TrimSpace(line) == "" {
-			continue
+	refs, err := g.Remote.List(ctx, remote, patterns...)
+	if err != nil {
+		return ports.RemoteRefs{}, fmt.Errorf("gitcli: ask %s: %w", remote, err)
+	}
+	var out ports.RemoteRefs
+	var tagRefs []remoteref.Ref
+	for _, r := range refs {
+		switch {
+		case r.Name == head:
+			out.Head = r.SHA
+		case strings.HasPrefix(r.Name, "refs/tags/"):
+			tagRefs = append(tagRefs, r)
+		case strings.HasPrefix(r.Name, "refs/pull/"):
+			if _, err := pullNumber(r.Name); err == nil {
+				out.Pulls = append(out.Pulls, ports.Ref{Name: r.Name, SHA: r.SHA})
+			}
 		}
-		fields := strings.Split(line, "\t")
-		if len(fields) < 3 {
-			continue
+	}
+	if out.Head == "" {
+		return ports.RemoteRefs{}, fmt.Errorf("gitcli: %s has no %s", remote, head)
+	}
+	shas := []string{out.Head}
+	for _, r := range tagRefs {
+		shas = append(shas, r.SHA)
+	}
+	missing := g.missing(ctx, dir, shas)
+	if missing[out.Head] {
+		return ports.RemoteRefs{}, fmt.Errorf("gitcli: %s's %s (%s) is not fetched yet", remote, head, out.Head)
+	}
+	for _, r := range tagRefs {
+		if !missing[r.SHA] {
+			out.Tags = append(out.Tags, ports.Ref{Name: r.Name, SHA: r.SHA})
 		}
-		ref, objType, objName := fields[0], fields[1], fields[2]
-		sha := objName
-		if objType == "tag" && len(fields) > 3 && fields[3] != "" {
-			// %(*objectname) is the peeled commit. An annotated tag's own
-			// object id is not something a worktree can check out.
-			sha = fields[3]
-		}
-		out = append(out, ports.Ref{Name: ref, SHA: sha})
 	}
 	return out, nil
+}
+
+// missing reports which of shas the clone does not hold as commits, in one
+// git call.
+func (g *Git) missing(ctx context.Context, dir string, shas []string) map[string]bool {
+	out := map[string]bool{}
+	if len(shas) == 0 {
+		return out
+	}
+	var in strings.Builder
+	for _, s := range shas {
+		in.WriteString(s + "^{commit}\n")
+	}
+	res, err := g.Runner.Run(ctx, execx.Cmd{
+		Name: "git", Args: []string{"cat-file", "--batch-check=%(objectname)"}, Dir: dir,
+		Stdin: strings.NewReader(in.String()),
+	})
+	if err != nil {
+		for _, s := range shas {
+			out[s] = true
+		}
+		return out
+	}
+	present := map[string]bool{}
+	for line := range strings.SplitSeq(res.Stdout, "\n") {
+		present[strings.TrimSpace(line)] = true
+	}
+	for _, s := range shas {
+		if !present[s] {
+			out[s] = true
+		}
+	}
+	return out
 }
 
 func (g *Git) PullRefs(ctx context.Context, dir string) ([]ports.Ref, error) {
@@ -117,32 +161,6 @@ func (g *Git) PullRefs(ctx context.Context, dir string) ([]ports.Ref, error) {
 		// Keyed by the ref a job carries, not by the local parking namespace,
 		// so the application and its records name the same thing.
 		out = append(out, ports.Ref{Name: fmt.Sprintf("refs/pull/%d/head", number), SHA: sha})
-	}
-	return out, nil
-}
-
-func (g *Git) RemotePullRefs(ctx context.Context, dir, remote string) ([]ports.Ref, error) {
-	res, err := g.Runner.Run(ctx, execx.Cmd{
-		Name: "git",
-		Args: []string{"ls-remote", remote, "refs/pull/*/head"},
-		Dir:  dir,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("gitcli: list remote pull request refs: %w", err)
-	}
-
-	var out []ports.Ref
-	for line := range strings.SplitSeq(res.Output(), "\n") {
-		sha, ref, ok := strings.Cut(strings.TrimSpace(line), "\t")
-		if !ok {
-			continue
-		}
-		// ls-remote matches a pattern against the tail of a ref, so be exact
-		// about the shape rather than trust the glob.
-		if _, err := pullNumber(ref); err != nil {
-			continue
-		}
-		out = append(out, ports.Ref{Name: ref, SHA: sha})
 	}
 	return out, nil
 }

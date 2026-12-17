@@ -67,7 +67,7 @@ func TestAGraftDoesNotPutACommitOnTheWatchedRef(t *testing.T) {
 		t.Fatalf("the graft did not take: first-parent history %s", line)
 	}
 
-	on, err := Checkout{Runner: execx.NewSystem()}.OnRef(t.Context(), box.Dir, "origin", "main", side)
+	on, err := checkoutOf(box).OnRef(t.Context(), box.Dir, "origin", "main", side)
 	if err != nil || on {
 		t.Errorf("OnRef(a commit only a graft puts on the ref) = (%v, %v), want false", on, err)
 	}

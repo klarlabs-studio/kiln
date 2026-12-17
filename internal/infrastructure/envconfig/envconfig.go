@@ -10,6 +10,7 @@ package envconfig
 import (
 	"math"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -142,6 +143,14 @@ type Env struct {
 	ProofKey string
 	// Repository is owner/name, used when the git remote is absent.
 	Repository string
+	// RemoteURL is KILN_REMOTE_URL: the URL every trusted "which commit is
+	// that ref" question asks (#220). `kiln box install` records it in the
+	// unit. Never read from the clone, which an untrusted run can write.
+	RemoteURL string
+	// RemoteURLs is KILN_REMOTE_URLS: "<dir>=<url>" entries separated by
+	// ";" or newlines, one per repository of a fleet (`kiln watch --repos`),
+	// keyed by the directory as filepath.Abs and EvalSymlinks give it.
+	RemoteURLs map[string]string
 	// MCPAllowRun opts the MCP surface into push/tag runs (KILN_MCP_ALLOW_RUN=1).
 	MCPAllowRun bool
 	// Addr, DaemonToken and WebhookSecret configure kilnd.
@@ -238,6 +247,8 @@ func Load() Env {
 
 		Token:      firstNonEmpty(os.Getenv("GITHUB_TOKEN"), os.Getenv("GH_TOKEN")),
 		Repository: os.Getenv("GITHUB_REPOSITORY"),
+		RemoteURL:  strings.TrimSpace(os.Getenv("KILN_REMOTE_URL")),
+		RemoteURLs: ParseRemoteURLs(os.Getenv("KILN_REMOTE_URLS")),
 
 		GitHubAppID:             strings.TrimSpace(os.Getenv(VarGitHubAppID)),
 		GitHubAppInstallationID: strings.TrimSpace(os.Getenv(VarGitHubAppInstallationID)),
@@ -399,4 +410,35 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+// ParseRemoteURLs reads KILN_REMOTE_URLS: "<dir>=<url>" entries separated by
+// ";" or newlines. The directory is up to the first "=", so a URL may hold
+// one. Entries without an absolute directory and a URL are skipped.
+func ParseRemoteURLs(v string) map[string]string {
+	out := map[string]string{}
+	for _, entry := range strings.FieldsFunc(v, func(r rune) bool { return r == ';' || r == '\n' }) {
+		dir, url, ok := strings.Cut(strings.TrimSpace(entry), "=")
+		dir, url = strings.TrimSpace(dir), strings.TrimSpace(url)
+		if !ok || url == "" || !filepath.IsAbs(dir) {
+			continue
+		}
+		out[CanonicalDir(dir)] = url
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// CanonicalDir is dir made absolute, cleaned and with symlinks resolved when
+// it exists, so a fleet entry and the directory a tick boots in compare.
+func CanonicalDir(dir string) string {
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = real
+	}
+	return filepath.Clean(dir)
 }

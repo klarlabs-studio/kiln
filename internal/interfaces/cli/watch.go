@@ -234,6 +234,9 @@ func watchOne(ctx context.Context, io IO, dir string, opts watchOptions) error {
 		Dir:          dir,
 		PipelinePath: opts.pipelinePath,
 		Output:       quietOr(opts.quiet, os.Stderr),
+		// Each repository's remote comes from its own KILN_REMOTE_URLS
+		// entry, never from one URL for all of them (#220).
+		Fleet: true,
 	})
 	if err != nil {
 		return err
@@ -261,7 +264,7 @@ func newWatcher(deps *boot.Deps, branchesOnly bool) *watch.Watcher {
 	return &watch.Watcher{
 		Engine:       deps.Engine,
 		Store:        deps.Store,
-		Git:          gitcli.New(deps.GitRunner),
+		Git:          &gitcli.Git{Runner: deps.GitRunner, Remote: deps.Remote},
 		Forge:        deps.GitHub,
 		Log:          deps.Log,
 		Output:       deps.Output(),

@@ -32,11 +32,19 @@ type Guard struct {
 // New builds a guard with the default state directory.
 func New() *Guard { return &Guard{} }
 
+// entry is one watched path as it was: its type from Lstat, never what a
+// symlink points at (a dangling link is not absent), a symlink's target,
+// and the hash of the content git would read there.
 type entry struct {
 	Exists bool        `json:"exists"`
 	Mode   fs.FileMode `json:"mode"`
-	Hash   string      `json:"sha256,omitempty"`
-	body   []byte
+	Link   string      `json:"link,omitempty"`
+	// Vanishable marks a file of a worktree or submodule that existed when
+	// the watch began: one removed with its worktree (another run's own
+	// cleanup) is not a plant, and is not brought back.
+	Vanishable bool   `json:"vanishable,omitempty"`
+	Hash       string `json:"sha256,omitempty"`
+	body       []byte
 }
 
 type snapshot map[string]entry
@@ -141,10 +149,16 @@ func (w *watch) Finish() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Every path is restored that can be; the record stays when any could
+	// not, so trusted runs refuse until the operator looks.
+	var failed []error
 	for _, path := range changed {
 		if err := w.snap[path].restore(path); err != nil {
-			return changed, fmt.Errorf("gitguard: restore %s: %w", path, err)
+			failed = append(failed, fmt.Errorf("gitguard: restore %s: %w", path, err))
 		}
+	}
+	if len(failed) > 0 {
+		return changed, errors.Join(failed...)
 	}
 	if err := os.Remove(w.record); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return changed, fmt.Errorf("gitguard: %w", err)
@@ -152,18 +166,74 @@ func (w *watch) Finish() ([]string, error) {
 	return changed, nil
 }
 
+// restore puts path back as it was, never through a symlink and never
+// half-written: the old state is built beside it and renamed over it.
+//
+// A watched symlink whose target's content changed is not restored: that
+// would write through the link into a file the operator keeps elsewhere.
+// The caller reports it, and the pending record stops trusted runs.
 func (e entry) restore(path string) error {
+	now, err := read(path)
+	if err != nil {
+		return err
+	}
 	if !e.Exists {
-		err := os.Remove(path)
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil
+		return removeAny(path)
+	}
+	switch {
+	case e.Mode.Type() == fs.ModeSymlink:
+		if now.Mode.Type() == fs.ModeSymlink && now.Link == e.Link {
+			return fmt.Errorf("the file %s links to (%s) changed; kiln does not write through a link, review and restore it",
+				path, e.Link)
 		}
+		return replace(path, func(tmp string) error { return os.Symlink(e.Link, tmp) })
+	case e.Mode.IsRegular():
+		return replace(path, func(tmp string) error {
+			return os.WriteFile(tmp, e.body, e.Mode.Perm()) //nolint:gosec // restoring kiln's own snapshot
+		})
+	default:
+		return fmt.Errorf("%s was a %s, which kiln does not restore", path, e.Mode.Type())
+	}
+}
+
+// removeAny removes whatever stands at path, a planted directory included.
+func removeAny(path string) error {
+	info, err := os.Lstat(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return err
+	case info.IsDir():
+		return os.RemoveAll(path)
+	}
+	return os.Remove(path)
+}
+
+// replace makes a temporary sibling of path with build, then renames it over
+// path, which a rename replaces without following.
+func replace(path string, build func(tmp string) error) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".kiln-restore-*")
+	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, e.body, e.Mode.Perm())
+	tmp := f.Name()
+	_ = f.Close()
+	_ = os.Remove(tmp)
+	defer func() { _ = os.Remove(tmp) }()
+	if err := build(tmp); err != nil {
+		return err
+	}
+	if info, err := os.Lstat(path); err == nil && info.IsDir() {
+		if err := os.RemoveAll(path); err != nil {
+			return err
+		}
+	}
+	return os.Rename(tmp, path)
 }
 
 // changed lists the watched paths whose state is not what was recorded,
@@ -175,7 +245,10 @@ func (s snapshot) changed() ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		if now.Exists != was.Exists || now.Hash != was.Hash {
+		if was.Vanishable && !now.Exists {
+			continue
+		}
+		if now.Exists != was.Exists || now.Mode.Type() != was.Mode.Type() || now.Link != was.Link || now.Hash != was.Hash {
 			out = append(out, path)
 		}
 	}
@@ -195,6 +268,8 @@ func take(paths []string) (snapshot, error) {
 		if err != nil {
 			return nil, err
 		}
+		// One that is absent now and appears later is a plant all the same.
+		e.Vanishable = e.Exists && vanishable(path)
 		snap[path] = e
 		// A planted include would be restored with the file that names
 		// it; one the operator wrote is watched like the file itself.
@@ -204,26 +279,38 @@ func take(paths []string) (snapshot, error) {
 }
 
 func read(path string) (entry, error) {
-	info, err := os.Stat(path)
+	info, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return entry{}, nil
 	}
 	if err != nil {
 		return entry{}, fmt.Errorf("gitguard: %w", err)
 	}
-	if info.IsDir() {
-		return entry{}, fmt.Errorf("gitguard: %s is a directory", path)
+	e := entry{Exists: true, Mode: info.Mode()}
+	switch {
+	case info.Mode().Type() == fs.ModeSymlink:
+		if e.Link, err = os.Readlink(path); err != nil {
+			return entry{}, fmt.Errorf("gitguard: %w", err)
+		}
+	case !info.Mode().IsRegular():
+		// A directory, fifo or device where git reads a file: recorded by
+		// its type, so it differs from anything else.
+		return e, nil
 	}
+	// What git reads there: a symlink's target, whose content can change
+	// without the link changing.
 	body, err := os.ReadFile(path) //nolint:gosec // a git config file kiln watches
-	if err != nil {
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return entry{}, fmt.Errorf("gitguard: %w", err)
 	}
 	sum := sha256.Sum256(body)
-	return entry{Exists: true, Mode: info.Mode(), Hash: hex.EncodeToString(sum[:]), body: body}, nil
+	e.Hash, e.body = hex.EncodeToString(sum[:]), body
+	return e, nil
 }
 
 // watched are the files whose configuration a trusted run's git reads
-// besides the system's, which the box user cannot write.
+// besides the system's, which the box user cannot write, and the files that
+// point git at another repository's configuration, objects or history.
 //
 // An empty repoDir returns only the user's global files, which every box
 // on the machine shares.
@@ -238,7 +325,18 @@ func watched(repoDir string) []string {
 			// Grafts give a commit other parents (#228). Every git kiln
 			// starts ignores them (GIT_GRAFT_FILE); one an untrusted run
 			// writes is still tampering, and is undone.
-			filepath.Join(gitDir, "info", "grafts"))
+			filepath.Join(gitDir, "info", "grafts"),
+			// commondir points git at another directory for the config,
+			// refs and objects: a planted one hands every later git in the
+			// clone a configuration this guard never saw, filters and
+			// credential helpers included (#220).
+			filepath.Join(gitDir, "commondir"),
+			// alternates lends the clone another directory's objects, and
+			// shallow cuts a commit's history off. Neither is ever written
+			// but by a fetch or a clone, which no untrusted run does.
+			filepath.Join(gitDir, "objects", "info", "alternates"),
+			filepath.Join(gitDir, "shallow"))
+		paths = append(paths, linked(gitDir)...)
 	}
 	if global := os.Getenv("GIT_CONFIG_GLOBAL"); global != "" {
 		paths = append(paths, global)
@@ -305,4 +403,30 @@ func (g *Guard) record(repoDir string) (string, error) {
 	}
 	sum := sha256.Sum256([]byte(abs))
 	return filepath.Join(dir, hex.EncodeToString(sum[:8])+".json"), nil
+}
+
+// linked are the files of the worktrees and submodules the clone has now
+// that git reads as configuration or as a pointer to another directory:
+// each worktree's commondir, gitdir and config.worktree, and each
+// submodule's config (re-review of #235). Those created later are the
+// run's own worktree or another run's, which a trusted run never uses.
+func linked(gitDir string) []string {
+	var out []string
+	worktrees, _ := filepath.Glob(filepath.Join(gitDir, "worktrees", "*"))
+	for _, w := range worktrees {
+		if info, err := os.Lstat(w); err != nil || !info.IsDir() {
+			continue
+		}
+		out = append(out,
+			filepath.Join(w, "commondir"), filepath.Join(w, "gitdir"), filepath.Join(w, "config.worktree"))
+	}
+	modules, _ := filepath.Glob(filepath.Join(gitDir, "modules", "*", "config"))
+	return append(out, modules...)
+}
+
+// vanishable reports whether path is one of linked's: a file that goes
+// away with its worktree.
+func vanishable(path string) bool {
+	sep := string(filepath.Separator)
+	return strings.Contains(path, sep+".git"+sep+"worktrees"+sep) || strings.Contains(path, sep+".git"+sep+"modules"+sep)
 }

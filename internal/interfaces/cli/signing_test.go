@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -335,7 +336,8 @@ func TestDoctorChecksARepositoryKey(t *testing.T) {
 	repo.Git("commit", "-q", "-m", "signing key")
 
 	out, _, _ = capture(t, "doctor")
-	if !strings.Contains(out, "the key at HEAD opens with the identity item and is pinned ("+fp+")") {
+	// No remote here: doctor falls back to HEAD and says why.
+	if !strings.Contains(out, "the key at HEAD (origin could not be asked for refs/heads/main) opens with the identity item and is pinned ("+fp+")") {
 		t.Fatalf("doctor did not confirm the key:\n%s", out)
 	}
 	noMaterial(t, out)
@@ -359,23 +361,45 @@ func TestDoctorChecksTheKeyOnTheWatchedBranchNotTheStaleCheckout(t *testing.T) {
 		t.Fatal(e)
 	}
 	initPinned(t, "armada")
+	before := repo.Head()
 	repo.Git("add", "-A")
 	repo.Git("commit", "-q", "-m", "signing key")
+	keyed := repo.Head()
 	// The key PR is merged on the remote; the checkout stays a commit behind.
-	repo.Git("update-ref", "refs/remotes/origin/main", "HEAD")
-	repo.Git("reset", "-q", "--hard", "HEAD~1")
+	remote := filepath.Join(t.TempDir(), "remote.git")
+	repo.Git("clone", "-q", "--bare", repo.Dir, remote)
+	repo.Git("remote", "add", "origin", remote)
+	t.Setenv("KILN_REMOTE_URL", remote)
+	repo.Git("reset", "-q", "--hard", before)
 
 	out, _, _ := capture(t, "doctor")
-	if !strings.Contains(out, "the key at refs/remotes/origin/main opens with the identity item") {
+	if !strings.Contains(out, "the key at refs/heads/main on origin opens with the identity item") {
 		t.Fatalf("doctor should find the key on the watched branch:\n%s", out)
 	}
 
-	// The other way round: on the stale HEAD only, not on main.
-	repo.Git("update-ref", "refs/remotes/origin/main", "HEAD")
-	repo.Git("reset", "-q", "--hard", "HEAD@{1}")
+	// The other way round: on the checkout only, not on the remote's main.
+	gitIn(t, remote, "update-ref", "refs/heads/main", before)
+	repo.Git("reset", "-q", "--hard", keyed)
 	out, _, _ = capture(t, "doctor")
-	if !strings.Contains(out, "FAIL  repository key: ") || !strings.Contains(out, "refs/remotes/origin/main") {
+	if !strings.Contains(out, "FAIL  repository key: ") || !strings.Contains(out, "refs/heads/main on origin") {
 		t.Fatalf("doctor should fail a key that is not on the watched branch:\n%s", out)
+	}
+
+	// #220: an untrusted run pointed refs/remotes/origin/main at the keyed
+	// commit. doctor asks the remote, which does not have it.
+	repo.Git("update-ref", "refs/remotes/origin/main", keyed)
+	out, _, _ = capture(t, "doctor")
+	if !strings.Contains(out, "FAIL  repository key: ") {
+		t.Fatalf("a rewritten origin/main made the key look merged:\n%s", out)
+	}
+}
+
+// gitIn runs git in dir, for a repository no gittest.Repo stands for.
+func gitIn(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...) //nolint:gosec // test helper
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
 	}
 }
 
