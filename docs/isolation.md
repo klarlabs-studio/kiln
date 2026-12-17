@@ -176,7 +176,7 @@ it, so anyone can check the reuse. A box with no remote therefore never
 reuses a proof across commits, although a commit's own note only warns
 there. When several commits share the tree and the one warden lends first
 has no published note, kiln excludes it and asks again, up to 8 candidates
-([ADR 0009](adr/0009-tree-reuse-tries-every-published-candidate.md)).
+([ADR 0011](adr/0011-tree-reuse-tries-every-published-candidate.md)).
 
 A fork's run never records a tree-scoped proof, is never offered one, and is
 never signed with the box's warden key: its gate gets a fresh, empty

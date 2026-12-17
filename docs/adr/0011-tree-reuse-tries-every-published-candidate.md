@@ -1,4 +1,4 @@
-# ADR 0009: Tree-keyed reuse tries every published candidate
+# ADR 0011: Tree-keyed reuse tries every published candidate
 
 - Status: proposed (2026-12-16)
 - Deciders: owner
