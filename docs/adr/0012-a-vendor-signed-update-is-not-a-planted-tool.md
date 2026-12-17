@@ -1,6 +1,7 @@
 # ADR 0012: A vendor-signed update is not a planted tool
 
-- Status: proposed (2026-12-17); revised the same day after a security review
+- Status: proposed (2026-12-17); revised the same day after two security
+  reviews
 - Deciders: owner
 - Issue: #224 (relaxes part of #167, threat model B2-E6; revisits the
   code-signature alternative ADR 0007 set aside)
@@ -64,11 +65,16 @@ is a change, as before, and the warning says which step failed:
    `O_NONBLOCK` means a FIFO swapped in cannot hang the guard, and anything
    that is not a regular file is refused.
 3. **The code matches its code directory.** From that descriptor, the guard
-   reads the slice this machine runs. That is the host architecture's slice
-   of a universal binary, or the only slice, which Rosetta runs. For every
-   code directory in that slice (the primary and any alternates), the guard
-   hashes every code page and every embedded sealed blob (requirements,
-   entitlements, DER entitlements) and compares each with its slot. The
+   reads the slice this machine runs. That is the one slice of the host's
+   CPU type in a universal binary, or the only slice, which Rosetta runs.
+   A universal binary with **more than one slice of the host's CPU type**
+   (arm64 and arm64e, x86_64 and x86_64h) is refused (see "Why one slice"
+   below). Only page sizes of 4 to 64 KiB (shift 12 to 16) are read, and
+   hashing checks the context before every page. For every code directory
+   in that slice (the primary and any alternates), the guard hashes every
+   code page and every embedded sealed blob (requirements, entitlements,
+   DER entitlements, and the launch and library constraints of slots 8 to
+   11) and compares each with its slot. The
    cdhash of each code directory is its own hash type's digest, truncated to
    20 bytes. After this step, a cdhash vouches for the bytes the guard read,
    not only for the code directory. SHA-1 code directories are skipped,
@@ -104,14 +110,34 @@ is a change, as before, and the warning says which step failed:
    Whatever codesign reads under the path, even after a swap, must carry one
    of the code directories the guard checked the pinned bytes against. That
    code directory must also be Apple-issued Developer ID, of the team and
-   identifier, and notarized. `-a` holds codesign to the slice the guard
-   read. Without it, codesign checks every slice of a universal binary
-   against the requirement. Pinning the other slices' cdhashes too (OR-ing
-   every slice) would accept a file whose only genuine slice is one this
-   machine does not run.
+   identifier, and notarized. `-a` names the exact architecture of the
+   slice the guard read (`arm64`, `arm64e`, `x86_64` or `x86_64h`; any other
+   subtype is refused). Without `-a`, codesign checks every slice of a
+   universal binary against the requirement. Pinning the other slices'
+   cdhashes too (OR-ing every slice) would accept a file whose only genuine
+   slice is one this machine does not run.
+
+   **Why one slice.** `codesign -a` selects the *best-matching* slice, not
+   an exact one: `-a x86_64h` and `-a arm64` both pass on `/usr/bin/true`,
+   which has neither slice. The kernel grades slices too, and prefers
+   arm64e over arm64 on Apple silicon and x86_64h over x86_64 on Intel.
+   The second review built a universal binary from Claude Code's genuine
+   arm64 slice and a linker-signed arm64e slice. The guard checked the
+   genuine slice, `codesign -a arm64` passed with the genuine cdhash, and
+   the kernel ran the arm64e slice. With only one slice of the host's CPU
+   type, the guard, codesign and the kernel can only pick that slice. The
+   rule refuses Apple's own `/usr/bin/true`, which has two arm64e slices,
+   but no vendor binary seen here: Claude Code and Docker are thin arm64,
+   and Ollama is x86_64 + arm64. Kernel-style grading would follow
+   `execve`'s private preferences, which a parser can get wrong, so the
+   guard does not attempt it.
 7. **Nothing moved.** Afterwards the descriptor's `fstat` is unchanged and
    the path's fingerprint is the one taken before. A path re-pointed while
    codesign ran is refused.
+
+Steps 2 to 7 run under one deadline of three minutes, whatever the
+caller's context. The engine finishes a run's watch with a context that is
+not cancelled with the run, so a cancelled run still finishes its watch.
 
 An accepted update is logged at info, with the path, file, **team**,
 identifier, version and cdhash
@@ -219,7 +245,11 @@ Every box checks every record, so a trusted run's check now also writes one.
 Three things keep that safe:
 
 - a record is written whole, through a temporary file and a rename;
-- every write takes an exclusive `flock` on `<record>.lock`;
+- every write takes an exclusive `flock` on `<record>.lock`. It tries
+  without blocking for up to 30 s, then refuses. The lock file is in a
+  directory an untrusted run can write, and a process it left behind could
+  hold the lock for ever. A refused write fails the check, so trusted runs
+  refuse rather than hang;
 - a check that accepted an update reads the record again under that lock. A
   record re-taken since (it has another start time or repository) is left
   alone, and only paths still recorded as they were are replaced.
@@ -244,6 +274,12 @@ bytes.
 | A self-consistent forgery, with a genuine binary shown to codesign by renaming a parent directory (the review's attack) | cdhash pin: codesign's file must carry the forgery's code directory: refused | `TestCodesignIsPinnedToTheCodeDirectoryRead` |
 | The path re-pointed while codesign runs | the path is read again: refused | `TestThePathIsReadAgainAfterCodesign` |
 | A universal binary whose only genuine slice is one this machine does not run | `-a` holds codesign to the host slice: refused | `TestCodesignAcceptsAGenuineDeveloperIDBinary/universal` (without `-a`, a genuine universal binary fails) |
+| A universal binary of the vendor's genuine arm64 slice and a linker-signed arm64e slice the kernel prefers, or x86_64 and x86_64h (the second review's attack) | two slices of the host's CPU type: refused | `TestAnUpdateWithASecondSliceTheKernelPrefersRefuses`, `TestAUniversalBinaryWithTwoSlicesOfOneCPUTypeIsRefused`, `TestALipodArm64PlusArm64eBinaryIsRefused` (real `lipo`) |
+| A slice with a CPU subtype the guard does not name | refused | `TestTheArchitectureIsTheSlicesExactOne` |
+| A page size of 0 (the whole code as one page) or above 64 KiB, to make the guard allocate or read without bound | refused before hashing | `TestOnlyPageSizesFrom4To64KiBAreRead` |
+| A launch or library constraint (slots 8 to 11) added or changed outside the seal | refused | `TestLaunchConstraintsAreChecked` |
+| A process that takes the record lock and never lets go | the write gives up after 30 s and the check refuses | `TestARecordLockHeldTooLongRefusesInsteadOfHanging` |
+| A run cancelled midway | its watch still finishes, under the guard's own deadline | `TestACancelledRunStillFinishesItsToolWatch` |
 | A FIFO in place of the binary | opened non-blocking, not regular: refused, no hang | `TestAFIFOInPlaceOfTheBinaryDoesNotHang` |
 | An older version of an app bundle (old Claude Code builds stay in `~/.local/share/claude/versions/`) | sealed version lower: refused | `TestABundleIsNotDowngraded` |
 | …with an Info.plist edited to claim a newer version | not the sealed plist: refused | `…/with_an_Info.plist_the_seal_does_not_cover` |
@@ -257,7 +293,9 @@ bytes.
 Each of these mutations was checked to turn at least one test red:
 removing the cdhash clause, the path re-check, the page check, `notarized`,
 the hardened-runtime check, the downgrade check, the trust check, the
-Developer ID anchor, or `-a`.
+Developer ID anchor, `-a`, the one-slice rule, the exact subtype, the page
+size bound, the launch-constraint check, the lock deadline, or the
+uncancelled context for `Finish`.
 
 **Residual: bare Mach-Os are not held to a version.** Docker's CLIs and
 Ollama's `ollama` are bare Mach-Os inside an app's `Resources`, and their
