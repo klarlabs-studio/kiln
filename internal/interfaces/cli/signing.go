@@ -57,11 +57,17 @@ func runSigning(ctx context.Context, args []string, io IO) error {
 	}
 }
 
+// securityBinary is the `security` the signing commands and doctor run: by
+// absolute path, never a lookup on PATH, where a planted one would be handed
+// the identity (review S-6). Tests point it at a stand-in.
+var securityBinary = signingkey.SecurityPath
+
 func keychainFor(box string) (*signingkey.Keychain, error) {
 	if _, err := signingkey.ParseIdentityRef("keychain:" + box); err != nil {
-		return nil, wrapExit(ExitUsage, fmt.Errorf("kiln signing: --box %q: %w", box, err))
+		// Not the value: it may be the identity itself (review S-4).
+		return nil, wrapExit(ExitUsage, fmt.Errorf("kiln signing: --box: %w", err))
 	}
-	return &signingkey.Keychain{Runner: execx.NewSystem(), Account: box}, nil
+	return &signingkey.Keychain{Runner: execx.NewSystem(), Account: box, Security: securityBinary}, nil
 }
 
 func runSigningIdentity(ctx context.Context, args []string, io IO) error {
@@ -212,8 +218,8 @@ func (k initKey) run(io IO) error {
 	io.printf("wrote %s\n", filepath.ToSlash(pubPath))
 	io.printf("public key %s\n", fp)
 	io.printf("next: commit both in a pull request; have RollOps list %s for this application "+
-		"before the box signs with it; then set KILN_COSIGN_KEY=sops://%s on the box\n",
-		filepath.ToSlash(pubPath), signingkey.DefaultPath)
+		"before the box signs with it; then set KILN_COSIGN_KEY=sops://%s and %s=%s on the box\n",
+		filepath.ToSlash(pubPath), signingkey.DefaultPath, signingkey.VarKeyFingerprint, fp)
 	return nil
 }
 
