@@ -8,6 +8,8 @@ import (
 	"os"
 	"slices"
 	"strings"
+
+	"go.klarlabs.de/kiln/internal/infrastructure/toolguard"
 )
 
 // carried are the variables `kiln box install` copies from the installing
@@ -44,6 +46,7 @@ var carried = []string{
 	"KILN_MAX_PARALLEL",
 	"KILN_SLOT_DIR",
 	"KILN_TOOLGUARD_DIR",
+	"KILN_TOOLGUARD_VENDOR_TEAMS",
 	"KILN_MIN_FREE_GB",
 	"KILN_LOG_LEVEL",
 	// Where docker is, when it is not at the default socket — Docker Desktop
@@ -101,3 +104,25 @@ func xmlText(s string) string {
 	_ = xml.EscapeText(&b, []byte(s))
 	return b.String()
 }
+
+// trustVendorTeams adds Developer ID team IDs to the ones the schedule
+// trusts for signed self-updates (#224), keeping any the installing shell
+// already carries, each once.
+func (a *agent) trustVendorTeams(teams []string) error {
+	all, err := toolguard.ParseVendorTeams(a.env["KILN_TOOLGUARD_VENDOR_TEAMS"] + "," + strings.Join(teams, ","))
+	if err != nil {
+		return err
+	}
+	slices.Sort(all)
+	all = slices.Compact(all)
+	if len(all) > 0 {
+		a.env["KILN_TOOLGUARD_VENDOR_TEAMS"] = strings.Join(all, ",")
+	}
+	return nil
+}
+
+// teamList is a repeatable flag.
+type teamList []string
+
+func (l *teamList) String() string     { return strings.Join(*l, ",") }
+func (l *teamList) Set(s string) error { *l = append(*l, s); return nil }

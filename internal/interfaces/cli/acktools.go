@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"time"
 
 	"go.klarlabs.de/kiln/internal/infrastructure/envconfig"
 	"go.klarlabs.de/kiln/internal/infrastructure/toolguard"
@@ -30,7 +31,14 @@ func ackTools(ctx context.Context, io IO, dir, box string, all bool) error {
 		}
 		repo = b.Dir
 	}
-	guard := toolguard.New(envconfig.Load().ToolGuardDir, nil)
+	env := envconfig.Load()
+	guard := toolguard.New(env.ToolGuardDir, nil)
+	teams, err := toolguard.ParseVendorTeams(env.ToolGuardVendorTeams)
+	if err != nil {
+		return wrapExit(ExitConfig, err)
+	}
+	guard.VendorTeams = teams
+	printVendorUpdates(io, guard, repo)
 	acked, err := guard.Ack(ctx, repo)
 	for _, a := range acked {
 		io.printf("accepted for %s:\n", a.Repo)
@@ -45,4 +53,29 @@ func ackTools(ctx context.Context, io IO, dir, box string, all bool) error {
 		io.print("nothing to acknowledge\n")
 	}
 	return nil
+}
+
+// printVendorUpdates names the vendor updates the tool guard let through
+// without an acknowledgement (#224), for one box's records or every box's:
+// the path, the file it runs now, team, identifier, version, cdhash and
+// when. They stay listed until the record is taken again.
+func printVendorUpdates(io IO, guard *toolguard.Guard, repo string) {
+	updates, err := guard.Updates(repo)
+	if err != nil {
+		io.printf("tool guard: cannot read its records: %v\n", err)
+		return
+	}
+	last := ""
+	for _, u := range updates {
+		if u.Repo != last {
+			io.printf("vendor updates the tool guard accepted, recorded for %s (no acknowledgement needed):\n", u.Repo)
+			last = u.Repo
+		}
+		version := ""
+		if u.Version != "" {
+			version = ", version " + u.Version
+		}
+		io.printf("  %s -> %s: team %s, identifier %s%s, cdhash %s, at %s\n", u.Path, u.File, u.Team,
+			u.Identifier, version, u.CDHash, u.At.Format(time.RFC3339))
+	}
 }
