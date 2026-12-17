@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/domain/isolation"
@@ -35,8 +36,9 @@ import (
 //     in another version, cannot back a reuse; it is excluded and warden is
 //     asked again, so a published proof of the same tree can stand instead.
 //     Only that is skipped: anything else that goes wrong with a candidate
-//     ends the search. A warden without --exclude refuses the second ask, so
-//     the first candidate decides, as before.
+//     ends the search. With a warden that has no --exclude, kiln's adapter
+//     answers the second ask with a refusal and never sends the flag, so the
+//     first candidate decides, as before.
 //   - Then the things a reuse cannot supply: warden's own commit status,
 //     which only a gate run posts, and a recovery from a run whose note did
 //     not reach the remote, which only a gate run completes.
@@ -156,7 +158,26 @@ func (e *Engine) provenNoteRefusal(ctx context.Context, req Request, policy isol
 	return "", false
 }
 
+// maxTreeReason bounds the tree key's part of a reason. It joins one reason
+// per candidate tried, each of which can list every refusal warden gave, and
+// it ends up in the prove check's summary and the log.
+const maxTreeReason = 2048
+
 func withTreeReason(exact ports.ProvenanceResult, why string) ports.ProvenanceResult {
-	exact.Reason += "; tree key: " + why
+	exact.Reason += "; tree key: " + cut(why, maxTreeReason)
 	return exact
+}
+
+// cut shortens s to at most limit bytes, on a rune boundary, and marks the
+// cut with an ellipsis.
+func cut(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	const ellipsis = "…"
+	end := limit - len(ellipsis)
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end] + ellipsis
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/domain/config"
@@ -36,6 +37,12 @@ type Tree struct {
 	TrustedKeys []string
 	// Identity derives the runner identity.
 	Identity runnerid.Identity
+
+	// help is what `warden verify -h` printed when last asked: by supported,
+	// once per run (RunnerID), so the verifies of that run read their
+	// warden's flags without asking again.
+	mu   sync.Mutex
+	help string
 }
 
 // NewTree builds the tree-keyed verifier.
@@ -64,18 +71,45 @@ func (t *Tree) supported(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("%w: %s could not be asked: %w", ErrTreeProofsUnsupported, t.Binary, err)
 	}
-	if !strings.Contains(text, "-proof-key") {
+	t.mu.Lock()
+	t.help = text
+	t.mu.Unlock()
+	if !hasFlag(text, "proof-key") {
 		return fmt.Errorf("%w: %s verify has no --proof-key; upgrade warden", ErrTreeProofsUnsupported, t.Binary)
 	}
 	return nil
 }
 
 // canExclude says whether warden's tree-keyed verify takes --exclude
-// (kiln#216). An older warden would reject the flag; asked before each
-// verify that needs it, for the same reason as supported.
+// (kiln#216); an older warden would reject the flag. It reads the flags this
+// run's RunnerID asked for, and asks only when nothing has asked yet.
 func (t *Tree) canExclude(ctx context.Context) bool {
-	text, err := t.verifyHelp(ctx)
-	return err == nil && strings.Contains(text, "-exclude")
+	t.mu.Lock()
+	text := t.help
+	t.mu.Unlock()
+	if text == "" {
+		var err error
+		if text, err = t.verifyHelp(ctx); err != nil {
+			return false
+		}
+		t.mu.Lock()
+		t.help = text
+		t.mu.Unlock()
+	}
+	return hasFlag(text, "exclude")
+}
+
+// hasFlag says whether a Go flag usage text defines -name: a line of its
+// own, indented, naming exactly that flag. A mention in another flag's
+// description, or a longer flag name, does not count.
+func hasFlag(usage, name string) bool {
+	for line := range strings.SplitSeq(usage, "\n") {
+		rest, ok := strings.CutPrefix(strings.TrimLeft(line, " \t"), "-"+name)
+		if ok && line != strings.TrimLeft(line, " \t") && (rest == "" || rest[0] == ' ' || rest[0] == '\t') {
+			return true
+		}
+	}
+	return false
 }
 
 // verifyHelp is what `warden verify -h` prints.

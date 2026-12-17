@@ -201,3 +201,41 @@ func TestAMalformedExclusionIsRefused(t *testing.T) {
 		t.Errorf("asked warden with a malformed exclusion: %s", fake.Transcript())
 	}
 }
+
+// The flags are read once per run: RunnerID asks, and every excluding verify
+// of that run uses the answer.
+func TestTheFlagsAreAskedOncePerRun(t *testing.T) {
+	fake := execx.NewFake().
+		On("warden verify -h", execx.Response{ExitCode: 2, Stderr: excludeHelp}).
+		On("warden verify --commit", execx.Response{Stdout: reused(headSHA)})
+	tree := treeWarden(fake, "KEY1")
+	if err := tree.supported(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, ex := range [][]string{{mergeSHA}, {mergeSHA, headSHA}} {
+		if got := tree.Verify(t.Context(), "/repo", mergeSHA, runnerKey, ex); !got.Skip() {
+			t.Fatalf("verdict = %+v", got)
+		}
+	}
+	if n := fake.Count("warden verify -h"); n != 1 {
+		t.Errorf("asked for the flags %d times, want once per run", n)
+	}
+}
+
+func TestOnlyAFlagLineDefinesAFlag(t *testing.T) {
+	for _, c := range []struct {
+		usage string
+		want  bool
+	}{
+		{"Usage of verify:\n  -exclude string\n    \tcommits not to lend", true},
+		{"  -exclude\n    \ta boolean flag", true},
+		{"  -excluded-paths string\n    \tpaths", false},
+		{"  -key string\n    \tsee -exclude for candidates", false},
+		{"warden: unknown flag -exclude", false},
+		{"", false},
+	} {
+		if got := hasFlag(c.usage, "exclude"); got != c.want {
+			t.Errorf("hasFlag(%q) = %v, want %v", c.usage, got, c.want)
+		}
+	}
+}
