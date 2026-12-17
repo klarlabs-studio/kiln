@@ -51,7 +51,7 @@ func ChildEnv(env []string) []string { return HardenKube(HardenGit(env)) }
 // from the operator's cloud credentials still reaches a cluster: the box runs
 // as the operator, and on macOS a fork's gate keeps the real HOME. Only a
 // separate box user, or no production credentials on the account, stops
-// that (ADR 0009).
+// that (ADR 0013).
 func HardenKube(env []string) []string {
 	optIn := ""
 	out := make([]string, 0, len(env)+1)

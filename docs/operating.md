@@ -259,8 +259,9 @@ The line is ordered by priority first, then by place:
   A build whose wait runs out, a job a tick defers without waiting, or a box
   stopped or killed while it waits keeps its place as a *reservation*. The
   next time that ref asks, it takes the same place again instead of joining at
-  the back. Nobody waits behind a reservation; it only says where its ref
-  stands. A reservation nobody comes back for is dropped after 24 hours.
+  the back. A reservation only says where its ref stands: nobody waits
+  behind it, except the box that just built (see *Boxes take turns*). A
+  reservation nobody comes back for is dropped after 24 hours.
 - **Only the current head of a ref is built.** A newer revision of a ref takes
   over the older one's place. If the older one is still waiting, for example
   in a second checkout of the same repository, it leaves the line unbuilt.
@@ -281,9 +282,20 @@ The line is ordered by priority first, then by place:
   - A tick that only reserves, because the machine was already full, never
     displaces a build waiting in line. That build starts.
 - **Boxes take turns.** When one of a repository's builds starts, that
-  repository's other reservations move behind the boxes already in line, so a
-  box with a backlog of pull requests does not run all of it ahead of the
-  others.
+  repository becomes the box that just built. Until another repository's
+  build starts, its next build goes behind every other box's place of the
+  same priority, whatever the numbers say. It also waits for another box's
+  reservation while that box is due back: a box that found the machine full
+  and will ask again at its next tick. A box installed by `kiln box install`
+  knows its interval (`KILN_TICK_EVERY`), and its reservation says when its
+  next tick is due. That time and 5 minutes of slack are waited for, never
+  more than 35 minutes after the reservation was kept. A reservation from a
+  box that does not know its interval is waited for 20 minutes after it was
+  kept. So a box with a backlog of pull requests builds one, then lets the
+  boxes that waited during it go first, even if they were between ticks when
+  the slot freed (#217). The default branch still goes ahead of another box's
+  pull requests, and no other build waits for a reservation. See
+  [ADR 0010](adr/0010-boxes-take-turns-for-the-build-slot.md).
 
 A tick reports each deferred job that kept its place as `queued`, with how many
 places are ahead of it. A job that could not keep one is reported as `defer`.
@@ -429,7 +441,7 @@ Three things the installer handles that are easy to get wrong on your own:
   get-credentials` from `~/.aws`, `~/.config/gcloud` or `~/.azure`. Only
   running boxes as a separate user, or keeping production credentials off
   the account that runs them, stops that. `kiln doctor` warns while
-  `~/.kube/config` exists (ADR 0009).
+  `~/.kube/config` exists (ADR 0013).
 - **Keychain prompts.** A background job reading the login keychain pops a
   dialog unless the reading binary is on the item's access list. `kiln login`
   puts it there, so the tick does not hang behind a window nobody is looking

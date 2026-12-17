@@ -19,7 +19,7 @@ import (
 const treeGate = "hooks: { pre_push: true }\nsteps: { pre_push: [lint] }\ncommands: { lint: \"true\" }\nrules: []\n"
 
 // TestTreeProofsWithARealWarden runs kiln's prover and tree verifier against
-// a real warden with tree-scoped proofs (ADR 0010), on the case #191 exists
+// a real warden with tree-scoped proofs (warden ADR 0010), on the case #191 exists
 // for: a proven pull request head, then an up-to-date merge with its tree.
 //
 // Opt-in: KILN_TEST_WARDEN names the warden binary. Unset, it skips, so the
@@ -70,14 +70,37 @@ func TestTreeProofsWithARealWarden(t *testing.T) {
 	if err := tree.supported(t.Context()); err != nil {
 		t.Fatalf("this warden has no tree proofs: %v", err)
 	}
-	got := tree.Verify(t.Context(), box.Dir, merged, runner)
+	got := tree.Verify(t.Context(), box.Dir, merged, runner, nil)
 	if !got.Skip() || got.ProvenCommit != head {
 		t.Fatalf("the merge of a proven head was not covered: %+v", got)
 	}
-	if other := tree.Verify(t.Context(), box.Dir, merged, runner+"-changed"); other.Skip() {
+	// The caller ruled the head's proof out (kiln#216): nothing else has the
+	// tree yet, so nothing stands.
+	if excluded := tree.Verify(t.Context(), box.Dir, merged, runner, []string{head}); excluded.Skip() {
+		t.Errorf("an excluded proof was lent: %+v", excluded)
+	}
+	// A second commit with the tree, proven too: with either excluded, the
+	// other stands. Only a warden with --exclude can be asked.
+	if !tree.canExclude(t.Context()) {
+		t.Fatalf("%s verify has no --exclude (kiln#216)", bin)
+	}
+	box.Git("checkout", "-q", "feature")
+	box.Git("commit", "-q", "--allow-empty", "--no-verify", "-m", "same tree again")
+	again := box.Head()
+	gate(again, isolation.For(isolation.EventPush, false))
+	box.Git("checkout", "-q", "main")
+	for ex, want := range map[string]string{head: again, again: head} {
+		if got := tree.Verify(t.Context(), box.Dir, merged, runner, []string{ex}); !got.Skip() || got.ProvenCommit != want {
+			t.Errorf("excluding %s: %+v; want the proof of %s", ex[:7], got, want[:7])
+		}
+	}
+	if both := tree.Verify(t.Context(), box.Dir, merged, runner, []string{head, again}); both.Skip() {
+		t.Errorf("both candidates excluded, still lent: %+v", both)
+	}
+	if other := tree.Verify(t.Context(), box.Dir, merged, runner+"-changed", nil); other.Skip() {
 		t.Errorf("a changed runner identity still reused the proof: %+v", other)
 	}
-	if unpinned := NewTree(sys, bin, []string{"0000000000000000"}, noIdentity).Verify(t.Context(), box.Dir, merged, runner); unpinned.Skip() {
+	if unpinned := NewTree(sys, bin, []string{"0000000000000000"}, noIdentity).Verify(t.Context(), box.Dir, merged, runner, nil); unpinned.Skip() {
 		t.Errorf("a proof signed by an unpinned key was reused: %+v", unpinned)
 	}
 
@@ -86,7 +109,7 @@ func TestTreeProofsWithARealWarden(t *testing.T) {
 	box.Git("checkout", "-q", "-b", "fork", "main")
 	forkHead := box.Commit("a fork's change", "fork.txt", "fork\n")
 	gate(forkHead, isolation.For(isolation.EventPullRequest, true))
-	if fork := tree.Verify(t.Context(), box.Dir, merge("fork"), runner); fork.Skip() {
+	if fork := tree.Verify(t.Context(), box.Dir, merge("fork"), runner, nil); fork.Skip() {
 		t.Errorf("a fork's proof stood for its merge: %+v", fork)
 	}
 }

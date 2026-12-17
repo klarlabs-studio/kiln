@@ -48,7 +48,7 @@ and a guarantee that untrusted runs are never signed with a pinned key.
 
 4. **Trust.** A fork's gate never records a tree scope and is never offered
    one. Its warden runs with a fresh, empty `WARDEN_CONFIG_DIR`, so its note is
-   signed with a throwaway key that nobody pins (ADR 0010 §6).
+   signed with a throwaway key that nobody pins (warden ADR 0010 §6).
 
 5. **Verify and fall back.** Kiln asks `warden verify --proof-key tree
    --branch HEAD --runner ID --key KILN_TRUSTED_KEYS --json`. `HEAD` because
@@ -65,6 +65,8 @@ and a guarantee that untrusted runs are never signed with a pinned key.
    warden configuration that does not post its own status, because only a
    gate run posts that status, and runs the gate while recovering from a
    run whose note did not reach the remote. Anything else runs the gate.
+   When several commits share the tree and the one warden lends is not the
+   published one, Kiln excludes it and asks again ([ADR 0011](0011-tree-reuse-tries-every-published-candidate.md), #216).
 
 6. **What it says.** The `Kiln / Prove` check succeeds with the title "gate
    satisfied by the proof of P (identical tree)". The ledger records

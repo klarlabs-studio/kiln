@@ -1,4 +1,4 @@
-# ADR 0009: A box reaches no cluster unless one is named
+# ADR 0013: A box reaches no cluster unless one is named
 
 - Status: accepted (2026-12-17)
 - Deciders: owner

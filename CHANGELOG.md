@@ -8,6 +8,13 @@ All notable changes to kiln are documented here. The format follows
 
 ### Added
 
+- **Tree-keyed reuse tries every published candidate (#216).** When several
+  commits share a tree and the proof warden lends first has no note on the
+  remote, or a different one, kiln excludes it and asks again, so a published
+  proof of the same tree stands instead of a gate run. Needs a warden with
+  `verify --exclude`; an older one keeps the first candidate deciding. Every
+  other refusal still runs the gate, and tree reuse refuses on a box with no
+  remote. See [ADR 0011](docs/adr/0011-tree-reuse-tries-every-published-candidate.md).
 - **Tree-keyed proofs, opt-in per box (#191).** `KILN_PROOF_KEY=tree` lets a
   trusted warden proof of one commit stand in for the gate of another commit
   with the identical tree, the usual case being the push to main after an
@@ -39,7 +46,7 @@ All notable changes to kiln are documented here. The format follows
   identity hashes the hardened environment. This stops an accidental
   fallback, not a hostile fork: on macOS a fork's gate keeps your HOME, so
   only a separate box user or no production credentials on the account
-  keep it off a cluster (ADR 0009).
+  keep it off a cluster (ADR 0013).
   **Upgrading:** an inherited or hand-added `KUBECONFIG` is no longer passed
   to runs, including interactive `kiln` from a shell (export
   `KILN_KUBECONFIG` there). A box signing with a `k8s://` key needs `kiln box

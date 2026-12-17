@@ -246,21 +246,39 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		log.Info("KILN_PROOF_KEY=tree: a trusted proof of an identical tree, policy, toolchain and runner "+
 			"stands in for the gate", "trusted_keys", len(env.TrustedKeys))
 	}
-	if env.PipelineFromCommit() {
-		// Opt-in, per box, and said at every boot: from here on a commit
-		// that is not from a fork chooses its own routing, services, tasks
-		// and publish targets, under this box's credentials (ADR 0005).
-		deps.Engine.CommitPipeline = pipelinefile.AtCommit{Runner: runner}
-		log.Warn("KILN_PIPELINE_FROM=commit: runs follow the .kiln.yaml of the commit being built, "+
-			"not this checkout; forks still get this checkout's",
-			"dir", deps.Dir, "adr", "docs/adr/0005-the-box-checkout-authors-the-pipeline.md")
-	}
+	wirePipelineSource(deps.Engine, env, runner, opts.PipelinePath, log, deps.Dir)
 
 	// The engine does not know about Options.Output; surfaces attach it per
 	// request. Recording it here keeps the plumbing in one place.
 	deps.output = opts.Output
 
 	return deps, nil
+}
+
+// wirePipelineSource decides which runs follow their own commit's
+// pipeline (ADR 0005, ADR 0009). Every engine reads the box checkout when a
+// run starts, not when this process did (#218). A pipeline the operator
+// named with --pipeline pins every run to that file, unless the box opted
+// in to commit pipelines outright.
+func wirePipelineSource(
+	eng *engine.Engine, env envconfig.Env, runner execx.Runner, named string, log ports.Logger, dir string,
+) {
+	eng.Checkout = pipelinefile.Checkout{Runner: runner, Path: named}
+	eng.CommitPipeline = pipelinefile.AtCommit{Runner: runner}
+	switch {
+	case env.PipelineFromCommit():
+		// Said at every boot: from here on a commit that is not from a
+		// fork chooses its own routing, services, tasks and publish
+		// targets, under this box's credentials (ADR 0005).
+		eng.PipelineFrom = engine.PipelineFromCommit
+		log.Warn("KILN_PIPELINE_FROM=commit: runs follow the .kiln.yaml of the commit being built, "+
+			"not this checkout; forks still get this checkout's",
+			"dir", dir, "adr", "docs/adr/0005-the-box-checkout-authors-the-pipeline.md")
+	case env.PipelineFromOperator() || named != "":
+		eng.PipelineFrom = engine.PipelineFromCheckout
+	default:
+		eng.PipelineFrom = engine.PipelineFromWatchedRef
+	}
 }
 
 // gitToken is the box's GitHub token for kiln's own git (#193): a GitHub App

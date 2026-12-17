@@ -6,7 +6,7 @@
 // cannot see what those executables start (make starts go), the environment
 // (GOFLAGS, KILN_ISOLATED), the Go cache a run reads, or how kiln prepared
 // the worktree (prove.setup, services). The runner identity covers that, and
-// a hand-picked stable name such as "kiln/netrun" would not: ADR 0010 makes
+// a hand-picked stable name such as "kiln/netrun" would not: warden ADR 0010 makes
 // a digest of the box's configuration, toolchain and environment a Kiln
 // precondition. Any change to them changes the identity, and warden then
 // refuses the reuse, which costs one gate run and nothing else.
