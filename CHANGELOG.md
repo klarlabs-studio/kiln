@@ -32,6 +32,15 @@ All notable changes to kiln are documented here. The format follows
 
 ### Security
 
+- **`kiln login`'s token store runs the keychain tools by fixed path
+  (#230).** credstore ran `security` (and `secret-tool` on Linux) by name,
+  so a box's PATH, which puts user-writable directories first, decided
+  which binary was handed the token. A `security` planted by an untrusted
+  run would have received it on the next login or trusted read. It now
+  runs `/usr/bin/security` and `/usr/bin/secret-tool` only, `kiln login`
+  says where a token goes by checking those paths, and boot no longer
+  resolves either name from PATH. A Linux box with `secret-tool` elsewhere
+  uses the `0600` file fallback, which kiln names.
 - **A box's runs never reach the operator's kubeconfig (#181).** A unit with
   no `KUBECONFIG` sent every `kubectl` or `helm` a gate, task or pull request
   called to `~/.kube/config` and its current context. `kiln box install` now
