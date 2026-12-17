@@ -40,6 +40,8 @@ func repoWith(t *testing.T, pipeline string) *gittest.Repo {
 	for _, k := range []string{
 		"GITHUB_TOKEN", "GH_TOKEN", "KILN_TRUSTED_KEYS", "KILN_DRY",
 		"KILN_DB", "KILN_DIR", "GITHUB_REPOSITORY", "KILN_MCP_ALLOW_RUN",
+		// An operator's sops identity makes doctor fail a publishing box.
+		"SOPS_AGE_KEY", "SOPS_AGE_KEY_FILE", "SOPS_AGE_KEY_CMD",
 	} {
 		t.Setenv(k, "")
 	}

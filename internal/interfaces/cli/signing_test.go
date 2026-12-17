@@ -227,6 +227,46 @@ func TestDoctorChecksARepositoryKey(t *testing.T) {
 	noMaterial(t, out)
 }
 
+// A box's checkout does not follow its watched branch: kiln fetches into the
+// remote-tracking ref and builds worktrees, and nothing moves HEAD (ADR 0009).
+// So the key PR, once merged, is on origin/main and not at the checkout's
+// HEAD, and the next push or tag on main is built from the former. Doctor
+// checks there, and falls back to HEAD only when the branch was never fetched.
+func TestDoctorChecksTheKeyOnTheWatchedBranchNotTheStaleCheckout(t *testing.T) {
+	repo := repoWith(t, publishingPipeline)
+	withStubKeychain(t)
+	t.Setenv("KILN_COSIGN_KEY", "sops://"+signingkey.DefaultPath)
+	t.Setenv("KILN_SIGNING_IDENTITY", "keychain:armada")
+	t.Setenv("KUBECONFIG", "")
+	stubTool(t, "docker")
+	stubTool(t, "cosign")
+
+	if _, e, code := capture(t, "signing", "identity", "--box", "armada"); code != ExitOK {
+		t.Fatal(e)
+	}
+	if _, e, code := capture(t, "signing", "init", "--box", "armada"); code != ExitOK {
+		t.Fatal(e)
+	}
+	repo.Git("add", "-A")
+	repo.Git("commit", "-q", "-m", "signing key")
+	// The key PR is merged on the remote; the checkout stays a commit behind.
+	repo.Git("update-ref", "refs/remotes/origin/main", "HEAD")
+	repo.Git("reset", "-q", "--hard", "HEAD~1")
+
+	out, _, _ := capture(t, "doctor")
+	if !strings.Contains(out, "committed at refs/remotes/origin/main and the identity item is present") {
+		t.Fatalf("doctor should find the key on the watched branch:\n%s", out)
+	}
+
+	// The other way round: on the stale HEAD only, not on main.
+	repo.Git("update-ref", "refs/remotes/origin/main", "HEAD")
+	repo.Git("reset", "-q", "--hard", "HEAD@{1}")
+	out, _, _ = capture(t, "doctor")
+	if !strings.Contains(out, "FAIL  repository key: ") || !strings.Contains(out, "refs/remotes/origin/main") {
+		t.Fatalf("doctor should fail a key that is not on the watched branch:\n%s", out)
+	}
+}
+
 func TestDoctorWarnsAboutAClusterCredentialOnABox(t *testing.T) {
 	repoWith(t, publishingPipeline)
 	kubeconfig := filepath.Join(t.TempDir(), "kiln-signer.config")
