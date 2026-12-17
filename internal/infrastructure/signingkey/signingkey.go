@@ -244,14 +244,19 @@ type Source struct {
 	Fingerprints []string
 }
 
-// Check reports, without decrypting anything, whether Open can succeed: the
-// file is at the commit and the identity is present. A publish calls it before
-// it builds, so a box that cannot sign finds out before it pushes.
+// Check reports whether Open succeeds, by opening the key and zeroing it at
+// once. A publish calls it before it builds, so everything Open can refuse
+// (no identity, a file encrypted for another box, a MAC that does not
+// authenticate, a plaintext that is not a key, a key the box does not pin) is
+// found before anything is pushed, not after, when it would leave an unsigned
+// image and a moved tag behind (review S-3).
 func (s *Source) Check(ctx context.Context, repoDir, sha string) error {
-	if _, err := s.blobID(ctx, repoDir, sha); err != nil {
+	k, err := s.Open(ctx, repoDir, sha)
+	if err != nil {
 		return err
 	}
-	return s.Identity.Present(ctx)
+	k.Close()
+	return nil
 }
 
 // Open decrypts the key at the commit. The caller must Close it.

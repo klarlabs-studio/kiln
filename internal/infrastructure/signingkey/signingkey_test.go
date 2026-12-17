@@ -311,26 +311,41 @@ func TestAWrongIdentityIsNamedByItsPublicRecipient(t *testing.T) {
 	}
 }
 
-func TestCheckNeverDecrypts(t *testing.T) {
+// Check finds everything Open would refuse, and holds nothing afterwards
+// (review S-3): the publish calls it before the build.
+func TestCheckFindsWhatOpenWouldRefuse(t *testing.T) {
 	ids, recipient := newIdentity(t)
+	other, _ := newIdentity(t)
+	otherPEM, _ := generated()
 	repo := gittest.New(t)
-	sha := repo.Commit("key", keyPath, encrypted(t, testPEM, recipient))
+	good := repo.Commit("key", keyPath, encrypted(t, testPEM, recipient))
 	s := &Source{Runner: execx.NewSystem(), Path: keyPath, Identity: ids, Fingerprints: []string{testFP}}
-	if err := s.Check(t.Context(), repo.Dir, sha); err != nil {
+	if err := s.Check(t.Context(), repo.Dir, good); err != nil {
 		t.Fatalf("Check: %v", err)
 	}
-	if ids.reads != 0 {
-		t.Fatal("Check read the identity")
+
+	for name, tc := range map[string]struct {
+		sha  string
+		ids  *memIdentity
+		want error
+	}{
+		"another box's file": {good, other, sopsage.ErrNoMatchingIdentity},
+		"not a key":          {repo.Commit("not a key", keyPath, encrypted(t, "hunter2\n", recipient)), ids, ErrNotAKey},
+		"an unpinned key":    {repo.Commit("other key", keyPath, encrypted(t, otherPEM, recipient)), ids, ErrKeyNotPinned},
+		"no identity":        {good, &memIdentity{err: ErrIdentityMissing}, ErrIdentityMissing},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := &Source{Runner: execx.NewSystem(), Path: keyPath, Identity: tc.ids, Fingerprints: []string{testFP}}
+			if err := s.Check(t.Context(), repo.Dir, tc.sha); !errors.Is(err, tc.want) {
+				t.Fatalf("Check: err = %v, want %v", err, tc.want)
+			}
+		})
 	}
 
 	repo.Git("rm", "-q", keyPath)
 	repo.Git("commit", "-q", "-m", "drop key")
 	if err := s.Check(t.Context(), repo.Dir, repo.Head()); !errors.Is(err, ErrKeyMissing) {
 		t.Fatalf("Check on a commit without the key: %v", err)
-	}
-	missing := &Source{Runner: execx.NewSystem(), Path: keyPath, Identity: &memIdentity{err: ErrIdentityMissing}, Fingerprints: []string{testFP}}
-	if err := missing.Check(t.Context(), repo.Dir, sha); !errors.Is(err, ErrIdentityMissing) {
-		t.Fatalf("Check with no identity: %v", err)
 	}
 }
 
