@@ -501,3 +501,25 @@ func TestParseFingerprints(t *testing.T) {
 		}
 	}
 }
+
+// The blob's size is asked before its content: a commit can put a file of any
+// size at the key's path, and reading it whole to find out would hold all of
+// it in kiln's memory (review nit). Over the cap, the content is never read.
+func TestAnOversizedKeyFileIsNeverRead(t *testing.T) {
+	ids, _ := newIdentity(t)
+	repo := gittest.New(t)
+	head := repo.Commit("huge", keyPath, strings.Repeat("x", 70<<10))
+	f := execx.NewFake().On("git", execx.Response{Fn: func(c execx.Cmd) (execx.Result, error) {
+		return execx.NewSystem().Run(t.Context(), c)
+	}})
+	s := &Source{Runner: f, Path: keyPath, Identity: ids, Fingerprints: []string{testFP}}
+	if _, err := s.Open(t.Context(), repo.Dir, head); !errors.Is(err, ErrKeyMissing) {
+		t.Fatalf("err = %v, want ErrKeyMissing", err)
+	}
+	if f.Ran("git cat-file blob") {
+		t.Fatalf("read the oversized blob:\n%s", f.Transcript())
+	}
+	if ids.reads != 0 {
+		t.Fatal("read the identity for a file it will not open")
+	}
+}

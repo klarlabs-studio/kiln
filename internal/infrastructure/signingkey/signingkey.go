@@ -17,6 +17,7 @@ import (
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -344,6 +345,21 @@ func (s *Source) read(ctx context.Context, repoDir, sha string) ([]byte, error) 
 	id, err := s.blobID(ctx, repoDir, sha)
 	if err != nil {
 		return nil, err
+	}
+	// The size first: a commit can put a file of any size here, and reading
+	// it whole to find out would hold all of it in memory.
+	size, err := s.Runner.Run(ctx, execx.Cmd{
+		Name: "git", Args: []string{"cat-file", "-s", id}, Dir: repoDir,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("signingkey: size of %s at %s: %w", s.Path, short(sha), err)
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(size.Stdout))
+	if err != nil {
+		return nil, fmt.Errorf("signingkey: size of %s at %s: %q is not a size", s.Path, short(sha), strings.TrimSpace(size.Stdout))
+	}
+	if n > maxKeyFile {
+		return nil, fmt.Errorf("%w: %s at %s is %d bytes, too large for a key", ErrKeyMissing, s.Path, short(sha), n)
 	}
 	res, err := s.Runner.Run(ctx, execx.Cmd{
 		Name: "git", Args: []string{"cat-file", "blob", id}, Dir: repoDir,
