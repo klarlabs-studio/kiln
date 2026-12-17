@@ -105,12 +105,12 @@ func readToken(io IO, fromStdin bool) (string, error) {
 		return strings.TrimSpace(line), nil
 	}
 
-	io.print("kiln needs a GitHub token to post check results and, if a task opens\n" +
-		"pull requests, to push a branch.\n\n")
+	io.print("kiln needs a GitHub token to post check results, to publish the gate's\n" +
+		"proof note over HTTPS and, if a task opens pull requests, to push a branch.\n\n")
 	io.print("Create one here — the permissions are pre-filled:\n  " + tokenURL + "\n\n")
 	io.print("  Repository access:  only the repositories kiln will watch\n")
 	io.print("  Commit statuses:    read and write\n")
-	io.print("  Contents:           read   (write, if a task opens pull requests)\n")
+	io.print("  Contents:           read and write (the proof note is a git push)\n")
 	io.print("  Pull requests:      read and write, for the same reason\n\n")
 	io.print("Paste it here (it will not be echoed to the terminal by your shell): ")
 

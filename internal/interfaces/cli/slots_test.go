@@ -17,7 +17,7 @@ func fullMachine(t *testing.T) {
 	t.Setenv("KILN_SLOT_DIR", dir)
 	t.Setenv("KILN_MAX_PARALLEL", "1")
 
-	held, err := lock.NewSlots(dir, 1, 0).TryAcquire("kiln watch /boxes/other")
+	held, err := lock.NewSlots(dir, 1).TryAcquire("kiln watch /boxes/other")
 	if err != nil {
 		t.Fatal(err)
 	}

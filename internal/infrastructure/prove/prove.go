@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
+	"go.klarlabs.de/kiln/internal/domain/isolation"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 	"go.klarlabs.de/kiln/internal/infrastructure/gocache"
 	"go.klarlabs.de/kiln/internal/infrastructure/worktree"
@@ -83,6 +84,23 @@ func (w *Warden) Prove(ctx context.Context, req ports.ProveRequest) error {
 
 func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, dir string) error {
 	env := w.env(req)
+	confine := w.confinement(req, dir)
+	if !req.Policy.Skip {
+		// An untrusted head (a fork's) is never signed with the box's key
+		// (warden ADR 0010 §6). Tree reuse refuses a fork's proof only because
+		// no verifier pins its signer, and warden signs with the key in its
+		// config directory, so this gate gets a fresh, empty one: warden mints
+		// a throwaway key there, and it is gone when the run is.
+		keyDir, err := os.MkdirTemp("", "kiln-untrusted-warden-")
+		if err != nil {
+			return fmt.Errorf("prove: a throwaway warden key for an untrusted head: %w", err)
+		}
+		defer func() { _ = os.RemoveAll(keyDir) }()
+		env = setVar(env, wardenConfigDir, keyDir)
+		if confine != nil {
+			confine.Writable = append(confine.Writable, keyDir)
+		}
+	}
 
 	if _, err := w.Runner.Run(ctx, execx.Cmd{
 		Name: w.WardenBin,
@@ -101,12 +119,12 @@ func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, dir string
 		// the next human push and fail on a stale ref."
 		//
 		// Kiln proves commits. It does not move refs.
-		Args:    []string{"run", "pre-push", "--attest-only"},
+		Args:    gateArgs(req),
 		Dir:     dir,
 		Env:     env,
 		Stdout:  req.Output,
 		Stderr:  req.Output,
-		Confine: w.confinement(req, dir),
+		Confine: confine,
 	}); err != nil {
 		if code, isExit := execx.ExitCode(err); isExit {
 			if code == wardenEnvironment && strings.TrimSpace(req.Setup) == "" {
@@ -196,25 +214,56 @@ func (w *Warden) confinement(req ports.ProveRequest, dir string) *execx.Confinem
 // credential, and a fork build left on the operator's cache would grow it
 // exactly as every build did before kiln had a cache of its own.
 func (w *Warden) env(req ports.ProveRequest) []string {
-	if req.Policy.Secrets {
-		if len(req.ServiceEnv) == 0 && w.GoCache == "" {
-			return nil
-		}
-		// Non-nil replaces the whole environment, so an inherited one has to
-		// be rebuilt explicitly once there is anything to add to it.
-		return append(gocache.Env(os.Environ(), w.GoCache), req.ServiceEnv...)
+	if req.Policy.Secrets && len(req.ServiceEnv) == 0 && w.GoCache == "" {
+		return nil
+	}
+	// Non-nil replaces the whole environment, so an inherited one has to be
+	// rebuilt explicitly once there is anything to add to it. Service
+	// addresses are not secrets — they are ephemeral loopback ports on this
+	// box — and a fork's tests need the database as much as anyone's.
+	return append(w.GateEnviron(req.Policy), req.ServiceEnv...)
+}
+
+// GateEnviron is the environment a gate runs with under policy, before the
+// run's service addresses are added. The runner identity of a tree-scoped
+// proof hashes exactly this (#191), so it must stay the one source of it.
+func (w *Warden) GateEnviron(policy isolation.Policy) []string {
+	if policy.Secrets {
+		return gocache.Env(os.Environ(), w.GoCache)
 	}
 	// Its own cache: a gate without secrets must not write what a signed
 	// build will later read (#142).
-	scrubbed := append(gocache.Env(execx.Scrub(os.Environ()), gocache.UntrustedDir(w.GoCache)),
+	return append(gocache.Env(execx.Scrub(os.Environ()), gocache.UntrustedDir(w.GoCache)),
 		// Mark the isolation so a repo's own checks can behave accordingly —
 		// skipping an integration test that needs a credential, say — instead
 		// of failing confusingly on a variable that is not there.
 		"KILN_ISOLATED=1",
 	)
-	// Service addresses are not secrets — they are ephemeral loopback ports
-	// on this box — and a fork's tests need the database as much as anyone's.
-	return append(scrubbed, req.ServiceEnv...)
+}
+
+// gateArgs is the warden invocation. A trusted head asked for a tree-scoped
+// proof records one bound to the runner identity (warden ADR 0010); an
+// untrusted head never does, whatever the request says.
+func gateArgs(req ports.ProveRequest) []string {
+	args := []string{"run", "pre-push", "--attest-only"}
+	if req.TreeRunner != "" && req.Policy.Skip {
+		args = append(args, "--proof-key", "tree", "--runner", req.TreeRunner)
+	}
+	return args
+}
+
+// wardenConfigDir is where warden keeps its signing key.
+const wardenConfigDir = "WARDEN_CONFIG_DIR"
+
+// setVar replaces name in env, which must be an explicit environment.
+func setVar(env []string, name, value string) []string {
+	out := make([]string, 0, len(env)+1)
+	for _, kv := range env {
+		if n, _, _ := strings.Cut(kv, "="); n != name {
+			out = append(out, kv)
+		}
+	}
+	return append(out, name+"="+value)
 }
 
 // Warden's exit codes follow sysexits(3), and the distinction is the whole

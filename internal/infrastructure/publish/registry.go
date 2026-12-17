@@ -112,7 +112,14 @@ func CheckRegistryCredentials(registry string) CredentialState {
 
 // loadDockerConfig reads docker's config from DOCKER_CONFIG or the home
 // directory, the same two places docker itself looks.
+//
+// DOCKER_CONFIG is the operator's own environment, the same trust as the
+// process reading it: nothing in kiln sets it, execx strips it from every
+// subprocess, and docker reads the same file from the same variable. Only a
+// fixed name under it is opened, and nothing of its content leaves this
+// package but a CredentialState.
 func loadDockerConfig() (dockerConfig, bool) {
+	// nox:ignore TAINT-004 -- operator env, fixed file name, content never echoed
 	dir := os.Getenv("DOCKER_CONFIG")
 	if dir == "" {
 		home, err := os.UserHomeDir()

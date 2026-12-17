@@ -103,10 +103,13 @@ type RunOutput struct {
 	Fork  bool   `json:"fork"`
 	Phase string `json:"phase"`
 	// Skipped records that a trusted warden note stood in for the re-prove.
-	Skipped bool     `json:"prove_skipped"`
-	Digest  string   `json:"digest,omitempty"`
-	Tags    []string `json:"tags,omitempty"`
-	Error   string   `json:"error,omitempty"`
+	Skipped bool `json:"prove_skipped"`
+	// ProvenBy is the commit whose proof stood in when it is another commit
+	// with the same tree (#191).
+	ProvenBy string   `json:"proven_by,omitempty"`
+	Digest   string   `json:"digest,omitempty"`
+	Tags     []string `json:"tags,omitempty"`
+	Error    string   `json:"error,omitempty"`
 	// Succeeded is the single field an agent should branch on. Phase carries
 	// the same information, but a string comparison is easy to get wrong and a
 	// wrong one here reads a failure as a success.
@@ -131,7 +134,7 @@ func FromRun(r *run.Run) RunOutput {
 	}
 	return RunOutput{
 		ID: r.ID, SHA: r.SHA, Ref: r.Ref, Event: r.Event, Fork: r.Fork,
-		Phase: string(r.Phase), Skipped: r.Skipped, Digest: r.Digest,
+		Phase: string(r.Phase), Skipped: r.Skipped, ProvenBy: r.ProvenBy, Digest: r.Digest,
 		Tags: r.Tags, Error: r.Error, Succeeded: r.Phase == run.PhaseSucceeded,
 	}
 }

@@ -1,0 +1,262 @@
+package provenance
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+
+	"go.klarlabs.de/kiln/internal/application/ports"
+	"go.klarlabs.de/kiln/internal/domain/config"
+	"go.klarlabs.de/kiln/internal/domain/isolation"
+	"go.klarlabs.de/kiln/internal/infrastructure/execx"
+	"go.klarlabs.de/kiln/internal/infrastructure/runnerid"
+)
+
+// ErrTreeProofsUnsupported reports a warden that cannot record or verify a
+// tree-scoped proof: one older than warden ADR 0010. The box proves under
+// the commit key until warden is upgraded.
+var ErrTreeProofsUnsupported = errors.New("warden has no tree-scoped proofs (warden ADR 0010)")
+
+// gateBranch is the branch warden resolves a kiln gate's policy for. kiln
+// gates a detached worktree (package worktree), where git names the branch
+// HEAD, so that is the branch every recorded fingerprint was computed for,
+// and the one verify must recompute it for. Any other name would compare a
+// different policy and be refused, which is safe but useless.
+const gateBranch = "HEAD"
+
+// Tree is the proof key `tree` (ports.TreeProofs), through the warden CLI.
+type Tree struct {
+	Runner execx.Runner
+	// Binary is the warden executable (KILN_WARDEN).
+	Binary string
+	// TrustedKeys are the operator-pinned signers (KILN_TRUSTED_KEYS). Tree
+	// reuse without one is refused outright, by warden and here.
+	TrustedKeys []string
+	// Identity derives the runner identity.
+	Identity runnerid.Identity
+
+	// help is what `warden verify -h` printed when last asked: by supported,
+	// once per run (RunnerID), so the verifies of that run read their
+	// warden's flags without asking again.
+	mu   sync.Mutex
+	help string
+}
+
+// NewTree builds the tree-keyed verifier.
+func NewTree(r execx.Runner, binary string, trustedKeys []string, id runnerid.Identity) *Tree {
+	if binary == "" {
+		binary = "warden"
+	}
+	return &Tree{Runner: r, Binary: binary, TrustedKeys: trustedKeys, Identity: id}
+}
+
+// RunnerID is the runner identity of a gate under pipeline and policy, once
+// warden is known to support tree-scoped proofs.
+func (t *Tree) RunnerID(ctx context.Context, pipeline config.Pipeline, policy isolation.Policy) (string, error) {
+	if err := t.supported(ctx); err != nil {
+		return "", err
+	}
+	return t.Identity.For(pipeline, policy)
+}
+
+// supported asks warden for its verify flags. A warden with tree proofs
+// lists -proof-key; an older one does not, and gets no --proof-key, which it
+// would reject. Asked on every run, so an upgrade or a downgrade of the box's
+// warden takes effect at the next one.
+func (t *Tree) supported(ctx context.Context) error {
+	text, err := t.verifyHelp(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: %s could not be asked: %w", ErrTreeProofsUnsupported, t.Binary, err)
+	}
+	t.mu.Lock()
+	t.help = text
+	t.mu.Unlock()
+	if !hasFlag(text, "proof-key") {
+		return fmt.Errorf("%w: %s verify has no --proof-key; upgrade warden", ErrTreeProofsUnsupported, t.Binary)
+	}
+	return nil
+}
+
+// canExclude says whether warden's tree-keyed verify takes --exclude
+// (kiln#216); an older warden would reject the flag. It reads the flags this
+// run's RunnerID asked for, and asks only when nothing has asked yet.
+func (t *Tree) canExclude(ctx context.Context) bool {
+	t.mu.Lock()
+	text := t.help
+	t.mu.Unlock()
+	if text == "" {
+		var err error
+		if text, err = t.verifyHelp(ctx); err != nil {
+			return false
+		}
+		t.mu.Lock()
+		t.help = text
+		t.mu.Unlock()
+	}
+	return hasFlag(text, "exclude")
+}
+
+// hasFlag says whether a Go flag usage text defines -name: a line of its
+// own, indented, naming exactly that flag. A mention in another flag's
+// description, or a longer flag name, does not count.
+func hasFlag(usage, name string) bool {
+	for line := range strings.SplitSeq(usage, "\n") {
+		rest, ok := strings.CutPrefix(strings.TrimLeft(line, " \t"), "-"+name)
+		if ok && line != strings.TrimLeft(line, " \t") && (rest == "" || rest[0] == ' ' || rest[0] == '\t') {
+			return true
+		}
+	}
+	return false
+}
+
+// verifyHelp is what `warden verify -h` prints.
+func (t *Tree) verifyHelp(ctx context.Context) (string, error) {
+	res, err := t.Runner.Run(ctx, execx.Cmd{Name: t.Binary, Args: []string{"verify", "-h"}})
+	text := res.Stdout + res.Stderr
+	var exit *execx.ExitError
+	switch {
+	case errors.As(err, &exit):
+		// flag's -h exits 2 after printing the usage: an answer.
+		text += exit.Combined + exit.Stderr
+	case err != nil:
+		return "", err
+	}
+	return text, nil
+}
+
+// treeVerdict is the part of `warden verify --json` the decision reads.
+type treeVerdict struct {
+	Validated    bool     `json:"validated"`
+	Trusted      bool     `json:"trusted"`
+	External     bool     `json:"external"`
+	Scope        string   `json:"scope"`
+	ProofKey     string   `json:"proof_key"`
+	ProvenCommit string   `json:"proven_commit"`
+	Failures     []string `json:"failures"`
+	NotRechecked []string `json:"not_rechecked"`
+	TreeRefusals []struct {
+		Commit  string   `json:"commit"`
+		Reasons []string `json:"reasons"`
+	} `json:"tree_refusals"`
+}
+
+// Verify asks warden whether a tree-scoped proof of another commit stands
+// for sha (warden ADR 0010 §6). warden checks the tree, the fingerprint
+// (policy, warden version, tools, platform, runner), the pinned signer, the
+// scope and the commit-scoped steps. Kiln accepts only an answer that says,
+// in every field it reads, that another commit's full, local, trusted proof
+// covers sha with nothing left unchecked; anything else is a reprove, which
+// costs one gate run.
+//
+// exclude names candidates the caller ruled out (kiln#216). Each must be a
+// full commit id, and warden must take --exclude; otherwise nothing is lent.
+func (t *Tree) Verify(ctx context.Context, repoDir, sha, runner string, exclude []string) ports.ProvenanceResult {
+	switch {
+	case len(t.TrustedKeys) == 0:
+		return reprove("no KILN_TRUSTED_KEYS pinned: a tree-scoped proof is reused only when a pinned key signed it")
+	case strings.TrimSpace(runner) == "":
+		return reprove("no runner identity: a tree-scoped proof is reused only under the identity it was made with")
+	case strings.TrimSpace(sha) == "":
+		return reprove("no commit to verify")
+	}
+	args := []string{
+		"verify", "--commit", sha,
+		"--proof-key", "tree", "--branch", gateBranch, "--runner", runner,
+		"--key", strings.Join(t.TrustedKeys, ","),
+		"--json",
+	}
+	if len(exclude) > 0 {
+		for _, c := range exclude {
+			if !isFullSHA(c) {
+				return reprove(fmt.Sprintf("cannot exclude %q: not a full commit id", c))
+			}
+		}
+		if !t.canExclude(ctx) {
+			return reprove(t.Binary + " verify has no --exclude, so it cannot skip a proof kiln ruled out; upgrade warden")
+		}
+		args = append(args, "--exclude", strings.Join(exclude, ","))
+	}
+	res, err := t.Runner.Run(ctx, execx.Cmd{Name: t.Binary, Args: args, Dir: repoDir})
+	var notFound *execx.NotFoundError
+	if errors.As(err, &notFound) {
+		return reprove(fmt.Sprintf("%s not on PATH: cannot check for a tree-scoped proof", t.Binary))
+	}
+	var v treeVerdict
+	if jerr := json.Unmarshal([]byte(strings.TrimSpace(res.Stdout)), &v); jerr != nil {
+		if err != nil {
+			return reprove(fmt.Sprintf("warden verify --proof-key tree failed: %v", err))
+		}
+		return reprove("warden verify --proof-key tree gave no verdict kiln can read")
+	}
+	if why := v.refusal(sha); why != "" || err != nil {
+		if why == "" {
+			why = fmt.Sprintf("warden verify exited with %v", err)
+		}
+		return reprove("no tree-scoped proof stands for " + shortSHA(sha) + ": " + why)
+	}
+	return ports.ProvenanceResult{
+		Decision:     ports.DecisionSkipped,
+		ProvenCommit: v.ProvenCommit,
+		Reason: fmt.Sprintf("the trusted proof of %s stands for %s: identical tree, same policy, tools and runner (proof key: tree)",
+			shortSHA(v.ProvenCommit), shortSHA(sha)),
+	}
+}
+
+// refusal says why v does not let another commit's proof stand for sha, or
+// "" when it does.
+func (v treeVerdict) refusal(sha string) string {
+	switch {
+	case !v.Validated:
+		return v.reasons()
+	case len(v.NotRechecked) > 0:
+		// warden#436 (ADR 0011): verdicts of commit-scoped steps that were
+		// never re-run on this commit prove nothing about it.
+		return "commit-scoped steps not re-run on this commit: " + strings.Join(v.NotRechecked, ", ")
+	case v.ProofKey != "tree":
+		// The commit's own note is the exact verifier's to judge, under
+		// --require-signed; this path only ever lends another commit's.
+		return "warden did not reach the verdict through the tree key"
+	case !isFullSHA(v.ProvenCommit) || v.ProvenCommit == sha:
+		return "warden named no other proven commit"
+	case !v.Trusted:
+		return "the proof is not signed by a pinned key"
+	case v.External:
+		return "the proof attests an external run"
+	case v.Scope != "full":
+		return "the proof does not cover the full scope"
+	}
+	return ""
+}
+
+func (v treeVerdict) reasons() string {
+	var parts []string
+	for _, r := range v.TreeRefusals {
+		parts = append(parts, shortSHA(r.Commit)+": "+strings.Join(r.Reasons, "; "))
+	}
+	if len(parts) == 0 {
+		parts = v.Failures
+	}
+	if len(parts) == 0 {
+		return "warden validated nothing"
+	}
+	return strings.Join(parts, " | ")
+}
+
+func isFullSHA(s string) bool {
+	if len(s) != 40 && len(s) != 64 {
+		return false
+	}
+	for _, c := range s {
+		if !strings.ContainsRune("0123456789abcdef", c) {
+			return false
+		}
+	}
+	return true
+}
+
+func reprove(reason string) ports.ProvenanceResult {
+	return ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: reason}
+}

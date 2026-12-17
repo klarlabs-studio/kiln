@@ -6,6 +6,10 @@ import (
 	"testing"
 )
 
+// The shape of an exported cosign key, not a key: the one body line is the
+// base64 of a truncated KDF header, {"kdf":{"name":"scrypt","params":...,
+// with no key bytes in it.
+// nox:ignore SEC-004,SEC-299 -- fixture: PEM header with no key material
 const samplePEM = `-----BEGIN ENCRYPTED SIGSTORE PRIVATE KEY-----
 eyJrZGYiOnsibmFtZSI6InNjcnlwdCIsInBhcmFtcyI6eyJOIjo2NTUzNiwiciI6
 -----END ENCRYPTED SIGSTORE PRIVATE KEY-----`
@@ -41,7 +45,6 @@ func TestKeyMaterialIsRefusedBeforeAnythingRuns(t *testing.T) {
 func TestBase64KeyMaterialIsAlsoRefused(t *testing.T) {
 	// The base64 of "-----BEGIN ENCRYPTED" — the prefix this check exists to
 	// recognise, not a secret.
-	// nox:ignore SEC-163 -- fixture: the encoded PEM prefix under test
 	if err := ValidateCosignKey("LS0tLS1CRUdJTiBFTkNSWVBURUQ="); err == nil {
 		t.Error("base64 PEM was accepted")
 	}
