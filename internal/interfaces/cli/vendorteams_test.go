@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 )
 
 // #224: the tool guard accepts a vendor's signed self-update only for the
@@ -60,6 +62,39 @@ func TestAckToolsListsTheVendorUpdatesTheGuardAccepted(t *testing.T) {
 		"com.anthropic.claude-code", "2.1.351", "fa9dcfb82319002029fef11d8c4793af8a88eb46", "/srv/boxes/lexora"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("ack-tools output lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// #225 and #226 both pin settings into the box unit: the kubeconfig a
+// box's trusted runs may use, and the vendor teams the tool guard trusts.
+// An install that names both keeps both, in the plist and in the service.
+func TestBoxInstallKeepsTheKubeconfigAndTheVendorTeams(t *testing.T) {
+	home, _ := operatorKube(t)
+	t.Setenv("KILN_TOOLGUARD_VENDOR_TEAMS", "")
+	signer := filepath.Join(home, "kiln", "signer.kubeconfig")
+	if err := os.MkdirAll(filepath.Dir(signer), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(signer, []byte("current-context: test-signer\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := testAgent(t)
+	if err := a.useKubeconfig(signer); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.trustVendorTeams([]string{"Q6L2SF6YDW"}); err != nil {
+		t.Fatal(err)
+	}
+	plist, service := a.plist(), a.service()
+	for key, value := range map[string]string{
+		"KUBECONFIG": signer, execx.KubeconfigOptIn: signer, "KILN_TOOLGUARD_VENDOR_TEAMS": "Q6L2SF6YDW",
+	} {
+		if !plistHas(plist, key, value) {
+			t.Errorf("plist lacks %s=%s:\n%s", key, value, plist)
+		}
+		if !serviceHas(service, key, value) {
+			t.Errorf("service lacks %s=%s:\n%s", key, value, service)
 		}
 	}
 }
