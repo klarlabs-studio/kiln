@@ -399,7 +399,8 @@ push, handing the key to each cosign signing call through a pipe on fd 3. No oth
 disk. If anything is missing, the publish fails. It never falls back to
 another key or to keyless. Binary releases are refused on such a box:
 goreleaser runs repository hooks in the process that would sign. Read the
-ADR's finding S3 before relying on it. On a box whose builds run as the same
+ADR's finding S3 before relying on it. Moving a box from `k8s://` to its own
+key, with the RollOps side, is [`docs/signing-migration.md`](docs/signing-migration.md). On a box whose builds run as the same
 user, a build step can reach the identity.
 
 ---
