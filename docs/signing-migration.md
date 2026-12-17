@@ -76,8 +76,8 @@ On the box's Mac, as the box user. Every command prints public values only.
    Optional, and recommended: add `--recipient <offline recovery recipient>`,
    so losing the box doesn't lose the key.
 
-   - [ ] PR opened in the repository; `cosign.pub` fingerprint noted from the
-         init output.
+   - [ ] PR opened in the repository; `cosign.pub` fingerprint (`sha256:…`)
+         noted from the init output. The box pins it in step 5.
 
 3. **RollOps lists the public key** for this repository's watch (handoff
    below). This happens before the box signs with it.
@@ -86,8 +86,11 @@ On the box's Mac, as the box user. Every command prints public values only.
 
 4. **Merge** the repository PR.
 
-5. **Switch the unit.** Set `KILN_COSIGN_KEY=sops://.kiln/signing/cosign.key.sops.json`
-   and `KILN_SIGNING_IDENTITY=keychain:<box>`, and **remove `KUBECONFIG`**.
+5. **Switch the unit.** Set `KILN_COSIGN_KEY=sops://.kiln/signing/cosign.key.sops.json`,
+   `KILN_SIGNING_IDENTITY=keychain:<box>` and
+   `KILN_SIGNING_KEY_FINGERPRINT=<the sha256:… from step 2>`, and **remove
+   `KUBECONFIG`**. kiln refuses to boot with a `sops://` key and no pin, and
+   signs only with the pinned key.
    `kiln box install` writes only the variables it carries (`kiln box install`
    lists them), so reinstalling from a shell without the hand-written
    `KUBECONFIG` drops it:
@@ -97,16 +100,19 @@ On the box's Mac, as the box user. Every command prints public values only.
    env -u KUBECONFIG \
      KILN_COSIGN_KEY=sops://.kiln/signing/cosign.key.sops.json \
      KILN_SIGNING_IDENTITY=keychain:<box> \
+     KILN_SIGNING_KEY_FINGERPRINT=sha256:<from step 2> \
      kiln box install           # plus the box's other carried settings
    kiln doctor                  # repository key ok, no cluster credential warning
    ```
 
-   For **A** boxes, the same reinstall without `KILN_COSIGN_KEY` and
-   `KILN_SIGNING_IDENTITY` is the whole change.
+   For **A** boxes, the same reinstall without `KILN_COSIGN_KEY`,
+   `KILN_SIGNING_IDENTITY` and `KILN_SIGNING_KEY_FINGERPRINT` is the whole
+   change.
 
-   - [ ] `kiln doctor`: "the encrypted key is committed at
-         refs/remotes/origin/main and the identity item is present", and no
-         `KUBECONFIG`/`k8s://` warning or `SOPS_AGE_KEY` failure. doctor
+   - [ ] `kiln doctor`: "the key at refs/remotes/origin/main opens with the
+         identity item and is pinned (sha256:…)", and no
+         `KUBECONFIG`/`k8s://` warning, `SOPS_AGE_KEY` or sops
+         `keys.txt` failure. doctor
          checks the watched branch as last fetched, not the box checkout's
          `HEAD`, which never moves (kiln ADR 0009), so run it after the
          box's next tick has fetched the merge.
@@ -156,12 +162,18 @@ ADR 0012 describes all three. Moving a key to a new identity:
 kiln signing identity --box <box>-2027
 kiln signing init --box <box> --reencrypt --recipient "$(kiln signing recipient --box <box>-2027)"
 # PR, merge, set KILN_SIGNING_IDENTITY=keychain:<box>-2027, reinstall, then
-security delete-generic-password -s de.klarlabs.kiln.signing -a <box>
+/usr/bin/security delete-generic-password -s de.klarlabs.kiln.signing -a <box>
 ```
 
+`--reencrypt` keeps the key whose public half is the committed `cosign.pub`
+(and the pinned one, when `KILN_SIGNING_KEY_FINGERPRINT` is set in that
+shell). It refuses any other key, so run it on a clean checkout of the main
+branch. The pin does not change.
+
 Rotating the cosign key itself (`kiln signing init --rotate`) needs RollOps to list the
-new public key first. Until R2 below exists, a watch holds one key, so the
-switch is a single coordinated step.
+new public key first, and the box's `KILN_SIGNING_KEY_FINGERPRINT` to list
+both keys until the old one is retired. Until R2 below exists, a watch holds
+one key, so the switch is a single coordinated step.
 
 ## Decommissioning the cluster key
 
