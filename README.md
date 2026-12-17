@@ -399,7 +399,8 @@ push, handing the key to each cosign signing call through a pipe on fd 3. No oth
 disk. If anything is missing, the publish fails. It never falls back to
 another key or to keyless. Binary releases are refused on such a box:
 goreleaser runs repository hooks in the process that would sign. Read the
-ADR's finding S3 before relying on it. On a box whose builds run as the same
+ADR's finding S3 before relying on it. Moving a box from `k8s://` to its own
+key, with the RollOps side, is [`docs/signing-migration.md`](docs/signing-migration.md). On a box whose builds run as the same
 user, a build step can reach the identity.
 
 ---
@@ -632,7 +633,7 @@ Same engine, four ways in.
 | `kiln watch --repos /srv/*` | The same across a fleet, from one process |
 | `kiln poll` | Branch-only subset of watch; needs no token at all |
 | `kiln status [run-id]` | Read the ledger. `--box NAME\|auto` reads an installed box's ledger instead |
-| `kiln box install\|status\|uninstall` | A launchd or systemd schedule for this repository. `install --trust-vendor-team TEAMID` lets the tool guard accept that Developer ID team's notarized self-updates ([ADR 0014](docs/adr/0014-a-vendor-signed-update-is-not-a-planted-tool.md)); `status` lists the vendor updates it accepted |
+| `kiln box install\|status\|uninstall` | A launchd or systemd schedule for this repository. `install --trust-vendor-team TEAMID` lets the tool guard accept that Developer ID team's notarized self-updates ([ADR 0014](docs/adr/0014-a-vendor-signed-update-is-not-a-planted-tool.md)); `status` lists the vendor updates it accepted. `install --user _kiln` writes, for you to review and run with sudo, the steps that move it to a dedicated user ([ADR 0015](docs/adr/0015-boxes-run-as-their-own-user.md)) |
 | `kiln box list` / `kiln box log` | The boxes on this machine; the last lines of one's tick log |
 | `kiln box ack-tools [--box NAME\|auto \| --all]` | Accept binaries that appeared or changed on a user-writable `PATH` directory since a fork run started (a `brew upgrade`, a `go install`), so trusted runs start again. Names every path it accepts (#167). Not needed on macOS for the notarized self-update of a vendor whose team is in `KILN_TOOLGUARD_VENDOR_TEAMS`, which the guard accepts, logs and lists here and in `kiln box status` ([ADR 0014](docs/adr/0014-a-vendor-signed-update-is-not-a-planted-tool.md)) |
 | `kiln verify <ref>` | Walk a published artifact's whole provenance chain. `--policy` for artifacts kiln did not build; `--json` for a gate; `--bundle DIR` offline from a `cosign save` copy |

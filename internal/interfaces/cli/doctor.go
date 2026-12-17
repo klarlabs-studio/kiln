@@ -144,6 +144,11 @@ func (r *doctorReport) collect(ctx context.Context, deps *boot.Deps, sha, ref st
 		r.section("proof publication")
 		r.checkNotesPush(ctx, deps)
 
+		// Which user each box runs as, and what that user reaches (#227).
+		if h, ok := currentBoxHost(); ok {
+			r.checkBoxUsers(h)
+		}
+
 		// What this machine's boxes can reach of a cluster (#181).
 		if home, err := os.UserHomeDir(); err == nil {
 			r.checkBoxKube(home)
