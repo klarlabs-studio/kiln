@@ -23,6 +23,7 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 	"go.klarlabs.de/kiln/internal/infrastructure/policyfile"
 	"go.klarlabs.de/kiln/internal/infrastructure/publish"
+	"go.klarlabs.de/kiln/internal/infrastructure/remoteref"
 	"go.klarlabs.de/kiln/internal/infrastructure/signingkey"
 	"go.klarlabs.de/kiln/internal/infrastructure/task"
 	"go.klarlabs.de/kiln/internal/infrastructure/worktree"
@@ -490,11 +491,13 @@ func (r *doctorReport) checkRepositoryKey(ctx context.Context, deps *boot.Deps) 
 	}
 }
 
-// keyCommit is where doctor looks for the encrypted key: the watched branch as
-// last fetched, which the next push and tag on it are built from. Not the
-// checkout's HEAD, which nothing moves (ADR 0009), so on a box it lags the
-// merged key PR. HEAD only when the branch was never fetched, as on a laptop
-// with no remote.
+// keyCommit is where doctor looks for the encrypted key: the watched branch's
+// tip, which the next push and tag on it are built from. Asked of the remote,
+// not read from refs/remotes in the clone, which an untrusted run can rewrite
+// (#220); and not the checkout's HEAD, which nothing moves (ADR 0009), so on a
+// box it lags the merged key PR. HEAD only when the remote cannot be asked or
+// its tip is not fetched yet, as on a laptop with no remote, and the report
+// says so.
 func keyCommit(ctx context.Context, deps *boot.Deps) (sha, where string) {
 	remote, branch := deps.Pipeline.Watch.Remote, strings.TrimPrefix(deps.Pipeline.Watch.Ref, "refs/heads/")
 	if remote == "" {
@@ -503,11 +506,15 @@ func keyCommit(ctx context.Context, deps *boot.Deps) (sha, where string) {
 	if branch == "" {
 		branch = "main"
 	}
-	tracking := "refs/remotes/" + remote + "/" + branch
-	if sha, err := worktree.ResolveSHA(ctx, deps.Runner, deps.Dir, tracking); err == nil {
-		return sha, tracking
+	ref := "refs/heads/" + branch
+	tip, found, err := remoteref.Tip(ctx, deps.Runner, deps.Dir, remote, ref)
+	if err != nil || !found {
+		return "HEAD", "HEAD (" + remote + " could not be asked for " + ref + ")"
 	}
-	return "HEAD", "HEAD"
+	if _, err := worktree.ResolveSHA(ctx, deps.Runner, deps.Dir, tip); err != nil {
+		return "HEAD", "HEAD (" + ref + " on " + remote + " is not fetched yet)"
+	}
+	return tip, ref + " on " + remote
 }
 
 // checkClusterCredential warns about a cluster credential a publishing box's
