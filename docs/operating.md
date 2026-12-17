@@ -594,12 +594,17 @@ cannot enter yours ([ADR 0015](adr/0015-boxes-run-as-their-own-user.md)).
 
 ```bash
 kiln box install --user _kiln --script migrate.sh   # writes the steps, changes nothing
-less migrate.sh                                       # review every line
-sudo /bin/sh migrate.sh                               # you run the privileged part
+sudo /usr/bin/install -m 600 -o root -g wheel migrate.sh /var/root/kiln-migrate-<name>.sh
+sudo /usr/bin/less /var/root/kiln-migrate-<name>.sh   # review every line of root's copy
+sudo /bin/sh /var/root/kiln-migrate-<name>.sh         # you run the privileged part
 sudo -H -u _kiln kiln doctor --dir /Users/_kiln/boxes/<name>
 ```
 
-kiln never runs `sudo` and changes nothing itself, not even your clone. It
+kiln never runs `sudo` and changes nothing itself, not even your clone.
+Review and run root's copy of the script, not the one kiln wrote: that one is
+yours, and anything running as you could change it in between. The box's
+program must be a plain absolute path (a unit naming `+/tmp/x`, a relative
+path or odd characters is refused). It
 moves the box as it is installed: the command (`watch` or `poll`), interval,
 `PATH` and settings come from its LaunchAgent, not from your shell.
 `--every` and `--branches-only` replace them only when you give them. The
@@ -609,25 +614,33 @@ the new unit. Inside the box home everything is done as the box user, inside
 your home as you. In order, the script:
 
 1. creates the user if missing (a hidden id below 500, no shell, no
-   password). An existing `_kiln` must already be exactly that, or it stops;
-2. creates its home and adds you to its group so you can read its logs;
-3. records your home's mode, then closes it (`chmod 700`);
+   password, its own group). An existing `_kiln` must already be exactly
+   that, and in neither `admin` nor `wheel`, or it stops;
+2. creates its home, after checking every directory above it up to `/`, and
+   adds you to its group so you can read its logs;
+3. checks your home is your account's and yours, records its exact mode,
+   then closes it (`chmod 700`);
 4. **checks as the box user that none of your credential directories is
    reachable**;
 5. copies the credential files the box refers to from your home (read as
-   you, never through a symlink) into `/Users/_kiln/.config/kiln/<box>/`;
+   you, never through a symlink) into `/Users/_kiln/.config/kiln/<box>/`.
+   It refuses one in `~/.kube`, `~/.aws`, `~/.config/gcloud`, `~/.azure`,
+   `~/.ssh`, `~/.config/gh` or your keychains, or a copy of
+   `~/.kube/config`: give the box a dedicated file instead;
 6. copies the checkout to `/Users/_kiln/boxes/<name>` (your clone stays).
    setuid bits are dropped, a symlink under `.kiln` is refused, and the
    remote moves to HTTPS;
 7. writes the LaunchDaemon without starting it;
 8. **preflights**. It refuses without the GitHub App, without a Docker
-   engine the box user reaches (unless `--without-docker`), or without a
+   socket the box user can write (unless `--without-docker`), or without a
    kiln binary it can run. It warns about the warden key, the slots and
    tool directories you can write;
-9. then, as the last two steps, stops the LaunchAgent (its plist moves to
-   `*.migrated-<time>`) and starts the LaunchDaemon.
+9. then, last, moves the LaunchAgent's plist to `~/Library/kiln-migrated/`
+   (out of launchd's reach), stops it while holding the box's lock so no
+   tick is cut short, and starts the LaunchDaemon.
 
-Any failure puts back what changed: the old unit, and your home's mode. The
+Any failure puts back what changed: the old unit, and your home's recorded
+mode. A set-aside unit is never left in `LaunchAgents` or `LaunchDaemons`. The
 script prints the commands to roll back by hand afterwards. On Linux it is
 `useradd --system`, a system unit with `User=` and `ProtectHome=yes`, and
 the home is `/var/lib/_kiln`. `kiln box uninstall` on a migrated box prints

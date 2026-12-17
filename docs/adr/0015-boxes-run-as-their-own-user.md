@@ -61,8 +61,8 @@ not by an environment variable or a profile kiln has to keep complete.
 
 | Need | How |
 |---|---|
-| The repository checkout | Copied (`ditto`, or `cp -a` on Linux) to `<box home>/boxes/<name>` and chowned to the box user. The operator's clone under their home is not used, because the box user cannot reach it, and it is never deleted. The ledger in `.kiln/` comes along. |
-| Git credentials | The GitHub App (`KILN_GITHUB_APP_ID`, `KILN_GITHUB_APP_KEY_FILE`), as #193 already uses for the proof push. A key file under the operator's home is installed, mode 0600, into `<box home>/.config/kiln/`. `kiln login`'s keychain token is the operator's and is not carried: a daemon has no unlocked login keychain. |
+| The repository checkout | Copied to `<box home>/boxes/<name>`: `tar` reads it as the operator and `tar` writes it as the box user, so the copy is the box user's from the start and nothing is chowned. The operator's clone under their home is not used, because the box user cannot reach it, and it is never changed or deleted. The ledger in `.kiln/` comes along. |
+| Git credentials | The GitHub App (`KILN_GITHUB_APP_ID`, `KILN_GITHUB_APP_KEY_FILE`), as #193 already uses for the proof push. A key file under the operator's home is installed, mode 0600, into `<box home>/.config/kiln/<box>/`. A file in one of the operator's credential directories (step 4's list), directly or through a symlink, or any copy of `~/.kube/config`, is **refused**, by kiln and again by the script: those are what the box user must never get. The same rule covers a kubeconfig the box opted into (ADR 0013), which moves as one file named by both `KUBECONFIG` and `KILN_KUBECONFIG`. `kiln login`'s keychain token is the operator's and is not carried: a daemon has no unlocked login keychain. |
 | Signing identity | A key file referenced by `KILN_COSIGN_KEY`, the signing config and the trusted root are copied the same way when they sit under the operator's home. A KMS or `k8s://` reference is unchanged. For ADR 0012's age identity, a daemon cannot use the login keychain (no session unlocks it, and the measured dialog would hang it). It needs a 0600 file in the box home, or a dedicated keychain. Either is equivalent under S3 (see below). |
 | Warden's signing key | The box user gets its own warden key store in its home. Its public key must be added to `KILN_TRUSTED_KEYS`. Proofs signed by the operator's warden key stay valid for as long as that key stays pinned. |
 | Docker | **Not the operator's Docker Desktop.** Docker Desktop shares `/Users` into its VM as the operator, so any container the box starts could mount `-v /Users/<operator>/.aws:/x` and undo the whole boundary. The box user needs its own engine, such as colima or Lima started as `_kiln` (the VM #167 already chose), with `DOCKER_HOST` set to its socket. On Linux, membership of the `docker` group is root-equivalent; rootless docker for the box user is the equivalent there. |
@@ -73,7 +73,7 @@ not by an environment variable or a profile kiln has to keep complete.
 
 | Path | Owner | Mode |
 |---|---|---|
-| Operator home | operator | **0700** (macOS default is 0750 with group `staff`, and new users are in `staff`). The script records the mode it found (0755 with an ACL on the dogfood machine) and puts it back exactly on any failure. An ACL is left as it is: `chmod` with a number keeps it, and the boundary check measures the effect, ACL included |
+| Operator home | operator | **0700** (macOS default is 0750 with group `staff`, and new users are in `staff`). Before root changes it, the script checks that it is the operator account's home (`NFSHomeDirectory`, `getent` on Linux) and owned by the operator's uid. It records the full mode it found, setgid and sticky bits included (0755 with an ACL on the dogfood machine), and on any failure puts that mode back. A change someone else makes to the home during the run is not undone. An ACL is left as it is: `chmod` with a number keeps it, and the boundary check measures the effect, ACL included |
 | Box home, `boxes/`, each checkout | `_kiln:_kiln` | 0750, readable by group `_kiln` |
 | `<box home>/.config/kiln/*` (App key, key files) | `_kiln:_kiln` | 0600 |
 | `.kiln/box.log` | `_kiln:_kiln`, created by kiln as `_kiln` | 0640 |
@@ -116,8 +116,13 @@ another account while boxes still run as the operator.
 `kiln box install --user _kiln` never changes the machine, not even the
 operator's clone. It reads the box's installed unit, so a `poll` box stays
 `poll`; `--every` and `--branches-only` given on the command line replace
-the unit's, and say so. It writes a shell script for the owner to review and
-run with `sudo /bin/sh`. The script fixes `PATH` to the system directories
+the unit's, and say so. The program the unit runs must be a clean absolute
+path of plain characters (`[A-Za-z0-9._/-]`), because it is read from a unit
+the operator's account can write: on Linux `ExecStart=+/tmp/evil` would run
+as root whatever `User=` says. kiln writes a shell script; the owner copies
+it where only root can write (`sudo install -m 600 -o root … /var/root/`),
+reviews that copy and runs it with `sudo /bin/sh`, so that nothing running
+as the operator can change it between review and run. The script fixes `PATH` to the system directories
 and names every command absolutely, because the operator's `PATH` holds
 directories a fork running as the operator can write. Root changes only the
 box user's record, the box home directory itself (after refusing a symlink,
@@ -128,44 +133,60 @@ planter could reach anyway. In order:
 
 1. Creates the group and user if missing: a free id in 400–499, no shell,
    no password, hidden. An existing user must already have that uid range,
-   shell and home, and must not be an administrator; an existing group
-   without the user stops the script. Neither is ever changed.
-2. Creates the box home (0750) in a root-owned parent, and adds the
-   operator to the box group.
-3. Records the operator's home mode, then closes it (`chmod 700`).
+   shell, home and its own primary group, and must not be in `admin` or
+   `wheel` (on Linux: not uid 0, and in none of `sudo`, `wheel`, `admin`,
+   `docker`, `lxd`, `disk`); an existing group without the user stops the
+   script. Neither is ever changed.
+2. Creates the box home (0750), after checking that every directory above
+   it, up to `/`, is root's, not a symlink and not writable by others, and
+   adds the operator to the box group.
+3. Checks that the operator's home is that account's and owned by it,
+   records its mode, then closes it (`chmod 700`).
 4. **Checks the boundary as the box user**: `test -e` on the operator's
    `.kube`, `.aws`, `.config/gcloud`, `.azure`, `.ssh`, `.config/gh` and
    `Library/Keychains`, and that the home itself cannot be listed.
 5. Copies the credential files the box refers to from the operator's home:
-   read as the operator (a symlink is refused), written by the box user to
+   read as the operator (a symlink is refused, and so is a file in a
+   credential directory or a copy of `~/.kube/config`), written by the box
+   user to
    `<box home>/.config/kiln/<box>/<variable>-<name>`, so two files with the
    same name never collide.
 6. Copies the checkout, read as the operator (`tar`) and written as the box
    user into `<dest>.partial`. setuid and setgid bits are removed and
    checked for, a symlink under `.kiln` is refused, worktree records are
    pruned, the remote moves to HTTPS, and a `.kiln/migrated-from` marker is
-   written. Only then is it moved into place. An existing destination
-   without the marker, or a leftover `.partial`, stops the script.
+   written. Only then is it moved into place. An existing destination whose
+   marker does not name this checkout, or a leftover `.partial`, stops the
+   script.
 7. Writes the new unit (checked with `plutil -lint`) without loading it. An
    existing unit or a symlink there stops the script.
 8. **Preflight**. It refuses without `KILN_GITHUB_APP_ID` and a key the box
    user can read (a daemon has no login keychain for `kiln login`'s token),
-   without a Docker socket the box user reaches (unless `--without-docker`),
+   without a Docker socket the box user can write (`test -S` and `test -w`
+   as the box user; unless `--without-docker`; a `tcp://` `DOCKER_HOST` is
+   only warned about, since a socket test cannot check it),
    or without a kiln binary it can run. It warns about the warden key, the
    build slots of boxes that still run as the operator, and tool directories
    the operator can write.
-9. **Cut over, last**: moves the LaunchAgent plist aside to
-   `*.migrated-<time>` (never over an existing one), boots it out, and
-   bootstraps the daemon.
+9. **Cut over, last**: moves the LaunchAgent plist out of
+   `~/Library/LaunchAgents` to `~/Library/kiln-migrated/<label>.plist.migrated-<time>`
+   (never over an existing one), so launchd can never load it again. It
+   then boots the agent out while holding the box's repository lock
+   (`.kiln/lock`) as the operator, so a tick in flight finishes first and
+   none starts meanwhile, and bootstraps the daemon. On Linux it stops the
+   timer, waits for the lock, and disables it; the units move to
+   `~/.config/kiln-migrated/`.
 
 An `EXIT` trap puts back what changed on any failure: it boots out and
-moves aside the new unit, moves the old plist back and bootstraps it, and
-restores the home's mode. The box user and its home stay, since they hold
+moves the new unit to `/Library/kiln-migrated/` (`/etc/kiln-migrated/`),
+moves the old plist back and bootstraps it, and restores the home's
+recorded mode. The box user and its home stay, since they hold
 nothing of the operator's. The script ends by printing the rollback commands
 for later use. Afterwards `sudo -H -u _kiln kiln doctor --dir <checkout>`
 checks the boundary from the box user's side. A second box reuses the user.
-`kiln box uninstall` on a migrated box prints the root commands that remove
-its unit, and runs none of them.
+`kiln box uninstall` on a migrated box prints the root commands that move
+its unit to `/Library/kiln-migrated/` (`/etc/kiln-migrated/`), and runs none
+of them. No renamed unit is ever left where launchd or systemd loads units.
 
 ### What doctor reports
 

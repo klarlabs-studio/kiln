@@ -127,8 +127,8 @@ func TestBoxInstallAsAUserWritesAScriptAndChangesNothing(t *testing.T) {
 	if info.Mode().Perm() != 0o600 {
 		t.Errorf("script mode %v, want 0600", info.Mode().Perm())
 	}
-	if !strings.Contains(out, "sudo /bin/sh "+sq(script)) {
-		t.Errorf("output does not say how to run the script:\n%s", out)
+	if !strings.Contains(out, "-o root") || !strings.Contains(out, sq(script)) || !strings.Contains(out, "sudo /bin/sh /") {
+		t.Errorf("output does not say how to run a root-owned copy of the script:\n%s", out)
 	}
 	if !strings.Contains(out, "sudo -H -u '_kiln' ") || !strings.Contains(out, " doctor --dir '") {
 		t.Errorf("the printed doctor command is not quoted:\n%s", out)
@@ -236,7 +236,7 @@ func TestBoxUserExplicitFlagsOverrideTheUnitAndSaySo(t *testing.T) {
 var shellBuiltins = []string{
 	"if", "then", "else", "elif", "fi", "for", "do", "done", "while", "until", "case", "esac", "in",
 	"!", "[", "]", "echo", "exit", "set", "export", "trap", "umask", "printf", ":", "return", "true", "false", "shift",
-	"die", "warn", "as_box", "as_operator", "rollback", "copy_credential", "{", "}", ";;",
+	"die", "warn", "as_box", "as_operator", "rollback", "copy_credential", "{", "}", ";;", "break", "continue", "cd", "pwd",
 }
 
 var (
@@ -467,7 +467,7 @@ func TestBoxUserScriptCutsOverLastAndRollsBack(t *testing.T) {
 		"darwin": {
 			`trap rollback EXIT`,
 			`/usr/bin/dscl . -create "/Users/$BOX_USER" UniqueID "$id"`,
-			`HOME_MODE=$(/usr/bin/stat -f %Lp "$OPERATOR_HOME")`,
+			`HOME_MODE=$(/usr/bin/stat -f %Mp%Lp "$OPERATOR_HOME")`,
 			`/bin/chmod 700 "$OPERATOR_HOME"`,
 			`as_box /bin/test -e "$OPERATOR_HOME/$p"`,
 			`copy_credential `,
@@ -1046,5 +1046,223 @@ func TestBoxUserKeepsAKubeconfigOptInAsOneFile(t *testing.T) {
 	}
 	if reach := kubeReach(p.daemon.env, home); reach != "" {
 		t.Errorf("doctor's #181 check flags the moved box: %s", reach)
+	}
+}
+
+// B1 (second review of #229): the program a unit names is taken from the
+// operator-writable installed unit. On Linux `ExecStart=+/tmp/evil` would
+// run as root on every tick (the + makes systemd ignore User=), and a
+// relative path resolves against wherever the owner runs the script. Only a
+// clean absolute path of plain characters is accepted, on both platforms.
+func TestBoxUserRefusesAProgramThatIsNotAPlainAbsolutePath(t *testing.T) {
+	home := operatorHome(t)
+	for _, exe := range []string{"+/tmp/evil", "-/opt/homebrew/bin/kiln", "!/opt/kiln", "@/opt/kiln", ":/opt/kiln",
+		"relative/kiln", "kiln", "/opt/../tmp/kiln", "/opt//kiln", "/opt/k\u202eiln", "/opt/x;id"} {
+		for _, goos := range goosList {
+			t.Run(goos+"/"+exe, func(t *testing.T) {
+				a := installedAgent(t, goos, home, filepath.Join(home, "app"), baseEnv(home), false, 5*time.Minute)
+				a.exe = exe
+				switch goos {
+				case "darwin":
+					writeUnit(t, a.unit, a.plist())
+				case "linux":
+					// Written by hand: the operator-writable unit can say anything.
+					svc := strings.Replace(a.service(), "ExecStart=/opt/homebrew/bin/kiln", "ExecStart="+exe, 1)
+					writeUnit(t, a.servicePath(), svc)
+				}
+				if p, err := newBoxUserPlan(a, boxUserOptions{User: "_kiln", Operator: "op", OperatorUID: 501, OperatorHome: home}); err == nil {
+					t.Errorf("program %q accepted; unit:\n%s", exe, p.unit())
+				}
+			})
+		}
+	}
+}
+
+// B2: the operator's credential directories are what the box user must never
+// get. A kubeconfig opt-in (or any credential setting) that names a file in
+// one of them, directly or through a symlink, or a copy of ~/.kube/config,
+// is refused, not installed with a note.
+func TestBoxUserRefusesCredentialsFromTheOperatorsCredentialDirs(t *testing.T) {
+	home := operatorHome(t)
+	prod := filepath.Join(home, ".kube", "config")
+	sshKey := filepath.Join(home, ".ssh", "id_ed25519")
+	for _, f := range []string{prod, sshKey, filepath.Join(home, ".aws", "credentials")} {
+		writeUnit(t, f, "SECRET "+f+"\n")
+	}
+	link := filepath.Join(home, "keys", "signer.kubeconfig")
+	if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, ".aws", "credentials"), link); err != nil {
+		t.Fatal(err)
+	}
+	copied := filepath.Join(home, "keys", "copy.yaml")
+	raw, _ := os.ReadFile(prod)
+	if err := os.WriteFile(copied, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, env := range map[string]map[string]string{
+		"kubeconfig opt-in":     {"KUBECONFIG": prod, execx.KubeconfigOptIn: prod},
+		"cosign key in .ssh":    {"KILN_COSIGN_KEY": sshKey},
+		"symlink into .aws":     {"KILN_COSIGN_KEY": link},
+		"copy of kube config":   {execx.KubeconfigOptIn: copied, "KUBECONFIG": copied},
+		"app key in .config/gh": {"KILN_GITHUB_APP_KEY_FILE": filepath.Join(home, ".config", "gh", "app.pem")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := baseEnv(home)
+			for k, v := range env {
+				e[k] = v
+			}
+			a := installedAgent(t, "darwin", home, filepath.Join(home, "app"), e, false, 5*time.Minute)
+			if p, err := newBoxUserPlan(a, boxUserOptions{User: "_kiln", Operator: "op", OperatorUID: 501, OperatorHome: home}); err == nil {
+				t.Errorf("planned to install %v", p.installs)
+			}
+		})
+	}
+
+	// The script refuses too, at the moment it copies: the source's real
+	// directory, and a byte-for-byte copy of ~/.kube/config.
+	script := testPlan(t, "darwin", home).script()
+	for _, w := range []string{`cd -P -- "$(/usr/bin/dirname -- "$1")" && pwd -P`, `/usr/bin/cmp -s -- "$1" "$OPERATOR_HOME/.kube/config"`} {
+		if !strings.Contains(script, w) {
+			t.Errorf("copy_credential lacks %q", w)
+		}
+	}
+}
+
+// Renamed units are parked outside the init system's directories, so neither
+// launchd nor systemd can ever load a .migrated, .failed, .off or .removed one.
+func TestBoxUserParksRenamedUnitsOutsideInitDirs(t *testing.T) {
+	home := operatorHome(t)
+	for _, goos := range goosList {
+		script := testPlan(t, goos, home).script()
+		for _, l := range strings.Split(script, "\n") {
+			for _, suffix := range []string{".migrated", ".failed", ".off", ".removed"} {
+				if !strings.Contains(l, suffix) {
+					continue
+				}
+				for _, dir := range []string{"/LaunchAgents/", "/LaunchDaemons/", "systemd/user/", "/etc/systemd/system/"} {
+					if strings.Contains(l, dir) {
+						t.Errorf("%s: a renamed unit stays in %s: %s", goos, dir, l)
+					}
+				}
+			}
+		}
+		for _, w := range []string{`MIGRATED="$AGENT_ASIDE/`, `"$DAEMON_ASIDE/`} {
+			if !strings.Contains(script, w) {
+				t.Errorf("%s script lacks %q", goos, w)
+			}
+		}
+	}
+}
+
+// Linux: PATH in the system unit is escaped like every other value; a quote
+// in it cannot end the assignment.
+func TestBoxUserServicePathIsEscaped(t *testing.T) {
+	home := operatorHome(t)
+	t.Setenv("PATH", `/opt/a"b\c:/usr/bin`)
+	a := installedAgent(t, "linux", home, filepath.Join(home, "app"), baseEnv(home), false, 5*time.Minute)
+	if !strings.Contains(a.service(), `Environment="PATH=/opt/a\"b\\c:/usr/bin"`) {
+		t.Errorf("plain install's PATH is not escaped:\n%s", a.service())
+	}
+	p, err := newBoxUserPlan(a, boxUserOptions{User: "_kiln", Operator: "op", OperatorUID: 501, OperatorHome: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(p.unit(), `Environment="PATH=/opt/a\"b\\c:/usr/bin"`) {
+		t.Errorf("the box user's PATH is not escaped:\n%s", p.unit())
+	}
+}
+
+// RLO and other format characters display one thing and mean another.
+func TestPrintableRefusesFormatCharacters(t *testing.T) {
+	for _, s := range []string{"a\u202eb", "a\u200bb", "a\u00a0b", "a\tb"} {
+		if printable("x", s) == nil {
+			t.Errorf("%q accepted", s)
+		}
+	}
+	if err := printable("x", "/opt/homebrew/bin:/usr/bin k8s://ns/name 100%"); err != nil {
+		t.Error(err)
+	}
+}
+
+// The rest of the second review's should-fixes, as they appear in the script.
+func TestBoxUserScriptSecondReviewChecks(t *testing.T) {
+	home := operatorHome(t)
+	for goos, wants := range map[string][]string{
+		"darwin": {
+			// Docker: the box user must be able to write the socket.
+			`as_box /bin/test -w "$DOCKER_SOCKET" || die`,
+			// Existing user: wheel as well as admin, and its own primary group.
+			`/usr/sbin/dseditgroup -o checkmember -m "$BOX_USER" wheel`,
+			`die "$BOX_USER exists with primary group`,
+			// The home root chmods is the operator's, owned by the operator.
+			`die "$OPERATOR_HOME is not the home of $OPERATOR`,
+			`die "$OPERATOR_HOME is not owned by uid $OPERATOR_UID`,
+			// An existing copy must be of this checkout.
+			`[ "$(as_box /bin/cat "$DEST/.kiln/migrated-from")" = "$SRC" ] || die`,
+			// No tick in flight when the old unit is booted out.
+			`as_operator /usr/bin/lockf -k -t 1800 "$SRC/.kiln/lock" /bin/sh -c '/bin/launchctl bootout`,
+			// The exact mode, special bits included.
+			`HOME_MODE=$(/usr/bin/stat -f %Mp%Lp "$OPERATOR_HOME")`,
+			// Every ancestor of the box home, up to /.
+			`[ "$d" = / ] && break`,
+		},
+		"linux": {
+			`as_box /usr/bin/test -w "$DOCKER_SOCKET" || die`,
+			`[ "$uid" -gt 0 ] 2>/dev/null`,
+			`sudo|wheel|admin|docker|lxd|disk`,
+			`die "$OPERATOR_HOME is not the home of $OPERATOR`,
+			`die "$OPERATOR_HOME is not owned by uid $OPERATOR_UID`,
+			`[ "$(as_box /bin/cat "$DEST/.kiln/migrated-from")" = "$SRC" ] || die`,
+			`--user stop "$LABEL.timer"`,
+			`as_operator /usr/bin/flock -w 1800 "$SRC/.kiln/lock" /bin/true`,
+			`[ "$d" = / ] && break`,
+		},
+	} {
+		script := testPlan(t, goos, home).script()
+		for _, w := range wants {
+			if !strings.Contains(script, w) {
+				t.Errorf("%s script lacks %q", goos, w)
+			}
+		}
+		// The operator's home is checked before root changes its mode, and
+		// no tick is in flight before the old unit goes.
+		if i, j := strings.Index(script, `is not the home of $OPERATOR`), strings.Index(script, `/bin/chmod 700 "$OPERATOR_HOME"`); i < 0 || j < 0 || i > j {
+			t.Errorf("%s: the operator's home is not checked before it is closed", goos)
+		}
+		wait, stop := `/usr/bin/lockf -k -t 1800`, `/bin/launchctl bootstrap system`
+		if goos == "linux" {
+			wait, stop = `/usr/bin/flock -w 1800`, `--user disable --now "$LABEL.timer"`
+		}
+		if i, j := strings.Index(script, wait), strings.Index(script, stop); i < 0 || j < 0 || i > j {
+			t.Errorf("%s: the old unit is stopped without waiting for its tick", goos)
+		}
+	}
+}
+
+// The instructions have the owner copy the script somewhere only root can
+// write before reviewing it, and run that copy: the file kiln wrote is the
+// operator's, and anything running as the operator could change it between
+// review and run.
+func TestBoxUserInstructionsRunARootOwnedCopy(t *testing.T) {
+	home := operatorHome(t)
+	recordingStubs(t)
+	repo := gittest.New(t)
+	repo.Commit("first", "a.txt", "a\n")
+	installedAgent(t, goosOfHost(t), home, repo.Dir, baseEnv(home), false, 5*time.Minute)
+	script := filepath.Join(t.TempDir(), "migrate.sh")
+	out, _, code := capture(t, "box", "install", "--user", "_kiln", "--dir", repo.Dir, "--script", script)
+	if code != ExitOK {
+		t.Fatalf("code %d:\n%s", code, out)
+	}
+	rootDir := "/var/root/"
+	if goosOfHost(t) == "linux" {
+		rootDir = "/root/"
+	}
+	for _, w := range []string{"sudo /usr/bin/install -m 600 -o root", rootDir, "sudo /bin/sh " + rootDir} {
+		if !strings.Contains(out, w) {
+			t.Errorf("instructions lack %q:\n%s", w, out)
+		}
 	}
 }

@@ -71,11 +71,15 @@ type boxUserPlan struct {
 	remoteURLs, pushURLs [][2]string
 	// notes are what the plan changed or dropped, for the operator to read.
 	notes []string
+	// refused are settings naming a file in the operator's credential
+	// directories, which stop the plan.
+	refused []string
 }
 
 var (
 	boxUserName  = regexp.MustCompile(`^[_a-z][a-z0-9_-]{0,30}$`)
 	operatorName = regexp.MustCompile(`^[A-Za-z0-9._][A-Za-z0-9._-]{0,63}$`)
+	plainProgram = regexp.MustCompile(`^/[A-Za-z0-9._/-]+$`)
 )
 
 // credentialFileVars are carried settings whose value is a file the box
@@ -94,8 +98,8 @@ var credentialFileVars = map[string]bool{
 // newline ends a heredoc or adds a systemd directive.
 func printable(what, s string) error {
 	for _, r := range s {
-		if unicode.IsControl(r) || r == utf8.RuneError {
-			return fmt.Errorf("%s %q holds a control character; kiln will not write it into a unit or a script", what, s)
+		if !unicode.IsPrint(r) || r == utf8.RuneError {
+			return fmt.Errorf("%s %q holds a control or format character; kiln will not write it into a unit or a script", what, s)
 		}
 	}
 	return nil
@@ -115,6 +119,15 @@ func newBoxUserPlan(a *agent, o boxUserOptions) (*boxUserPlan, error) {
 	in, err := readInstalledUnit(a)
 	if err != nil {
 		return nil, err
+	}
+	// The program is read from a unit the operator's account can write.
+	// Only a clean absolute path of plain characters reaches a unit root
+	// installs: on Linux `ExecStart=+/tmp/evil` would run as root whatever
+	// User= says, and a relative path means whatever directory the owner
+	// runs the script from (second review of #229).
+	if !plainProgram.MatchString(in.exe) || filepath.Clean(in.exe) != in.exe {
+		return nil, fmt.Errorf("the installed box runs %q, not a clean absolute path of letters, digits, "+
+			"'.', '_', '-' and '/': reinstall it with `kiln box install` from a kiln at such a path", in.exe)
 	}
 	if withinDir(in.exe, o.OperatorHome) {
 		return nil, fmt.Errorf("the box runs the kiln binary %s, which is in your home: the box user cannot "+
@@ -148,6 +161,10 @@ func newBoxUserPlan(a *agent, o boxUserOptions) (*boxUserPlan, error) {
 		daemon.branchesOnly = o.BranchesOnly
 	}
 	daemon.env = p.boxEnv(in.env)
+	if len(p.refused) > 0 {
+		return nil, fmt.Errorf("the installed box refers to your own credentials, which its user must never get: %s; "+
+			"give the box a dedicated file outside these directories and reinstall it", strings.Join(p.refused, "; "))
+	}
 	daemon.env["KILN_BOX_LOG"] = boxLogPath(p.dest)
 	p.daemon = &daemon
 	p.path = p.boxPath(in.path)
@@ -186,6 +203,10 @@ func (p *boxUserPlan) boxEnv(installed map[string]string) map[string]string {
 			continue
 		}
 		if credentialFileVars[k] && !strings.Contains(v, "://") && !strings.ContainsRune(v, os.PathListSeparator) {
+			if why := operatorCredentialSource(v, p.opts.OperatorHome); why != "" {
+				p.refused = append(p.refused, fmt.Sprintf("%s=%s %s", k, v, why))
+				continue
+			}
 			// One copy per source file: KUBECONFIG and KILN_KUBECONFIG name
 			// the same opted-in file and must keep naming the same one.
 			to := ""
@@ -219,6 +240,10 @@ func (p *boxUserPlan) boxPath(path string) string {
 		if entry == "" {
 			continue
 		}
+		if !filepath.IsAbs(entry) {
+			p.notes = append(p.notes, fmt.Sprintf("dropped %q from PATH: not an absolute directory", entry))
+			continue
+		}
 		if withinDir(entry, p.opts.OperatorHome) {
 			p.notes = append(p.notes, fmt.Sprintf("dropped %s from PATH: the box user cannot reach your "+
 				"home, so install what is there system-wide or into %s", entry, p.boxHome))
@@ -237,6 +262,33 @@ func (p *boxUserPlan) reachesOperatorHome(v string) bool {
 		}
 	}
 	return false
+}
+
+// operatorCredentialSource says how path is one of the operator's own
+// credentials, which a box user must never be given, or "" when it is not:
+// anything in a credential directory the boundary check guards, by name or
+// through a symlink, and any name or copy of ~/.kube/config (#181's rule).
+func operatorCredentialSource(path, home string) string {
+	if why := operatorKubeconfig(path, home); why != "" {
+		return why
+	}
+	paths, homes := []string{path}, []string{home}
+	if r, err := filepath.EvalSymlinks(path); err == nil {
+		paths = append(paths, r)
+	}
+	if r, err := filepath.EvalSymlinks(home); err == nil {
+		homes = append(homes, r)
+	}
+	for _, rel := range credentialDirs {
+		for _, h := range homes {
+			for _, p := range paths {
+				if withinDir(p, filepath.Join(h, rel)) {
+					return "is in ~/" + rel
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // withinDir reports whether path is dir or inside it, lexically.
@@ -286,12 +338,12 @@ Type=oneshot
 User=%s
 Group=%s
 WorkingDirectory=%s
-Environment="PATH=%s"
+%s
 %sExecStart=%s %s --once
 ProtectHome=yes
 PrivateTmp=yes
 NoNewPrivileges=yes
-`, systemdEscape(d.repo), p.opts.User, p.opts.User, systemdEscape(d.repo), systemdEscape(p.path), d.serviceEnv(),
+`, systemdEscape(d.repo), p.opts.User, p.opts.User, systemdEscape(d.repo), systemdEnvironment("PATH", p.path), d.serviceEnv(),
 			systemdEscape(d.exe), d.command())
 	}
 	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
@@ -338,7 +390,7 @@ var darwinTools = tools{
 	chown: "/usr/sbin/chown", tar: "/usr/bin/tar", find: "/usr/bin/find", git: "/usr/bin/git", ls: "/bin/ls",
 	id: "/usr/bin/id", date: "/bin/date", mktemp: "/usr/bin/mktemp", install: "/usr/bin/install", rm: "/bin/rm",
 	rmdir: "/bin/rmdir", sh: "/bin/sh", grep: "/usr/bin/grep", sed: "/usr/bin/sed", dirname: "/usr/bin/dirname",
-	statMode: "/usr/bin/stat -f %Lp", statOwner: "/usr/bin/stat -f %u", permAny: "+0022",
+	statMode: "/usr/bin/stat -f %Mp%Lp", statOwner: "/usr/bin/stat -f %u", permAny: "+0022",
 	asUser: "/usr/bin/sudo -n -H -u",
 }
 
@@ -367,8 +419,9 @@ func (p *boxUserPlan) script() string {
 
 	w("#!/bin/sh\n")
 	w("# Generated by `kiln box install --user %s` for the box %s.\n", p.opts.User, p.daemon.label)
-	w("# Nothing has been changed yet. Review every line, then run it as root:\n")
-	w("#   sudo /bin/sh <this file>\n")
+	w("# Nothing has been changed yet. Copy it where only root can write, review every\n")
+	w("# line of that copy, then run it as root:\n")
+	w("#   sudo /usr/bin/install -m 600 -o root <this file> <root-only path>; sudo /bin/sh <root-only path>\n")
 	w("# What and why: docs/adr/0015-boxes-run-as-their-own-user.md.\n")
 	w("# Root changes only the box user's record, the box home directory itself, your\n")
 	w("# home directory's mode and the new unit. Inside the box home everything is done\n")
@@ -383,6 +436,13 @@ func (p *boxUserPlan) script() string {
 		sq(p.opts.User), sq(p.boxHome), sq(p.opts.Operator), sq(strconv.Itoa(p.opts.OperatorUID)), sq(p.opts.OperatorHome))
 	w("NAME=%s\nSRC=%s\nDEST=%s\nLABEL=%s\nEXE=%s\n", sq(p.name), sq(p.src), sq(p.dest), sq(p.daemon.label), sq(p.daemon.exe))
 	w("AGENT_UNIT=%s\nDAEMON_UNIT=%s\n", sq(agentUnit), sq(p.unitPath()))
+	// Renamed units are parked outside the init system's directories, so
+	// that neither launchd nor systemd can ever load one again.
+	if p.goos == "linux" {
+		w("AGENT_ASIDE=%s\nDAEMON_ASIDE='/etc/kiln-migrated'\n", sq(filepath.Join(p.opts.OperatorHome, ".config", "kiln-migrated")))
+	} else {
+		w("AGENT_ASIDE=%s\nDAEMON_ASIDE='/Library/kiln-migrated'\n", sq(filepath.Join(p.opts.OperatorHome, "Library", "kiln-migrated")))
+	}
 	if p.goos == "linux" {
 		w("AGENT_SERVICE=%s\nDAEMON_TIMER=%s\n", sq(strings.TrimSuffix(agentUnit, ".timer")+".service"),
 			sq(strings.TrimSuffix(p.unitPath(), ".service")+".timer"))
@@ -396,9 +456,11 @@ func (p *boxUserPlan) script() string {
 	w("as_box() { %s \"$BOX_USER\" -- \"$@\"; }\n", t.asUser)
 	w("as_operator() { %s \"$OPERATOR\" -- \"$@\"; }\n\n", t.asUser)
 	w("STAMP=$(%s +%%Y%%m%%d%%H%%M%%S)\n", t.date)
-	w("MIGRATED=\"$AGENT_UNIT.migrated-$STAMP\"\n")
 	if p.goos == "linux" {
-		w("MIGRATED_SERVICE=\"$AGENT_SERVICE.migrated-$STAMP\"\n")
+		w("MIGRATED=\"$AGENT_ASIDE/$LABEL.timer.migrated-$STAMP\"\n")
+		w("MIGRATED_SERVICE=\"$AGENT_ASIDE/$LABEL.service.migrated-$STAMP\"\n")
+	} else {
+		w("MIGRATED=\"$AGENT_ASIDE/$LABEL.plist.migrated-$STAMP\"\n")
 	}
 	w("HOME_MODE=''\nHOME_CLOSED=0\nINSTALLED=0\nMOVED=0\nSTOPPED=0\nKILN_TMP=''\n\n")
 	p.rollback(w, t)
@@ -436,12 +498,12 @@ func (p *boxUserPlan) rollback(w func(string, ...any), t tools) {
 	w("    if [ \"$INSTALLED\" = 1 ]; then\n")
 	if p.goos == "linux" {
 		w("      /bin/systemctl disable --now \"$LABEL.timer\" 2>/dev/null || true\n")
-		w("      if [ -e \"$DAEMON_UNIT\" ]; then %s \"$DAEMON_UNIT\" \"$DAEMON_UNIT.failed-$STAMP\" || echo \"kiln migrate: move $DAEMON_UNIT aside by hand\" >&2; fi\n", t.mv)
-		w("      if [ -e \"$DAEMON_TIMER\" ]; then %s \"$DAEMON_TIMER\" \"$DAEMON_TIMER.failed-$STAMP\" || echo \"kiln migrate: move $DAEMON_TIMER aside by hand\" >&2; fi\n", t.mv)
+		w("      if [ -e \"$DAEMON_UNIT\" ]; then %s \"$DAEMON_UNIT\" \"$DAEMON_ASIDE/$LABEL.service.failed-$STAMP\" || echo \"kiln migrate: move $DAEMON_UNIT aside by hand\" >&2; fi\n", t.mv)
+		w("      if [ -e \"$DAEMON_TIMER\" ]; then %s \"$DAEMON_TIMER\" \"$DAEMON_ASIDE/$LABEL.timer.failed-$STAMP\" || echo \"kiln migrate: move $DAEMON_TIMER aside by hand\" >&2; fi\n", t.mv)
 		w("      /bin/systemctl daemon-reload || true\n")
 	} else {
 		w("      /bin/launchctl bootout \"system/$LABEL\" 2>/dev/null || true\n")
-		w("      if [ -e \"$DAEMON_UNIT\" ]; then %s \"$DAEMON_UNIT\" \"$DAEMON_UNIT.failed-$STAMP\" || echo \"kiln migrate: move $DAEMON_UNIT aside by hand\" >&2; fi\n", t.mv)
+		w("      if [ -e \"$DAEMON_UNIT\" ]; then %s \"$DAEMON_UNIT\" \"$DAEMON_ASIDE/$LABEL.plist.failed-$STAMP\" || echo \"kiln migrate: move $DAEMON_UNIT aside by hand\" >&2; fi\n", t.mv)
 	}
 	w("    fi\n")
 	w("    if [ \"$MOVED\" = 1 ]; then\n")
@@ -477,7 +539,11 @@ func (p *boxUserPlan) darwinUser(w func(string, ...any), _ tools) {
 	w("  [ \"$uid\" -ge 400 ] 2>/dev/null && [ \"$uid\" -lt 500 ] || die \"$BOX_USER exists with uid $uid, not a hidden system id (400-499); this script does not change an existing user\"\n")
 	w("  [ \"$shell\" = /usr/bin/false ] || die \"$BOX_USER exists with shell $shell, not /usr/bin/false; this script does not change an existing user\"\n")
 	w("  [ \"$bhome\" = \"$BOX_HOME\" ] || die \"$BOX_USER exists with home $bhome, not $BOX_HOME; this script does not change an existing user\"\n")
+	w("  pgid=$(/usr/bin/dscl . -read \"/Users/$BOX_USER\" PrimaryGroupID | /usr/bin/sed -n 's/^PrimaryGroupID: //p')\n")
+	w("  ggid=$(/usr/bin/dscl . -read \"/Groups/$BOX_USER\" PrimaryGroupID 2>/dev/null | /usr/bin/sed -n 's/^PrimaryGroupID: //p')\n")
+	w("  [ -n \"$ggid\" ] && [ \"$pgid\" = \"$ggid\" ] || die \"$BOX_USER exists with primary group $pgid, not its own group $BOX_USER; this script does not change an existing user\"\n")
 	w("  if /usr/sbin/dseditgroup -o checkmember -m \"$BOX_USER\" admin >/dev/null 2>&1; then die \"$BOX_USER is an administrator\"; fi\n")
+	w("  if /usr/sbin/dseditgroup -o checkmember -m \"$BOX_USER\" wheel >/dev/null 2>&1; then die \"$BOX_USER is in wheel\"; fi\n")
 	w("elif /usr/bin/dscl . -read \"/Groups/$BOX_USER\" >/dev/null 2>&1; then\n")
 	w("  die \"a group $BOX_USER exists without the user; this script never changes an existing group's id: resolve it by hand\"\n")
 	w("else\n")
@@ -510,10 +576,10 @@ func (p *boxUserPlan) linuxUser(w func(string, ...any), t tools) {
 	w("  uid=$(echo \"$entry\" | /usr/bin/cut -d: -f3)\n")
 	w("  bhome=$(echo \"$entry\" | /usr/bin/cut -d: -f6)\n")
 	w("  shell=$(echo \"$entry\" | /usr/bin/cut -d: -f7)\n")
-	w("  [ \"$uid\" -lt 1000 ] 2>/dev/null || die \"$BOX_USER exists with uid $uid, not a system id (below 1000); this script does not change an existing user\"\n")
+	w("  [ \"$uid\" -gt 0 ] 2>/dev/null && [ \"$uid\" -lt 1000 ] || die \"$BOX_USER exists with uid $uid, not a system id (below 1000); this script does not change an existing user\"\n")
 	w("  [ \"$shell\" = /usr/sbin/nologin ] || [ \"$shell\" = /sbin/nologin ] || [ \"$shell\" = /usr/bin/false ] || [ \"$shell\" = /bin/false ] || die \"$BOX_USER exists with shell $shell, not nologin; this script does not change an existing user\"\n")
 	w("  [ \"$bhome\" = \"$BOX_HOME\" ] || die \"$BOX_USER exists with home $bhome, not $BOX_HOME; this script does not change an existing user\"\n")
-	w("  if %s -nG \"$BOX_USER\" | %s -Eqw 'sudo|wheel|admin'; then die \"$BOX_USER is in an administrators' group\"; fi\n", t.id, t.grep)
+	w("  if %s -nG \"$BOX_USER\" | %s -Eqw 'sudo|wheel|admin|docker|lxd|disk'; then die \"$BOX_USER is in an administrators' or root-equivalent group (sudo, wheel, admin, docker, lxd, disk)\"; fi\n", t.id, t.grep)
 	w("elif /usr/bin/getent group \"$BOX_USER\" >/dev/null; then\n")
 	w("  die \"a group $BOX_USER exists without the user; this script never changes an existing group's id: resolve it by hand\"\n")
 	w("else\n")
@@ -522,11 +588,16 @@ func (p *boxUserPlan) linuxUser(w func(string, ...any), t tools) {
 }
 
 func (p *boxUserPlan) boxHomeSteps(w func(string, ...any), t tools) {
-	w("# 2. The box home. Root makes the directory itself, in a parent only root can\n")
-	w("#    write; everything inside it is made by the box user.\n")
-	w("parent=$(%s \"$BOX_HOME\")\n", t.dirname)
-	w("[ \"$(%s \"$parent\")\" = 0 ] || die \"$parent is not owned by root\"\n", t.statOwner)
-	w("if [ -n \"$(%s \"$parent\" -maxdepth 0 -perm %s)\" ]; then die \"$parent is writable by others\"; fi\n", t.find, t.permAny)
+	w("# 2. The box home. Root makes the directory itself, under ancestors only root can\n")
+	w("#    write, up to /; everything inside it is made by the box user.\n")
+	w("d=$(%s \"$BOX_HOME\")\n", t.dirname)
+	w("while :; do\n")
+	w("  [ ! -L \"$d\" ] || die \"$d, above the box home, is a symlink\"\n")
+	w("  [ \"$(%s \"$d\")\" = 0 ] || die \"$d, above the box home, is not owned by root\"\n", t.statOwner)
+	w("  if [ -n \"$(%s \"$d\" -maxdepth 0 -perm %s)\" ]; then die \"$d, above the box home, is writable by others\"; fi\n", t.find, t.permAny)
+	w("  [ \"$d\" = / ] && break\n")
+	w("  d=$(%s \"$d\")\n", t.dirname)
+	w("done\n")
 	w("[ ! -L \"$BOX_HOME\" ] || die \"$BOX_HOME is a symlink\"\n")
 	w("if [ ! -d \"$BOX_HOME\" ]; then %s -m 750 \"$BOX_HOME\"; fi\n", t.mkdir)
 	w("%s -h \"$BOX_USER:$BOX_USER\" \"$BOX_HOME\"\n", t.chown)
@@ -542,9 +613,19 @@ func (p *boxUserPlan) boxHomeSteps(w func(string, ...any), t tools) {
 }
 
 func (p *boxUserPlan) closeHomeSteps(w func(string, ...any), t tools) {
-	w("# 3. Close your home to every other user. Its mode is recorded first and put back\n")
-	w("#    on any failure; an ACL on it is left as it is.\n")
+	w("# 3. Close your home to every other user, after checking it is the home of your\n")
+	w("#    account and owned by it. Its exact mode is recorded first and put back on\n")
+	w("#    any failure; an ACL on it is left as it is.\n")
 	w("[ ! -L \"$OPERATOR_HOME\" ] || die \"$OPERATOR_HOME is a symlink\"\n")
+	if p.goos == "linux" {
+		w("ohome=$(/usr/bin/getent passwd \"$OPERATOR\" | /usr/bin/cut -d: -f6)\n")
+	} else {
+		w("ohome=$(/usr/bin/dscl . -read \"/Users/$OPERATOR\" NFSHomeDirectory | /usr/bin/sed -n 's/^NFSHomeDirectory: //p')\n")
+	}
+	w("[ \"$ohome\" = \"$OPERATOR_HOME\" ] || die \"$OPERATOR_HOME is not the home of $OPERATOR ($ohome)\"\n")
+	w("[ \"$(%s -u \"$OPERATOR\")\" = \"$OPERATOR_UID\" ] || die \"$OPERATOR is not uid $OPERATOR_UID\"\n", t.id)
+	w("[ \"$(%s \"$OPERATOR_HOME\")\" = \"$OPERATOR_UID\" ] || die \"$OPERATOR_HOME is not owned by uid $OPERATOR_UID\"\n", t.statOwner)
+	w("RHOME=$(cd -P -- \"$OPERATOR_HOME\" && pwd -P)\n")
 	w("HOME_MODE=$(%s \"$OPERATOR_HOME\")\n", t.statMode)
 	w("echo \"kiln migrate: $OPERATOR_HOME was mode $HOME_MODE (to put it back: sudo %s $HOME_MODE $OPERATOR_HOME)\"\n", t.chmod)
 	w("HOME_CLOSED=1\n")
@@ -565,10 +646,19 @@ func (p *boxUserPlan) boundarySteps(w func(string, ...any), t tools) {
 
 func (p *boxUserPlan) credentialSteps(w func(string, ...any), t tools) {
 	w("# 5. Credential files the box refers to from your home: read as you, never through\n")
-	w("#    a symlink, and written by the box user into its own directory.\n")
+	w("#    a symlink, never from a credential directory or a copy of ~/.kube/config, and\n")
+	w("#    written by the box user into its own directory.\n")
 	w("copy_credential() {\n")
 	w("  if as_operator %s -L \"$1\"; then die \"$1 is a symlink: point the box at the file itself\"; fi\n", t.test)
 	w("  as_operator %s -f \"$1\" || die \"$1 is not a regular file\"\n", t.test)
+	w("  dir=$(as_operator %s -c 'cd -P -- \"$(%s -- \"$1\")\" && pwd -P' sh \"$1\") || die \"cannot resolve the directory of $1\"\n", t.sh, t.dirname)
+	w("  for c in %s; do\n", strings.Join(credentialDirs, " "))
+	w("    real=$(as_operator %s -c 'cd -P -- \"$1\" 2>/dev/null && pwd -P' sh \"$OPERATOR_HOME/$c\") || real=\"$RHOME/$c\"\n", t.sh)
+	w("    for cdir in \"$RHOME/$c\" \"$real\"; do\n")
+	w("      if [ \"$dir\" = \"$cdir\" ] || [ \"${dir#\"$cdir/\"}\" != \"$dir\" ]; then die \"$1 is in $OPERATOR_HOME/$c: the box user never gets your credentials\"; fi\n")
+	w("    done\n")
+	w("  done\n")
+	w("  if as_operator /usr/bin/cmp -s -- \"$1\" \"$OPERATOR_HOME/.kube/config\"; then die \"$1 is a copy of $OPERATOR_HOME/.kube/config\"; fi\n")
 	w("  as_operator %s -- \"$1\" > \"$KILN_TMP/cred\"\n", t.cat)
 	w("  as_box %s -c 'umask 077; %s > \"$1.new\" && %s -f \"$1.new\" \"$1\"' sh \"$2\" < \"$KILN_TMP/cred\"\n", t.sh, t.cat, t.mv)
 	w("  %s -f \"$KILN_TMP/cred\"\n", t.rm)
@@ -586,7 +676,7 @@ func (p *boxUserPlan) checkoutSteps(w func(string, ...any), t tools) {
 	w("# 6. The checkout: read as you, written as the box user into a staging directory\n")
 	w("#    that is moved into place last. Your clone stays where it is.\n")
 	w("if [ -e \"$DEST\" ] || [ -L \"$DEST\" ]; then\n")
-	w("  as_box %s -f \"$DEST/.kiln/migrated-from\" || die \"$DEST exists but is not a complete copy (no .kiln/migrated-from): move it aside and run this again\"\n", t.test)
+	w("  [ \"$(as_box %s \"$DEST/.kiln/migrated-from\")\" = \"$SRC\" ] || die \"$DEST exists but is not a complete copy of $SRC (.kiln/migrated-from): move it aside and run this again\"\n", t.cat)
 	w("  echo \"kiln migrate: $DEST is already copied; keeping it\"\n")
 	w("else\n")
 	w("  if as_box %s -e \"$DEST.partial\"; then die \"$DEST.partial is left from an earlier run: move it aside and run this again\"; fi\n", t.test)
@@ -612,6 +702,8 @@ func (p *boxUserPlan) checkoutSteps(w func(string, ...any), t tools) {
 
 func (p *boxUserPlan) unitSteps(w func(string, ...any), t tools) {
 	w("# 7. The new unit, written now and started only after the preflight below.\n")
+	w("[ ! -L \"$DAEMON_ASIDE\" ] || die \"$DAEMON_ASIDE is a symlink\"\n")
+	w("%s -p -m 755 \"$DAEMON_ASIDE\"\n", t.mkdir)
 	w("[ ! -L \"$DAEMON_UNIT\" ] || die \"$DAEMON_UNIT is a symlink\"\n")
 	w("[ ! -e \"$DAEMON_UNIT\" ] || die \"$DAEMON_UNIT exists: this box looks migrated already (kiln box list)\"\n")
 	w("%s > \"$KILN_TMP/unit\" <<'KILN_UNIT'\n%sKILN_UNIT\n", t.cat, p.unit())
@@ -642,6 +734,7 @@ func (p *boxUserPlan) preflightSteps(w func(string, ...any), t tools) {
 	case p.dockerSocket() == "":
 		w("warn \"DOCKER_HOST is not a unix socket, so this script cannot check that $BOX_USER reaches it\"\n")
 	default:
+		w("as_box %s -w \"$DOCKER_SOCKET\" || die \"$BOX_USER cannot write the Docker socket $DOCKER_SOCKET, so it cannot use the engine\"\n", t.test)
 		w("as_box %s -S \"$DOCKER_SOCKET\" || die \"$BOX_USER reaches no Docker engine at $DOCKER_SOCKET: start one as $BOX_USER (colima, Lima), set DOCKER_HOST in the box's unit and reinstall it, or run kiln box install --user again with --without-docker for a box that needs none\"\n", t.test)
 	}
 	w("warn \"unless the warden key of $BOX_USER is in KILN_TRUSTED_KEYS, this box re-proves every commit instead of skipping: create it as $BOX_USER and add its public key (ADR 0015)\"\n")
@@ -670,13 +763,19 @@ func (p *boxUserPlan) preflightSteps(w func(string, ...any), t tools) {
 }
 
 func (p *boxUserPlan) cutOverSteps(w func(string, ...any)) {
-	w("# 9. Cut over: stop the box running as you, and start it as the box user. Any\n")
-	w("#    failure here puts the old unit back.\n")
+	w("# 9. Cut over: wait for a tick in flight to finish, stop the box running as you,\n")
+	w("#    and start it as the box user. Any failure here puts the old unit back.\n")
+	w("as_operator /bin/mkdir -p -m 700 \"$AGENT_ASIDE\"\n")
+	w("[ ! -e \"$MIGRATED\" ] && [ ! -L \"$MIGRATED\" ] || die \"$MIGRATED exists\"\n")
 	if p.goos == "linux" {
 		w("STOPPED=1\n")
+		w("/bin/systemctl --machine=\"$OPERATOR@\" --user stop \"$LABEL.timer\" 2>/dev/null || true\n")
+		w("# No new tick can start now; wait for one in flight by taking its repository\n")
+		w("# lock (.kiln/lock, the flock every tick takes) as you.\n")
+		w("as_operator /usr/bin/flock -w 1800 \"$SRC/.kiln/lock\" /bin/true ||\n")
+		w("  die \"$LABEL did not finish its tick within 30 minutes; run this again when it is idle\"\n")
 		w("/bin/systemctl --machine=\"$OPERATOR@\" --user disable --now \"$LABEL.timer\" 2>/dev/null || true\n")
 		w("if [ -e \"$AGENT_UNIT\" ] || [ -L \"$AGENT_UNIT\" ]; then\n")
-		w("  [ ! -e \"$MIGRATED\" ] && [ ! -L \"$MIGRATED\" ] || die \"$MIGRATED exists\"\n")
 		w("  as_operator /bin/mv \"$AGENT_UNIT\" \"$MIGRATED\"\n")
 		w("  MOVED=1\n")
 		w("  as_operator /bin/mv \"$AGENT_SERVICE\" \"$MIGRATED_SERVICE\"\n")
@@ -686,25 +785,30 @@ func (p *boxUserPlan) cutOverSteps(w func(string, ...any)) {
 		w("echo \"kiln migrate: $LABEL now runs as $BOX_USER in $DEST\"\n")
 		w("echo \"To roll back by hand:\"\n")
 		w("echo \"  sudo /bin/systemctl disable --now $LABEL.timer\"\n")
-		w("echo \"  sudo /bin/mv $DAEMON_UNIT $DAEMON_UNIT.off; sudo /bin/mv $DAEMON_TIMER $DAEMON_TIMER.off\"\n")
+		w("echo \"  sudo /bin/mv $DAEMON_UNIT $DAEMON_ASIDE/; sudo /bin/mv $DAEMON_TIMER $DAEMON_ASIDE/; sudo /bin/systemctl daemon-reload\"\n")
 		w("echo \"  sudo -u $OPERATOR /bin/mv $MIGRATED $AGENT_UNIT; sudo -u $OPERATOR /bin/mv $MIGRATED_SERVICE $AGENT_SERVICE\"\n")
 		w("echo \"  systemctl --user daemon-reload; systemctl --user enable --now $LABEL.timer   (as $OPERATOR)\"\n")
 		w("echo \"  sudo /bin/chmod $HOME_MODE $OPERATOR_HOME\"\n")
 		return
 	}
 	w("if [ -e \"$AGENT_UNIT\" ] || [ -L \"$AGENT_UNIT\" ]; then\n")
-	w("  [ ! -e \"$MIGRATED\" ] && [ ! -L \"$MIGRATED\" ] || die \"$MIGRATED exists\"\n")
 	w("  as_operator /bin/mv \"$AGENT_UNIT\" \"$MIGRATED\"\n")
 	w("  MOVED=1\n")
 	w("fi\n")
+	w("# The old box is booted out while you hold its repository lock (.kiln/lock, the\n")
+	w("# flock every tick takes): a tick in flight finishes first, and one that starts\n")
+	w("# meanwhile finds the lock held and exits without doing anything.\n")
 	w("STOPPED=1\n")
+	w("as_operator /usr/bin/lockf -k -t 1800 \"$SRC/.kiln/lock\" /bin/sh -c '/bin/launchctl bootout \"gui/$1/$2\" 2>/dev/null; exit 0' sh \"$OPERATOR_UID\" \"$LABEL\" ||\n")
+	w("  die \"$LABEL did not finish its tick within 30 minutes; run this again when it is idle\"\n")
 	w("/bin/launchctl bootout \"gui/$OPERATOR_UID/$LABEL\" 2>/dev/null || true\n")
+	w("if /bin/launchctl print \"gui/$OPERATOR_UID/$LABEL\" >/dev/null 2>&1; then die \"$LABEL is still loaded for $OPERATOR\"; fi\n")
 	w("/bin/launchctl bootstrap system \"$DAEMON_UNIT\"\n")
 	w("STARTED=1\n")
 	w("echo \"kiln migrate: $LABEL now runs as $BOX_USER in $DEST\"\n")
 	w("echo \"To roll back by hand:\"\n")
 	w("echo \"  sudo /bin/launchctl bootout system/$LABEL\"\n")
-	w("echo \"  sudo /bin/mv $DAEMON_UNIT $DAEMON_UNIT.off\"\n")
+	w("echo \"  sudo /bin/mv $DAEMON_UNIT $DAEMON_ASIDE/\"\n")
 	w("echo \"  sudo -u $OPERATOR /bin/mv $MIGRATED $AGENT_UNIT\"\n")
 	w("echo \"  sudo /bin/launchctl bootstrap gui/$OPERATOR_UID $AGENT_UNIT\"\n")
 	w("echo \"  sudo /bin/chmod $HOME_MODE $OPERATOR_HOME\"\n")
@@ -722,7 +826,7 @@ func (a *agent) installAsUser(ctx context.Context, io IO, o boxUserOptions, scri
 	script := p.script()
 	if scriptPath == "" {
 		io.print(script)
-		io.print("\n# Review the script above, save it, and run it with: sudo /bin/sh <file>\n")
+		io.print("\n# Save the script above where only root can write it (sudo /usr/bin/install -m 600 -o root ...),\n# review that copy, and run it with: sudo /bin/sh <that copy>\n")
 		return nil
 	}
 	if err := os.WriteFile(scriptPath, []byte(script), 0o600); err != nil {
@@ -739,7 +843,17 @@ func (a *agent) installAsUser(ctx context.Context, io IO, o boxUserOptions, scri
 	for _, n := range p.notes {
 		io.printf("  note   %s\n", n)
 	}
-	io.printf("\nkiln has changed nothing. Review the script, then run:\n  sudo /bin/sh %s\n", sq(scriptPath))
+	// The file kiln wrote is yours, and anything running as you could change
+	// it between review and run: review and run a copy only root can write.
+	rootCopy, group := "/var/root/kiln-migrate-"+p.name+".sh", "wheel"
+	if p.goos == "linux" {
+		rootCopy, group = "/root/kiln-migrate-"+p.name+".sh", "root"
+	}
+	io.printf("\nkiln has changed nothing. Copy the script where only root can change it, then\n"+
+		"review that copy and run it:\n"+
+		"  sudo /usr/bin/install -m 600 -o root -g %s %s %s\n"+
+		"  sudo /usr/bin/less %s\n"+
+		"  sudo /bin/sh %s\n", group, sq(scriptPath), rootCopy, rootCopy, rootCopy)
 	io.print("You can read the box's logs after you log in again (you are added to its group).\n")
 	io.printf("Then, as the box user, check the boundary:\n  sudo -H -u %s %s doctor --dir %s\n", sq(o.User), sq(p.daemon.exe), sq(p.dest))
 	return nil
@@ -889,7 +1003,13 @@ func unescapeXML(s string) string {
 
 // systemdEscape and systemdUnescape handle the one specifier character a
 // plain value can hold: % (systemd expands %h, %u, … in unit values).
-func systemdEscape(s string) string   { return strings.ReplaceAll(s, "%", "%%") }
+func systemdEscape(s string) string { return strings.ReplaceAll(s, "%", "%%") }
+
+// systemdEnvironment is one Environment= line: quoted, with \, " and %
+// escaped, so a value can neither end the assignment nor name a specifier.
+func systemdEnvironment(k, v string) string {
+	return fmt.Sprintf("Environment=\"%s=%s\"", k, strings.NewReplacer(`\`, `\\`, `"`, `\"`, "%", "%%").Replace(v))
+}
 func systemdUnescape(s string) string { return strings.ReplaceAll(s, "%%", "%") }
 
 // currentOperator is the user running kiln, and their home.
@@ -948,11 +1068,15 @@ func (a *agent) uninstallDaemon(io IO, unit string) {
 	io.print("Removing it needs root, which kiln never uses. Run:\n")
 	if strings.HasSuffix(unit, ".plist") {
 		io.printf("  sudo /bin/launchctl bootout system/%s\n", a.label)
-		io.printf("  sudo /bin/mv %s %s.removed\n", sq(unit), sq(unit))
+		io.print("  sudo /bin/mkdir -p -m 755 /Library/kiln-migrated\n")
+		io.printf("  sudo /bin/mv %s /Library/kiln-migrated/%s.plist.removed\n", sq(unit), a.label)
 	} else {
 		io.printf("  sudo /bin/systemctl disable --now %s.timer\n", a.label)
 		timer := strings.TrimSuffix(unit, ".service") + ".timer"
-		io.printf("  sudo /bin/mv %s %s.removed; sudo /bin/mv %s %s.removed\n", sq(unit), sq(unit), sq(timer), sq(timer))
+		io.print("  sudo /bin/mkdir -p -m 755 /etc/kiln-migrated\n")
+		io.printf("  sudo /bin/mv %s /etc/kiln-migrated/%s.service.removed; sudo /bin/mv %s /etc/kiln-migrated/%s.timer.removed\n",
+			sq(unit), a.label, sq(timer), a.label)
+		io.print("  sudo /bin/systemctl daemon-reload\n")
 	}
 	io.print("The box user, its home and its checkout are left as they are.\n")
 }

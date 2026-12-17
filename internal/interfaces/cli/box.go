@@ -476,11 +476,11 @@ Description=kiln tick for %s
 [Service]
 Type=oneshot
 WorkingDirectory=%s
-Environment=PATH=%s
+%s
 %sExecStart=%s %s --once
 StandardOutput=append:%s
 StandardError=append:%s
-`, a.repo, systemdEscape(a.repo), systemdEscape(a.path()), a.serviceEnv(), systemdEscape(a.exe), a.command(), a.logPath(), a.logPath())
+`, a.repo, systemdEscape(a.repo), systemdEnvironment("PATH", a.path()), a.serviceEnv(), systemdEscape(a.exe), a.command(), a.logPath(), a.logPath())
 }
 
 func (a *agent) timer() string {
