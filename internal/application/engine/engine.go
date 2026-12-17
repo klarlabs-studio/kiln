@@ -109,11 +109,19 @@ type Engine struct {
 	// GitHub opens the pull requests tasks propose. Nil pushes the branch and
 	// stops there, which is the right behaviour on a box with no token: the
 	// work is not thrown away, it just needs a human to notice it.
-	// CommitPipeline, when set, lets the commit being built author its own
-	// pipeline, for runs that are not from a fork. Nil, the default, runs the
-	// pipeline the caller loaded from the box's checkout (ADR 0005). Only a
-	// box whose operator set KILN_PIPELINE_FROM=commit sets it.
+	// CommitPipeline reads the pipeline a commit carries. PipelineFrom
+	// decides which runs it governs. Nil runs every request under the
+	// box checkout's pipeline.
 	CommitPipeline ports.CommitPipeline
+	// Checkout reads the box's checkout when a run starts: its pipeline,
+	// its HEAD and how it stands against the watched ref (#218). Nil runs
+	// the pipeline the caller loaded, and never trusts a request's ref to
+	// be the watched one, since it cannot check that.
+	Checkout ports.BoxCheckout
+	// PipelineFrom is which runs a commit's own pipeline governs (ADR 0005,
+	// ADR 0009). The zero value is the default: a trusted push to the
+	// watched ref.
+	PipelineFrom PipelineSource
 	// KilnVersion is the build stamp recorded in provenance as the builder's
 	// identity. Supplied rather than read from the binary: which build is
 	// running is a fact about the process, and the composition root is what
@@ -326,31 +334,6 @@ func (e *Engine) phases(ctx context.Context, req Request, r *run.Run, policy iso
 		return err
 	}
 	return nil
-}
-
-// pipelineFor is the pipeline that governs this run (ADR 0005).
-//
-// The box's checkout authors it unless the operator opted this box in to
-// commit-authored pipelines. Even then a fork's head never does: it would
-// choose its own routing, services and publish targets. A commit whose
-// pipeline cannot be read fails the run instead of falling back, because
-// the box's file is exactly what the operator opted out of.
-func (e *Engine) pipelineFor(ctx context.Context, req Request, log ports.Logger) (config.Pipeline, error) {
-	if e.CommitPipeline == nil {
-		return req.Pipeline, nil
-	}
-	if req.Fork {
-		log.Info("pipeline from the box checkout: a fork never supplies its own")
-		return req.Pipeline, nil
-	}
-	p, err := e.CommitPipeline.PipelineAt(ctx, req.Dir, req.SHA)
-	if err != nil {
-		return config.Pipeline{}, fmt.Errorf("KILN_PIPELINE_FROM=commit: the commit's pipeline: %w", err)
-	}
-	log.Warn("PIPELINE FROM THE COMMIT: this run follows the .kiln.yaml of the commit being built, "+
-		"not the box's checkout (KILN_PIPELINE_FROM=commit)",
-		"sha", req.SHA, "ref", req.Ref)
-	return p, nil
 }
 
 // failed records a run's failure and whose fault it was, so the next watch
