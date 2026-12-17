@@ -32,6 +32,9 @@ type boxInfo struct {
 	Ledger string `json:"ledger"`
 	// Unit is the schedule file the box was found by.
 	Unit string `json:"unit"`
+	// User is who the box runs as: empty for you (a LaunchAgent or a
+	// systemd user unit), or the user its system unit names (ADR 0014).
+	User string `json:"user,omitempty"`
 }
 
 const boxLabelPrefix = "de.klarlabs.kiln."
@@ -47,26 +50,28 @@ func discoverBoxes(ctx context.Context) ([]boxInfo, error) {
 		return nil, fmt.Errorf("find the home directory: %w", err)
 	}
 	var boxes []boxInfo
-	for _, pattern := range []string{
-		filepath.Join(home, "Library", "LaunchAgents", boxLabelPrefix+"*.plist"),
-		filepath.Join(home, ".config", "systemd", "user", boxLabelPrefix+"*.service"),
-	} {
-		units, err := filepath.Glob(pattern)
-		if err != nil {
-			return nil, err
+	add := func(unit, runAs string) {
+		dir, err := unitWorkdir(unit)
+		if err != nil || dir == "" {
+			return
 		}
-		for _, unit := range units {
-			dir, err := unitWorkdir(unit)
-			if err != nil || dir == "" {
-				continue
-			}
-			name := strings.TrimPrefix(strings.TrimSuffix(filepath.Base(unit), filepath.Ext(unit)), boxLabelPrefix)
-			boxes = append(boxes, boxInfo{
-				Name: name, Dir: dir, Unit: unit,
-				Repository: repositoryOf(ctx, dir),
-				Ledger:     filepath.Join(dir, envconfig.DefaultDB),
-			})
+		boxes = append(boxes, boxInfo{
+			Name: unitBoxName(unit), Dir: dir, Unit: unit, User: runAs,
+			Repository: repositoryOf(ctx, dir),
+			Ledger:     filepath.Join(dir, envconfig.DefaultDB),
+		})
+	}
+	for _, unit := range operatorUnits(home) {
+		add(unit, "")
+	}
+	// Boxes that run as their own user (ADR 0014). Their units are
+	// world-readable, and kiln reads only the directory and the user.
+	for _, unit := range systemUnits(boxSystemUnitDirs) {
+		runAs := unitUser(unit)
+		if runAs == "" {
+			runAs = "root"
 		}
+		add(unit, runAs)
 	}
 	slices.SortFunc(boxes, func(a, b boxInfo) int { return strings.Compare(a.Name, b.Name) })
 	return boxes, nil
@@ -171,7 +176,11 @@ func listBoxes(ctx context.Context, io IO, asJSON bool) error {
 		return nil
 	}
 	for _, b := range boxes {
-		io.printf("%-20s %-28s %s\n", b.Name, b.Repository, b.Dir)
+		runAs := b.User
+		if runAs == "" {
+			runAs = "(you)"
+		}
+		io.printf("%-20s %-28s %-10s %s\n", b.Name, b.Repository, runAs, b.Dir)
 	}
 	return nil
 }

@@ -43,6 +43,15 @@ func TestMain(m *testing.M) {
 	if err := os.Setenv("KILN_TOOLGUARD_DIR", filepath.Join(dir, "toolguard")); err != nil {
 		panic(err)
 	}
+	// Doctor and `kiln box list` read the installed boxes' units: the
+	// user's own (under HOME) and the system's. A test must never read the
+	// live ones, so both point at empty directories here; tests that need
+	// units set their own.
+	if err := os.Setenv("HOME", filepath.Join(dir, "home")); err != nil {
+		panic(err)
+	}
+	boxSystemUnitDirs = []string{filepath.Join(dir, "system-units")}
+	boxUsersDir = filepath.Join(dir, "users")
 	code := m.Run()
 	_ = os.RemoveAll(dir)
 	os.Exit(code)

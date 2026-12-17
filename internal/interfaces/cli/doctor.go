@@ -141,6 +141,11 @@ func (r *doctorReport) collect(ctx context.Context, deps *boot.Deps, sha, ref st
 
 		r.section("proof publication")
 		r.checkNotesPush(ctx, deps)
+
+		// Which user each box runs as, and what that user reaches (#227).
+		if h, ok := currentBoxHost(); ok {
+			r.checkBoxUsers(h)
+		}
 	}
 
 	if len(deps.Pipeline.Publish) > 0 {

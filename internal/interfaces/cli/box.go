@@ -40,6 +40,11 @@ func runBox(ctx context.Context, args []string, io IO) error {
 	box := fs.String("box", "", "log, ack-tools: the box, by name, or auto for the box watching --dir")
 	all := fs.Bool("all", false, "ack-tools: acknowledge for every box")
 	lines := fs.Int("lines", 200, "log: how many of the last lines to print")
+	runAs := fs.String("user", "",
+		"install: run the box as this dedicated user (ADR 0014); writes the privileged steps as a "+
+			"script to review and run with sudo, and changes nothing itself")
+	boxHome := fs.String("box-home", "", "install --user: the box user's home (default /Users/<user>, /var/lib/<user> on Linux)")
+	scriptPath := fs.String("script", "", "install --user: write the script here instead of printing it")
 	action, rest := splitAction(args)
 	if err := fs.Parse(rest); err != nil {
 		return wrapExit(ExitUsage, err)
@@ -47,6 +52,10 @@ func runBox(ctx context.Context, args []string, io IO) error {
 	repo, err := boxDir(*dir)
 	if err != nil {
 		return wrapExit(ExitConfig, err)
+	}
+
+	if *runAs != "" && action != "install" {
+		return failWith(ExitUsage, "--user is for `kiln box install` only")
 	}
 
 	switch action {
@@ -73,13 +82,21 @@ func runBox(ctx context.Context, args []string, io IO) error {
 
 	switch action {
 	case "install":
+		if *runAs != "" {
+			o, err := currentOperator()
+			if err != nil {
+				return wrapExit(ExitConfig, err)
+			}
+			o.User, o.BoxHome = *runAs, *boxHome
+			return agent.installAsUser(ctx, io, o, *scriptPath)
+		}
 		return agent.install(ctx, io)
 	case "status":
 		return agent.status(io)
 	case "uninstall":
 		return agent.uninstall(ctx, io)
 	default:
-		return failWith(ExitUsage, "usage: kiln box install|status|uninstall [--every 5m] [--keep-ssh] | list [--json] | log [--box name|auto] [--lines N] | ack-tools [--box name|auto | --all]")
+		return failWith(ExitUsage, "usage: kiln box install|status|uninstall [--every 5m] [--keep-ssh] [--user name [--script file]] | list [--json] | log [--box name|auto] [--lines N] | ack-tools [--box name|auto | --all]")
 	}
 }
 
