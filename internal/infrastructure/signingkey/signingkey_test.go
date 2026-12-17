@@ -332,3 +332,37 @@ func equal(a, b []string) bool {
 	}
 	return true
 }
+
+// A replace ref (`git replace <blob> <other>`) makes ls-tree and cat-file
+// answer with another object, and a build step can write one into the box
+// clone's .git. kiln reads the key with replace refs off, so the commit's own
+// blob is what it opens (review S-1).
+func TestAReplaceRefDoesNotSwapTheKey(t *testing.T) {
+	ids, recipient := newIdentity(t)
+	repo := gittest.New(t)
+	head := repo.Commit("key", keyPath, encrypted(t, testPEM, recipient))
+	good := strings.TrimSpace(repo.Git("rev-parse", head+":"+keyPath))
+
+	repo.Write("evil.json", encrypted(t, "-----BEGIN "+pemLabel+"-----\nRVZJTA==\n-----END "+pemLabel+"-----\n", recipient))
+	evil := strings.TrimSpace(repo.Git("hash-object", "-w", "evil.json"))
+	repo.Git("replace", good, evil)
+	if got := repo.Git("cat-file", "blob", good); !strings.Contains(got, "ENC[") || got == "" {
+		t.Fatalf("setup: plain git should follow the replace ref")
+	}
+
+	s := &Source{Runner: execx.NewSystem(), Path: keyPath, Identity: ids}
+	key, err := s.Open(t.Context(), repo.Dir, head)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer key.Close()
+	r, err := key.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(r)
+	_ = r.Close()
+	if string(got) != testPEM {
+		t.Fatal("Open followed the replace ref to another key")
+	}
+}
