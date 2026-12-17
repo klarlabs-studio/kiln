@@ -439,7 +439,7 @@ func buildReleasePublisher(
 	}
 	g.SigningKey = env.CosignKey
 	if signingkey.IsSopsRef(env.CosignKey) {
-		// Never handed to goreleaser (ADR 0008, S7): the release refuses.
+		// Never handed to goreleaser (ADR 0012, S7): the release refuses.
 		g.SigningKey, g.RepositoryKey = "", true
 	}
 	g.SigningConfig = env.CosignSigningConfig

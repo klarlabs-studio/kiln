@@ -1,5 +1,5 @@
 // Package sopsage reads and writes the one kind of SOPS document kiln keeps:
-// a single secret in binary mode, encrypted to age recipients (ADR 0008).
+// a single secret in binary mode, encrypted to age recipients (ADR 0012).
 //
 // kiln decrypts in its own process rather than running `sops decrypt`. The
 // binary would need the age identity, and the only ways to hand it over are an

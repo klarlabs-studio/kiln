@@ -47,7 +47,7 @@ type Cmd struct {
 	// ExtraFiles are passed to the child as fd 3, 4, … and to no other
 	// process. kiln uses one to hand cosign a repository signing key through
 	// a pipe, read once, instead of an environment variable every process of
-	// the user can read, or a file (ADR 0008). Refused with Confine: an
+	// the user can read, or a file (ADR 0012). Refused with Confine: an
 	// untrusted command never gets one.
 	ExtraFiles []*os.File
 	// SensitiveStdout sends stdout only to Stdout, which must be set: it is
@@ -346,7 +346,7 @@ var secretNames = map[string]bool{
 	// read it learns exactly which signature to try to forge.
 	"KILN_TRUSTED_KEYS": true,
 	// A keychain account, not the identity; a fork head that can read it
-	// learns which item to ask for (ADR 0008, S3).
+	// learns which item to ask for (ADR 0012, S3).
 	"KILN_SIGNING_IDENTITY": true,
 	// Agent forwarding is a live credential, not a value.
 	"SSH_AUTH_SOCK": true,

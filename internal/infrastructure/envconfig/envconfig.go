@@ -108,7 +108,7 @@ type Env struct {
 	CosignKey string
 	// SigningIdentity names the keychain item holding the box's age identity
 	// (KILN_SIGNING_IDENTITY=keychain:<box>). Set exactly when CosignKey is a
-	// sops:// reference to the repository's encrypted key (ADR 0008). A
+	// sops:// reference to the repository's encrypted key (ADR 0012). A
 	// reference, never the identity itself.
 	SigningIdentity string
 	// CosignSigningConfig and CosignTrustedRoot point cosign at a private

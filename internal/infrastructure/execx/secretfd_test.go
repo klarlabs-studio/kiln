@@ -10,7 +10,7 @@ import (
 
 // A pipe handed as ExtraFiles[0] is the child's fd 3, and only that child's:
 // this is how cosign gets a signing key without an environment variable or a
-// file (ADR 0008).
+// file (ADR 0012).
 func TestExtraFilesReachTheChildAsFd3(t *testing.T) {
 	r, w, err := os.Pipe()
 	if err != nil {

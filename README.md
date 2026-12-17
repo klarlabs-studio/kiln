@@ -361,7 +361,7 @@ prompts, which is the same hang in a different place. An unencrypted key needs
 ### A key per repository
 
 A box can sign with a key of the repository's own, committed encrypted
-([ADR 0008](docs/adr/0008-per-repository-signing-keys-under-sops-and-age.md)):
+([ADR 0012](docs/adr/0012-per-repository-signing-keys-under-sops-and-age.md)):
 
 ```sh
 export KILN_COSIGN_KEY=sops://.kiln/signing/cosign.key.sops.json

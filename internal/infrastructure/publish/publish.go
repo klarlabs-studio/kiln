@@ -53,7 +53,7 @@ type Docker struct {
 	// self-hosted builder needs one.
 	SigningKey string
 	// Keys, when set, signs with the repository's own key (KILN_COSIGN_KEY=
-	// sops://…, ADR 0008) and SigningKey is not used. The key is checked
+	// sops://…, ADR 0012) and SigningKey is not used. The key is checked
 	// before the build, decrypted only after the push, handed to each cosign
 	// signing call on fd 3 and to nothing else, and zeroed when the publish
 	// ends. A failure fails the publish; nothing falls back to another key.
