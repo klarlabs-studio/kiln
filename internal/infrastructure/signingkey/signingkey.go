@@ -89,17 +89,26 @@ func ParseKeyRef(v string) (string, error) {
 }
 
 // ParseIdentityRef returns the keychain account a KILN_SIGNING_IDENTITY names.
+//
+// No error carries the value. An identity pasted where its reference belongs
+// is refused wherever it sits in the value and in any case: as an account it
+// would pass the syntax, and reach `security -a` argv, errors, the ledger, the
+// plist and doctor's output (review S-4).
 func ParseIdentityRef(v string) (string, error) {
 	v = strings.TrimSpace(v)
-	if strings.HasPrefix(strings.ToUpper(v), "AGE-SECRET-KEY-") {
-		// No %q of the value: the error would be the leak.
+	if HoldsIdentity(v) {
 		return "", fmt.Errorf("%w; store it in the keychain item %s/<box> and set keychain:<box>", ErrIdentityMaterial, KeychainService)
 	}
 	acct, ok := strings.CutPrefix(v, identityPrefix)
 	if !ok || !account.MatchString(acct) {
-		return "", fmt.Errorf("signingkey: KILN_SIGNING_IDENTITY %q is not keychain:<box> (letters, digits, '.', '_', '-')", v)
+		return "", errors.New("signingkey: KILN_SIGNING_IDENTITY is not keychain:<box> (letters, digits, '.', '_', '-')")
 	}
 	return acct, nil
+}
+
+// HoldsIdentity reports whether v contains an age identity, in any case.
+func HoldsIdentity(v string) bool {
+	return strings.Contains(strings.ToUpper(v), "AGE-SECRET-KEY")
 }
 
 // IdentitySource produces the box's age identities.

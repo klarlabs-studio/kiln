@@ -8,6 +8,8 @@ import (
 	"os"
 	"slices"
 	"strings"
+
+	"go.klarlabs.de/kiln/internal/infrastructure/signingkey"
 )
 
 // carried are the variables `kiln box install` copies from the installing
@@ -62,12 +64,25 @@ var carried = []string{
 func carriedEnv() map[string]string {
 	out := map[string]string{}
 	for _, k := range carried {
-		if v, ok := os.LookupEnv(k); ok && v != "" {
+		if v, ok := os.LookupEnv(k); ok && v != "" && !signingkey.HoldsIdentity(v) {
 			out[k] = v
 		}
 	}
 	if v, ok := os.LookupEnv("COSIGN_PASSWORD"); ok && v == "" {
 		out["COSIGN_PASSWORD"] = ""
+	}
+	return out
+}
+
+// withheldIdentity names the carried variables install left out because
+// their value holds an age identity (ADR 0012, review S-4): the unit is a
+// plain-text file. Names only, never the values.
+func withheldIdentity() []string {
+	var out []string
+	for _, k := range carried {
+		if v, ok := os.LookupEnv(k); ok && signingkey.HoldsIdentity(v) {
+			out = append(out, k)
+		}
 	}
 	return out
 }

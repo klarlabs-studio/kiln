@@ -214,6 +214,11 @@ func (a *agent) install(ctx context.Context, io IO) error {
 	if len(a.env) > 0 {
 		io.print("  env   " + strings.Join(slices.Sorted(maps.Keys(a.env)), ", ") + "\n")
 	}
+	if names := withheldIdentity(); len(names) > 0 {
+		io.print("\n" + strings.Join(names, ", ") + " held an age identity and was not written into the unit:\n" +
+			"the unit is a plain-text file. Store the identity with `kiln signing identity` and set\n" +
+			"KILN_SIGNING_IDENTITY=keychain:<box>.\n")
+	}
 	if withheldPassword() {
 		io.print("\nCOSIGN_PASSWORD is set but was not written into the unit: it is a secret and the\n" +
 			"unit is a plain-text file. The box will wait on cosign's prompt. Use a KMS or k8s://\n" +

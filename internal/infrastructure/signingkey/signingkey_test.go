@@ -366,3 +366,31 @@ func TestAReplaceRefDoesNotSwapTheKey(t *testing.T) {
 		t.Fatal("Open followed the replace ref to another key")
 	}
 }
+
+// An identity behind the keychain: prefix used to pass the account syntax,
+// and then reached `security -a` argv, errors, the ledger, the plist and
+// doctor output (review S-4). Anything holding AGE-SECRET-KEY, in any case
+// and anywhere in the value, is refused. No error echoes the value at all.
+func TestAnIdentityIsNeverAcceptedOrEchoedAsAReference(t *testing.T) {
+	secret := "AGE-SECRET-" + "KEY-1" + strings.Repeat("Q", 58)
+	for _, v := range []string{
+		"keychain:" + secret,
+		"keychain:" + strings.ToLower(secret),
+		"keychain:box-" + secret,
+		" " + secret + " ",
+	} {
+		_, err := ParseIdentityRef(v)
+		if !errors.Is(err, ErrIdentityMaterial) {
+			t.Errorf("ParseIdentityRef(<secret>) err = %v, want ErrIdentityMaterial", err)
+		}
+		if err != nil && strings.Contains(strings.ToUpper(err.Error()), "QQQQ") {
+			t.Errorf("error echoes the value: %v", err)
+		}
+	}
+	for _, v := range []string{"file:/QQQQ", "keychain:QQQQ QQQQ", "QQQQ"} {
+		_, err := ParseIdentityRef(v)
+		if err == nil || strings.Contains(err.Error(), "QQQQ") {
+			t.Errorf("ParseIdentityRef: err = %v; want a refusal that does not echo the value", err)
+		}
+	}
+}

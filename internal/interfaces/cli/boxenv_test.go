@@ -99,3 +99,26 @@ func TestBoxTellsItsTickHowOftenItRuns(t *testing.T) {
 		}
 	}
 }
+
+// An age identity pasted into a carried variable in place of its reference
+// would be written into the plain-text unit (review S-4). Install leaves the
+// variable out rather than write it, whatever variable carries it.
+func TestBoxNeverWritesAnAgeIdentityIntoTheUnit(t *testing.T) {
+	secret := "AGE-SECRET-" + "KEY-1" + strings.Repeat("Q", 58)
+	t.Setenv("KILN_SIGNING_IDENTITY", "keychain:"+secret)
+	t.Setenv("KILN_COSIGN_KEY", "sops://"+strings.ToLower(secret))
+	t.Setenv("KILN_TRUSTED_KEYS", "test-warden-public-key")
+
+	a := &agent{repo: "/srv/app", every: 5 * time.Minute, exe: "/bin/kiln", env: carriedEnv()}
+	for _, unit := range []string{a.plist(), a.service()} {
+		if strings.Contains(strings.ToUpper(unit), "QQQQ") {
+			t.Errorf("an age identity reached the unit:\n%s", unit)
+		}
+		if !strings.Contains(unit, "test-warden-public-key") {
+			t.Errorf("the other carried settings were dropped too:\n%s", unit)
+		}
+	}
+	if got := withheldIdentity(); len(got) != 2 {
+		t.Errorf("withheldIdentity = %v, want both variables named", got)
+	}
+}
