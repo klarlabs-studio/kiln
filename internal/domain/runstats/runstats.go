@@ -49,7 +49,7 @@ func OutcomeOf(r *run.Run) Outcome {
 		return Failed
 	case run.CauseProvenance:
 		return PublishFailed
-	case "superseded":
+	case run.CauseSuperseded:
 		return Superseded
 	}
 	if r.Load != nil {
@@ -67,6 +67,12 @@ type Summary struct {
 	// Results are the deduplicated results whose last attempt finished in
 	// the window; Verified those that passed or were reused.
 	Results, Verified int
+	// Superseded are the commits whose last attempt in the window was
+	// cancelled because their head moved on. They are no result: nobody
+	// waits for that commit's verdict. Their attempts ran all the same, so
+	// they count in Attempts, Retries, the inconclusive rate and the runner
+	// minutes, as the cost of the results there were.
+	Superseded int
 	// PerHour is verified results per hour of the window.
 	PerHour float64
 	// P50 and P90 are the time from discovery to a verified result,
@@ -74,8 +80,8 @@ type Summary struct {
 	P50, P90 time.Duration
 	// RunnerMinutesPerResult is every attempt's run time, over the results.
 	RunnerMinutesPerResult float64
-	// Attempts are the runs behind the results; Retries those beyond each
-	// result's first.
+	// Attempts are the runs behind the results and the superseded commits;
+	// Retries those beyond each one's first.
 	Attempts, Retries int
 	// InconclusiveRate is the share of attempts that were inconclusive.
 	InconclusiveRate float64
@@ -106,8 +112,12 @@ func Summarize(runs []*run.Run, from, to time.Time) Summary {
 			continue
 		}
 		outcome := OutcomeOf(last)
-		s.Results++
-		s.ByOutcome[outcome]++
+		if outcome == Superseded {
+			s.Superseded++
+		} else {
+			s.Results++
+			s.ByOutcome[outcome]++
+		}
 		s.Attempts += len(attempts)
 		s.Retries += len(attempts) - 1
 		for _, a := range attempts {

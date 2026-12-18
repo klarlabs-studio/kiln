@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -181,8 +182,8 @@ func TestASummaryByAnotherKeyThanTheBoxsFailsThePublish(t *testing.T) {
 	request.Event, request.Ref = isolation.EventPush, "refs/heads/main"
 
 	r, err := h.engine.Execute(t.Context(), request)
-	if err == nil && r.Phase != run.PhaseFailed {
-		t.Fatalf("the run %s: want the publish failed", r.Phase)
+	if !errors.Is(err, ports.ErrSummarySigner) || r.Phase != run.PhaseFailed {
+		t.Fatalf("the run %s with %v: want the publish failed with ErrSummarySigner", r.Phase, err)
 	}
 	if h.published != 0 {
 		t.Errorf("published %d artifacts without the summary the box signs", h.published)

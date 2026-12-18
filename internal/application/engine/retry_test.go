@@ -235,3 +235,15 @@ func TestOnlyConsecutiveGateDrivenInconclusivesStopTheRetries(t *testing.T) {
 		}
 	})
 }
+
+// #245: a run cancelled because its pull request head moved on says nothing
+// about the commit. Should the head come back to it, it builds at once.
+func TestASupersededRunIsNoFailureToBackOffFrom(t *testing.T) {
+	const ref = "refs/pull/9/head"
+	s := store.NewMemory()
+	at := time.Date(2026, 12, 18, 8, 0, 0, 0, time.UTC)
+	saveFailure(t, s, ref, run.CauseSuperseded, "inputs-a", at)
+	if verdict, _ := Decide(s, sha, ref, at.Add(time.Minute), "inputs-a"); verdict != Build {
+		t.Errorf("verdict = %v, want Build", verdict)
+	}
+}

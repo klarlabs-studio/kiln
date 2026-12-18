@@ -92,7 +92,12 @@ wants to know now whether it works, not in five minutes.
 8. Drop any job whose SHA **and** ref already have a *succeeded* run
 9. Hold back any job that starts a container — an image to build, a service
    beside the gate — while the docker daemon is not answering
-10. Execute the rest
+10. Execute the rest, one job at a time, each once it has a build slot. A
+    pull request job asks the remote for its head again when it gets the
+    slot, and is not built if the head moved on; while it runs it asks every
+    minute, and a head that moved cancels the run and frees the slot. Such a
+    run is recorded as `superseded` and is no failure of the commit; the new
+    head is built on the next tick (#245)
 
 A pull request opened between step 1 and step 3 is picked up on the next tick.
 

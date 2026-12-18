@@ -98,7 +98,7 @@ func (e *Engine) Republish(ctx context.Context, req Request) (*run.Run, error) {
 	reason := "the gate passed in an earlier run; its signed note is now on " + remoteOf(req)
 	conclusion, title, summary := ports.ProveSummary(true, reason, err)
 	e.report(ctx, func() error {
-		return e.Checks.Complete(ctx, ports.NameProve, req.SHA, conclusion, title, summary)
+		return e.complete(ctx, ports.NameProve, req.SHA, conclusion, title, summary)
 	}, log, ports.NameProve)
 	if err != nil {
 		log.Error("republish failed", "err", err)

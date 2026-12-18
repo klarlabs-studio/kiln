@@ -14,11 +14,15 @@ All notable changes to kiln are documented here. The format follows
   from the moment the box first found the commit eligible to its verified
   result, runner minutes per result, retries, the inconclusive rate and
   each outcome (passed, reused, failed, inconclusive, publish failed,
-  superseded, environment); `--box all` gives every installed box and the
+  environment). A commit whose last attempt was superseded (its head moved
+  on) is counted apart, never as a result; its runs still count as runner
+  time, attempts and retries. `--box all` gives every installed box and the
   machine, and `--json` the same as data. Attempts of one commit of one ref
   are one result. Each run now records `timing.discovered`, kept across
   deferrals in `.kiln/discovered.json`, and splits its queue time into
-  `load_wait` and `slot_wait`. Read-only: nothing about admission or the
+  `load_wait` and `slot_wait`. That file and `.kiln/baseline.json` are
+  now written like the ledger, to a fresh temporary file renamed into
+  place, so a link at either is replaced, never written through. Read-only: nothing about admission or the
   gate changes. Older ledgers load: a run without `discovered` is measured
   from its start less its queue time.
 
@@ -107,7 +111,9 @@ All notable changes to kiln are documented here. The format follows
     is not a readable file with a public key beside it as `<key>.pub`, and
     `kiln doctor` fails it and otherwise names the key's fingerprint. A
     summary signed by any other key than that one fails the publish rather
-    than shipping.
+    than shipping, and so does a `warden attest` that fails or prints
+    nothing on such a box (an encrypted key with no agent, say), rather
+    than the artifact shipping without a summary.
   - The scratch's `.warden.yaml` is always kiln's: the signer, and no
     `trusted_keys`. A file or a link put there before kiln writes it names
     warden neither a signer nor a roster.
@@ -284,6 +290,22 @@ All notable changes to kiln are documented here. The format follows
   values (0–3). Ships in the same release as #196, whose scheduled tasks
   briefly held the value a retried head now has. Growing the retry interval
   past an hour is left to #194.
+- **A pull request head that moved on is not built, and a run of one is
+  cancelled (#245).** A tick asks the remote once and then runs its jobs one
+  by one, each waiting for the build slot: a pull request whose head moved
+  meanwhile still built its old head and held the machine's only slot for a
+  whole run whose result counted for nothing (25 minutes on one box). A pull
+  request job now asks the remote again when it gets its slot, and gives the
+  slot straight back when the head moved; while it runs, it asks every
+  minute and a head that moved cancels the run. The run is recorded as
+  `superseded`, not as the commit's failure, and backs nothing off; the new
+  head is built on the next tick, and the old commit's checks are completed
+  even though its run was cancelled. Only a run the check actually cancelled
+  is relabelled: one that finished as the head moved keeps its record, and
+  a run the git or tool guard caught keeps its tamper finding. The check asks
+  the remote for the pull request's own ref, so it works while the remote's
+  main is ahead of the last fetch; a remote that cannot be asked, or has no
+  such ref, does not stop the build. Branch and tag builds are not cancelled.
 - **Scheduled tasks and kilnd runs wait in the machine's line (#196).**
   Both skipped admission: a scheduled task ran inside the tick before any
   job, with no build slot and no load check, and a kilnd run took no slot at

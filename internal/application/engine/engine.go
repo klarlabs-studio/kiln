@@ -515,7 +515,7 @@ func (e *Engine) doProve(
 		title = ports.ReusedProofTitle(r.ProvenBy)
 	}
 	e.report(ctx, func() error {
-		return e.Checks.Complete(ctx, ports.NameProve, req.SHA, conclusion, title, summary)
+		return e.complete(ctx, ports.NameProve, req.SHA, conclusion, title, summary)
 	}, log, ports.NameProve)
 
 	if err != nil {
@@ -886,7 +886,7 @@ func (e *Engine) doPublish(
 
 	conclusion, title, summary := ports.PublishSummary(produced, err)
 	e.report(ctx, func() error {
-		return e.Checks.Complete(ctx, ports.NamePublish, req.SHA, conclusion, title, summary)
+		return e.complete(ctx, ports.NamePublish, req.SHA, conclusion, title, summary)
 	}, log, ports.NamePublish)
 
 	if err != nil {
@@ -972,10 +972,11 @@ func (e *Engine) publishAll(
 // decision and its publish (#242). The note the summary was made from is read
 // back and must be that one; it is recorded on the run.
 //
-// Any failure to make it is "nothing to attach", except a summary that is not
-// signed by the SSH key the box names (ports.ErrSummarySigner): that error
-// fails the publish, since every consumer pinning that key would reject the
-// summary, and warden makes it without a word when it cannot use the key.
+// Any failure to make it is "nothing to attach", except ports.ErrSummarySigner:
+// a box that names an SSH signer got no summary signed by that key, because
+// warden signed with another (it does so without a word when it cannot use
+// the key) or signed nothing. That error fails the publish, since every
+// consumer pinning the key would reject the summary or miss it.
 func (e *Engine) sourceSummary(ctx context.Context, req Request, r *run.Run, log ports.Logger) ([]byte, error) {
 	if e.SourceAttester == nil {
 		return nil, nil
@@ -1043,6 +1044,19 @@ func (e *Engine) publisherFor(a config.Artifact) ports.Publisher {
 	default:
 		return nil
 	}
+}
+
+// completeTimeout bounds a check's completion once the run's own context is
+// gone.
+const completeTimeout = 30 * time.Second
+
+// complete finishes a check on a context that outlives the run's: a run
+// cancelled because its head moved (#245), or by its deadline, must still
+// tell GitHub, or the commit's check stays "in progress" for good.
+func (e *Engine) complete(ctx context.Context, name, sha string, c ports.Conclusion, title, summary string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), completeTimeout)
+	defer cancel()
+	return e.Checks.Complete(ctx, name, sha, c, title, summary)
 }
 
 // report performs a best-effort Checks call.
@@ -1252,7 +1266,7 @@ func (e *Engine) runTasks(
 
 		conclusion, title, summary := ports.TaskSummary(result.Err, result.Tolerated, output.String())
 		e.report(ctx, func() error {
-			return e.Checks.Complete(ctx, ports.TaskName(nt.Name), req.SHA, conclusion, title, summary)
+			return e.complete(ctx, ports.TaskName(nt.Name), req.SHA, conclusion, title, summary)
 		}, log, ports.TaskName(nt.Name))
 
 		r.Tasks = append(r.Tasks, run.Task{

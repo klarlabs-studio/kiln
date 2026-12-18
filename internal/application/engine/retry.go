@@ -105,6 +105,14 @@ func decideRetry(s ports.Ledger, sha, ref string, now time.Time, inputs string, 
 	if failures == 0 {
 		return Build, 0
 	}
+	// Cancelled because its pull request head moved on (#245): nothing was
+	// learnt about the commit, so nothing to back off from. This also skips
+	// the backoff earlier failures of the same commit would have asked for:
+	// a head that moved back to a commit that failed before builds at once.
+	// Deliberate, and rare: the head was current again, so worth a run.
+	if latest.Cause == run.CauseSuperseded {
+		return Build, 0
+	}
 
 	if gateDrivenStreak(s, sha, ref, inputs, "") >= SelfOversubscribedLimit {
 		if due := last.Add(SettledRetry); now.Before(due) {
