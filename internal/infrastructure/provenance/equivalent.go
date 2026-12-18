@@ -52,10 +52,32 @@ func (e *Equivalent) supported(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("%w: %s could not be asked: %w", errEquivalentUnsupported, e.Binary, err)
 	}
-	if !hasFlag(text, "proof-key") || !strings.Contains(text, "equivalent:") || !hasFlag(text, "exclude") {
+	if !strings.Contains(flagUsage(text, "proof-key"), "equivalent:") || !hasFlag(text, "exclude") {
 		return fmt.Errorf("%w: %s verify has no --proof-key equivalent; upgrade warden", errEquivalentUnsupported, e.Binary)
 	}
 	return nil
+}
+
+// flagUsage is the usage a Go flag usage text gives for -name: its own line
+// and the description lines under it, up to the next flag. "" when the text
+// defines no such flag. A value named in another flag's description is not
+// one of this flag's.
+func flagUsage(usage, name string) string {
+	var out []string
+	in := false
+	for line := range strings.SplitSeq(usage, "\n") {
+		trimmed := strings.TrimLeft(line, " \t")
+		if strings.HasPrefix(trimmed, "-") && line != trimmed && !strings.HasPrefix(line, "\t") && !strings.HasPrefix(line, "    \t") {
+			if in {
+				break
+			}
+			in = hasFlag(line, name)
+		}
+		if in {
+			out = append(out, line)
+		}
+	}
+	return strings.Join(out, "\n")
 }
 
 // Verify asks warden whether a trusted proof of a commit with sha's tree and
@@ -140,8 +162,8 @@ func (v treeVerdict) equivalentRefusal(sha string) string {
 // SameMerge is kiln's own check that proven may stand for sha (kiln ADR 0016
 // §4), whatever warden said: both are merges with the same tree and the same
 // two parents in order, read from git with replace refs off, and the base
-// parent is an ancestor of branch as the remote itself names it now. A
-// question git or the remote cannot answer is a refusal.
+// parent is on branch's first-parent line as the remote itself names it
+// now. A question git or the remote cannot answer is a refusal.
 func (e *Equivalent) SameMerge(ctx context.Context, repoDir, sha, proven, remote, branch string) string {
 	if sha == proven {
 		return "a commit cannot lend its own proof through the equivalent key"
@@ -166,8 +188,8 @@ func (e *Equivalent) SameMerge(ctx context.Context, repoDir, sha, proven, remote
 	return e.onWatchedBranch(ctx, repoDir, c.parents[1], remote, branch)
 }
 
-// onWatchedBranch says why base is not an ancestor of branch's tip as the
-// remote names it now, or "" when it is. The clone's own refs are never
+// onWatchedBranch says why base is not on the first-parent line of branch's
+// tip as the remote names it now, or "" when it is. The clone's own refs are never
 // asked: an untrusted run can rewrite them (#220).
 func (e *Equivalent) onWatchedBranch(ctx context.Context, repoDir, base, remote, branch string) string {
 	if e.Remote == nil {
@@ -184,20 +206,30 @@ func (e *Equivalent) onWatchedBranch(ctx context.Context, repoDir, base, remote,
 	case !found:
 		return remote + " has no " + ref
 	}
+	// The first-parent line, not ancestry: a commit main reaches only
+	// through a merge's second parent was never main's tip, and a merge of
+	// it is not the update of a pull request against main (ADR 0016 §2,
+	// warden ADR 0012 §3). Asked of the remote's tip, never of the clone's
+	// origin/HEAD, which an untrusted run can rewrite (#220).
 	res, err := e.Runner.Run(ctx, execx.Cmd{Name: "git", Args: []string{
-		"--no-replace-objects", "merge-base", "--is-ancestor", base, tip,
+		"--no-replace-objects", "rev-list", "--first-parent", fmt.Sprintf("--max-count=%d", maxFirstParent),
+		"--end-of-options", tip, "--",
 	}, Dir: repoDir})
-	var exit *execx.ExitError
-	switch {
-	case err == nil:
-		return ""
-	case errors.As(err, &exit) && exit.Code == 1:
-		return fmt.Sprintf("the base parent %s is not an ancestor of %s/%s (%s)", shortSHA(base), remote, branch, shortSHA(tip))
-	default:
+	if err != nil {
 		return fmt.Sprintf("cannot place the base parent %s on %s/%s (%s): %v %s",
 			shortSHA(base), remote, branch, shortSHA(tip), err, strings.TrimSpace(res.Stderr))
 	}
+	if slices.Contains(strings.Fields(res.Stdout), base) {
+		return ""
+	}
+	return fmt.Sprintf("the base parent %s is not on %s/%s's first-parent line within %d commits of its tip %s",
+		shortSHA(base), remote, branch, maxFirstParent, shortSHA(tip))
 }
+
+// maxFirstParent bounds the walk down the watched branch's first-parent
+// line. A base further back is refused: the merge result was gated against
+// a main that has long moved on, and the box proves the commit itself.
+const maxFirstParent = 10000
 
 // commitShape is what SameMerge compares: a commit's tree and ordered
 // parents.
@@ -210,19 +242,36 @@ func (e *Equivalent) commit(ctx context.Context, repoDir, sha string) (commitSha
 	if !isFullSHA(sha) {
 		return commitShape{}, errors.New("not a full commit id")
 	}
+	// cat-file, plumbing: no log configuration applies to it, so a signed
+	// commit (GitHub signs update-branch merges) reads like any other where
+	// log.showSignature is set (#255 review). Its headers are the object's:
+	// tree first, then each parent in order; a gpgsig header and its
+	// continuation lines are neither.
 	res, err := e.Runner.Run(ctx, execx.Cmd{Name: "git", Args: []string{
-		"--no-replace-objects", "show", "-s", "--format=%T%n%P", sha + "^{commit}", "--",
+		"--no-replace-objects", "cat-file", "commit", sha,
 	}, Dir: repoDir})
 	if err != nil {
 		return commitShape{}, err
 	}
-	lines := strings.Split(strings.TrimSpace(res.Stdout), "\n")
-	if len(lines) == 0 || !isFullSHA(lines[0]) {
-		return commitShape{}, errors.New("git gave no tree")
+	header, _, _ := strings.Cut(res.Stdout, "\n\n")
+	var shape commitShape
+	for line := range strings.SplitSeq(header, "\n") {
+		key, value, _ := strings.Cut(line, " ")
+		switch key {
+		case "tree":
+			if shape.tree != "" || !isFullSHA(value) {
+				return commitShape{}, errors.New("git gave a commit without one tree")
+			}
+			shape.tree = value
+		case "parent":
+			if !isFullSHA(value) {
+				return commitShape{}, fmt.Errorf("git gave a parent %q that is not a commit id", value)
+			}
+			shape.parents = append(shape.parents, value)
+		}
 	}
-	shape := commitShape{tree: lines[0]}
-	if len(lines) > 1 {
-		shape.parents = strings.Fields(lines[1])
+	if shape.tree == "" {
+		return commitShape{}, errors.New("git gave no tree")
 	}
 	return shape, nil
 }

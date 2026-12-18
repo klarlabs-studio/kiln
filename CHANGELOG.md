@@ -16,7 +16,7 @@ All notable changes to kiln are documented here. The format follows
   stands in for the update-branch commit with the same tree and parents.
   warden decides it (`verify --proof-key equivalent`, pinned keys only) and
   kiln checks it again itself: the same tree and ordered parents read with
-  replace refs off, and a base parent on the watched branch as the remote
+  replace refs off, and a base parent on the watched branch's first-parent line as the remote
   names it. The lent proof rests on one note object held by the box and the
   remote, as a tree reuse does. Every refusal (drifted dependencies, a
   commit-scoped step, another merge, an unpinned, tampered or unsigned note)

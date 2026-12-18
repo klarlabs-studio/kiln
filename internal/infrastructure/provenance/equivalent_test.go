@@ -3,6 +3,8 @@ package provenance
 import (
 	"context"
 	"errors"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -76,6 +78,10 @@ func TestAWardenTooOldForMergeResultProofsProves(t *testing.T) {
 	for name, help := range map[string]string{
 		"no proof key":   "Usage of verify:\n  -commit string\n",
 		"tree key alone": treeHelp + "\n",
+		// "equivalent:" in another flag's usage is not the proof key's (#255
+		// review): only -proof-key's own usage lists its values.
+		"equivalent named elsewhere": treeHelp + "\n  -exclude string\n    \twith --proof-key equivalent: comma-separated commits ...\n" +
+			"  -mode string\n    \tequivalent: a mode of another flag\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			fake := execx.NewFake().
@@ -275,7 +281,7 @@ func TestKilnRefusesAnotherMerge(t *testing.T) {
 		ct := f.box.Git("merge-tree", "--write-tree", f.head, crafted)
 		c1 := f.box.Git("commit-tree", ct, "-p", f.head, "-p", crafted, "-m", "M")
 		c2 := f.box.Git("commit-tree", ct, "-p", f.head, "-p", crafted, "-m", "M′")
-		if why := f.check(t, onMain, c1, c2); !strings.Contains(why, "ancestor") {
+		if why := f.check(t, onMain, c1, c2); !strings.Contains(why, "first-parent") {
 			t.Errorf("a crafted base: %q", why)
 		}
 	})
@@ -322,5 +328,62 @@ func TestAReplaceRefCannotForgeTheSameMerge(t *testing.T) {
 
 	if why := f.check(t, &remoteTip{sha: f.base, found: true}, forgeMerge, f.mPrim); why == "" {
 		t.Fatal("a replace ref made another merge pass as the merge result")
+	}
+}
+
+// A base main reaches only through a merge's second parent is not on main's
+// first-parent line: it was never main's tip, so a merge of it is not "the
+// update of this pull request against main" (ADR 0016 §2, warden ADR 0012
+// §3; #255 review).
+func TestKilnRefusesABaseOffMainsFirstParentLine(t *testing.T) {
+	f := newMerges(t)
+	// A side branch, merged into main with --no-ff: its commit is an
+	// ancestor of main's tip only through the merge's second parent.
+	f.box.Git("checkout", "-q", "-b", "side", f.base)
+	side := f.box.Commit("on a side branch", "side.txt", "side\n")
+	f.box.Git("checkout", "-q", "main")
+	f.box.Commit("main again", "again.txt", "again\n")
+	f.box.Git("merge", "-q", "--no-ff", "-m", "merge side", "side")
+	tip := f.box.Head()
+	if f.box.Git("rev-parse", tip+"^2") != side {
+		t.Fatal("fixture: the side commit is not the merge's second parent")
+	}
+	tree := f.box.Git("merge-tree", "--write-tree", f.head, side)
+	c := f.box.Git("commit-tree", tree, "-p", f.head, "-p", side, "-m", "M")
+	p := f.box.Git("commit-tree", tree, "-p", f.head, "-p", side, "-m", "M′")
+
+	if why := f.check(t, &remoteTip{sha: tip, found: true}, c, p); !strings.Contains(why, "first-parent") {
+		t.Errorf("a base main reaches only through a second parent: %q, want a first-parent refusal", why)
+	}
+	// The base itself on the first-parent line still stands.
+	if why := f.check(t, &remoteTip{sha: tip, found: true}, f.m, f.mPrim); why != "" {
+		t.Errorf("a base on main's first-parent line was refused: %s", why)
+	}
+}
+
+// GitHub signs the merges update-branch makes. A box whose git shows
+// signatures in its log output must still read their tree and parents
+// (#255 review).
+func TestASignedMergeIsReadWhereGitShowsSignatures(t *testing.T) {
+	f := newMerges(t)
+	keyDir := t.TempDir()
+	key := keyDir + "/forge"
+	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "forge", "-f", key).CombinedOutput(); err != nil {
+		t.Fatalf("ssh-keygen: %v %s", err, out)
+	}
+	tree := f.box.Git("rev-parse", f.m+"^{tree}")
+	signed := f.box.Git("-c", "gpg.format=ssh", "-c", "user.signingkey="+key,
+		"commit-tree", "-S", tree, "-p", f.head, "-p", f.base, "-m", "Merge branch 'main' into feature (signed by the forge)")
+	if !strings.Contains(f.box.Git("cat-file", "commit", signed), "gpgsig") {
+		t.Fatal("fixture: the forge's merge is not signed")
+	}
+	global := keyDir + "/gitconfig"
+	if err := os.WriteFile(global, []byte("[log]\n\tshowSignature = true\n[gpg]\n\tformat = ssh\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+
+	if why := f.check(t, &remoteTip{sha: f.base, found: true}, signed, f.mPrim); why != "" {
+		t.Errorf("a signed update-branch merge was refused: %s", why)
 	}
 }

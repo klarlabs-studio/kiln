@@ -21,8 +21,8 @@ import (
 //     parents, a base on the default branch, no commit-scoped step.
 //   - kiln then checks the merge itself (SameMerge): the same tree and the
 //     same two parents in order, read from git with replace refs off, and a
-//     base parent that is an ancestor of the watched branch as the remote
-//     names it now, not as the clone does (#220). A warden bug or a stale
+//     base parent on the first-parent line of the watched branch as the
+//     remote names it now, not as the clone does (#220). A warden bug or a stale
 //     verify cannot lend a proof across another merge.
 //   - The lent proof rests on one note object, as a tree reuse does: the
 //     same search, exclusion and note binding (borrow).

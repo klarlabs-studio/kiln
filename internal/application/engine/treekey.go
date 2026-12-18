@@ -137,6 +137,12 @@ func (e *Engine) lend(
 	if after, err := e.Republisher.LocalNote(ctx, req.Dir, proven); err != nil || after != before {
 		return ports.ProvenanceResult{}, "the box's note for " + run.ShortSHA(proven) + " changed while it was verified", false
 	}
+	// kiln's own judgement of the candidate ends the search when it refuses,
+	// by design. For the equivalent key every candidate warden may lend has
+	// this commit's tree and ordered parents, and the base check is about
+	// this commit alone, so the next candidate would be refused the same
+	// way: a refusal here is kiln and warden disagreeing about the commit,
+	// not a fault of this candidate, and the gate settles it.
 	if l.check != nil {
 		if why := l.check(proven); why != "" {
 			return ports.ProvenanceResult{}, why, false

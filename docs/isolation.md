@@ -235,8 +235,10 @@ trusted head, and only when both of these accept it:
   (declared `commit_scoped:`, or a command visibly reading the commit) in the
   commit's or the base's configuration (warden ADR 0012);
 - kiln's own check, read from git with replace refs off: the same tree, the
-  same two parents in order, and a base parent that is an ancestor of the
-  watched branch as the remote itself names it now (#220), never the clone.
+  same two parents in order (read with `cat-file`, so a forge-signed merge
+  reads like any other), and a base parent on the first-parent line of the
+  watched branch as the remote itself names it now (#220), never the clone;
+  a commit main reaches only through a merge's second parent is not.
 
 The proof rests on one note object, exactly as a tree reuse does: M′'s note as
 the box held it before and after verify, verified itself as that object, and

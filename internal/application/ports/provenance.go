@@ -110,8 +110,8 @@ type EquivalentProofs interface {
 	Verify(ctx context.Context, repoDir, sha string, exclude []string) ProvenanceResult
 	// SameMerge is kiln's own check, apart from warden's: sha and proven
 	// have the same tree and the same two parents in order, read from git
-	// with replace refs off, and the base parent is an ancestor of branch
-	// as the remote itself names it now (#220). "" when all hold, otherwise
+	// with replace refs off, and the base parent is on the first-parent
+	// line of branch as the remote itself names it now (#220). "" when all hold, otherwise
 	// why not. A question git or the remote cannot answer is a refusal.
 	SameMerge(ctx context.Context, repoDir, sha, proven, remote, branch string) string
 }

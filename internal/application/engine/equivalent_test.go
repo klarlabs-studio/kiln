@@ -303,3 +303,22 @@ func provenanceReason(log recordingLog) string {
 	}
 	return lines[0].kv["reason"]
 }
+
+// kiln's own check refusing a candidate ends the search: every candidate
+// shares this commit's tree and parents, so asking warden for the next would
+// only be refused again (#255 review).
+func TestKilnsOwnMergeCheckEndsTheSearch(t *testing.T) {
+	const second = "d00d0000d00d0000d00d0000d00d0000d00d0000"
+	eq := &equivalents{
+		candidates:   []candidate{{sha: mergeResultSHA}, {sha: second}},
+		mergeRefusal: "the base parent ccccccc is not on origin/main's first-parent line",
+	}
+	h, notes, _ := equivHarness(t, eq)
+	notes.local[second], notes.remote[second] = "note-2", "note-2"
+
+	r, err := h.engine.Execute(t.Context(), req(t, isolation.EventPullRequest, false, prRef))
+	h.assertGated(t, r, err)
+	if len(eq.merges) != 1 || eq.verifies != 2 {
+		t.Errorf("merge checks %d, verifies %d: want one candidate judged, then the gate", len(eq.merges), eq.verifies)
+	}
+}
