@@ -72,13 +72,28 @@ All notable changes to kiln are documented here. The format follows
   left behind, could point that ref at another signed note for the commit
   between the run's decision and its publish, and the artifact carried
   warden's signed summary of a proof the run never stood on. The summary is
-  now made from the exact note the run stood on (the one a skip verified, or
-  the one confirmed after its gate), staged alone in a scratch repository,
-  re-hashed and verified there, with only the run's checked ref and the
-  pinned remote named. The run records the note as `proof_note`, and the
-  note the summary was read back from as `source_note`; a summary of any
-  other note is not attached. A tree-keyed reuse, whose proof is another
-  commit's note, attaches none.
+  now made from the exact note the run stood on (the one a skip verified,
+  the one confirmed after its gate, or the remote's note accepted for it),
+  staged alone in a scratch repository and re-hashed there, with only the
+  run's checked ref and the pinned remote named. The run records the note as
+  `proof_note`, and as `source_note` once a summary of it is attached; the
+  adapter reports the note it staged, so that check catches a faulty
+  adapter, not an attacker (the staging and re-hash do).
+  **What changes for a box:**
+  - warden reads its signer and roster from the `.warden.yaml` where it
+    runs, and the scratch has none. The roster is kiln's `KILN_TRUSTED_KEYS`,
+    passed as `--key`; the box checkout's `trusted_keys` no longer counts.
+    The signer is warden's own key unless the box sets
+    `KILN_WARDEN_SIGNER=ssh` and `KILN_WARDEN_SSH_KEY`, which `kiln box
+    install` carries; a repository whose gate signs with an SSH key needs
+    them, or a consumer pinning that key rejects the summary. `kiln doctor`
+    warns when the checkout's gate signs with SSH and the box does not.
+  - With pinned keys, kiln verifies the note before it is summarised. With
+    none, the summary attests an exact but unverified note: warden reports
+    it as passed and gated (and signed, when it is), never as trusted.
+  - A tree-keyed reuse, whose proof is another commit's note, and an event
+    whose pipeline does not route to prove now publish with no summary;
+    before, both got one of whatever the ref named.
 - **A checkout runs no filter driver the clone names (#238).** A filter
   driver runs a command for every path whose attributes name it, and the
   attribute can come from the trusted commit itself (`* filter=lfs`). A
