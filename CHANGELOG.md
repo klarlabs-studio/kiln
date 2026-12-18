@@ -14,11 +14,15 @@ All notable changes to kiln are documented here. The format follows
   from the moment the box first found the commit eligible to its verified
   result, runner minutes per result, retries, the inconclusive rate and
   each outcome (passed, reused, failed, inconclusive, publish failed,
-  superseded, environment); `--box all` gives every installed box and the
+  environment). A commit whose last attempt was superseded (its head moved
+  on) is counted apart, never as a result; its runs still count as runner
+  time, attempts and retries. `--box all` gives every installed box and the
   machine, and `--json` the same as data. Attempts of one commit of one ref
   are one result. Each run now records `timing.discovered`, kept across
   deferrals in `.kiln/discovered.json`, and splits its queue time into
-  `load_wait` and `slot_wait`. Read-only: nothing about admission or the
+  `load_wait` and `slot_wait`. That file and `.kiln/baseline.json` are
+  now written like the ledger, to a fresh temporary file renamed into
+  place, so a link at either is replaced, never written through. Read-only: nothing about admission or the
   gate changes. Older ledgers load: a run without `discovered` is measured
   from its start less its queue time.
 
@@ -107,7 +111,9 @@ All notable changes to kiln are documented here. The format follows
     is not a readable file with a public key beside it as `<key>.pub`, and
     `kiln doctor` fails it and otherwise names the key's fingerprint. A
     summary signed by any other key than that one fails the publish rather
-    than shipping.
+    than shipping, and so does a `warden attest` that fails or prints
+    nothing on such a box (an encrypted key with no agent, say), rather
+    than the artifact shipping without a summary.
   - The scratch's `.warden.yaml` is always kiln's: the signer, and no
     `trusted_keys`. A file or a link put there before kiln writes it names
     warden neither a signer nor a roster.

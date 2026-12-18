@@ -133,3 +133,34 @@ func TestAnEmptyWindowIsZero(t *testing.T) {
 		t.Errorf("%+v", s)
 	}
 }
+
+// Review of #251 (follow-up): a commit whose last attempt was superseded (its
+// head moved on) is not a result: nobody waits for that commit's verdict, so
+// it is counted apart, never as a result or a failure. Its attempts ran, so
+// their runner time, retries and outcomes still count, as the cost of the
+// results there were.
+//
+//	P: passed, start 0, end 10.
+//	S: superseded twice, 0-5 and 10-20; 15 runner minutes.
+//	Results 1 (P), Verified 1, Superseded 1, Attempts 3, Retries 1,
+//	runner minutes per result (10 + 15) / 1 = 25.
+func TestASupersededCommitIsNoResultButItsWorkCounts(t *testing.T) {
+	runs := []*run.Run{
+		attempt{sha: "p", ref: "refs/heads/main", discovered: 0, start: 0, end: 10, phase: run.PhaseSucceeded}.run(),
+		attempt{sha: "s", ref: "refs/pull/1/head", discovered: 0, start: 0, end: 5, phase: run.PhaseFailed, cause: "superseded"}.run(),
+		attempt{sha: "s", ref: "refs/pull/1/head", discovered: 0, start: 10, end: 20, phase: run.PhaseFailed, cause: "superseded"}.run(),
+	}
+	s := Summarize(runs, at(0), at(60))
+	if s.Results != 1 || s.Verified != 1 || s.Superseded != 1 {
+		t.Errorf("results %d, verified %d, superseded %d: want 1, 1, 1", s.Results, s.Verified, s.Superseded)
+	}
+	if s.ByOutcome[Superseded] != 0 {
+		t.Errorf("a superseded commit counted among results by outcome: %v", s.ByOutcome)
+	}
+	if s.Attempts != 3 || s.Retries != 1 {
+		t.Errorf("attempts %d, retries %d: want 3, 1", s.Attempts, s.Retries)
+	}
+	if math.Abs(s.RunnerMinutesPerResult-25) > 1e-9 {
+		t.Errorf("runner minutes per result %v, want 25", s.RunnerMinutesPerResult)
+	}
+}
