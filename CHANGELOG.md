@@ -199,6 +199,16 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **A pull request head that moved on is not built, and a run of one is
+  cancelled (#245).** A tick asks the remote once and then runs its jobs one
+  by one, each waiting for the build slot: a pull request whose head moved
+  meanwhile still built its old head and held the machine's only slot for a
+  whole run whose result counted for nothing (25 minutes on one box). A pull
+  request job now asks the remote again when it gets its slot, and gives the
+  slot straight back when the head moved; while it runs, it asks every
+  minute and a head that moved cancels the run. The run is recorded as
+  `superseded`, not as the commit's failure, and backs nothing off; the new
+  head is built on the next tick. Branch and tag builds are not cancelled.
 - **A trusted vendor's notarized self-update no longer stops every box
   (#224).** Claude Code, Docker Desktop and Ollama updated themselves during
   untrusted runs on 2026-12-16 and 17, and each time every box refused
