@@ -36,6 +36,13 @@ type ProvenanceResult struct {
 	ProvenCommit string
 }
 
+// SourceSummary is warden's signed verification summary (VSA) of one note
+// object, and the id of the note it was made from (#242).
+type SourceSummary struct {
+	VSA  []byte
+	Note string
+}
+
 // ProvenanceVerifier answers whether a commit carries trustworthy provenance.
 type ProvenanceVerifier interface {
 	Verify(ctx context.Context, repoDir, sha string, policy isolation.Policy) ProvenanceResult

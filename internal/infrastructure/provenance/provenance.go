@@ -41,6 +41,9 @@ type Warden struct {
 	// TrustedKeys are operator-pinned signer keys. Empty disables skipping
 	// entirely — see Verify.
 	TrustedKeys []string
+	// RemoteURL is the operator's pinned remote (#220), which a source
+	// summary names the commit's repository by. Empty names none.
+	RemoteURL string
 }
 
 // NewWarden builds a verifier.
@@ -138,7 +141,9 @@ func (w *Warden) noteScratch(ctx context.Context, repoDir, sha, note string) (st
 	if kind, err := git(dir, "cat-file", "-t", note); err != nil || kind.Output() != "blob" {
 		return dir, fmt.Errorf("%s is not a note object this box holds", note)
 	}
-	if _, err := git(dir, "update-ref", "HEAD", sha); err != nil {
+	// Detached: a branch of the scratch's own pointing at the commit would
+	// be named as one of its source refs by warden attest (#242).
+	if _, err := git(dir, "update-ref", "--no-deref", "HEAD", sha); err != nil {
 		return dir, fmt.Errorf("the box does not hold commit %s: %w", shortSHA(sha), err)
 	}
 	if _, err := git(dir, "-c", "user.name=kiln", "-c", "user.email=kiln@localhost",
@@ -223,11 +228,53 @@ const VSAPredicateType = "https://slsa.dev/verification_summary/v1"
 // verifier, the policy file, the levels reached and the time — in a standard
 // shape a generic SLSA consumer already understands.
 //
-// It is best-effort. A commit with no note, or a warden too old to emit a VSA,
-// yields nothing rather than failing the build: the artifact is still
-// publishable and its build provenance still stands, it simply travels without
-// the source half attached.
-func (w *Warden) SourceAttestation(ctx context.Context, repoDir, sha string) ([]byte, error) {
+// It summarises note, the exact note object the run stood on, never whatever
+// the box's refs/notes/warden names by the time of the publish: a gate, or a
+// process it left behind, can point that ref at another signed note for the
+// commit in between (#242). So warden attests in the scratch repository
+// VerifyNote stages that one object in (re-hashed: its id must be note), after
+// that object verifies there as signed by a pinned key. The scratch names the
+// run's ref, which kiln checked against the remote, and the pinned remote URL
+// as its origin; nothing of the box's own refs or configuration. The note is
+// read back afterwards and returned with the summary, so the caller can
+// compare it with the one it stood on.
+//
+// The caller treats an error as "nothing to attach": the artifact is still
+// publishable and its build provenance still stands, it simply travels
+// without the source half attached.
+func (w *Warden) SourceAttestation(ctx context.Context, repoDir, sha, ref, note string) (ports.SourceSummary, error) {
+	if len(w.TrustedKeys) == 0 {
+		return ports.SourceSummary{}, errors.New("provenance: no KILN_TRUSTED_KEYS pinned: no note can be verified to summarise")
+	}
+	if strings.TrimSpace(sha) == "" || !isFullSHA(note) {
+		return ports.SourceSummary{}, fmt.Errorf("provenance: %q is not a full note object id for %s", note, shortSHA(sha))
+	}
+	scratch, err := w.noteScratch(ctx, repoDir, sha, note)
+	if scratch != "" {
+		defer func() { _ = os.RemoveAll(scratch) }()
+	}
+	if err != nil {
+		return ports.SourceSummary{}, fmt.Errorf("provenance: stage note %s: %w", note, err)
+	}
+	git := func(args ...string) error {
+		_, err := w.Runner.Run(ctx, execx.Cmd{Name: "git", Args: args, Dir: scratch})
+		return err
+	}
+	if strings.HasPrefix(ref, "refs/") {
+		if err := git("check-ref-format", ref); err == nil {
+			if err := git("update-ref", ref, sha); err != nil {
+				return ports.SourceSummary{}, fmt.Errorf("provenance: name %s in the scratch: %w", ref, err)
+			}
+		}
+	}
+	if w.RemoteURL != "" {
+		if err := git("config", "remote.origin.url", w.RemoteURL); err != nil {
+			return ports.SourceSummary{}, fmt.Errorf("provenance: name the remote in the scratch: %w", err)
+		}
+	}
+	if v := w.verifyIn(ctx, scratch, sha); !v.Skip() {
+		return ports.SourceSummary{}, fmt.Errorf("provenance: note %s does not verify: %s", shortSHA(note), v.Reason)
+	}
 	// --sign is what makes this worth carrying. Without it warden emits a bare
 	// statement that kiln would have to sign on warden's behalf, and a
 	// consumer reading that signature learns only that kiln says warden said
@@ -235,18 +282,21 @@ func (w *Warden) SourceAttestation(ctx context.Context, repoDir, sha string) ([]
 	// against warden's own public key.
 	res, err := w.Runner.Run(ctx, execx.Cmd{
 		Name: w.Binary,
-		Args: []string{"attest", "--commit", sha, "--predicate", "vsa", "--sign"},
-		Dir:  repoDir,
+		Args: []string{"attest", "--commit", sha, "--predicate", "vsa", "--sign", "--key", strings.Join(w.TrustedKeys, ",")},
+		Dir:  scratch,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("provenance: warden attest: %w", err)
+		return ports.SourceSummary{}, fmt.Errorf("provenance: warden attest: %w", err)
 	}
-
 	body := strings.TrimSpace(res.Stdout)
 	if body == "" || !strings.HasPrefix(body, "{") {
-		return nil, fmt.Errorf("provenance: warden produced no attestation for %s", shortSHA(sha))
+		return ports.SourceSummary{}, fmt.Errorf("provenance: warden produced no attestation for %s", shortSHA(sha))
 	}
-	return []byte(body), nil
+	read, err := w.Runner.Run(ctx, execx.Cmd{Name: "git", Args: []string{"notes", "--ref=" + NotesRef, "list", sha}, Dir: scratch})
+	if err != nil {
+		return ports.SourceSummary{}, fmt.Errorf("provenance: read back the attested note: %w", err)
+	}
+	return ports.SourceSummary{VSA: []byte(body), Note: read.Output()}, nil
 }
 
 func shortSHA(sha string) string {

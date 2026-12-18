@@ -211,6 +211,9 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 	// One warden binding serves both roles: deciding whether a re-prove can be
 	// skipped, and carrying warden's verdict onto the artifact.
 	wardenProvenance := provenance.NewWarden(runner, env.Warden, env.TrustedKeys)
+	// The source summary names the repository by the pinned URL, never the
+	// clone's (#242, #220).
+	wardenProvenance.RemoteURL = deps.Remote.URL
 
 	prover := buildProver(env, runner)
 	deps.Engine = engine.New(engine.Engine{
