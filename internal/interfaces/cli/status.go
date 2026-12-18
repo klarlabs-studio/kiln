@@ -24,9 +24,15 @@ func runStatus(ctx context.Context, args []string, io IO) error {
 	asJSON := fs.Bool("json", false, "emit the run as JSON")
 	list := fs.Int("list", 0, "show the N most recent runs instead of one")
 	box := fs.String("box", "", "read an installed box's ledger: its name, or auto for the box "+
-		"watching this repository (kiln box list)")
+		"watching this repository (kiln box list); with --stats, all for every box and the machine")
+	stats := fs.Bool("stats", false, "summarise the ledger over --window: results, verified per hour, "+
+		"p50/p90 from discovery to a verified result, runner minutes per result, retries")
+	window := fs.Duration("window", 24*time.Hour, "the window --stats summarises, ending now")
 	if err := fs.Parse(args); err != nil {
 		return wrapExit(ExitUsage, err)
+	}
+	if *stats {
+		return runStats(ctx, io, *dir, *box, *window, *asJSON)
 	}
 
 	ledger, err := ledgerFor(ctx, *dir, *box)

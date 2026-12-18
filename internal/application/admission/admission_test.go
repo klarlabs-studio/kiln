@@ -535,3 +535,33 @@ func (b *syncBuffer) String() string {
 func entry(holder string) ports.QueueEntry {
 	return ports.QueueEntry{Holder: holder}
 }
+
+// #192: an admitted build says how long it waited for the load and how long
+// for a slot, so a run can record each.
+func TestAnAdmittedBuildSaysWhatItWaitedFor(t *testing.T) {
+	m := newMachine(6)
+	g := m.gate(nil)
+	go func() {
+		time.Sleep(30 * time.Millisecond)
+		m.setLoad(0.5)
+	}()
+	slot, err := g.Admit(t.Context(), entry("box-a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = slot.Release() }()
+	w, ok := WaitsOf(slot)
+	if !ok {
+		t.Fatal("an admitted slot carries no waits")
+	}
+	if w.Load < 20*time.Millisecond || w.Slot > w.Load {
+		t.Errorf("waits %+v: want the load wait, about 30ms, and little slot wait", w)
+	}
+	if _, ok := WaitsOf(&slot2{}); ok {
+		t.Error("a slot Admit did not hand out has waits")
+	}
+}
+
+type slot2 struct{}
+
+func (*slot2) Release() error { return nil }
