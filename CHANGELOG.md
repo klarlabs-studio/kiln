@@ -219,6 +219,16 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **Scheduled tasks and kilnd runs wait in the machine's line (#196).**
+  Both skipped admission: a scheduled task ran inside the tick before any
+  job, with no build slot and no load check, and a kilnd run took no slot at
+  all, so a nightly full build or a webhook build competed with whatever held
+  the slot. Scheduled tasks now run after the tick's builds, behind every
+  build in line (a new lowest priority), holding a slot; deferred, they are
+  not marked as fired, so the next tick asks again. kilnd waits like
+  `kiln run`; a machine still full answers `POST /v1/run` with 503 and
+  `Retry-After: 60`, and a webhook build is dropped for the box's watch to
+  build.
 - **A trusted vendor's notarized self-update no longer stops every box
   (#224).** Claude Code, Docker Desktop and Ollama updated themselves during
   untrusted runs on 2026-12-16 and 17, and each time every box refused
