@@ -19,6 +19,7 @@ type statsJSON struct {
 	To               time.Time      `json:"to"`
 	Results          int            `json:"results"`
 	Verified         int            `json:"verified"`
+	Superseded       int            `json:"superseded"`
 	PerHour          float64        `json:"per_hour"`
 	P50              string         `json:"p50"`
 	P90              string         `json:"p90"`
@@ -36,7 +37,8 @@ func toStatsJSON(box string, s runstats.Summary) statsJSON {
 	}
 	return statsJSON{
 		Box: box, From: s.From, To: s.To, Results: s.Results, Verified: s.Verified,
-		PerHour: s.PerHour, P50: s.P50.String(), P90: s.P90.String(),
+		Superseded: s.Superseded,
+		PerHour:    s.PerHour, P50: s.P50.String(), P90: s.P90.String(),
 		RunnerPerResult: s.RunnerMinutesPerResult, Attempts: s.Attempts, Retries: s.Retries,
 		InconclusiveRate: s.InconclusiveRate, ByOutcome: by,
 	}
@@ -104,6 +106,9 @@ func printStats(io IO, name string, s runstats.Summary) {
 	}
 	io.printf("  window     %s to %s\n", s.From.Format(time.RFC3339), s.To.Format(time.RFC3339))
 	io.printf("  results    %d (%d verified, %.2f per hour)\n", s.Results, s.Verified, s.PerHour)
+	if s.Superseded > 0 {
+		io.printf("  superseded %d (head moved on: no result, their runs counted as cost)\n", s.Superseded)
+	}
 	io.printf("  to result  p50 %s, p90 %s (from discovery to a verified result)\n", s.P50, s.P90)
 	io.printf("  runner     %.1f min per result\n", s.RunnerMinutesPerResult)
 	io.printf("  attempts   %d (%d retries, %.0f%% inconclusive)\n", s.Attempts, s.Retries, 100*s.InconclusiveRate)

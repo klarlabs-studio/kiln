@@ -48,17 +48,9 @@ func (d discoveries) save(dir string, now time.Time) error {
 			delete(d, k)
 		}
 	}
-	path := filepath.Join(dir, DiscoveredFile)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
 	raw, err := json.Marshal(d)
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return writeStateFile(filepath.Join(dir, DiscoveredFile), raw)
 }

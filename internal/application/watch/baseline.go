@@ -96,15 +96,11 @@ func LoadBaseline(dir string) (*Baseline, error) {
 
 // SaveBaseline writes a box's baseline.
 func SaveBaseline(dir string, b *Baseline) error {
-	path := filepath.Join(dir, BaselineFile)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return fmt.Errorf("watch: create state directory: %w", err)
-	}
 	raw, err := json.MarshalIndent(b, "", "  ")
 	if err != nil {
 		return fmt.Errorf("watch: encode baseline: %w", err)
 	}
-	if err := os.WriteFile(path, append(raw, '\n'), 0o600); err != nil {
+	if err := writeStateFile(filepath.Join(dir, BaselineFile), append(raw, '\n')); err != nil {
 		return fmt.Errorf("watch: write baseline: %w", err)
 	}
 	return nil

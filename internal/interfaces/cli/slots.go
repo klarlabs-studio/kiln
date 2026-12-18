@@ -22,26 +22,10 @@ var slotWait = lock.DefaultSlotWait
 // can state the load rather than depend on the machine running the suite.
 var machineLoad ports.MachineLoad = loadavg.System{}
 
-// admissionGate is the machine's admission as the environment configures it:
-// its build slots, the line of builds waiting for them, and the load a build
-// waits to fall below. One place, so `kiln run`, an agent's run and every
-// watch path wait in the same line by the same rules.
+// admissionGate is the machine's admission as the environment configures it
+// (boot.Deps.Admission), with this package's load and slot wait.
 func admissionGate(deps *boot.Deps) admission.Gate {
-	dir := deps.Env.SlotDir
-	if dir == "" {
-		dir = lock.DefaultSlotDir()
-	}
-	return admission.Gate{
-		Slots: lock.NewSlots(dir, deps.Env.MaxParallel),
-		Queue: lock.NewQueue(lock.QueueDirFor(dir)),
-		// Before a gate starts, wait for the machine's load to fall below
-		// the start threshold (ADR 0003).
-		Load:     machineLoad,
-		Below:    deps.Env.AdmitLoad,
-		LoadWait: deps.Env.AdmitWait,
-		SlotWait: slotWait,
-		Log:      deps.Log,
-	}
+	return deps.Admission(machineLoad, slotWait)
 }
 
 // handEntry is the place in line of a build asked for by hand, `kiln run` or

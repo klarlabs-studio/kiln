@@ -14,11 +14,15 @@ All notable changes to kiln are documented here. The format follows
   from the moment the box first found the commit eligible to its verified
   result, runner minutes per result, retries, the inconclusive rate and
   each outcome (passed, reused, failed, inconclusive, publish failed,
-  superseded, environment); `--box all` gives every installed box and the
+  environment). A commit whose last attempt was superseded (its head moved
+  on) is counted apart, never as a result; its runs still count as runner
+  time, attempts and retries. `--box all` gives every installed box and the
   machine, and `--json` the same as data. Attempts of one commit of one ref
   are one result. Each run now records `timing.discovered`, kept across
   deferrals in `.kiln/discovered.json`, and splits its queue time into
-  `load_wait` and `slot_wait`. Read-only: nothing about admission or the
+  `load_wait` and `slot_wait`. That file and `.kiln/baseline.json` are
+  now written like the ledger, to a fresh temporary file renamed into
+  place, so a link at either is replaced, never written through. Read-only: nothing about admission or the
   gate changes. Older ledgers load: a run without `discovered` is measured
   from its start less its queue time.
 
@@ -272,6 +276,21 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **Scheduled tasks and kilnd runs wait in the machine's line (#196).**
+  Both skipped admission: a scheduled task ran inside the tick before any
+  job, with no build slot and no load check, and a kilnd run took no slot at
+  all, so a nightly full build or a webhook build competed with whatever held
+  the slot. Scheduled tasks now run after the tick's builds, behind every
+  build in line (a new lowest priority), holding a slot; deferred, they are
+  not marked as fired, so the next tick asks again. kilnd waits like
+  `kiln run`; a machine still full answers `POST /v1/run` with 503 and
+  `Retry-After: 60`. A webhook build, which nobody resends, asks again every
+  minute, keeping its place, for up to an hour; once admitted it has a
+  full hour to build, so a build admitted late is not cut short mid-gate; a newer revision
+  of its ref ends it. **Behaviour changes:** scheduled tasks now run only
+  when the tick's discovery and builds succeeded (a failed tick asks again
+  next tick), and a job deferred only because docker is not answering does
+  not defer them.
 - **A trusted vendor's notarized self-update no longer stops every box
   (#224).** Claude Code, Docker Desktop and Ollama updated themselves during
   untrusted runs on 2026-12-16 and 17, and each time every box refused

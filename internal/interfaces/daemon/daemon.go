@@ -26,12 +26,15 @@ import (
 	"sync"
 	"time"
 
+	"go.klarlabs.de/kiln/internal/application/admission"
 	"go.klarlabs.de/kiln/internal/application/engine"
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/boot"
 	"go.klarlabs.de/kiln/internal/domain/forge"
 	"go.klarlabs.de/kiln/internal/domain/isolation"
+	"go.klarlabs.de/kiln/internal/infrastructure/gitcli"
 	"go.klarlabs.de/kiln/internal/infrastructure/github"
+	"go.klarlabs.de/kiln/internal/infrastructure/loadavg"
 	"go.klarlabs.de/kiln/internal/infrastructure/lock"
 	"go.klarlabs.de/kiln/internal/infrastructure/obs"
 	"go.klarlabs.de/kiln/internal/infrastructure/store"
@@ -44,13 +47,19 @@ import (
 // attempt to exhaust memory.
 const MaxBodyBytes = 4 << 20
 
-// BackgroundTimeout bounds a webhook-triggered build.
+// BackgroundTimeout bounds a webhook-triggered build, from its admission.
 //
 // GitHub's ten-second delivery window is not the build budget: the handler
 // answers 202 immediately and the build continues on its own context, which
 // therefore needs a deadline of its own or a hung docker pull would pin a
-// goroutine forever.
+// goroutine forever. It starts once the build is admitted: the time spent
+// waiting for the machine is AdmissionWait's, so a build admitted late is
+// not killed mid-gate and recorded as the box's fault (#250 review).
 const BackgroundTimeout = 60 * time.Minute
+
+// DefaultAdmissionWait is how long a webhook build waits for the machine to
+// admit it, asking again while it is busy, before it is given up.
+const DefaultAdmissionWait = 60 * time.Minute
 
 // Server is the HTTP surface.
 type Server struct {
@@ -67,7 +76,25 @@ type Server struct {
 	background sync.WaitGroup
 	// runs admits one synchronous POST /v1/run at a time.
 	runs chan struct{}
+
+	// Admission is the machine's line and build slots, which every run waits
+	// in by the same rules as kiln run and the watch (#196).
+	Admission admission.Gate
+	// BusyRetry is how long a webhook build on a busy machine waits before
+	// it asks again, keeping its place. Zero is DefaultBusyRetry.
+	BusyRetry time.Duration
+	// AdmissionWait bounds how long a webhook build waits to be admitted.
+	// Zero is DefaultAdmissionWait.
+	AdmissionWait time.Duration
+	// BuildTimeout bounds a webhook build once admitted. Zero is
+	// BackgroundTimeout.
+	BuildTimeout time.Duration
 }
+
+// ErrMachineBusy reports a run the machine did not admit within its wait:
+// every build slot taken, the load too high, or a newer revision of the ref
+// in line. Not a failure of the commit; ask again later.
+var ErrMachineBusy = errors.New("the machine is busy")
 
 // ErrNoToken reports a server that would have booted without authentication.
 var ErrNoToken = errors.New("KILN_TOKEN is required: kilnd builds and signs artifacts, so it never serves anonymously")
@@ -80,10 +107,14 @@ func New(deps *boot.Deps, token, webhookSecret string, log ports.Logger) (*Serve
 	if log == nil {
 		log = obs.Discard()
 	}
-	return &Server{
+	s := &Server{
 		Deps: deps, Log: log, Token: token, WebhookSecret: webhookSecret,
 		runs: make(chan struct{}, 1),
-	}, nil
+	}
+	if deps != nil {
+		s.Admission = deps.Admission(loadavg.System{}, lock.DefaultSlotWait)
+	}
+	return s, nil
 }
 
 // Handler builds the route table.
@@ -238,7 +269,12 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 	// commit-ish like "main" resolved twice can name two commits.
 	run, err := s.execute(r.Context(), github.Job{
 		SHA: claim.SHA, Ref: ref, Event: event, Fork: req.Fork,
-	}, pr)
+	}, pr, 0)
+	if errors.Is(err, ErrMachineBusy) {
+		w.Header().Set("Retry-After", "60")
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
 	if err != nil && run.ID == "" {
 		// Nothing ran: a bad commit, an unreadable repository.
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -329,10 +365,14 @@ func (s *Server) startBackground(job github.Job) {
 	go func() {
 		defer s.background.Done()
 
-		ctx, cancel := context.WithTimeout(context.Background(), BackgroundTimeout)
+		wait := s.AdmissionWait
+		if wait <= 0 {
+			wait = DefaultAdmissionWait
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), wait)
 		defer cancel()
 
-		out, err := s.execute(ctx, job, 0)
+		out, err := s.executeWhenAdmitted(ctx, job)
 		if err != nil {
 			s.Log.Error("webhook build failed",
 				"sha", job.SHA, "ref", job.Ref, "event", job.Event.String(), "err", err)
@@ -343,13 +383,57 @@ func (s *Server) startBackground(job github.Job) {
 	}()
 }
 
+// DefaultBusyRetry is how long a webhook build on a busy machine waits before
+// it asks for a slot again.
+const DefaultBusyRetry = time.Minute
+
+// executeWhenAdmitted runs a webhook build, asking again while the machine is
+// full or loaded, until the build's deadline (#250 review). The delivery was
+// answered 202 before it was admitted and nobody resends it: on a box with no
+// watch, a push to main or a tag dropped here would never be built. Each ask
+// takes the place the last one kept. A newer revision of the ref ends it.
+// ctx bounds the wait; the build, once admitted, has a BuildTimeout of its
+// own.
+func (s *Server) executeWhenAdmitted(ctx context.Context, job github.Job) (mcpsrv.RunOutput, error) {
+	every := s.BusyRetry
+	if every <= 0 {
+		every = DefaultBusyRetry
+	}
+	for {
+		out, err := s.execute(ctx, job, 0, s.buildTimeout())
+		if !errors.Is(err, ErrMachineBusy) || errors.Is(err, ports.ErrSuperseded) {
+			return out, err
+		}
+		s.Log.Info("the machine is busy: asking again for this webhook build",
+			"sha", job.SHA, "ref", job.Ref, "in", every, "err", err)
+		select {
+		case <-ctx.Done():
+			return out, fmt.Errorf("%w (gave up at the build's deadline)", err)
+		case <-time.After(every):
+		}
+	}
+}
+
+// buildTimeout is the budget of a webhook build from its admission.
+func (s *Server) buildTimeout() time.Duration {
+	if s.BuildTimeout > 0 {
+		return s.BuildTimeout
+	}
+	return BackgroundTimeout
+}
+
 // execute resolves the commit and runs the engine under the repository lock.
+//
+// ctx bounds everything up to admission. A positive budget gives the build,
+// once admitted, a deadline of its own, detached from ctx's: a build
+// admitted at the end of a long wait still gets all of it. Zero runs the
+// build on ctx, as a synchronous request does.
 //
 // kilnd is the surface most likely to be handed concurrent work: GitHub
 // delivers a push and a pull_request within the same second all the time, and
 // each starts its own background build. Without the lock they would race each
 // other's worktrees and ledger writes on one checkout.
-func (s *Server) execute(ctx context.Context, job github.Job, pr int) (mcpsrv.RunOutput, error) {
+func (s *Server) execute(ctx context.Context, job github.Job, pr int, budget time.Duration) (mcpsrv.RunOutput, error) {
 	d := s.Deps
 
 	// A push or tag job carries the full object id its claim was checked
@@ -382,6 +466,29 @@ func (s *Server) execute(ctx context.Context, job github.Job, pr int) (mcpsrv.Ru
 				"hint", `send "pr": N or "ref": "refs/pull/N/head"`)
 			fork = boot.ForkUnknown
 		}
+	}
+
+	// The repository first, then the machine, as kiln run does: a run waits
+	// in the machine's line, holding no slot, and builds once admitted
+	// (#196). A machine still full or loaded is ErrMachineBusy: nothing about
+	// the commit was judged.
+	slot, err := s.Admission.Admit(ctx, ports.QueueEntry{
+		Holder: "kilnd " + d.Dir + " " + job.Event.String() + " " + job.Ref,
+		Repo:   repoName(d), Ref: job.Ref, SHA: sha,
+		Priority:   admission.PriorityFor(job.Event),
+		Supersedes: admission.Supersedes(ctx, gitcli.New(d.Runner), d.Dir, sha, false),
+	}, "ref", job.Ref, "sha", sha)
+	switch {
+	case errors.Is(err, ports.ErrNoBuildSlot), errors.Is(err, ports.ErrMachineLoaded), errors.Is(err, ports.ErrSuperseded):
+		return mcpsrv.RunOutput{}, fmt.Errorf("%w: %w", ErrMachineBusy, err)
+	case err != nil:
+		return mcpsrv.RunOutput{}, fmt.Errorf("admission: %w", err)
+	}
+	defer func() { _ = slot.Release() }()
+	if budget > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), budget)
+		defer cancel()
 	}
 
 	output := &tailBuffer{max: maxLoggedOutput}
