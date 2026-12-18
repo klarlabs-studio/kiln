@@ -66,6 +66,19 @@ All notable changes to kiln are documented here. The format follows
 
 ### Security
 
+- **The source summary describes the proof the run stood on (#242).** The
+  warden VSA attached to a published artifact was made at publish time from
+  whatever the box's `refs/notes/warden` named then. A gate, or a process it
+  left behind, could point that ref at another signed note for the commit
+  between the run's decision and its publish, and the artifact carried
+  warden's signed summary of a proof the run never stood on. The summary is
+  now made from the exact note the run stood on (the one a skip verified, or
+  the one confirmed after its gate), staged alone in a scratch repository,
+  re-hashed and verified there, with only the run's checked ref and the
+  pinned remote named. The run records the note as `proof_note`, and the
+  note the summary was read back from as `source_note`; a summary of any
+  other note is not attached. A tree-keyed reuse, whose proof is another
+  commit's note, attaches none.
 - **Every proof kiln acts on is verified as that exact note object (#213).**
   A trusted skip, the republish of a failed run's note, and a tree-keyed
   reuse ran `warden verify` against the box's `refs/notes/warden` and then
