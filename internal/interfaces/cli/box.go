@@ -74,7 +74,7 @@ func runBox(ctx context.Context, args []string, io IO) error {
 
 	switch action {
 	case "list":
-		return listBoxes(ctx, io, *asJSON)
+		return listBoxes(io, *asJSON)
 	case "log":
 		if *box != "" {
 			b, err := selectBox(ctx, *box, repo)

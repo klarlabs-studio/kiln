@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"go.klarlabs.de/kiln/internal/boot"
 	"go.klarlabs.de/kiln/internal/domain/run"
 	"go.klarlabs.de/kiln/internal/gittest"
 	"go.klarlabs.de/kiln/internal/infrastructure/store"
@@ -18,9 +19,17 @@ import (
 // unit carries a secret in its environment that no output may repeat.
 func fakeBox(t *testing.T, home, name, remote string) string {
 	t.Helper()
+	return fakeBoxCloned(t, home, name, boot.CanonicalRemoteURL(remote), remote)
+}
+
+// fakeBoxCloned is fakeBox with the URL its unit records as KILN_REMOTE_URL
+// apart from the one its clone's origin says, as an untrusted run can make
+// it say (#236). An empty unitURL is a unit from before #220, with none.
+func fakeBoxCloned(t *testing.T, home, name, unitURL, cloneURL string) string {
+	t.Helper()
 	box := gittest.New(t)
 	box.Commit("first", "app.txt", "one\n")
-	box.Git("remote", "add", "origin", remote)
+	box.Git("remote", "add", "origin", cloneURL)
 	if err := store.NewFile(filepath.Join(box.Dir, ".kiln", "state.json")).Save(&run.Run{
 		ID: "box-run-1", SHA: strings.Repeat("a", 40), Event: "push", Ref: "refs/heads/main",
 		Phase: run.PhaseSucceeded, StartedAt: time.Now(),
@@ -31,6 +40,10 @@ func fakeBox(t *testing.T, home, name, remote string) string {
 		t.Fatal(err)
 	}
 
+	remoteEntry := ""
+	if unitURL != "" {
+		remoteEntry = "<key>KILN_REMOTE_URL</key><string>" + unitURL + "</string>"
+	}
 	label := "de.klarlabs.kiln." + name
 	plist := filepath.Join(home, "Library", "LaunchAgents", label+".plist")
 	unit := `<?xml version="1.0" encoding="UTF-8"?>
@@ -39,7 +52,7 @@ func fakeBox(t *testing.T, home, name, remote string) string {
   <key>Label</key><string>` + label + `</string>
   <key>WorkingDirectory</key><string>` + box.Dir + `</string>
   <key>EnvironmentVariables</key>
-  <dict><key>PATH</key><string>/usr/bin</string><key>KILN_COSIGN_KEY</key><string>SECRET-COSIGN-REF</string></dict>
+  <dict><key>PATH</key><string>/usr/bin</string><key>KILN_COSIGN_KEY</key><string>SECRET-COSIGN-REF</string>` + remoteEntry + `</dict>
 </dict>
 </plist>
 `
@@ -71,7 +84,8 @@ func TestBoxListFindsInstalledBoxesAndNothingOfTheirEnvironment(t *testing.T) {
 	// The unit's environment carries a value no output may repeat. Built
 	// from parts so the fixture does not read as a credential to a scanner.
 	unitEnv := "Environment=" + "KILN_" + "TOKEN" + "=" + "SECRET-UNIT"
-	unit := strings.Join([]string{"[Service]", "Type=oneshot", "WorkingDirectory=" + other.Dir, unitEnv, ""}, "\n")
+	unit := strings.Join([]string{"[Service]", "Type=oneshot", "WorkingDirectory=" + other.Dir, unitEnv,
+		"Environment=GITHUB_REPOSITORY=acme/other", ""}, "\n")
 	if err := os.WriteFile(filepath.Join(unitDir, "de.klarlabs.kiln.other.service"), []byte(unit), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -156,5 +170,38 @@ func TestBoxLogTailsTheBoxLog(t *testing.T) {
 	out, errOut, code := capture(t, "box", "log", "--box", "auto", "--lines", "2")
 	if code != ExitOK || out != "tick 2\ntick 3\n" {
 		t.Errorf("box log: code %d, out %q, err %s", code, out, errOut)
+	}
+}
+
+// #236: a box was matched by its clone's origin, which the box's untrusted
+// runs can rewrite. A box whose clone claims this repository while its unit
+// names another is not this repository's box, and a unit that names none
+// matches nothing.
+func TestABoxIsNamedByItsUnitNotItsClone(t *testing.T) {
+	repo := repoWith(t, "")
+	repo.Git("remote", "add", "origin", "https://github.com/acme/app.git")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	fakeBox(t, home, "app", "https://github.com/acme/app.git")
+	fakeBoxCloned(t, home, "planted", "https://github.com/acme/unrelated.git", "https://github.com/acme/app.git")
+	fakeBoxCloned(t, home, "old", "", "https://github.com/acme/app.git")
+
+	out, errOut, code := capture(t, "box", "log", "--box", "auto", "--lines", "1")
+	if code != ExitOK || out != "tick 3\n" {
+		t.Fatalf("--box auto: code %d, out %q, err %s", code, out, errOut)
+	}
+	out, errOut, code = capture(t, "box", "list", "--json")
+	if code != ExitOK {
+		t.Fatalf("box list: code %d, %s", code, errOut)
+	}
+	var boxes []boxInfo
+	if err := json.Unmarshal([]byte(out), &boxes); err != nil {
+		t.Fatalf("not JSON: %v\n%s", err, out)
+	}
+	want := map[string]string{"app": "acme/app", "planted": "acme/unrelated", "old": ""}
+	for _, b := range boxes {
+		if b.Repository != want[b.Name] {
+			t.Errorf("%s: repository %q, want %q (its unit's)", b.Name, b.Repository, want[b.Name])
+		}
 	}
 }

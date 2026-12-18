@@ -119,8 +119,9 @@ func (r *doctorReport) collect(ctx context.Context, deps *boot.Deps, sha, ref st
 		if deps.Source != "" {
 			r.ok("source repository %s: provenance names it", deps.Source)
 		} else {
-			r.warn("no source repository: the remote is missing or a local path, so provenance " +
-				"names no repository and a release cannot be created from it")
+			r.warn("no source repository: no operator setting names one, or the pinned URL is a local " +
+				"path, so provenance names no repository and a release cannot be created from it; " +
+				"kiln box install records KILN_REMOTE_URL")
 		}
 	} else {
 		r.ok("github repository %s", deps.Repo)
