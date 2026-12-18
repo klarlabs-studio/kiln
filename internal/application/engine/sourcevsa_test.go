@@ -181,3 +181,46 @@ func TestATreeReuseAttachesNoSourceSummary(t *testing.T) {
 		t.Errorf("with no proof note: attached %q, asked %d times", vsa, asked)
 	}
 }
+
+// Review of #246: the proof note on the two paths that stand on no note of
+// this run's own push. A commit gated twice stands on the remote's note, run
+// A's, accepted as that exact object: that is the note the summary is of. A
+// local checkout with no remote stands on the note its gate wrote.
+func TestTheProofNoteOnTheAcceptedRemoteAndNoRemotePaths(t *testing.T) {
+	t.Run("the remote's note, accepted", func(t *testing.T) {
+		repos := newNoteRepos(t)
+		repos.box.Git("notes", "--ref=warden", "add", "-m", "signed: run A", repos.sha)
+		repos.box.Git("push", "-q", "origin", "refs/notes/warden:refs/notes/warden")
+		first := repos.note(repos.box)
+		h := withRealNotes(t, repos)
+		h.engine.Prover = ports.ProveFunc(func(context.Context, ports.ProveRequest) error {
+			h.proved++
+			repos.box.Git("notes", "--ref=warden", "add", "-f", "-m", "signed: run B", repos.sha)
+			return ports.ErrGatePassedUnpublished
+		})
+		r, err := h.engine.Execute(t.Context(), repos.request(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.ProofNote != first {
+			t.Errorf("proof note %s, want the remote's accepted note %s (run B's is %s)", r.ProofNote, first, repos.note(repos.box))
+		}
+	})
+	t.Run("no remote", func(t *testing.T) {
+		repos := newNoteRepos(t)
+		repos.box.Git("remote", "remove", "origin")
+		h := withRealNotes(t, repos)
+		h.engine.Prover = ports.ProveFunc(func(context.Context, ports.ProveRequest) error {
+			h.proved++
+			repos.box.Git("notes", "--ref=warden", "add", "-m", "signed: this run's note", repos.sha)
+			return nil
+		})
+		r, err := h.engine.Execute(t.Context(), repos.request(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := repos.note(repos.box); r.ProofNote != want || want == "" {
+			t.Errorf("proof note %q, want the note this run's gate wrote, %q", r.ProofNote, want)
+		}
+	})
+}

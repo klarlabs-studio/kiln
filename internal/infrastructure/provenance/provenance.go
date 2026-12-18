@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
@@ -44,6 +45,15 @@ type Warden struct {
 	// RemoteURL is the operator's pinned remote (#220), which a source
 	// summary names the commit's repository by. Empty names none.
 	RemoteURL string
+	// Signer and SSHKey are the signer warden signs a source summary with:
+	// "" or "local" for warden's own key, "ssh" with SSHKey for an SSH key
+	// (KILN_WARDEN_SIGNER, KILN_WARDEN_SSH_KEY). warden reads its signer from
+	// the .warden.yaml where it runs, and a summary is attested in a scratch
+	// with none (#242), so kiln names it from its own configuration, never a
+	// checkout's.
+	Signer, SSHKey string
+	// Log is told what a summary leaves out. Nil says nothing.
+	Log ports.Logger
 }
 
 // NewWarden builds a verifier.
@@ -257,23 +267,27 @@ func (w *Warden) SourceAttestation(ctx context.Context, repoDir, sha, ref, note 
 		_, err := w.Runner.Run(ctx, execx.Cmd{Name: "git", Args: args, Dir: scratch})
 		return err
 	}
-	if strings.HasPrefix(ref, "refs/") {
-		if err := git("check-ref-format", ref); err == nil {
-			if err := git("update-ref", ref, sha); err != nil {
-				return ports.SourceSummary{}, fmt.Errorf("provenance: name %s in the scratch: %w", ref, err)
-			}
+	if strings.HasPrefix(ref, "refs/") && git("check-ref-format", ref) == nil {
+		if err := git("update-ref", ref, sha); err != nil {
+			return ports.SourceSummary{}, fmt.Errorf("provenance: name %s in the scratch: %w", ref, err)
 		}
+	} else if w.Log != nil {
+		w.Log.Warn("the source summary names no source ref: the run's ref is not a full ref name", "ref", ref)
+	}
+	if err := w.writeSigner(scratch); err != nil {
+		return ports.SourceSummary{}, fmt.Errorf("provenance: name the signer in the scratch: %w", err)
 	}
 	if w.RemoteURL != "" {
 		if err := git("config", "remote.origin.url", w.RemoteURL); err != nil {
 			return ports.SourceSummary{}, fmt.Errorf("provenance: name the remote in the scratch: %w", err)
 		}
 	}
-	// With keys pinned, kiln verifies the note before it is summarised. A
-	// box with none still carries the summary, as before: warden reports the
-	// note's trust in the predicate, and a verifier checks warden's signature
-	// against the gate key it pins. The binding to the exact note stands
-	// either way.
+	// With keys pinned, kiln verifies the note before it is summarised, and
+	// warden is handed them as its roster: the scratch has no .warden.yaml
+	// for it to read one from. A box with none still carries a summary, of
+	// an exact but unverified note: warden reports it passed and gated
+	// (signed, if it is), never trusted. The binding to the exact note
+	// stands either way.
 	args := []string{"attest", "--commit", sha, "--predicate", "vsa", "--sign"}
 	if len(w.TrustedKeys) > 0 {
 		if v := w.verifyIn(ctx, scratch, sha); !v.Skip() {
@@ -303,6 +317,17 @@ func (w *Warden) SourceAttestation(ctx context.Context, repoDir, sha, ref, note 
 		return ports.SourceSummary{}, fmt.Errorf("provenance: read back the attested note: %w", err)
 	}
 	return ports.SourceSummary{VSA: []byte(body), Note: read.Output()}, nil
+}
+
+// writeSigner gives warden, in dir, the signer the box names: a
+// .warden.yaml with only a signing section for an SSH signer, nothing for
+// warden's own key.
+func (w *Warden) writeSigner(dir string) error {
+	if !strings.EqualFold(w.Signer, "ssh") {
+		return nil
+	}
+	cfg := "signing:\n  signer: ssh\n  ssh_key: " + strconv.Quote(w.SSHKey) + "\n"
+	return os.WriteFile(filepath.Join(dir, ".warden.yaml"), []byte(cfg), 0o600)
 }
 
 func shortSHA(sha string) string {

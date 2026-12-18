@@ -17,6 +17,8 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/github"
 	"go.klarlabs.de/kiln/internal/infrastructure/provenance"
 
+	"gopkg.in/yaml.v3"
+
 	"go.klarlabs.de/kiln/internal/boot"
 	"go.klarlabs.de/kiln/internal/domain/config"
 	"go.klarlabs.de/kiln/internal/domain/run"
@@ -127,6 +129,7 @@ func (r *doctorReport) collect(ctx context.Context, deps *boot.Deps, sha, ref st
 		r.ok("github repository %s", deps.Repo)
 	}
 	r.checkRemotePin(ctx, deps)
+	r.checkSummarySigner(deps)
 	r.checkGitFilters(ctx, deps)
 	r.ok("run ledger %s", deps.Store.Path())
 
@@ -939,4 +942,30 @@ func (r *doctorReport) checkGitFilters(ctx context.Context, deps *boot.Deps) {
 		r.warn("this repository stores files in Git LFS, but KILN_GIT_FILTERS does not allow lfs: " +
 			"checkouts hold pointer files and builds are made from them; set KILN_GIT_FILTERS=lfs and reinstall the box")
 	}
+}
+
+// checkSummarySigner warns when the box checkout's gate signs with an SSH key
+// and the box names no SSH signer for the source summary (#242): warden
+// attests the summary in a scratch with no .warden.yaml of the repository's,
+// so it signs with its own key, which a consumer pinning the SSH key rejects.
+// The checkout is read only to say so; it never names the signer.
+func (r *doctorReport) checkSummarySigner(deps *boot.Deps) {
+	raw, err := os.ReadFile(filepath.Join(deps.Dir, ".warden.yaml")) //nolint:gosec // the box checkout's own config, read to warn
+	if err != nil {
+		return
+	}
+	var cfg struct {
+		Signing struct {
+			Signer string `yaml:"signer"`
+		} `yaml:"signing"`
+	}
+	if yaml.Unmarshal(raw, &cfg) != nil || !strings.EqualFold(cfg.Signing.Signer, "ssh") {
+		return
+	}
+	if !strings.EqualFold(deps.Env.WardenSigner, "ssh") {
+		r.warn("the gate signs with an SSH key (.warden.yaml), but source summaries are signed with warden's own " +
+			"key: set KILN_WARDEN_SIGNER=ssh and KILN_WARDEN_SSH_KEY to that key, and reinstall the box")
+		return
+	}
+	r.ok("source summaries are signed with the SSH key %s, as the gate signs", deps.Env.WardenSSHKey)
 }

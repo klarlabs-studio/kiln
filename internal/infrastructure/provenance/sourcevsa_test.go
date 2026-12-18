@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -17,6 +18,8 @@ import (
 type wardenSummarising struct {
 	attested   int
 	attestArgs []string
+	// config is the .warden.yaml warden would read where attest ran.
+	config string
 }
 
 func (w *wardenSummarising) LookPath(name string) (string, error) { return name, nil }
@@ -46,6 +49,9 @@ func (w *wardenSummarising) Run(ctx context.Context, c execx.Cmd) (execx.Result,
 	case "attest":
 		w.attested++
 		w.attestArgs = c.Args
+		if raw, err := os.ReadFile(filepath.Join(c.Dir, ".warden.yaml")); err == nil { //nolint:gosec // test
+			w.config = string(raw)
+		}
 		body, _ := json.Marshal(map[string]string{
 			"note":   note,
 			"refs":   git("for-each-ref", "--points-at", commit, "--format=%(refname)"),
@@ -96,9 +102,9 @@ func TestASourceSummaryIsOfTheNoteItWasAskedFor(t *testing.T) {
 	}
 }
 
-// Nothing is summarised that does not verify as that exact object: an
-// unsigned note, another note's bytes under its id, a prefix of an id, or
-// any note with no pinned key. warden attest is never asked.
+// With keys pinned, nothing is summarised that does not verify as that exact
+// object: an unsigned note, another note's bytes under its id, or a prefix of
+// an id. warden attest is never asked.
 func TestASourceSummaryRefusesANoteThatDoesNotVerifyAsItself(t *testing.T) {
 	_, box, sha := noteFixture(t)
 	box.Git("notes", "--ref=warden", "add", "-m", "signed: a trusted note", sha)
@@ -154,5 +160,38 @@ func TestWithoutAPinnedKeyTheSummaryIsStillOfTheExactNote(t *testing.T) {
 		if a == "--key" {
 			t.Errorf("warden attest was handed a --key with none pinned: %q", runner.attestArgs)
 		}
+	}
+}
+
+// Review of #246, 1(b): warden reads its signer from the .warden.yaml where it
+// runs, and the scratch has none, so a box whose gate signs with an SSH key
+// had its summary signed with warden's own key, which a consumer pinning the
+// SSH key rejects. The signer comes from kiln's own configuration
+// (KILN_WARDEN_SIGNER, KILN_WARDEN_SSH_KEY), never from a checkout.
+func TestTheSummaryIsSignedWithTheSignerTheBoxNames(t *testing.T) {
+	_, box, sha := noteFixture(t)
+	box.Git("notes", "--ref=warden", "add", "-m", "signed: a note", sha)
+	note := box.Git("notes", "--ref=warden", "list", sha)
+
+	runner := &wardenSummarising{}
+	w := NewWarden(runner, "warden", []string{"trusted-key"})
+	w.Signer, w.SSHKey = "ssh", "/keys/gate signing key"
+	if _, err := w.SourceAttestation(t.Context(), box.Dir, sha, "refs/heads/main", note); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(runner.config, "signer: ssh") || !strings.Contains(runner.config, `ssh_key: "/keys/gate signing key"`) {
+		t.Errorf("warden read %q, want the box's ssh signer", runner.config)
+	}
+	if !strings.Contains(strings.Join(runner.attestArgs, " "), "--key trusted-key") {
+		t.Errorf("attest args %q: want the pinned roster", runner.attestArgs)
+	}
+
+	runner = &wardenSummarising{}
+	w = NewWarden(runner, "warden", []string{"trusted-key"})
+	if _, err := w.SourceAttestation(t.Context(), box.Dir, sha, "refs/heads/main", note); err != nil {
+		t.Fatal(err)
+	}
+	if runner.config != "" {
+		t.Errorf("warden read %q with no signer named: want its own key, as before", runner.config)
 	}
 }

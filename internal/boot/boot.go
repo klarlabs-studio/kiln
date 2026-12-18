@@ -223,6 +223,8 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 	// The source summary names the repository by the pinned URL, never the
 	// clone's (#242, #220).
 	wardenProvenance.RemoteURL = deps.Remote.URL
+	wardenProvenance.Signer, wardenProvenance.SSHKey = env.WardenSigner, env.WardenSSHKey
+	wardenProvenance.Log = log
 
 	prover := buildProver(env, runner)
 	prover.Filters = deps.Checkout
