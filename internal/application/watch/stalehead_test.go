@@ -3,6 +3,7 @@ package watch
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -116,5 +117,95 @@ func TestAPullRequestHeadThatMovesDuringItsRunCancelsIt(t *testing.T) {
 		if r.SHA == pr && (r.Cause != run.CauseSuperseded || r.Phase != run.PhaseFailed) {
 			t.Errorf("the cancelled run is recorded as %s/%s, want failed/superseded", r.Phase, r.Cause)
 		}
+	}
+}
+
+// moveMain pushes a commit to the remote's main that the clone has not
+// fetched.
+func moveMain(t *testing.T, f *fixture) {
+	t.Helper()
+	f.upstream.Commit("main moves again", "later.txt", "three\n")
+}
+
+// Review of #247, 1: the head check asked for the whole branch listing,
+// which fails while the remote's main is a commit the clone has not
+// fetched: after any push to main the checks failed open, and a stale pull
+// request head was built exactly when it moved. Only the pull request's own
+// ref is asked, which needs no local commit.
+func TestAHeadThatMovedIsSeenWhileMainMovesToo(t *testing.T) {
+	f, pr := staleFixture(t)
+	f.watcher.Admission.Slots = &fakeSlots{free: 1}
+	var proved []string
+	eng := *f.watcher.Engine
+	eng.Prover = ports.ProveFunc(func(_ context.Context, req ports.ProveRequest) error {
+		proved = append(proved, req.SHA)
+		if len(proved) == 1 {
+			moveMain(t, f)
+			movePull(t, f)
+		}
+		return nil
+	})
+	f.watcher.Engine = &eng
+
+	res, err := f.watcher.Once(t.Context(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sha := range proved {
+		if sha == pr {
+			t.Fatalf("built a stale pull request head: main moved, and the check failed open")
+		}
+	}
+	if len(res.Superseded) != 1 {
+		t.Errorf("superseded %d, executed %d; want the stale head superseded", len(res.Superseded), len(res.Executed))
+	}
+}
+
+// Review of #247, 2 and 3: a run is relabelled superseded only when the head
+// check actually cancelled it. A run that finished (passed, its note maybe
+// on the remote) as the check fired keeps its record; and a run whose error
+// is the git or tool guard's tamper finding is never relabelled, or a pull
+// request author could hide tampering by pushing again.
+func TestOnlyARunTheHeadCheckCancelledIsRelabelled(t *testing.T) {
+	for name, tc := range map[string]struct {
+		result  error
+		wantErr error
+	}{
+		"a run that passed as the head moved": {nil, nil},
+		"a run the git guard caught":          {ports.ErrGitTampered, ports.ErrGitTampered},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, pr := staleFixture(t)
+			f.watcher.Admission.Slots = &fakeSlots{free: 1}
+			f.watcher.HeadCheck = 10 * time.Millisecond
+			eng := *f.watcher.Engine
+			eng.Prover = ports.ProveFunc(func(ctx context.Context, req ports.ProveRequest) error {
+				if req.SHA != pr {
+					return nil
+				}
+				movePull(t, f)
+				// Let the head check fire and cancel while the run is
+				// finishing; the run ignores the cancellation.
+				time.Sleep(100 * time.Millisecond)
+				return tc.result
+			})
+			f.watcher.Engine = &eng
+
+			if _, err := f.watcher.Once(t.Context(), false); err != nil {
+				t.Fatal(err)
+			}
+			runs, _ := f.store.List()
+			for _, r := range runs {
+				if r.SHA != pr {
+					continue
+				}
+				if r.Cause == run.CauseSuperseded {
+					t.Errorf("relabelled superseded: phase %s, error %q", r.Phase, r.Error)
+				}
+				if tc.wantErr != nil && !strings.Contains(r.Error, tc.wantErr.Error()) {
+					t.Errorf("error %q lost the tamper finding %q", r.Error, tc.wantErr)
+				}
+			}
+		})
 	}
 }

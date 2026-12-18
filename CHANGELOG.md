@@ -208,7 +208,13 @@ All notable changes to kiln are documented here. The format follows
   slot straight back when the head moved; while it runs, it asks every
   minute and a head that moved cancels the run. The run is recorded as
   `superseded`, not as the commit's failure, and backs nothing off; the new
-  head is built on the next tick. Branch and tag builds are not cancelled.
+  head is built on the next tick, and the old commit's checks are completed
+  even though its run was cancelled. Only a run the check actually cancelled
+  is relabelled: one that finished as the head moved keeps its record, and
+  a run the git or tool guard caught keeps its tamper finding. The check asks
+  the remote for the pull request's own ref, so it works while the remote's
+  main is ahead of the last fetch; a remote that cannot be asked, or has no
+  such ref, does not stop the build. Branch and tag builds are not cancelled.
 - **A trusted vendor's notarized self-update no longer stops every box
   (#224).** Claude Code, Docker Desktop and Ollama updated themselves during
   untrusted runs on 2026-12-16 and 17, and each time every box refused

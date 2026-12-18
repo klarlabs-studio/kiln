@@ -523,18 +523,22 @@ func (w *Watcher) headMoved(ctx context.Context, job Job) (string, bool) {
 	if job.Event != isolation.EventPullRequest || w.Git == nil {
 		return "", false
 	}
-	refs, err := w.Git.RemoteRefs(ctx, w.Dir, w.remote(), w.branch(), false, true)
+	// Only the pull request's own ref: the branch listing needs the
+	// remote's branch commit in the clone, and fails whenever main moved
+	// since the last fetch, which is when heads move most.
+	head, found, err := w.Git.RemoteTip(ctx, w.remote(), job.Ref)
 	if err != nil {
 		w.logger().Debug("could not ask whether a pull request's head moved", "ref", job.Ref, "err", err)
 		return "", false
 	}
-	for _, r := range refs.Pulls {
-		if r.Name == job.Ref {
-			return r.SHA, r.SHA != job.SHA
-		}
+	if !found {
+		// A pull request's head ref outlives the pull request, so a missing
+		// one is the remote's oddity, not a newer head: build, as when the
+		// remote cannot be asked.
+		w.logger().Debug("the remote has no ref for this pull request's head; building it", "ref", job.Ref)
+		return "", false
 	}
-	// The remote no longer has the ref at all: nothing asks for this head.
-	return "", true
+	return head, head != job.SHA
 }
 
 // executeWatched builds one job; a pull request job's head is asked about
@@ -576,7 +580,7 @@ func (w *Watcher) executeWatched(ctx context.Context, job Job, queued time.Durat
 	outcome := w.execute(runCtx, job, queued)
 	close(done)
 	<-watched
-	if !errors.Is(context.Cause(runCtx), errHeadMoved) || ctx.Err() != nil {
+	if !w.cancelledForHead(ctx, runCtx, outcome) {
 		return outcome, false
 	}
 	if r := outcome.Run; r != nil {
@@ -587,6 +591,28 @@ func (w *Watcher) executeWatched(ctx context.Context, job Job, queued time.Durat
 		}
 	}
 	return outcome, true
+}
+
+// cancelledForHead reports that the head check's cancellation is what ended
+// the run (#247 review). A check that fires as the run finishes cancels a
+// context nobody reads any more: a run that passed keeps its record. And a
+// run the git or tool guard caught keeps its tamper finding whatever else
+// happened, or an author could hide tampering by pushing again.
+func (w *Watcher) cancelledForHead(ctx, runCtx context.Context, outcome Outcome) bool {
+	if ctx.Err() != nil || !errors.Is(context.Cause(runCtx), errHeadMoved) {
+		return false
+	}
+	r := outcome.Run
+	if r != nil && r.Phase != run.PhaseFailed {
+		return false
+	}
+	if errors.Is(outcome.Err, ports.ErrGitTampered) || errors.Is(outcome.Err, ports.ErrToolTampered) {
+		return false
+	}
+	if r != nil && (strings.Contains(r.Error, ports.ErrGitTampered.Error()) || strings.Contains(r.Error, ports.ErrToolTampered.Error())) {
+		return false
+	}
+	return errors.Is(outcome.Err, context.Canceled) || errors.Is(outcome.Err, errHeadMoved)
 }
 
 // execute builds one job.
