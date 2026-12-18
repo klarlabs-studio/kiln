@@ -14,7 +14,10 @@ import (
 // passes a note that says it is signed, and `attest` prints what it read
 // in the directory it runs in, as warden would build its VSA from: the note
 // for --commit, the refs pointing at the commit and the origin's URL.
-type wardenSummarising struct{ attested int }
+type wardenSummarising struct {
+	attested   int
+	attestArgs []string
+}
 
 func (w *wardenSummarising) LookPath(name string) (string, error) { return name, nil }
 
@@ -42,6 +45,7 @@ func (w *wardenSummarising) Run(ctx context.Context, c execx.Cmd) (execx.Result,
 		return execx.Result{}, &execx.ExitError{Code: 1}
 	case "attest":
 		w.attested++
+		w.attestArgs = c.Args
 		body, _ := json.Marshal(map[string]string{
 			"note":   note,
 			"refs":   git("for-each-ref", "--points-at", commit, "--format=%(refname)"),
@@ -109,9 +113,6 @@ func TestASourceSummaryRefusesANoteThatDoesNotVerifyAsItself(t *testing.T) {
 			t.Errorf("%s: summarised", name)
 		}
 	}
-	if _, err := NewWarden(runner, "warden", nil).SourceAttestation(t.Context(), box.Dir, sha, "refs/heads/main", signed); err == nil {
-		t.Error("summarised with no pinned key")
-	}
 
 	body, err := os.ReadFile(looseObject(box.Dir, signed))
 	if err != nil {
@@ -128,5 +129,30 @@ func TestASourceSummaryRefusesANoteThatDoesNotVerifyAsItself(t *testing.T) {
 	}
 	if runner.attested != 0 {
 		t.Errorf("warden attest ran %d times", runner.attested)
+	}
+}
+
+// A box with no pinned key still carries a summary, as it did before #242:
+// warden reports the note's trust in the predicate, and a verifier checks
+// warden's signature against the gate key it pins. It is the summary of the
+// exact note asked for all the same, whatever the box's ref says.
+func TestWithoutAPinnedKeyTheSummaryIsStillOfTheExactNote(t *testing.T) {
+	_, box, sha := noteFixture(t)
+	box.Git("notes", "--ref=warden", "add", "-m", "unsigned: the note this run's gate wrote", sha)
+	stood := box.Git("notes", "--ref=warden", "list", sha)
+	box.Git("notes", "--ref=warden", "add", "-f", "-m", "signed: another note", sha)
+
+	runner := &wardenSummarising{}
+	sum, err := NewWarden(runner, "warden", nil).SourceAttestation(t.Context(), box.Dir, sha, "refs/heads/main", stood)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := summaryOf(t, sum.VSA)["note"]; got != "unsigned: the note this run's gate wrote" || sum.Note != stood {
+		t.Errorf("summarised %q (read back %s), want the note asked for", got, sum.Note)
+	}
+	for _, a := range runner.attestArgs {
+		if a == "--key" {
+			t.Errorf("warden attest was handed a --key with none pinned: %q", runner.attestArgs)
+		}
 	}
 }

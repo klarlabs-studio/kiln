@@ -233,7 +233,7 @@ const VSAPredicateType = "https://slsa.dev/verification_summary/v1"
 // process it left behind, can point that ref at another signed note for the
 // commit in between (#242). So warden attests in the scratch repository
 // VerifyNote stages that one object in (re-hashed: its id must be note), after
-// that object verifies there as signed by a pinned key. The scratch names the
+// that object verifies there as signed by a pinned key, when keys are pinned. The scratch names the
 // run's ref, which kiln checked against the remote, and the pinned remote URL
 // as its origin; nothing of the box's own refs or configuration. The note is
 // read back afterwards and returned with the summary, so the caller can
@@ -243,9 +243,6 @@ const VSAPredicateType = "https://slsa.dev/verification_summary/v1"
 // publishable and its build provenance still stands, it simply travels
 // without the source half attached.
 func (w *Warden) SourceAttestation(ctx context.Context, repoDir, sha, ref, note string) (ports.SourceSummary, error) {
-	if len(w.TrustedKeys) == 0 {
-		return ports.SourceSummary{}, errors.New("provenance: no KILN_TRUSTED_KEYS pinned: no note can be verified to summarise")
-	}
 	if strings.TrimSpace(sha) == "" || !isFullSHA(note) {
 		return ports.SourceSummary{}, fmt.Errorf("provenance: %q is not a full note object id for %s", note, shortSHA(sha))
 	}
@@ -272,8 +269,17 @@ func (w *Warden) SourceAttestation(ctx context.Context, repoDir, sha, ref, note 
 			return ports.SourceSummary{}, fmt.Errorf("provenance: name the remote in the scratch: %w", err)
 		}
 	}
-	if v := w.verifyIn(ctx, scratch, sha); !v.Skip() {
-		return ports.SourceSummary{}, fmt.Errorf("provenance: note %s does not verify: %s", shortSHA(note), v.Reason)
+	// With keys pinned, kiln verifies the note before it is summarised. A
+	// box with none still carries the summary, as before: warden reports the
+	// note's trust in the predicate, and a verifier checks warden's signature
+	// against the gate key it pins. The binding to the exact note stands
+	// either way.
+	args := []string{"attest", "--commit", sha, "--predicate", "vsa", "--sign"}
+	if len(w.TrustedKeys) > 0 {
+		if v := w.verifyIn(ctx, scratch, sha); !v.Skip() {
+			return ports.SourceSummary{}, fmt.Errorf("provenance: note %s does not verify: %s", shortSHA(note), v.Reason)
+		}
+		args = append(args, "--key", strings.Join(w.TrustedKeys, ","))
 	}
 	// --sign is what makes this worth carrying. Without it warden emits a bare
 	// statement that kiln would have to sign on warden's behalf, and a
@@ -282,7 +288,7 @@ func (w *Warden) SourceAttestation(ctx context.Context, repoDir, sha, ref, note 
 	// against warden's own public key.
 	res, err := w.Runner.Run(ctx, execx.Cmd{
 		Name: w.Binary,
-		Args: []string{"attest", "--commit", sha, "--predicate", "vsa", "--sign", "--key", strings.Join(w.TrustedKeys, ",")},
+		Args: args,
 		Dir:  scratch,
 	})
 	if err != nil {
