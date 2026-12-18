@@ -50,6 +50,13 @@ type Request struct {
 	// Queued is how long the request waited for a build slot and the
 	// machine's load before it reached the engine, for the run's Timing.
 	Queued time.Duration
+	// Discovered is when the caller first found this commit of this ref
+	// eligible to build, across deferrals; zero when it does not know (#192).
+	Discovered time.Time
+	// Admitted says the machine's admission let the request in; LoadWait and
+	// SlotWait then split Queued by what it waited for (#192).
+	Admitted           bool
+	LoadWait, SlotWait time.Duration
 }
 
 // SourceAttester produces the source gate's own attestation for a commit.
@@ -201,6 +208,13 @@ func (e *Engine) Execute(ctx context.Context, req Request) (*run.Run, error) {
 	r.Inputs = e.Inputs(req.Pipeline)
 	if req.Queued > 0 {
 		r.Timing = &run.Timing{Queue: req.Queued.Round(time.Second).String()}
+	}
+	if !req.Discovered.IsZero() {
+		timing(r).Discovered = req.Discovered.UTC().Format(time.RFC3339)
+	}
+	if req.Admitted {
+		timing(r).LoadWait = req.LoadWait.Round(time.Millisecond).String()
+		timing(r).SlotWait = req.SlotWait.Round(time.Millisecond).String()
 	}
 
 	if err := validate(req); err != nil {
