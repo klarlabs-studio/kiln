@@ -8,6 +8,23 @@ All notable changes to kiln are documented here. The format follows
 
 ### Added
 
+- **Merge-result proofs, opt-in per box (#208, ADR 0016).** A pull request
+  whose head was gated locally no longer pays a full gate on the box after
+  `gh pr update-branch`. With `equivalent` in `KILN_PROOF_KEY`
+  (`equivalent` or `tree,equivalent`), the trusted proof of the merge result
+  the operator gated with `warden run pre-push --merge-result origin/main`
+  stands in for the update-branch commit with the same tree and parents.
+  warden decides it (`verify --proof-key equivalent`, pinned keys only) and
+  kiln checks it again itself: the same tree and ordered parents read with
+  replace refs off, and a base parent on the watched branch as the remote
+  names it. The lent proof rests on one note object held by the box and the
+  remote, as a tree reuse does. Every refusal (drifted dependencies, a
+  commit-scoped step, another merge, an unpinned, tampered or unsigned note)
+  and a warden too old to know the key runs the gate, and is logged. Only for
+  a trusted head; a fork's run never borrows a proof. Needs a warden with
+  merge-result proofs (warden#448, not yet released); setting it on a box is
+  the owner's call.
+
 - **`kiln status --stats`: how long a commit takes to a verified result
   (#192).** The Throughput baseline (#190, step 1). Over `--window`
   (default 24h) it reports results, verified results per hour, p50 and p90

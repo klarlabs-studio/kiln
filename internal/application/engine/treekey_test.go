@@ -531,7 +531,7 @@ func TestALaterCandidateWhoseNoteChangesRunsTheGate(t *testing.T) {
 // The tree key's reason is bounded, however many candidates it tried.
 func TestTheTreeReasonIsBounded(t *testing.T) {
 	long := strings.Repeat("fingerprint differs: tools ", 2000)
-	got := withTreeReason(ports.ProvenanceResult{Reason: "no note"}, long)
+	got := withKeyReason(ports.ProvenanceResult{Reason: "no note"}, "tree key", long)
 	if len(got.Reason) > len("no note; tree key: ")+maxTreeReason {
 		t.Errorf("reason is %d bytes", len(got.Reason))
 	}

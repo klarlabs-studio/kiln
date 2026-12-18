@@ -89,6 +89,33 @@ type TreeProofs interface {
 	Verify(ctx context.Context, repoDir, sha, runner string, exclude []string) ProvenanceResult
 }
 
+// EquivalentProofs is the proof key `equivalent`: a box's opt-in
+// (KILN_PROOF_KEY=equivalent) to let a trusted proof of a merge result stand
+// for the commit a forge's update-branch made from the same head and base
+// (#208, kiln ADR 0016, warden ADR 0012). The two differ only in their own
+// metadata: same tree, same ordered parents [head, base].
+//
+// The engine asks it only for a run whose head is trusted, and only when the
+// commit's own note did not stand. A fork's run never borrows a proof.
+type EquivalentProofs interface {
+	// Verify asks warden whether a trusted proof of a commit with sha's
+	// tree and ordered parents covers sha, verified under the box's pinned
+	// keys alone. Skipped only when warden lends another commit's proof
+	// through the equivalent key, and then ProvenCommit names it. Anything
+	// else, a warden too old to know the key included, is a reprove whose
+	// reason says why.
+	//
+	// exclude names candidates the caller has ruled out (#216), as for
+	// TreeProofs.
+	Verify(ctx context.Context, repoDir, sha string, exclude []string) ProvenanceResult
+	// SameMerge is kiln's own check, apart from warden's: sha and proven
+	// have the same tree and the same two parents in order, read from git
+	// with replace refs off, and the base parent is an ancestor of branch
+	// as the remote itself names it now (#220). "" when all hold, otherwise
+	// why not. A question git or the remote cannot answer is a refusal.
+	SameMerge(ctx context.Context, repoDir, sha, proven, remote, branch string) string
+}
+
 // NoteVerifier verifies one exact note object for a commit: signed by a
 // trusted key, for exactly that commit, covering the full scope — what
 // ProvenanceVerifier asks of the box's note, asked of a note named by its

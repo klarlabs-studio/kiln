@@ -89,8 +89,9 @@ exactly that commit, wherever it ran.
    delta scans, agent review) stay valid, because both are identical.
 
 4. **Kiln's side.** It is the tree-key path with another verify:
-   - Opt-in per box, never per pipeline, like `KILN_PROOF_KEY=tree` (a value
-     such as `KILN_PROOF_KEY=tree,equivalent`, settled when warden ships).
+   - Opt-in per box, never per pipeline, like `KILN_PROOF_KEY=tree`. Settled
+     with warden#448: `KILN_PROOF_KEY` is `equivalent` or
+     `tree,equivalent` (a list; the tree key is asked first).
      Setting it on a live box needs the owner's go.
    - Only for a trusted head, and only when the commit's own note did not
      stand. A fork's run never uses it.

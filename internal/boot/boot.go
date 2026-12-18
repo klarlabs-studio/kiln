@@ -277,6 +277,14 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		log.Info("KILN_PROOF_KEY=tree: a trusted proof of an identical tree, policy, toolchain and runner "+
 			"stands in for the gate", "trusted_keys", len(env.TrustedKeys))
 	}
+	if env.EquivalentProofs() {
+		// Opt-in, per box, never per pipeline (#208, ADR 0016). The base
+		// parent is placed on the watched branch as the pinned remote names
+		// it, never the clone (#220).
+		deps.Engine.EquivalentProofs = provenance.NewEquivalent(runner, env.Warden, env.TrustedKeys, deps.Remote)
+		log.Info("KILN_PROOF_KEY=equivalent: a trusted proof of a merge result stands in for the gate "+
+			"of the update-branch commit with the same tree and parents", "trusted_keys", len(env.TrustedKeys))
+	}
 	wirePipelineSource(deps.Engine, env, runner, deps.Remote, opts.PipelinePath, log, deps.Dir)
 
 	// The engine does not know about Options.Output; surfaces attach it per
