@@ -44,6 +44,8 @@ type Docker struct {
 	// Tips is the watched remote as boot pinned it. A branch build moves
 	// :latest and the version tags only for its tip (#144, #220).
 	Tips remoteref.Remote
+	// Filters are the filter drivers its checkout may run (#238).
+	Filters worktree.Filters
 	// Docker and Cosign are the binary names, overridable for testing and for
 	// podman-compatible shims.
 	Docker string
@@ -120,7 +122,7 @@ func (d *Docker) Publish(ctx context.Context, req ports.PublishRequest) (ports.P
 	}
 
 	var result ports.PublishResult
-	err = worktree.With(ctx, d.Runner, req.RepoDir, req.SHA, func(dir string) error {
+	err = worktree.WithFiltered(ctx, d.Runner, req.RepoDir, req.SHA, d.Filters, func(dir string) error {
 		var inner error
 		result, inner = d.build(ctx, req, plan, dir)
 		return inner

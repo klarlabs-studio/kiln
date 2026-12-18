@@ -8,6 +8,20 @@ All notable changes to kiln are documented here. The format follows
 
 ### Added
 
+- **`kiln status --stats`: how long a commit takes to a verified result
+  (#192).** The Throughput baseline (#190, step 1). Over `--window`
+  (default 24h) it reports results, verified results per hour, p50 and p90
+  from the moment the box first found the commit eligible to its verified
+  result, runner minutes per result, retries, the inconclusive rate and
+  each outcome (passed, reused, failed, inconclusive, publish failed,
+  superseded, environment); `--box all` gives every installed box and the
+  machine, and `--json` the same as data. Attempts of one commit of one ref
+  are one result. Each run now records `timing.discovered`, kept across
+  deferrals in `.kiln/discovered.json`, and splits its queue time into
+  `load_wait` and `slot_wait`. Read-only: nothing about admission or the
+  gate changes. Older ledgers load: a run without `discovered` is measured
+  from its start less its queue time.
+
 - **Boxes can run as their own user (#227, ADR 0015).** `kiln box install
   --user _kiln` writes the privileged steps to move a box off your account
   as a script for you to copy where only root can write, review and run with
@@ -66,6 +80,26 @@ All notable changes to kiln are documented here. The format follows
 
 ### Security
 
+- **A checkout runs no filter driver the clone names (#238).** A filter
+  driver runs a command for every path whose attributes name it, and the
+  attribute can come from the trusted commit itself (`* filter=lfs`). A
+  process an untrusted gate left behind could write `filter.<name>.smudge`
+  into the clone's configuration after the git guard finished, and the next
+  trusted run's `git worktree add` ran it with secrets in reach. Checkouts
+  now add the worktree with `--no-checkout` and write its files through a git
+  directory of kiln's own that reads none of the clone's or the user's
+  configuration or attributes files: no driver runs, whatever its name, and
+  your global `core.autocrlf` or `~/.config/git/attributes` no longer change
+  the bytes a build is made of. **Git LFS:** an LFS path is now checked out
+  as its pointer file, which the run's log and `kiln doctor` warn about. A
+  box whose builds need the objects sets `KILN_GIT_FILTERS=lfs`: kiln then
+  runs the git-lfs it pinned at boot as one `filter-process` (watched by the
+  tool guard; boot refuses without one), asking the pinned remote, with no
+  kiln token, so a private repository's LFS objects cannot be fetched yet.
+  A blobless (partial) clone cannot be checked out this way. Residuals
+  (#237): a process a gate left behind can race the private directory, and
+  git that a trusted run's tools start later still reads the clone's
+  configuration.
 - **The repository a box acts for comes only from the operator's settings
   (#236).** Boot read it from the clone's `git remote get-url` at every
   start, and an untrusted run can rewrite the clone's remote URL, add an

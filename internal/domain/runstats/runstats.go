@@ -1,0 +1,166 @@
+// Package runstats summarises a ledger: how long a commit takes from the
+// moment a box found it eligible to its result, how many results the machine
+// verifies per hour, and what each costs in runner time (#192, #190 step 1).
+//
+// It is read-only arithmetic over run records. Attempts of one commit of one
+// ref are deduplicated into one result, its latest finished attempt's; a
+// result counts in the window its last attempt finished in.
+package runstats
+
+import (
+	"math"
+	"slices"
+	"time"
+
+	"go.klarlabs.de/kiln/internal/domain/run"
+)
+
+// Outcome classes one attempt.
+type Outcome string
+
+const (
+	// Passed is a gate that ran and passed.
+	Passed Outcome = "passed"
+	// Reused is a result that stood on an existing proof: the commit's own
+	// note, a tree-keyed reuse, or a republished note.
+	Reused Outcome = "reused"
+	// Failed is a commit its gate or a task rejected.
+	Failed Outcome = "failed"
+	// Inconclusive is a gate on an oversubscribed machine.
+	Inconclusive Outcome = "inconclusive"
+	// PublishFailed is a passing gate whose note did not reach the remote.
+	PublishFailed Outcome = "publish_failed"
+	// Superseded is a run cancelled because its head moved on.
+	Superseded Outcome = "superseded"
+	// Environment is any other failure of the box's.
+	Environment Outcome = "environment"
+)
+
+// OutcomeOf classes a finished attempt.
+func OutcomeOf(r *run.Run) Outcome {
+	if r.Phase == run.PhaseSucceeded {
+		if r.Skipped {
+			return Reused
+		}
+		return Passed
+	}
+	switch r.Cause {
+	case run.CauseCommit:
+		return Failed
+	case run.CauseProvenance:
+		return PublishFailed
+	case "superseded":
+		return Superseded
+	}
+	if r.Load != nil {
+		return Inconclusive
+	}
+	return Environment
+}
+
+// Verified reports whether an outcome is a result the commit can stand on.
+func (o Outcome) Verified() bool { return o == Passed || o == Reused }
+
+// Summary is a window's numbers.
+type Summary struct {
+	From, To time.Time
+	// Results are the deduplicated results whose last attempt finished in
+	// the window; Verified those that passed or were reused.
+	Results, Verified int
+	// PerHour is verified results per hour of the window.
+	PerHour float64
+	// P50 and P90 are the time from discovery to a verified result,
+	// nearest rank.
+	P50, P90 time.Duration
+	// RunnerMinutesPerResult is every attempt's run time, over the results.
+	RunnerMinutesPerResult float64
+	// Attempts are the runs behind the results; Retries those beyond each
+	// result's first.
+	Attempts, Retries int
+	// InconclusiveRate is the share of attempts that were inconclusive.
+	InconclusiveRate float64
+	// ByOutcome counts results by their outcome.
+	ByOutcome map[Outcome]int
+}
+
+type key struct{ repo, ref, sha string }
+
+// Summarize computes the window [from, to).
+func Summarize(runs []*run.Run, from, to time.Time) Summary {
+	s := Summary{From: from, To: to, ByOutcome: map[Outcome]int{}}
+	groups := map[key][]*run.Run{}
+	for _, r := range runs {
+		if r == nil || r.FinishedAt.IsZero() || (r.Phase != run.PhaseSucceeded && r.Phase != run.PhaseFailed) {
+			continue
+		}
+		k := key{r.Repo, r.Ref, r.SHA}
+		groups[k] = append(groups[k], r)
+	}
+	var toResult []time.Duration
+	var runner time.Duration
+	inconclusive := 0
+	for _, attempts := range groups {
+		slices.SortFunc(attempts, func(a, b *run.Run) int { return a.FinishedAt.Compare(b.FinishedAt) })
+		last := attempts[len(attempts)-1]
+		if last.FinishedAt.Before(from) || !last.FinishedAt.Before(to) {
+			continue
+		}
+		outcome := OutcomeOf(last)
+		s.Results++
+		s.ByOutcome[outcome]++
+		s.Attempts += len(attempts)
+		s.Retries += len(attempts) - 1
+		for _, a := range attempts {
+			runner += a.FinishedAt.Sub(a.StartedAt)
+			if OutcomeOf(a) == Inconclusive {
+				inconclusive++
+			}
+		}
+		if outcome.Verified() {
+			s.Verified++
+			toResult = append(toResult, last.FinishedAt.Sub(firstSeen(attempts)))
+		}
+	}
+	if hours := to.Sub(from).Hours(); hours > 0 {
+		s.PerHour = float64(s.Verified) / hours
+	}
+	if s.Results > 0 {
+		s.RunnerMinutesPerResult = runner.Minutes() / float64(s.Results)
+	}
+	if s.Attempts > 0 {
+		s.InconclusiveRate = float64(inconclusive) / float64(s.Attempts)
+	}
+	s.P50, s.P90 = percentile(toResult, 0.5), percentile(toResult, 0.9)
+	return s
+}
+
+// firstSeen is when the commit's first attempt was discovered eligible: the
+// recorded discovery, or, on a ledger without it, its start less its queue.
+func firstSeen(attempts []*run.Run) time.Time {
+	var first time.Time
+	for _, a := range attempts {
+		t := a.StartedAt
+		if a.Timing != nil {
+			if d, err := time.Parse(time.RFC3339, a.Timing.Discovered); err == nil {
+				t = d
+			} else if q, err := time.ParseDuration(a.Timing.Queue); err == nil {
+				t = t.Add(-q)
+			}
+		}
+		if first.IsZero() || t.Before(first) {
+			first = t
+		}
+	}
+	return first
+}
+
+// percentile is the nearest-rank percentile p of ds, zero for none.
+func percentile(ds []time.Duration, p float64) time.Duration {
+	if len(ds) == 0 {
+		return 0
+	}
+	sorted := slices.Clone(ds)
+	slices.Sort(sorted)
+	i := max(int(math.Ceil(p*float64(len(sorted))))-1, 0)
+	return sorted[i]
+}

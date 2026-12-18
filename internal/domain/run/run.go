@@ -162,9 +162,18 @@ type Load struct {
 // Timing is where a run's time went, as Go durations. A phase the run did
 // not reach is empty.
 type Timing struct {
+	// Discovered is when the box first found this commit of this ref
+	// eligible to build, across deferrals and earlier attempts, as RFC 3339:
+	// where the time to a result is measured from (#192). Empty on runs not
+	// discovered by a watch, and on older ledgers.
+	Discovered string `json:"discovered,omitempty"`
 	// Queue is the wait for a build slot and the machine's load before the
 	// run started.
 	Queue string `json:"queue,omitempty"`
+	// LoadWait and SlotWait split Queue: the time charged to the machine's
+	// load, and to a build slot and the builds ahead in line (#182, #192).
+	LoadWait string `json:"load_wait,omitempty"`
+	SlotWait string `json:"slot_wait,omitempty"`
 	// Gate is the gate itself.
 	Gate string `json:"gate,omitempty"`
 	// Publication is pushing the proof note and confirming it on the remote.

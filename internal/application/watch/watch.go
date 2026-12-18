@@ -283,6 +283,15 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 	// than each job sitting through the same bound behind the same machine.
 	full, loaded := false, false
 	docker := w.dockerProbe(ctx)
+	seen := discoveries{}
+	if !dryRun {
+		seen = loadDiscoveries(w.Dir)
+		defer func() {
+			if err := seen.save(w.Dir, w.now()); err != nil {
+				w.logger().Debug("could not record when jobs were discovered", "err", err)
+			}
+		}()
+	}
 	for _, job := range jobs {
 		verdict, wait := w.coverage(job)
 		if verdict == engine.Republish && !dryRun {
@@ -298,8 +307,13 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 			}
 			verdict, wait = engine.DecideGate(w.Store, job.SHA, job.Ref, w.now(), w.Engine.Inputs(w.Pipeline))
 		}
+		var discovered time.Time
+		if verdict == engine.Build && !dryRun {
+			discovered = seen.first(job, w.now())
+		}
 		switch {
 		case verdict == engine.Built:
+			delete(seen, discoveryKey(job))
 			result.Skipped = append(result.Skipped, job)
 			continue
 		case verdict == engine.Backoff || verdict == engine.Settled || verdict == engine.Stopped:
@@ -362,7 +376,7 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 			continue
 		}
 
-		outcome, superseded := w.executeWatched(ctx, job, time.Since(queued))
+		outcome, superseded := w.executeWatched(ctx, job, attempt{queued: time.Since(queued), discovered: discovered, slot: slot})
 		_ = slot.Release()
 		if superseded {
 			result.Superseded = append(result.Superseded, job)
@@ -545,9 +559,9 @@ func (w *Watcher) headMoved(ctx context.Context, job Job) (string, bool) {
 // every HeadCheck while it runs, and a head that moved on cancels the run
 // (#245). superseded reports that it did: the run is recorded as such, not as
 // the commit's failure, and the slot goes back at once.
-func (w *Watcher) executeWatched(ctx context.Context, job Job, queued time.Duration) (Outcome, bool) {
+func (w *Watcher) executeWatched(ctx context.Context, job Job, at attempt) (Outcome, bool) {
 	if job.Event != isolation.EventPullRequest {
-		return w.execute(ctx, job, queued), false
+		return w.execute(ctx, job, at), false
 	}
 	runCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -577,7 +591,7 @@ func (w *Watcher) executeWatched(ctx context.Context, job Job, queued time.Durat
 			}
 		}
 	}()
-	outcome := w.execute(runCtx, job, queued)
+	outcome := w.execute(runCtx, job, at)
 	close(done)
 	<-watched
 	if !w.cancelledForHead(ctx, runCtx, outcome) {
@@ -615,23 +629,37 @@ func (w *Watcher) cancelledForHead(ctx, runCtx context.Context, outcome Outcome)
 	return errors.Is(outcome.Err, context.Canceled) || errors.Is(outcome.Err, errHeadMoved)
 }
 
+// attempt is what the tick knows about a job's run before it starts: how
+// long it waited, when the job was first eligible, and the slot admission
+// handed it, which says what the wait was for (#192).
+type attempt struct {
+	queued     time.Duration
+	discovered time.Time
+	slot       ports.BuildSlot
+}
+
 // execute builds one job.
-func (w *Watcher) execute(ctx context.Context, job Job, queued time.Duration) Outcome {
+func (w *Watcher) execute(ctx context.Context, job Job, at attempt) Outcome {
 	log := w.logger()
 	log.Info("building", "ref", job.Ref, "sha", run.ShortSHA(job.SHA),
 		"event", job.Event.String(), "fork", job.Fork)
 
-	r, runErr := w.Engine.Execute(ctx, engine.Request{
-		SHA:      job.SHA,
-		Event:    job.Event,
-		Fork:     job.Fork,
-		Ref:      job.Ref,
-		Repo:     w.Repo,
-		Dir:      w.Dir,
-		Pipeline: w.Pipeline,
-		Output:   w.Output,
-		Queued:   queued,
-	})
+	req := engine.Request{
+		SHA:        job.SHA,
+		Event:      job.Event,
+		Fork:       job.Fork,
+		Ref:        job.Ref,
+		Repo:       w.Repo,
+		Dir:        w.Dir,
+		Pipeline:   w.Pipeline,
+		Output:     w.Output,
+		Queued:     at.queued,
+		Discovered: at.discovered,
+	}
+	if waits, ok := admission.WaitsOf(at.slot); ok {
+		req.Admitted, req.LoadWait, req.SlotWait = true, waits.Load, waits.Slot
+	}
+	r, runErr := w.Engine.Execute(ctx, req)
 	if runErr != nil {
 		log.Error("job failed", "ref", job.Ref, "sha", run.ShortSHA(job.SHA), "err", runErr)
 	}

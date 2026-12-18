@@ -220,6 +220,9 @@ type Env struct {
 	// (KILN_TOOLGUARD_VENDOR_TEAMS, separated by commas or spaces), as the
 	// operator wrote them. Empty, the default, lets none through (#224).
 	ToolGuardVendorTeams string
+	// GitFilters is KILN_GIT_FILTERS: the filter drivers a checkout may run
+	// (#238). Empty runs none; "lfs" runs kiln's pinned git-lfs.
+	GitFilters string
 	// MinFree is the free disk space below which a watch tick builds nothing
 	// (KILN_MIN_FREE_GB, in GiB). Zero disables the check.
 	//
@@ -278,6 +281,7 @@ func Load() Env {
 		SlotDir:              strings.TrimSpace(os.Getenv("KILN_SLOT_DIR")),
 		ToolGuardDir:         strings.TrimSpace(os.Getenv("KILN_TOOLGUARD_DIR")),
 		ToolGuardVendorTeams: strings.TrimSpace(os.Getenv("KILN_TOOLGUARD_VENDOR_TEAMS")),
+		GitFilters:           strings.TrimSpace(os.Getenv("KILN_GIT_FILTERS")),
 		MinFree:              gibibytes(os.Getenv("KILN_MIN_FREE_GB"), DefaultMinFreeGB),
 	}
 }
