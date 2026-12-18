@@ -218,9 +218,13 @@ func (r *doctorReport) checkBoxUsers(h boxHost) {
 	r.section("box users")
 	for _, unit := range agents {
 		dir, _ := unitWorkdir(unit)
+		leftovers := ""
+		if h.goos == "darwin" {
+			leftovers = ", and a process its run leaves outside its process group is not stopped (#237)"
+		}
 		r.warn("box %s: runs as you (%s), so every run it starts, a fork's included, has your HOME "+
-			"and can read ~/.kube, ~/.aws, ~/.ssh and your keychain — move it to its own user: "+
-			"kiln box install --user _kiln --dir %s (ADR 0015)", boxUnitName(unit), h.user, dir)
+			"and can read ~/.kube, ~/.aws, ~/.ssh and your keychain%s — move it to its own user: "+
+			"kiln box install --user _kiln --dir %s (ADR 0015)", boxUnitName(unit), h.user, leftovers, dir)
 	}
 	asBoxUser := false
 	for _, unit := range daemons {

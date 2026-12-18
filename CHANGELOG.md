@@ -293,6 +293,17 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **A process an untrusted run leaves outside its process group no longer
+  outlives the run on a macOS box with its own user (#237).** A step that
+  called `setsid()` escaped the group kill and could rewrite the clone after
+  the git and tool guards compared. Before they compare, kiln now stops every
+  process of the box user that started during the run and hangs off launchd
+  rather than kiln or anything older, and lists again until none remain. A
+  sweep that cannot prove that, or a kiln that died mid-run, keeps trusted
+  runs out until a later sweep does. A box running as the operator cannot
+  tell the run's processes from the operator's, so it does not sweep; its
+  runs and `kiln doctor` say so. Linux is covered by Landlock.
+
 - **A pull request head that keeps failing waits behind fresh work (#203).**
   A head whose runs failed for the box's reasons (a timeout, an
   oversubscribed or inconclusive gate) was re-proved hourly at the priority

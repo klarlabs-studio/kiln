@@ -149,6 +149,36 @@ fork wrote into the clone never runs, not even in a later trusted run that has
 the operator's secrets. One consequence: git hooks do not run inside kiln's
 runs at all.
 
+### What a run leaves running (#237)
+
+Every command kiln starts runs in its own process group, which is killed when
+the command ends. A process that calls `setsid()` or `setpgid()` leaves the
+group, so that kill never reaches it, and it could rewrite the clone or plant
+a tool after the guards compared.
+
+- **macOS, box with its own user (ADR 0015):** after each run without
+  secrets, and before the git and tool guards compare, kiln stops every
+  process of the box user that started during the run and hangs off launchd
+  rather than kiln or anything older (another box's kiln, the box user's
+  docker VM). Each round stops them all (SIGSTOP), kills them, and lists
+  again, until a listing shows none. A record kept from the run's start
+  until then makes every trusted run sweep again first, and refuse to start
+  while anything remains: a respawning job, or a kiln that died mid-run.
+- **macOS, box running as the operator:** a sweep by uid would stop the
+  operator's own processes, so none is made. Each such run says so, and
+  `kiln doctor` names the fix: move the box to its own user.
+- **Linux:** Landlock keeps a run without secrets off `.git` and `PATH`, and
+  every descendant keeps that domain, so a leftover cannot do this harm.
+
+Nothing a process cannot shed marks it as the run's on macOS: kqueue's
+`NOTE_TRACK` is unsupported, and an unprivileged process cannot start an
+audit session. The uid is the boundary. **Residuals:** the record lives in
+the box user's cache, so a run can delete it and kill kiln to skip the
+re-sweep; a long-lived process another box's trusted run started detached
+during this run is stopped too (it is not told apart from a leftover); a job
+started through the box user's launchd domain is respawned and refused, not
+removed.
+
 ## Fail closed on "I don't know"
 
 Kiln asks GitHub whether a pull request head lives in the same repository.
