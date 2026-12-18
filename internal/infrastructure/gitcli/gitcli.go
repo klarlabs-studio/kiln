@@ -52,10 +52,6 @@ func (g *Git) Fetch(ctx context.Context, dir, remote string, refspecs ...string)
 	return nil
 }
 
-// RemoteRefs asks the pinned remote once for the branch, and for its tags
-// and pull request heads when asked (#220). The branch's commit must be in
-// the clone, which the fetch brought; a tag whose commit is not is left for
-// a later tick.
 // RemoteTip implements ports.Git: one ref, asked of the pinned remote.
 func (g *Git) RemoteTip(ctx context.Context, remote, ref string) (string, bool, error) {
 	sha, found, err := g.Remote.Tip(ctx, remote, ref)
@@ -65,6 +61,10 @@ func (g *Git) RemoteTip(ctx context.Context, remote, ref string) (string, bool, 
 	return sha, found, nil
 }
 
+// RemoteRefs asks the pinned remote once for the branch, and for its tags
+// and pull request heads when asked (#220). The branch's commit must be in
+// the clone, which the fetch brought; a tag whose commit is not is left for
+// a later tick.
 func (g *Git) RemoteRefs(ctx context.Context, dir, remote, branch string, tags, pulls bool) (ports.RemoteRefs, error) {
 	head := "refs/heads/" + branch
 	patterns := []string{head}

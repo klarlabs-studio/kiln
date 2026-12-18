@@ -976,11 +976,6 @@ func (e *Engine) publisherFor(a config.Artifact) ports.Publisher {
 	}
 }
 
-// report performs a best-effort Checks call.
-//
-// A run that built and signed a correct artifact must not be recorded as
-// failed because GitHub was unreachable while Kiln tried to say so. The
-// artifact is the deliverable; the Check is the announcement.
 // completeTimeout bounds a check's completion once the run's own context is
 // gone.
 const completeTimeout = 30 * time.Second
@@ -994,6 +989,11 @@ func (e *Engine) complete(ctx context.Context, name, sha string, c ports.Conclus
 	return e.Checks.Complete(ctx, name, sha, c, title, summary)
 }
 
+// report performs a best-effort Checks call.
+//
+// A run that built and signed a correct artifact must not be recorded as
+// failed because GitHub was unreachable while Kiln tried to say so. The
+// artifact is the deliverable; the Check is the announcement.
 func (e *Engine) report(ctx context.Context, fn func() error, log ports.Logger, name string) {
 	if err := fn(); err != nil {
 		log.Warn("could not report to github", "check", name, "err", err)

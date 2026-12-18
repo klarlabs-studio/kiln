@@ -209,3 +209,39 @@ func TestOnlyARunTheHeadCheckCancelledIsRelabelled(t *testing.T) {
 		})
 	}
 }
+
+// Review of #247 (second round): the tamper guard, branch by branch. A run
+// cancelled for a moved head that the git or tool guard also caught keeps
+// its finding, whether the finding is in the error the engine returned
+// (joined with the cancellation) or only in the run's recorded error.
+func TestATamperFindingIsNeverRelabelledSuperseded(t *testing.T) {
+	moved, cancel := context.WithCancelCause(context.Background())
+	cancel(errHeadMoved)
+	w := &Watcher{}
+	failed := func(msg string) *run.Run { return &run.Run{Phase: run.PhaseFailed, Error: msg} }
+
+	for name, tc := range map[string]struct {
+		outcome Outcome
+		relabel bool
+	}{
+		"cancelled and git-tampered, in the error": {
+			Outcome{Run: failed(""), Err: errors.Join(context.Canceled, ports.ErrGitTampered)}, false,
+		},
+		"cancelled and tool-tampered, in the error": {
+			Outcome{Run: failed(""), Err: errors.Join(context.Canceled, ports.ErrToolTampered)}, false,
+		},
+		"cancelled, git-tampered only in the run's record": {
+			Outcome{Run: failed("checkout: " + ports.ErrGitTampered.Error()), Err: context.Canceled}, false,
+		},
+		"cancelled, tool-tampered only in the run's record": {
+			Outcome{Run: failed("gate: " + ports.ErrToolTampered.Error()), Err: context.Canceled}, false,
+		},
+		"cancelled, nothing else": {
+			Outcome{Run: failed("context canceled"), Err: context.Canceled}, true,
+		},
+	} {
+		if got := w.cancelledForHead(t.Context(), moved, tc.outcome); got != tc.relabel {
+			t.Errorf("%s: relabelled %v, want %v", name, got, tc.relabel)
+		}
+	}
+}
