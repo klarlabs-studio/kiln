@@ -58,6 +58,8 @@ func newServerAt(t *testing.T, repo *gittest.Repo) *Server {
 	env.GoCache = ""
 	// The tool guard's records outlive a run (#167); never in the real cache.
 	env.ToolGuardDir = t.TempDir()
+	// Nor the machine's build line (#196): each server waits in its own.
+	env.SlotDir = t.TempDir()
 	// readyz reports 503 when the gate is missing, which is correct behaviour
 	// and a poor thing to leave depending on the developer's PATH: with a real
 	// warden installed the probe test passes locally and fails on a runner.

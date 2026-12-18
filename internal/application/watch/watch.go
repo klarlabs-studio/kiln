@@ -179,6 +179,10 @@ type Result struct {
 	// place of while they waited. Not built and not recorded: only the
 	// current head of a ref is worth a slot.
 	Superseded []Job
+	// Busy says the machine had no slot, or too high a load, for a job this
+	// tick. A job deferred because docker is not answering does not make it
+	// busy: that says nothing about the machine's slots (#250 review).
+	Busy bool `json:"-"`
 }
 
 // Queued is a deferred job holding a place in the machine's line.
@@ -253,12 +257,6 @@ func (w *Watcher) Once(ctx context.Context, dryRun bool) (Result, error) {
 		return Result{}, err
 	}
 
-	// After the fetch, so a scheduled task runs against the head that exists
-	// now rather than whatever was last pulled.
-	if !dryRun {
-		w.runScheduled(ctx, remote)
-	}
-
 	jobs, err := w.discover(ctx, remote, pulls)
 	if err != nil {
 		return Result{}, err
@@ -271,7 +269,14 @@ func (w *Watcher) Once(ctx context.Context, dryRun bool) (Result, error) {
 	}
 	jobs = w.dropSuperseded(jobs, all, base)
 
-	return w.runJobs(ctx, jobs, dryRun)
+	result, err := w.runJobs(ctx, jobs, dryRun)
+	// After the jobs, against the head this tick fetched: discovery and the
+	// tick's builds never wait behind a scheduled task, which waits in the
+	// machine's line like them (#196).
+	if !dryRun && err == nil {
+		w.runScheduled(ctx, remote, result.Busy)
+	}
+	return result, err
 }
 
 // runJobs filters the discovered jobs against the ledger and builds the rest,
@@ -391,6 +396,7 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 			return result, ctx.Err()
 		}
 	}
+	result.Busy = full || loaded
 	return result, nil
 }
 
@@ -1161,7 +1167,14 @@ func (w *Watcher) now() time.Time {
 // Never fatal to the tick. A remediation job that cannot run is a problem, but
 // stopping the watcher from discovering and building commits because of it
 // would turn a broken errand into a stopped pipeline.
-func (w *Watcher) runScheduled(ctx context.Context, remote ports.RemoteRefs) {
+//
+// The tasks take a place in the machine's line, behind every build
+// (ports.PriorityBackground), and run holding a build slot, as a build does:
+// a nightly full build or scan used to compete with whatever held the slot
+// (#196). A machine that has no slot for them within the wait, or that this
+// tick already found busy, defers them to the next tick, keeping their place;
+// they are marked as fired only once they start.
+func (w *Watcher) runScheduled(ctx context.Context, remote ports.RemoteRefs, busy bool) {
 	log := w.logger()
 	if w.Schedule == nil {
 		return
@@ -1187,6 +1200,24 @@ func (w *Watcher) runScheduled(ctx context.Context, remote ports.RemoteRefs) {
 	}
 
 	head := w.branchJob(remote)
+	entry := w.scheduleEntry(ctx, head)
+	if busy {
+		if _, err := w.gate().Reserve(ctx, entry); err != nil {
+			log.Debug("could not keep the scheduled tasks' place in line", "err", err)
+		}
+		log.Info("deferring scheduled tasks to the next tick: the machine is busy", "count", len(fire))
+		return
+	}
+	slot, err := w.gate().Admit(ctx, entry, "scheduled", len(fire))
+	switch {
+	case errors.Is(err, ports.ErrNoBuildSlot), errors.Is(err, ports.ErrMachineLoaded), errors.Is(err, ports.ErrSuperseded):
+		log.Info("deferring scheduled tasks to the next tick", "count", len(fire), "busy", err)
+		return
+	case err != nil:
+		log.Warn("scheduled tasks not admitted", "err", err)
+		return
+	}
+	defer func() { _ = slot.Release() }()
 
 	// Marked as fired before running, not after. A task that takes down the
 	// process would otherwise re-fire on every restart until it stopped doing
@@ -1206,6 +1237,19 @@ func (w *Watcher) runScheduled(ctx context.Context, remote ports.RemoteRefs) {
 	}, fire); err != nil {
 		log.Error("scheduled tasks failed", "err", err)
 	}
+}
+
+// scheduleRef keys a box's scheduled tasks' place in the machine's line.
+const scheduleRef = "refs/kiln/schedule"
+
+// scheduleEntry is the scheduled tasks' place in line: one per repository,
+// behind every build, for the head this tick fetched.
+func (w *Watcher) scheduleEntry(ctx context.Context, head Job) ports.QueueEntry {
+	e := w.queueEntry(ctx, head)
+	e.Holder = "kiln watch " + w.Dir + " scheduled tasks"
+	e.Ref = scheduleRef
+	e.Priority = ports.PriorityBackground
+	return e
 }
 
 // branch is the watched branch's name.

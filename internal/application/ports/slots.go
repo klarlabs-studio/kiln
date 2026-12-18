@@ -77,6 +77,9 @@ const (
 	PriorityTrunk QueuePriority = iota
 	// PriorityChange is a proposed change: a pull request head.
 	PriorityChange
+	// PriorityBackground is work nobody is waiting on: a box's scheduled
+	// tasks (#196). It goes after every build.
+	PriorityBackground
 )
 
 // QueueEntry is a build asking for a place in line.

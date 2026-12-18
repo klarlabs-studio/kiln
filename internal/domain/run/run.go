@@ -95,6 +95,17 @@ type Run struct {
 	// other (#188).
 	Note string `json:"note,omitempty"`
 
+	// ProofNote is the warden note object this run's proof of its own commit
+	// stands on: the note a skip verified, or the one confirmed after its
+	// gate. Empty for a tree-keyed reuse, whose proof is another commit's,
+	// and for a run with no note to stand on (#242).
+	ProofNote string `json:"proof_note,omitempty"`
+
+	// SourceNote is the note object the source summary attached to this
+	// run's artifacts was made from: ProofNote, read back from the
+	// repository warden attested in. Empty when none was attached (#242).
+	SourceNote string `json:"source_note,omitempty"`
+
 	// RepublishRefused says why this failed run's note may not be
 	// republished, once Republish has found it so. Its retry is a gate.
 	RepublishRefused string `json:"republish_refused,omitempty"`
