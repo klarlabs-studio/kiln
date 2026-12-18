@@ -19,6 +19,13 @@ type Filters struct {
 	// RemoteURL is the operator's pinned remote (#220), which git-lfs asks
 	// for the objects. Empty leaves git-lfs only its local store.
 	RemoteURL string
+	// Log is told when a checkout builds LFS pointers. Nil says nothing.
+	Log Warner
+}
+
+// Warner is the part of a logger a checkout uses.
+type Warner interface {
+	Warn(msg string, kv ...any)
 }
 
 // checkout writes sha's files into target, a worktree `git worktree add
@@ -44,7 +51,8 @@ func checkout(ctx context.Context, r execx.Runner, outer, target, sha string, fi
 	if err != nil {
 		return err
 	}
-	lines := strings.Fields(res.Stdout)
+	// One path per line: a path may hold spaces.
+	lines := strings.Split(strings.TrimRight(res.Stdout, "\n"), "\n")
 	if len(lines) != 3 {
 		return fmt.Errorf("unexpected rev-parse output %q", res.Stdout)
 	}
@@ -74,26 +82,46 @@ func checkout(ctx context.Context, r execx.Runner, outer, target, sha string, fi
 			return err
 		}
 	}
-	_, err = r.Run(ctx, execx.Cmd{
+	if _, err := r.Run(ctx, execx.Cmd{
 		Name: "git",
 		Args: []string{"--git-dir=" + scratch, "--work-tree=" + target, "read-tree", "--reset", "-u", sha},
 		Dir:  target, Env: env,
-	})
-	return err
+	}); err != nil {
+		return err
+	}
+	if filters.LFS == "" && filters.Log != nil && NamesLFS(ctx, r, target, sha, env, "--git-dir="+scratch) {
+		filters.Log.Warn("this commit stores files in Git LFS, and they were checked out as pointer files: "+
+			"the build sees the pointers, not the objects; set KILN_GIT_FILTERS=lfs if it needs them", "commit", sha)
+	}
+	return nil
 }
 
-// config is what the checkout's git directory is configured with.
+// NamesLFS reports whether a .gitattributes file in rev's tree names the
+// lfs filter. It reads blobs only: no attribute, driver or textconv runs.
+// gitArgs come before the command (a --git-dir); env nil inherits.
+func NamesLFS(ctx context.Context, r execx.Runner, dir, rev string, env []string, gitArgs ...string) bool {
+	args := append(append([]string{}, gitArgs...), "grep", "-q", "-I", "-e", "filter=lfs", rev, "--",
+		".gitattributes", ":(glob)**/.gitattributes")
+	_, err := r.Run(ctx, execx.Cmd{Name: "git", Args: args, Dir: dir, Env: env})
+	return err == nil
+}
+
+// config is what the checkout's git directory is configured with. No
+// attributes file of the user's ($XDG_CONFIG_HOME/git/attributes, which no
+// GIT_CONFIG_* setting turns off): only the commit's own .gitattributes say
+// how its bytes are written.
 func (f Filters) config() [][2]string {
+	kv := [][2]string{{"core.attributesFile", os.DevNull}}
 	if f.LFS == "" {
-		return nil
+		return kv
 	}
-	// Per path, not the long-running process protocol: a checkout is the
-	// only thing this directory serves. Required, so an object git-lfs
-	// cannot fetch fails the checkout rather than building a pointer.
-	kv := [][2]string{
-		{"filter.lfs.smudge", shellQuote(f.LFS) + " smudge -- %f"},
-		{"filter.lfs.required", "true"},
-	}
+	// The long-running process: one git-lfs for the checkout, not one per
+	// object. Required, so an object git-lfs cannot fetch fails the
+	// checkout rather than building a pointer.
+	kv = append(kv,
+		[2]string{"filter.lfs.process", shellQuote(f.LFS) + " filter-process"},
+		[2]string{"filter.lfs.required", "true"},
+	)
 	if f.RemoteURL != "" {
 		kv = append(kv, [2]string{"remote.origin.url", f.RemoteURL})
 	}

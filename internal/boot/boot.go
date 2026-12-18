@@ -212,6 +212,8 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 	if deps.Checkout, err = checkoutFilters(env, runner, deps.Remote); err != nil {
 		return nil, err
 	}
+	// A checkout of an LFS commit without git-lfs builds pointers: said.
+	deps.Checkout.Log = log
 	notes := provenance.NewNotes(deps.GitRunner)
 	deps.Checks = buildReporter(deps.GitHub, log)
 
