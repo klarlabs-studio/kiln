@@ -293,6 +293,16 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **The source-summary signer is checked against the gate's effective key
+  (#252).** `kiln doctor` asked only the checkout's own `.warden.yaml`,
+  so a signer inherited through `extends:` went unnoticed, and a child that
+  overrode one was misread. It now asks warden which key it signs the
+  checkout's gate with (`warden key show` there) and warns when the summary
+  signer is warden's own key while the gate signs with an SSH key, or when
+  the two SSH keys differ. `kiln watch --repos` now refuses
+  `KILN_WARDEN_SIGNER=ssh`: the setting is per process, so one key would
+  sign every repository's summaries. Run one box per repository instead.
+
 - **A pull request head that keeps failing waits behind fresh work (#203).**
   A head whose runs failed for the box's reasons (a timeout, an
   oversubscribed or inconclusive gate) was re-proved hourly at the priority
