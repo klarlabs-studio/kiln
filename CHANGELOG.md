@@ -66,6 +66,21 @@ All notable changes to kiln are documented here. The format follows
 
 ### Security
 
+- **A checkout runs no filter driver the clone names (#238).** A filter
+  driver runs a command for every path whose attributes name it, and the
+  attribute can come from the trusted commit itself (`* filter=lfs`). A
+  process an untrusted gate left behind could write `filter.<name>.smudge`
+  into the clone's configuration after the git guard finished, and the next
+  trusted run's `git worktree add` ran it with secrets in reach. Checkouts
+  now add the worktree with `--no-checkout` and write its files through a git
+  directory of kiln's own that reads none of the clone's or the user's
+  configuration: no driver runs, whatever its name. **Git LFS:** an LFS path
+  is now checked out as its pointer file. A box whose builds need the
+  objects sets `KILN_GIT_FILTERS=lfs`: kiln then runs the git-lfs it pinned
+  at boot (watched by the tool guard; boot refuses without one), asking the
+  pinned remote, with no kiln token, so a private repository's LFS objects
+  cannot be fetched yet. Git that a trusted run's tools start later still
+  reads the clone's configuration (#237).
 - **Every proof kiln acts on is verified as that exact note object (#213).**
   A trusted skip, the republish of a failed run's note, and a tree-keyed
   reuse ran `warden verify` against the box's `refs/notes/warden` and then

@@ -553,6 +553,30 @@ looking at any more, or a discovery pass that finds refs which moved a second
 later. On a dedicated clone the only thing moving refs is the fetch kiln does
 itself.
 
+### Git LFS and other filter drivers
+
+A checkout runs no filter driver from the clone's configuration or yours
+(#238). The clone is the untrusted runs' to write, and a driver named there
+would run in the next trusted run's checkout with its secrets in reach. Kiln
+writes the files through a git directory of its own that reads none of that
+configuration, so nothing runs whatever a driver is called.
+
+For Git LFS that means a path stored in LFS is checked out as its pointer
+file. If the build needs the objects, set `KILN_GIT_FILTERS=lfs` in the box's
+environment and reinstall it. Kiln then pins the `git-lfs` on `PATH` at boot
+(the tool guard watches it, and boot refuses without one) and runs it for LFS
+paths, asking the box's pinned remote (`KILN_REMOTE_URL`). The tradeoffs:
+
+- git-lfs gets no kiln token, so a private repository's LFS objects cannot be
+  fetched yet: its checkouts fail rather than build pointers;
+- the objects are fetched into the checkout's own store and thrown away with
+  it, not cached in the clone's `.git/lfs`, which untrusted runs can write;
+- no other driver can be allowed: kiln writes each driver's command itself,
+  and it knows git-lfs's only.
+
+Git that a run's tools start later in the worktree (warden's, goreleaser's)
+still reads the clone's configuration; see the threat model, B2-E1.
+
 ### Somewhere other than your laptop
 
 Same two commands on any machine you can log into — a VPS, a NAS, an old Mac
