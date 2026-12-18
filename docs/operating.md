@@ -1174,8 +1174,9 @@ clone has, pointing at that commit. A replayed old delivery therefore rebuilds
 nothing, and `:latest` never moves back. Pull requests come through as
 before.
 Anything else gets 202 with `"status": "ignored"` and the reason. A box that
-can't name its own repository ignores every delivery; set `GITHUB_REPOSITORY`
-if the clone has no GitHub remote.
+can't name its own repository ignores every delivery. It is named by
+`KILN_REMOTE_URL` (which `kiln box install` records) or `GITHUB_REPOSITORY`,
+never by the clone's remote, which untrusted runs can rewrite (#236).
 
 SIGTERM stops accepting connections and then waits up to 30 seconds for
 in-flight builds. A build killed midway leaves a half-written registry and a

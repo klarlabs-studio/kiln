@@ -26,7 +26,6 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/credstore"
 	"go.klarlabs.de/kiln/internal/infrastructure/envconfig"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
-	"go.klarlabs.de/kiln/internal/infrastructure/gitcli"
 	"go.klarlabs.de/kiln/internal/infrastructure/gitcred"
 	"go.klarlabs.de/kiln/internal/infrastructure/gitguard"
 	"go.klarlabs.de/kiln/internal/infrastructure/github"
@@ -196,17 +195,20 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		Log:           log,
 	}
 
-	deps.Repo, deps.RepoErr = github.DiscoverRepo(ctx, runner, dir, pipeline.Watch.Remote, env.Repository)
-	if deps.RepoErr != nil {
-		deps.Source = discoverSource(ctx, runner, dir, pipeline.Watch.Remote)
-	}
-	deps.GitHub = buildClient(env, deps.Repo, app, log)
+	// The token runner is built before the repository is known: the pin
+	// below picks it for an https URL, and buildClient needs the repository.
 	deps.GitRunner = gitcred.WithToken(runner, gitToken(env, app))
 	deps.Remote = pinRemote(runner, deps.GitRunner, dir, pipeline.Watch.Remote, env, opts.Fleet)
 	if deps.Remote.Err != nil {
 		log.Warn("no remote URL pinned: push and tag claims are refused and :latest does not move",
 			"remote", deps.Remote.Name, "err", deps.Remote.Err)
 	}
+	deps.Repo, deps.Source, deps.RepoErr = operatorRepository(deps.Remote, env, opts.Fleet)
+	if deps.RepoErr != nil {
+		log.Warn("no github repository: checks are off and every pull request is treated as a fork",
+			"err", deps.RepoErr)
+	}
+	deps.GitHub = buildClient(env, deps.Repo, app, log)
 	if deps.Checkout, err = checkoutFilters(env, runner, deps.Remote); err != nil {
 		return nil, err
 	}
@@ -701,18 +703,4 @@ func (d *Deps) RepoName() string {
 		return d.Repo.String()
 	}
 	return d.Source
-}
-
-// discoverSource reads the remote's URL and renders it as a source URI. A
-// missing remote is not an error: a repository with none has no source anyone
-// else can name.
-func discoverSource(ctx context.Context, r execx.Runner, dir, remote string) string {
-	if remote == "" {
-		remote = "origin"
-	}
-	res, err := r.Run(ctx, execx.Cmd{Name: "git", Args: []string{"remote", "get-url", remote}, Dir: dir})
-	if err != nil {
-		return ""
-	}
-	return gitcli.SourceURI(res.Output())
 }

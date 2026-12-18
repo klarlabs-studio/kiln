@@ -141,7 +141,9 @@ type Env struct {
 	// ProofKey is KILN_PROOF_KEY: "" or "commit" (a proof covers its own
 	// commit only), or "tree" (#191, warden ADR 0010).
 	ProofKey string
-	// Repository is owner/name, used when the git remote is absent.
+	// Repository is GITHUB_REPOSITORY, owner/name: the box's GitHub
+	// repository when no github.com URL is pinned, and the remote's URL when
+	// none is set (#220, #236). Never in a fleet.
 	Repository string
 	// RemoteURL is KILN_REMOTE_URL: the URL every trusted "which commit is
 	// that ref" question asks (#220). `kiln box install` records it in the

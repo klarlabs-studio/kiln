@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"go.klarlabs.de/kiln/internal/boot"
 	"go.klarlabs.de/kiln/internal/infrastructure/envconfig"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 	"go.klarlabs.de/kiln/internal/infrastructure/github"
@@ -25,8 +26,10 @@ type boxInfo struct {
 	Name string `json:"name"`
 	// Dir is the box clone the schedule runs in.
 	Dir string `json:"dir"`
-	// Repository is owner/name from the clone's origin, never the URL,
-	// which can carry a credential.
+	// Repository is owner/name as the box's unit names it (KILN_REMOTE_URL,
+	// KILN_REMOTE_URLS or GITHUB_REPOSITORY), never the URL, which can carry
+	// a credential, and never the clone's origin, which the box's untrusted
+	// runs can rewrite (#236). Empty for a unit that names none.
 	Repository string `json:"repository,omitempty"`
 	// Ledger is the run ledger the box writes.
 	Ledger string `json:"ledger"`
@@ -44,7 +47,7 @@ var plistWorkdir = regexp.MustCompile(`<key>WorkingDirectory</key>\s*<string>([^
 // discoverBoxes lists the boxes `kiln box install` installed for this user,
 // on macOS (launchd) and Linux (systemd), from their unit files. Of each
 // unit it reads the working directory and nothing else.
-func discoverBoxes(ctx context.Context) ([]boxInfo, error) {
+func discoverBoxes() ([]boxInfo, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, fmt.Errorf("find the home directory: %w", err)
@@ -57,7 +60,7 @@ func discoverBoxes(ctx context.Context) ([]boxInfo, error) {
 		}
 		boxes = append(boxes, boxInfo{
 			Name: boxUnitName(unit), Dir: dir, Unit: unit, User: runAs,
-			Repository: repositoryOf(ctx, dir),
+			Repository: unitRepository(unit, dir),
 			Ledger:     filepath.Join(dir, envconfig.DefaultDB),
 		})
 	}
@@ -98,7 +101,8 @@ func unitWorkdir(unit string) (string, error) {
 	return "", sc.Err()
 }
 
-// repositoryOf is owner/name of a clone's origin, or empty.
+// repositoryOf is owner/name of a clone's origin, or empty. Only for the
+// caller's own checkout, which --box auto matches against the boxes' units.
 func repositoryOf(ctx context.Context, dir string) string {
 	repo, err := github.DiscoverRepo(ctx, execx.NewSystem(), dir, "", "")
 	if err != nil {
@@ -107,11 +111,29 @@ func repositoryOf(ctx context.Context, dir string) string {
 	return repo.Owner + "/" + repo.Name
 }
 
+// unitRepository is owner/name of the repository a box's unit names, or
+// empty: the box's runs can rewrite its clone, not its unit.
+func unitRepository(unit, dir string) string {
+	env, err := unitEnvironment(unit)
+	if err != nil {
+		return ""
+	}
+	repo, err := boot.OperatorRepository(dir, envconfig.Env{
+		RemoteURL:  env["KILN_REMOTE_URL"],
+		RemoteURLs: envconfig.ParseRemoteURLs(env["KILN_REMOTE_URLS"]),
+		Repository: env["GITHUB_REPOSITORY"],
+	})
+	if err != nil {
+		return ""
+	}
+	return repo.String()
+}
+
 // selectBox resolves --box: a box's name, or auto for the one box that
 // watches the same repository as dir. An agent works in a worktree of its
 // own while the box records runs in its clone; this is how it finds them.
 func selectBox(ctx context.Context, sel, dir string) (boxInfo, error) {
-	boxes, err := discoverBoxes(ctx)
+	boxes, err := discoverBoxes()
 	if err != nil {
 		return boxInfo{}, wrapExit(ExitConfig, err)
 	}
@@ -160,8 +182,8 @@ func selectBox(ctx context.Context, sel, dir string) (boxInfo, error) {
 }
 
 // listBoxes is `kiln box list`.
-func listBoxes(ctx context.Context, io IO, asJSON bool) error {
-	boxes, err := discoverBoxes(ctx)
+func listBoxes(io IO, asJSON bool) error {
+	boxes, err := discoverBoxes()
 	if err != nil {
 		return wrapExit(ExitConfig, err)
 	}
