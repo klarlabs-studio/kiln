@@ -42,6 +42,8 @@ type Goreleaser struct {
 	Log    ports.Logger
 	// Binary is the goreleaser executable (KILN_GORELEASER).
 	Binary string
+	// Filters are the filter drivers its checkout may run (#238).
+	Filters worktree.Filters
 	// Cosign is checked for presence; the signing itself is configured in
 	// `.goreleaser.yaml` and performed by goreleaser mid-pipeline, before it
 	// uploads anything.
@@ -127,7 +129,7 @@ func (g *Goreleaser) Publish(ctx context.Context, req ports.PublishRequest) (por
 	}
 
 	var result ports.PublishResult
-	err := worktree.With(ctx, g.Runner, req.RepoDir, req.SHA, func(dir string) error {
+	err := worktree.WithFiltered(ctx, g.Runner, req.RepoDir, req.SHA, g.Filters, func(dir string) error {
 		var inner error
 		result, inner = g.release(ctx, req, dir)
 		return inner

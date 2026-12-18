@@ -44,6 +44,8 @@ var carried = []string{
 	"KILN_REMOTE_URL",
 	"KILN_PIPELINE_FROM",
 	"KILN_PROOF_KEY",
+	// The filter drivers a checkout may run (#238).
+	"KILN_GIT_FILTERS",
 	"KILN_WARDEN",
 	"KILN_NOX",
 	"KILN_GORELEASER",
