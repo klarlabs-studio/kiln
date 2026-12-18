@@ -276,6 +276,22 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **A pull request head that moved on is not built, and a run of one is
+  cancelled (#245).** A tick asks the remote once and then runs its jobs one
+  by one, each waiting for the build slot: a pull request whose head moved
+  meanwhile still built its old head and held the machine's only slot for a
+  whole run whose result counted for nothing (25 minutes on one box). A pull
+  request job now asks the remote again when it gets its slot, and gives the
+  slot straight back when the head moved; while it runs, it asks every
+  minute and a head that moved cancels the run. The run is recorded as
+  `superseded`, not as the commit's failure, and backs nothing off; the new
+  head is built on the next tick, and the old commit's checks are completed
+  even though its run was cancelled. Only a run the check actually cancelled
+  is relabelled: one that finished as the head moved keeps its record, and
+  a run the git or tool guard caught keeps its tamper finding. The check asks
+  the remote for the pull request's own ref, so it works while the remote's
+  main is ahead of the last fetch; a remote that cannot be asked, or has no
+  such ref, does not stop the build. Branch and tag builds are not cancelled.
 - **Scheduled tasks and kilnd runs wait in the machine's line (#196).**
   Both skipped admission: a scheduled task ran inside the tick before any
   job, with no build slot and no load check, and a kilnd run took no slot at

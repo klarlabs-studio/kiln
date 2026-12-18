@@ -52,6 +52,15 @@ func (g *Git) Fetch(ctx context.Context, dir, remote string, refspecs ...string)
 	return nil
 }
 
+// RemoteTip implements ports.Git: one ref, asked of the pinned remote.
+func (g *Git) RemoteTip(ctx context.Context, remote, ref string) (string, bool, error) {
+	sha, found, err := g.Remote.Tip(ctx, remote, ref)
+	if err != nil {
+		return "", false, fmt.Errorf("gitcli: ask %s for %s: %w", remote, ref, err)
+	}
+	return sha, found, nil
+}
+
 // RemoteRefs asks the pinned remote once for the branch, and for its tags
 // and pull request heads when asked (#220). The branch's commit must be in
 // the clone, which the fetch brought; a tag whose commit is not is left for

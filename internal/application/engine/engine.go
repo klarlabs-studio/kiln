@@ -515,7 +515,7 @@ func (e *Engine) doProve(
 		title = ports.ReusedProofTitle(r.ProvenBy)
 	}
 	e.report(ctx, func() error {
-		return e.Checks.Complete(ctx, ports.NameProve, req.SHA, conclusion, title, summary)
+		return e.complete(ctx, ports.NameProve, req.SHA, conclusion, title, summary)
 	}, log, ports.NameProve)
 
 	if err != nil {
@@ -886,7 +886,7 @@ func (e *Engine) doPublish(
 
 	conclusion, title, summary := ports.PublishSummary(produced, err)
 	e.report(ctx, func() error {
-		return e.Checks.Complete(ctx, ports.NamePublish, req.SHA, conclusion, title, summary)
+		return e.complete(ctx, ports.NamePublish, req.SHA, conclusion, title, summary)
 	}, log, ports.NamePublish)
 
 	if err != nil {
@@ -1044,6 +1044,19 @@ func (e *Engine) publisherFor(a config.Artifact) ports.Publisher {
 	default:
 		return nil
 	}
+}
+
+// completeTimeout bounds a check's completion once the run's own context is
+// gone.
+const completeTimeout = 30 * time.Second
+
+// complete finishes a check on a context that outlives the run's: a run
+// cancelled because its head moved (#245), or by its deadline, must still
+// tell GitHub, or the commit's check stays "in progress" for good.
+func (e *Engine) complete(ctx context.Context, name, sha string, c ports.Conclusion, title, summary string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), completeTimeout)
+	defer cancel()
+	return e.Checks.Complete(ctx, name, sha, c, title, summary)
 }
 
 // report performs a best-effort Checks call.
@@ -1253,7 +1266,7 @@ func (e *Engine) runTasks(
 
 		conclusion, title, summary := ports.TaskSummary(result.Err, result.Tolerated, output.String())
 		e.report(ctx, func() error {
-			return e.Checks.Complete(ctx, ports.TaskName(nt.Name), req.SHA, conclusion, title, summary)
+			return e.complete(ctx, ports.TaskName(nt.Name), req.SHA, conclusion, title, summary)
 		}, log, ports.TaskName(nt.Name))
 
 		r.Tasks = append(r.Tasks, run.Task{

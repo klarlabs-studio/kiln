@@ -48,6 +48,11 @@ type Git interface {
 	// refs, which untrusted runs can write (#220). One ask a tick: the tick
 	// holds the repository lock while it waits.
 	RemoteRefs(ctx context.Context, dir, remote, branch string, tags, pulls bool) (RemoteRefs, error)
+	// RemoteTip asks the remote which commit one ref names now, and whether
+	// it has the ref at all. Unlike RemoteRefs it needs no commit in the
+	// clone, so it answers while the remote's branch is ahead of the last
+	// fetch (#247 review).
+	RemoteTip(ctx context.Context, remote, ref string) (sha string, found bool, err error)
 	// PullRefs lists the parked pull request heads, keyed by the ref a job
 	// carries rather than by wherever they happen to be stored locally.
 	PullRefs(ctx context.Context, dir string) ([]Ref, error)

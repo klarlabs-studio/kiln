@@ -54,6 +54,10 @@ const (
 	// that note is a trusted proof of this commit under the same inputs
 	// (#188); otherwise like an environment failure, by re-running the gate.
 	CauseProvenance Cause = "provenance"
+	// CauseSuperseded is a pull request run cancelled because its head
+	// moved on: the remote no longer asks for this commit, and nothing is
+	// said about it (#245).
+	CauseSuperseded Cause = "superseded"
 )
 
 // Run is one execution of the engine.
