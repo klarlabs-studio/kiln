@@ -49,7 +49,7 @@ func OutcomeOf(r *run.Run) Outcome {
 		return Failed
 	case run.CauseProvenance:
 		return PublishFailed
-	case "superseded":
+	case run.CauseSuperseded:
 		return Superseded
 	}
 	if r.Load != nil {

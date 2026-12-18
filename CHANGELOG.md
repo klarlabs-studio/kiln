@@ -276,6 +276,20 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **A pull request head that keeps failing waits behind fresh work (#203).**
+  A head whose runs failed for the box's reasons (a timeout, an
+  oversubscribed or inconclusive gate) was re-proved hourly at the priority
+  of fresh pull requests, so a box with many failing heads took as many turns
+  of the machine as one with work likely to pass. From its second such run
+  (a commit its gate rejected, or a superseded run, does not count) a pull
+  request head now takes a place behind every fresh pull request in the
+  admission line; it still builds when nothing fresher waits. The
+  default branch and tags are never demoted, and a retried head still goes
+  before a box's scheduled tasks (#196): the line is trunk, then pull
+  requests, then retried heads, then scheduled tasks, with fixed on-disk
+  values (0–3). Ships in the same release as #196, whose scheduled tasks
+  briefly held the value a retried head now has. Growing the retry interval
+  past an hour is left to #194.
 - **A pull request head that moved on is not built, and a run of one is
   cancelled (#245).** A tick asks the remote once and then runs its jobs one
   by one, each waiting for the build slot: a pull request whose head moved
