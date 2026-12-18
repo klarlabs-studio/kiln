@@ -77,5 +77,11 @@ func (e Env) Validate() error {
 	if err := e.validateProofKey(); err != nil {
 		return err
 	}
+	if err := e.validateWardenSigner(); err != nil {
+		return err
+	}
+	if err := e.validateGitFilters(); err != nil {
+		return err
+	}
 	return e.validateGitHubApp()
 }

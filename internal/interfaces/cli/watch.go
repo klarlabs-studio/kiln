@@ -276,7 +276,7 @@ func newWatcher(deps *boot.Deps, branchesOnly bool) *watch.Watcher {
 		// repository gains no new top-level clutter and the interval survives
 		// a restart.
 		Schedule:         schedule.NewStore(filepath.Dir(deps.Store.Path())),
-		Worktrees:        worktree.NewTrees(deps.Runner),
+		Worktrees:        &worktree.Trees{Runner: deps.Runner, Filters: deps.Checkout},
 		Locks:            lock.NewLocks(),
 		Pruner:           prune.New(deps.Runner, deps.Log),
 		BuildCacheMaxAge: deps.Env.BuildCacheMaxAge,

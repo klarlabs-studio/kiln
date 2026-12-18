@@ -334,7 +334,7 @@ which still wait behind it. Neither removes the other's places.
 |---|---|
 | `kiln watch` / `poll` | waits in line up to 15 minutes, then **defers** the job, keeping its place: exit 0, `queued` in the output, nothing written to the ledger, so the commit is neither blamed nor backed off and the next tick builds it from the same place. Remaining jobs in the tick take their places without waiting again. |
 | `kiln run`, MCP `kiln_run` | waits in line up to 15 minutes, then refuses, exit 75, naming the holders or the build first in line |
-| `kilnd` | not limited |
+| `kilnd` | waits in line like `kiln run`, then refuses `POST /v1/run` with 503 and `Retry-After: 60`; a webhook build asks again every minute, keeping its place, for up to an hour, then is dropped with a log line; once admitted it has a full hour (`BackgroundTimeout`) of its own to build (a box's watch, if one serves the repository, builds the commit on its next tick) |
 
 Every process sharing the limit must agree on `KILN_MAX_PARALLEL` and the slot
 directory: a kiln with `KILN_MAX_PARALLEL=2` uses slots 0 and 1, one with `1`
@@ -374,7 +374,11 @@ slot in hand, and one box waiting out load from work that was not kiln's held
 the machine's only slot for 2h29m while fourteen boxes waited behind it. The
 line is what keeps the boxes from all starting together on the same dip in
 load: only its head may start. A load kiln cannot read (a platform other than
-macOS or Linux) admits the build. `kilnd` and scheduled tasks are not held.
+macOS or Linux) admits the build. `kilnd` runs wait in the same line by the same
+rules. A box's scheduled tasks wait in it too, after the tick's builds and
+behind every build in line; a machine with no slot for them within the wait,
+or one the tick already found busy, defers them to the next tick, and they
+count as fired only once they start (#196).
 
 The start threshold sits below `KILN_OVERSUBSCRIBED_LOAD` (default `3`), so a
 gate that starts has headroom before its result would stop counting. Admission
@@ -563,6 +567,38 @@ worktree. What you get is a confusing run: a gate against a commit nobody is
 looking at any more, or a discovery pass that finds refs which moved a second
 later. On a dedicated clone the only thing moving refs is the fetch kiln does
 itself.
+
+### Git LFS and other filter drivers
+
+A checkout runs no filter driver from the clone's configuration or yours
+(#238). The clone is the untrusted runs' to write, and a driver named there
+would run in the next trusted run's checkout with its secrets in reach. Kiln
+writes the files through a git directory of its own that reads none of that
+configuration, so nothing runs whatever a driver is called.
+
+For Git LFS that means a path stored in LFS is checked out as its pointer
+file; the run's log says so, and so does `kiln doctor`. If the build needs
+the objects, set `KILN_GIT_FILTERS=lfs` in the box's
+environment and reinstall it. Kiln then pins the `git-lfs` on `PATH` at boot
+(the tool guard watches it, and boot refuses without one) and runs it for LFS
+paths, one `git-lfs filter-process` per checkout, asking the box's pinned
+remote (`KILN_REMOTE_URL`). The tradeoffs:
+
+- git-lfs gets no kiln token, so a private repository's LFS objects cannot be
+  fetched yet: its checkouts fail rather than build pointers;
+- the objects are fetched into the checkout's own store and thrown away with
+  it, not cached in the clone's `.git/lfs`, which untrusted runs can write;
+- no other driver can be allowed: kiln writes each driver's command itself,
+  and it knows git-lfs's only;
+- your global git settings no longer shape a checkout: `core.autocrlf`,
+  `core.eol` and `~/.config/git/attributes` are not read, so only the
+  commit's own `.gitattributes` decide line endings;
+- a blobless or otherwise partial clone (`--filter=blob:none`) cannot be
+  checked out: the private directory cannot fetch missing objects. Give the
+  box a full clone.
+
+Git that a run's tools start later in the worktree (warden's, goreleaser's)
+still reads the clone's configuration; see the threat model, B2-E1.
 
 ### Somewhere other than your laptop
 
@@ -1035,6 +1071,8 @@ kiln status --list 10    # the last ten
 kiln status <run-id>     # one run
 kiln status --json       # for scripting
 kiln status --box auto   # the ledger of the box watching this repository
+kiln status --stats --window 24h   # time to a verified result, p50/p90, per hour (#192)
+kiln status --stats --box all      # every installed box, and the machine
 ```
 
 A box records runs in its own clone (`kiln box install --dir`), so `kiln

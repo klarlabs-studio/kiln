@@ -16,6 +16,9 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/gitcred"
 	"go.klarlabs.de/kiln/internal/infrastructure/github"
 	"go.klarlabs.de/kiln/internal/infrastructure/provenance"
+	"go.klarlabs.de/kiln/internal/infrastructure/sshkey"
+
+	"gopkg.in/yaml.v3"
 
 	"go.klarlabs.de/kiln/internal/boot"
 	"go.klarlabs.de/kiln/internal/domain/config"
@@ -127,6 +130,8 @@ func (r *doctorReport) collect(ctx context.Context, deps *boot.Deps, sha, ref st
 		r.ok("github repository %s", deps.Repo)
 	}
 	r.checkRemotePin(ctx, deps)
+	r.checkSummarySigner(deps)
+	r.checkGitFilters(ctx, deps)
 	r.ok("run ledger %s", deps.Store.Path())
 
 	r.section("pipeline")
@@ -924,4 +929,52 @@ func (r *doctorReport) checkRemotePin(ctx context.Context, deps *boot.Deps) {
 			"set KILN_REMOTE_URL to it and reinstall the box; if not, the clone's configuration was changed",
 			pin.Name, gitcred.RedactURL(clone))
 	}
+}
+
+// checkGitFilters warns about a repository whose checkout HEAD stores files
+// in Git LFS while KILN_GIT_FILTERS does not allow git-lfs: its checkouts
+// hold pointer files, and builds made from them are signed all the same
+// (#238).
+func (r *doctorReport) checkGitFilters(ctx context.Context, deps *boot.Deps) {
+	switch {
+	case deps.Checkout.LFS != "":
+		r.ok("Git LFS: checkouts run %s (KILN_GIT_FILTERS=lfs) against the pinned remote", deps.Checkout.LFS)
+	case worktree.NamesLFS(ctx, deps.Runner, deps.Dir, "HEAD", nil):
+		r.warn("this repository stores files in Git LFS, but KILN_GIT_FILTERS does not allow lfs: " +
+			"checkouts hold pointer files and builds are made from them; set KILN_GIT_FILTERS=lfs and reinstall the box")
+	}
+}
+
+// checkSummarySigner checks the SSH key the box names for warden to sign
+// source summaries with, as warden will use it: warden falls back to its own
+// key, silently, when the key or the .pub beside it cannot be read (review of
+// #246, N1). It also warns when the box checkout's gate signs with an SSH key
+// and the box names no SSH signer (#242): warden attests the summary in a
+// scratch with no .warden.yaml of the repository's, so it signs with its own
+// key, which a consumer pinning the SSH key rejects. The checkout is read
+// only to say so; it never names the signer.
+func (r *doctorReport) checkSummarySigner(deps *boot.Deps) {
+	if strings.EqualFold(deps.Env.WardenSigner, "ssh") {
+		fp, err := sshkey.Fingerprint(deps.Env.WardenSSHKey)
+		if err != nil {
+			r.fail("KILN_WARDEN_SSH_KEY: %v: warden would sign source summaries with its own key instead", err)
+			return
+		}
+		r.ok("source summaries are signed with the SSH key %s (%s)", deps.Env.WardenSSHKey, fp)
+		return
+	}
+	raw, err := os.ReadFile(filepath.Join(deps.Dir, ".warden.yaml")) //nolint:gosec // the box checkout's own config, read to warn
+	if err != nil {
+		return
+	}
+	var cfg struct {
+		Signing struct {
+			Signer string `yaml:"signer"`
+		} `yaml:"signing"`
+	}
+	if yaml.Unmarshal(raw, &cfg) != nil || !strings.EqualFold(cfg.Signing.Signer, "ssh") {
+		return
+	}
+	r.warn("the gate signs with an SSH key (.warden.yaml), but source summaries are signed with warden's own " +
+		"key: set KILN_WARDEN_SIGNER=ssh and KILN_WARDEN_SSH_KEY to that key, and reinstall the box")
 }

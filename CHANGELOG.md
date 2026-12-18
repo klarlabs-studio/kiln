@@ -8,6 +8,20 @@ All notable changes to kiln are documented here. The format follows
 
 ### Added
 
+- **`kiln status --stats`: how long a commit takes to a verified result
+  (#192).** The Throughput baseline (#190, step 1). Over `--window`
+  (default 24h) it reports results, verified results per hour, p50 and p90
+  from the moment the box first found the commit eligible to its verified
+  result, runner minutes per result, retries, the inconclusive rate and
+  each outcome (passed, reused, failed, inconclusive, publish failed,
+  superseded, environment); `--box all` gives every installed box and the
+  machine, and `--json` the same as data. Attempts of one commit of one ref
+  are one result. Each run now records `timing.discovered`, kept across
+  deferrals in `.kiln/discovered.json`, and splits its queue time into
+  `load_wait` and `slot_wait`. Read-only: nothing about admission or the
+  gate changes. Older ledgers load: a run without `discovered` is measured
+  from its start less its queue time.
+
 - **Boxes can run as their own user (#227, ADR 0015).** `kiln box install
   --user _kiln` writes the privileged steps to move a box off your account
   as a script for you to copy where only root can write, review and run with
@@ -66,6 +80,63 @@ All notable changes to kiln are documented here. The format follows
 
 ### Security
 
+- **The source summary describes the proof the run stood on (#242).** The
+  warden VSA attached to a published artifact was made at publish time from
+  whatever the box's `refs/notes/warden` named then. A gate, or a process it
+  left behind, could point that ref at another signed note for the commit
+  between the run's decision and its publish, and the artifact carried
+  warden's signed summary of a proof the run never stood on. The summary is
+  now made from the exact note the run stood on (the one a skip verified,
+  the one confirmed after its gate, or the remote's note accepted for it),
+  staged alone in a scratch repository and re-hashed there, with only the
+  run's checked ref and the pinned remote named. The run records the note as
+  `proof_note`, and as `source_note` once a summary of it is attached; the
+  adapter reports the note it staged, so that check catches a faulty
+  adapter, not an attacker (the staging and re-hash do).
+  **What changes for a box:**
+  - warden reads its signer and roster from the `.warden.yaml` where it
+    runs, and the scratch has none. The roster is kiln's `KILN_TRUSTED_KEYS`,
+    passed as `--key`; the box checkout's `trusted_keys` no longer counts.
+    The signer is warden's own key unless the box sets
+    `KILN_WARDEN_SIGNER=ssh` and `KILN_WARDEN_SSH_KEY`, which `kiln box
+    install` carries; a repository whose gate signs with an SSH key needs
+    them, or a consumer pinning that key rejects the summary. `kiln doctor`
+    warns when the checkout's gate signs with SSH and the box does not.
+  - Warden signs with its own key, without a word, when it cannot use the
+    SSH key it is named. Kiln refuses to start when `KILN_WARDEN_SSH_KEY`
+    is not a readable file with a public key beside it as `<key>.pub`, and
+    `kiln doctor` fails it and otherwise names the key's fingerprint. A
+    summary signed by any other key than that one fails the publish rather
+    than shipping.
+  - The scratch's `.warden.yaml` is always kiln's: the signer, and no
+    `trusted_keys`. A file or a link put there before kiln writes it names
+    warden neither a signer nor a roster.
+  - With pinned keys, kiln verifies the note before it is summarised. With
+    none, the summary attests an exact but unverified note: warden reports
+    it as passed and gated (and signed, when it is), never as trusted.
+  - A tree-keyed reuse, whose proof is another commit's note, and an event
+    whose pipeline does not route to prove now publish with no summary;
+    before, both got one of whatever the ref named.
+- **A checkout runs no filter driver the clone names (#238).** A filter
+  driver runs a command for every path whose attributes name it, and the
+  attribute can come from the trusted commit itself (`* filter=lfs`). A
+  process an untrusted gate left behind could write `filter.<name>.smudge`
+  into the clone's configuration after the git guard finished, and the next
+  trusted run's `git worktree add` ran it with secrets in reach. Checkouts
+  now add the worktree with `--no-checkout` and write its files through a git
+  directory of kiln's own that reads none of the clone's or the user's
+  configuration or attributes files: no driver runs, whatever its name, and
+  your global `core.autocrlf` or `~/.config/git/attributes` no longer change
+  the bytes a build is made of. **Git LFS:** an LFS path is now checked out
+  as its pointer file, which the run's log and `kiln doctor` warn about. A
+  box whose builds need the objects sets `KILN_GIT_FILTERS=lfs`: kiln then
+  runs the git-lfs it pinned at boot as one `filter-process` (watched by the
+  tool guard; boot refuses without one), asking the pinned remote, with no
+  kiln token, so a private repository's LFS objects cannot be fetched yet.
+  A blobless (partial) clone cannot be checked out this way. Residuals
+  (#237): a process a gate left behind can race the private directory, and
+  git that a trusted run's tools start later still reads the clone's
+  configuration.
 - **The repository a box acts for comes only from the operator's settings
   (#236).** Boot read it from the clone's `git remote get-url` at every
   start, and an untrusted run can rewrite the clone's remote URL, add an
@@ -207,8 +278,27 @@ All notable changes to kiln are documented here. The format follows
   (a commit its gate rejected, or a superseded run, does not count) a pull
   request head now takes a place behind every fresh pull request in the
   admission line; it still builds when nothing fresher waits. The
-  default branch and tags are never demoted. Growing the retry interval past
-  an hour is left to #194.
+  default branch and tags are never demoted, and a retried head still goes
+  before a box's scheduled tasks (#196): the line is trunk, then pull
+  requests, then retried heads, then scheduled tasks, with fixed on-disk
+  values (0–3). Ships in the same release as #196, whose scheduled tasks
+  briefly held the value a retried head now has. Growing the retry interval
+  past an hour is left to #194.
+- **Scheduled tasks and kilnd runs wait in the machine's line (#196).**
+  Both skipped admission: a scheduled task ran inside the tick before any
+  job, with no build slot and no load check, and a kilnd run took no slot at
+  all, so a nightly full build or a webhook build competed with whatever held
+  the slot. Scheduled tasks now run after the tick's builds, behind every
+  build in line (a new lowest priority), holding a slot; deferred, they are
+  not marked as fired, so the next tick asks again. kilnd waits like
+  `kiln run`; a machine still full answers `POST /v1/run` with 503 and
+  `Retry-After: 60`. A webhook build, which nobody resends, asks again every
+  minute, keeping its place, for up to an hour; once admitted it has a
+  full hour to build, so a build admitted late is not cut short mid-gate; a newer revision
+  of its ref ends it. **Behaviour changes:** scheduled tasks now run only
+  when the tick's discovery and builds succeeded (a failed tick asks again
+  next tick), and a job deferred only because docker is not answering does
+  not defer them.
 - **A trusted vendor's notarized self-update no longer stops every box
   (#224).** Claude Code, Docker Desktop and Ollama updated themselves during
   untrusted runs on 2026-12-16 and 17, and each time every box refused

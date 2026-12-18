@@ -72,14 +72,21 @@ type BuildQueue interface {
 type QueuePriority int
 
 const (
+	// The values are explicit because they are on disk: a queue file's name
+	// carries its entry's priority, so a value must never be renumbered
+	// (#248). A new priority takes a new value.
+
 	// PriorityTrunk is the default branch and release tags: what the
 	// project ships and every pull request is measured against.
-	PriorityTrunk QueuePriority = iota
+	PriorityTrunk QueuePriority = 0
 	// PriorityChange is a proposed change: a pull request head.
-	PriorityChange
+	PriorityChange QueuePriority = 1
 	// PriorityRetry is a pull request head that keeps failing for the box's
 	// reasons (#203): it waits behind fresh work, and is never dropped.
-	PriorityRetry
+	PriorityRetry QueuePriority = 2
+	// PriorityBackground is work nobody is waiting on: a box's scheduled
+	// tasks (#196). It goes after every build, a retried one included.
+	PriorityBackground QueuePriority = 3
 )
 
 // QueueEntry is a build asking for a place in line.
