@@ -293,6 +293,17 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **A substituted object in the clone no longer reaches a build (#241).**
+  git does not check an object's hash when it reads it, and an untrusted run
+  on macOS can write the clone's objects: a planted loose file, or a pack
+  whose `.idx` points an id at another object, was checked out as the
+  commit's content. A checkout now gets a store of its own holding exactly
+  the commit's objects, packed from the clone and indexed by `index-pack`,
+  which computes every id from the bytes: a substituted object comes out
+  under another id, and the checkout refuses. Every git kiln starts also has
+  `core.commitGraph=false` and `core.multiPackIndex=false`, so a planted
+  commit-graph or multi-pack-index cannot name another tree or object.
+
 - **A pull request head that keeps failing waits behind fresh work (#203).**
   A head whose runs failed for the box's reasons (a timeout, an
   oversubscribed or inconclusive gate) was re-proved hourly at the priority

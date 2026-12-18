@@ -20,10 +20,18 @@ import (
 // Replace refs are off for the same reason: a `git replace` written into the
 // clone makes ls-tree, cat-file and worktree add answer with another object,
 // so a commit's content would no longer be the commit's (review S-1).
+//
+// The commit-graph and the multi-pack-index are caches git trusts without
+// checking them against the objects: a planted objects/info/commit-graph
+// names another tree for a commit, and a planted multi-pack-index sends an
+// id to another object (#241). Off, git reads the commits and each pack's
+// own index.
 var hardenedGitConfig = [][2]string{
 	{"core.hooksPath", os.DevNull},
 	{"core.fsmonitor", "false"},
 	{"core.useReplaceRefs", "false"},
+	{"core.commitGraph", "false"},
+	{"core.multiPackIndex", "false"},
 }
 
 // hardenedGitEnv is git's own environment switches for the same (#228):

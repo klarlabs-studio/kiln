@@ -38,10 +38,19 @@ type Warner interface {
 // write after the git guard finished (#237). Naming the drivers to switch off
 // cannot work, as any name can be written after it was read. So the files are
 // written by a git that reads none of that configuration: a git directory of
-// kiln's own, private to this checkout, borrowing the clone's objects
-// through alternates, with no global or system configuration. Only the
-// commit's own .gitattributes apply, and only the drivers kiln writes into that
-// directory's configuration run: none, or the pinned git-lfs.
+// kiln's own, private to this checkout, with no global or system
+// configuration. Only the commit's own .gitattributes apply, and only the
+// drivers kiln writes into that directory's configuration run: none, or the
+// pinned git-lfs.
+//
+// Its objects are not the clone's either (#241). git does not check an
+// object's hash when it reads one, and an untrusted run can write the
+// clone's objects: a loose file, or a pack whose .idx points an id at
+// another object, would be checked out as the commit's. So the private
+// directory gets a store of its own, holding exactly the commit's objects,
+// whose index git's index-pack computes from the bytes (verifiedObjects).
+// A substituted object comes out under another id, the commit's own is
+// missing, and the checkout fails rather than build it.
 func checkout(ctx context.Context, r execx.Runner, outer, target, sha string, filters Filters) error {
 	res, err := r.Run(ctx, execx.Cmd{
 		Name: "git",
@@ -67,12 +76,8 @@ func checkout(ctx context.Context, r execx.Runner, outer, target, sha string, fi
 	}); err != nil {
 		return err
 	}
-	alternates := filepath.Join(scratch, "objects", "info", "alternates")
-	if err := os.MkdirAll(filepath.Dir(alternates), 0o700); err != nil {
-		return err
-	}
-	if err := os.WriteFile(alternates, []byte(filepath.Join(common, "objects")+"\n"), 0o600); err != nil {
-		return err
+	if err := verifiedObjects(ctx, r, common, scratch, outer, sha, env); err != nil {
+		return fmt.Errorf("copy %s's objects into a verified store: %w", sha, err)
 	}
 	for _, kv := range filters.config() {
 		if _, err := r.Run(ctx, execx.Cmd{
@@ -152,4 +157,62 @@ func checkoutEnv(index string) []string {
 // shellQuote quotes s for the shell git runs a driver command with.
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// verifiedObjects fills scratch's object store with exactly sha's objects
+// (the commit and everything in its tree) read from the clone at common,
+// through a pack whose index index-pack computes from the bytes: every id in
+// scratch is the hash of what it names, whatever the clone's files said.
+//
+// rev-list and pack-objects read the clone with the environment the private
+// directory uses (no global or system configuration) and kiln's hardening
+// (no replace refs, grafts, commit-graph or multi-pack-index). The pack is
+// written to a file of kiln's, never piped through this process, with no
+// delta search: it lives for one checkout.
+func verifiedObjects(ctx context.Context, r execx.Runner, common, scratch, outer, sha string, env []string) error {
+	list, err := r.Run(ctx, execx.Cmd{
+		Name: "git", Args: []string{"--git-dir=" + common, "rev-list", "--objects", "--no-walk", "--end-of-options", sha},
+		Dir: outer, Env: env,
+	})
+	if err != nil {
+		return err
+	}
+	staging := filepath.Join(outer, "pack")
+	if err := os.MkdirAll(staging, 0o700); err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(staging) }()
+	if _, err := r.Run(ctx, execx.Cmd{
+		Name: "git",
+		Args: []string{"--git-dir=" + common, "pack-objects", "-q", "--window=0", filepath.Join(staging, "objects")},
+		Dir:  outer, Env: env,
+		Stdin: strings.NewReader(list.Stdout),
+	}); err != nil {
+		return err
+	}
+	packs, err := filepath.Glob(filepath.Join(staging, "objects-*.pack"))
+	if err != nil {
+		return err
+	}
+	if len(packs) == 0 {
+		return fmt.Errorf("pack-objects wrote no pack for %s", sha)
+	}
+	into := filepath.Join(scratch, "objects", "pack")
+	if err := os.MkdirAll(into, 0o700); err != nil {
+		return err
+	}
+	for i, pack := range packs {
+		// pack-objects' own .idx was built from the clone's ids: never used.
+		name := filepath.Join(into, fmt.Sprintf("pack-verified-%d", i))
+		if err := os.Rename(pack, name+".pack"); err != nil {
+			return err
+		}
+		if _, err := r.Run(ctx, execx.Cmd{
+			Name: "git", Args: []string{"--git-dir=" + scratch, "index-pack", "-o", name + ".idx", name + ".pack"},
+			Dir: outer, Env: env,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
