@@ -383,6 +383,19 @@ func validate(req Request) error {
 	if strings.TrimSpace(req.Dir) == "" {
 		return errors.New("engine: no repository directory")
 	}
+	return forkClaim(req)
+}
+
+// forkClaim refuses a push or a tag claimed as a fork. A fork is a head kiln
+// does not trust; a push or a tag is granted the box's secrets, publish and
+// the provenance skip (isolation.For). Together they meant a run with
+// secrets whose skip went unconfirmed (review of #240, S1). A fork's commit
+// is built as a pull request.
+func forkClaim(req Request) error {
+	if req.Fork && req.Event != isolation.EventPullRequest {
+		return fmt.Errorf("engine: a %s run cannot be a fork: a fork's head is untrusted, and a %s "+
+			"gets secrets and publishes; build it as a pull_request", req.Event, req.Event)
+	}
 	return nil
 }
 
@@ -409,7 +422,7 @@ func (e *Engine) doProve(
 	// The box's note before warden reads or writes it: the object a skip
 	// verifies, and the one a gate that writes no note of its own leaves
 	// behind (#199, #206).
-	expects := e.expectsPublishedNote(req, policy)
+	expects := e.expectsPublishedNote(policy)
 	var prior priorNote
 	if expects {
 		prior = e.readPriorNote(ctx, req)
@@ -421,7 +434,7 @@ func (e *Engine) doProve(
 	// can fix it is this one rather than the next retry.
 	confirmed := false
 	if verdict.Skip() && expects {
-		verdict, confirmed = e.confirmSkip(ctx, req, verdict, prior, log)
+		verdict, confirmed = e.confirmSkip(ctx, req, policy, verdict, prior, log)
 	}
 	// Only when the commit's own note did not stand: the exact proof always
 	// comes first, and the tree key only ever lends another commit's.
@@ -717,8 +730,10 @@ func (e *Engine) publishNote(
 // ones whose notes kiln itself would accept in place of the gate, and the ones
 // warden signs and publishes. A fork's gate runs with nothing to push with, so
 // no note of its is expected anywhere.
-func (e *Engine) expectsPublishedNote(req Request, policy isolation.Policy) bool {
-	return e.Notes != nil && policy.Skip && !req.Fork
+func (e *Engine) expectsPublishedNote(policy isolation.Policy) bool {
+	// policy.Skip alone: no fork is granted a skip, and a run that is
+	// granted one has its note confirmed, whatever else it claims.
+	return e.Notes != nil && policy.Skip
 }
 
 // confirmSkip decides whether a trusted note may still stand in for the gate,
@@ -730,7 +745,7 @@ func (e *Engine) expectsPublishedNote(req Request, policy isolation.Policy) bool
 // the commit — another signer's, an unsigned or partial one — is not what was
 // verified, and the gate runs instead.
 func (e *Engine) confirmSkip(
-	ctx context.Context, req Request, verdict ports.ProvenanceResult, prior priorNote, log ports.Logger,
+	ctx context.Context, req Request, policy isolation.Policy, verdict ports.ProvenanceResult, prior priorNote, log ports.Logger,
 ) (ports.ProvenanceResult, bool) {
 	reprove := func(why string) (ports.ProvenanceResult, bool) {
 		return ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: verdict.Reason + ", but " + why}, false
@@ -751,6 +766,16 @@ func (e *Engine) confirmSkip(
 	}
 	if now, err := e.Republisher.LocalNote(ctx, req.Dir, req.SHA); err != nil || now != prior.id {
 		return reprove("the box's note changed while it was verified: re-proving")
+	}
+	// The same id before and after warden verified the notes ref does not
+	// mean the ref held that note while warden read it: an untrusted run can
+	// move the ref to a signed note and back. The skip stands on prior.id, so
+	// that exact object is what must verify (#213).
+	if e.NoteVerifier == nil {
+		return reprove("no verifier for one exact note is configured: re-proving")
+	}
+	if v := e.NoteVerifier.VerifyNote(ctx, req.Dir, req.SHA, prior.id, policy); !v.Skip() {
+		return reprove("the box's note " + prior.id + " does not verify as that object (" + v.Reason + "): re-proving")
 	}
 	held, err := e.remoteHolds(ctx, req, prior.id)
 	switch {

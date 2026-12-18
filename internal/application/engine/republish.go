@@ -52,6 +52,9 @@ const RepublishTimeout = 2 * time.Minute
 // fails the run as a provenance failure, visibly. A crash after the push is
 // recovered by the next attempt: the push is then a no-op.
 func (e *Engine) Republish(ctx context.Context, req Request) (*run.Run, error) {
+	if err := forkClaim(req); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrNotRepublishable, err)
+	}
 	pipeline, err := e.pipelineFor(ctx, req, e.Log)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrNotRepublishable, err)
@@ -120,7 +123,7 @@ func (e *Engine) republishCandidate(req Request, policy isolation.Policy) (*run.
 	if err := validate(req); err != nil {
 		return refuse(err.Error())
 	}
-	if !e.expectsPublishedNote(req, policy) {
+	if !e.expectsPublishedNote(policy) {
 		return refuse("this run's note is not expected on a remote")
 	}
 	if !provesOnly(req.Pipeline, req.Event.String(), policy) {
@@ -148,17 +151,24 @@ func (e *Engine) republishCandidate(req Request, policy isolation.Policy) (*run.
 
 // proofRefusal says why the box's note may not stand in for the gate, or ""
 // when it may. These checks run warden and git, so only after the guards.
+//
+// The note verified is the exact object the failed run's gate wrote and the
+// republish pushes, not whatever the box's notes ref holds when warden reads
+// it (#213): an untrusted run can write that ref, so verifying the ref and
+// then comparing its id would be two reads that need not agree. As in
+// publishNote, the box must still hold that object afterwards.
 func (e *Engine) proofRefusal(ctx context.Context, req Request, policy isolation.Policy, note string) string {
-	verdict := e.Provenance.Verify(ctx, req.Dir, req.SHA, policy)
-	if !verdict.Skip() {
-		return "the note on this box is not an exact, trusted, full-scope proof: " + verdict.Reason
+	if e.NoteVerifier == nil {
+		return "no verifier for one exact note is configured"
+	}
+	if v := e.NoteVerifier.VerifyNote(ctx, req.Dir, req.SHA, note, policy); !v.Skip() {
+		return "the note the failed run's gate wrote is not an exact, trusted, full-scope proof: " + v.Reason
 	}
 	if posts, err := e.Republisher.WardenPostsStatus(ctx, req.Dir, req.SHA); err != nil || posts {
 		return "warden posts its own status for this commit, and only a gate run posts it"
 	}
-	// warden verify checks the signer and the commit, not which gate wrote
-	// the note. The note must be the very one the failed run's gate wrote
-	// under the inputs checked above.
+	// The push sends the box's note for the commit, so the box must still
+	// hold the very object just verified.
 	if local, err := e.Republisher.LocalNote(ctx, req.Dir, req.SHA); err != nil || local != note {
 		return "the box's note for this commit is not the one the failed run's gate wrote"
 	}

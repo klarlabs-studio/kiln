@@ -66,6 +66,32 @@ All notable changes to kiln are documented here. The format follows
 
 ### Security
 
+- **Every proof kiln acts on is verified as that exact note object (#213).**
+  A trusted skip, the republish of a failed run's note, and a tree-keyed
+  reuse ran `warden verify` against the box's `refs/notes/warden` and then
+  compared the note id they read before and after. A gate can write that
+  ref: pointed at another, trusted note while warden read it and back again
+  afterwards, the comparison passed, and the skip, the republished note or
+  the lent proof stood on an object warden never accepted. All three now
+  verify the exact object they act on, as the first publication and an
+  accepted remote note already did (#206, #210): staged alone in a scratch
+  repository, signed by a pinned key, for exactly that commit, full scope.
+  A tree-keyed reuse's tree-scope checks still read the ref, because warden
+  does not yet name the note it lends (#239).
+  git does not hash-check an object it reads, so a gate could also overwrite
+  the note's loose object with another, trusted note's bytes, with no race at
+  all. The staged note is now re-hashed and refused unless its id is the
+  one named, and only a full object id is taken. Follow-ups: #241 (objects
+  substituted in the clone reach builds), #242 (the source VSA reads the
+  ref at publish).
+- **A push or tag claimed as a fork is refused (review of #240).** A push or
+  tag gets secrets, publish and the provenance skip whatever `fork` says,
+  but kiln confirmed no note for a fork. A push or tag sent with
+  `"fork": true` (kilnd `POST /v1/run`, MCP `kiln_run`) or run with
+  `kiln run --fork` therefore skipped on an unconfirmed note and published
+  with the box's secrets. It is now refused before anything runs; build a
+  fork's commit as a pull request. `kiln run --sha` still resolves a
+  commit-ish locally.
 - **Trusted decisions ask the remote, not refs in the box clone (#220).**
   An untrusted run can write the clone's `.git`. Push and tag claims (kilnd
   `POST /v1/run`, MCP `kiln_run`), the watch's branch, tag and pull request
