@@ -159,6 +159,17 @@ func backoff(failures int) time.Duration {
 
 // failureHistory counts consecutive failed runs for a commit and returns when
 // the most recent one finished, and that run.
+// Failures counts the failed runs of sha on ref since its last success: none
+// once it built. The admission line uses it to put a head that keeps failing
+// behind fresh work (#203).
+func Failures(s ports.Ledger, sha, ref string) int {
+	if s == nil || AlreadyBuilt(s, sha, ref) {
+		return 0
+	}
+	n, _, _ := failureHistory(s, sha, ref)
+	return n
+}
+
 func failureHistory(s ports.Ledger, sha, ref string) (int, time.Time, *run.Run) {
 	runs, err := s.List()
 	if err != nil {

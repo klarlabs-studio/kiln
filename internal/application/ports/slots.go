@@ -77,6 +77,9 @@ const (
 	PriorityTrunk QueuePriority = iota
 	// PriorityChange is a proposed change: a pull request head.
 	PriorityChange
+	// PriorityRetry is a pull request head that keeps failing for the box's
+	// reasons (#203): it waits behind fresh work, and is never dropped.
+	PriorityRetry
 )
 
 // QueueEntry is a build asking for a place in line.

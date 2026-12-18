@@ -642,3 +642,25 @@ func TestOnlyTheQueuesOwnNamesAreFilesInIt(t *testing.T) {
 		t.Errorf("path(%s) = %q, %v; want a file in %s", keyed, p, err, q.dir)
 	}
 }
+
+// #203: a head that keeps failing for the box's reasons waits behind fresh
+// pull requests, even ones that joined after it, and is never dropped.
+func TestAFailingHeadWaitsBehindFreshPullRequests(t *testing.T) {
+	q := NewQueue(t.TempDir())
+	failing := pull("a", 1, "aaa")
+	failing.Priority = ports.PriorityRetry
+	old := join(t, q, failing)
+	fresh := join(t, q, pull("b", 2, "bbb"))
+
+	if v := look(t, fresh); v.Place != 0 {
+		t.Errorf("the fresh pull request is %d in line, want first", v.Place)
+	}
+	if v := look(t, old); v.Place != 1 {
+		t.Errorf("the failing head is %d in line, want behind the fresh one", v.Place)
+	}
+	_ = fresh.Leave()
+	if v := look(t, old); v.Place != 0 {
+		t.Errorf("with nothing fresh waiting the failing head is %d in line, want first", v.Place)
+	}
+	_ = old.Leave()
+}

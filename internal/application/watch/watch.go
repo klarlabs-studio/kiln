@@ -430,11 +430,33 @@ func (w *Watcher) queueEntry(ctx context.Context, job Job) ports.QueueEntry {
 		Repo:       repo,
 		Ref:        job.Ref,
 		SHA:        job.SHA,
-		Priority:   admission.PriorityFor(job.Event),
+		Priority:   w.priority(job),
 		Fetched:    true,
 		Supersedes: admission.Supersedes(ctx, w.ancestry(), w.Dir, job.SHA, true),
 		Due:        w.nextTick(),
 	}
+}
+
+// DemoteAfter is how many failed runs of the same pull request head put it
+// behind fresh work in the admission line (#203).
+const DemoteAfter = 2
+
+// priority is job's place in the machine's line: its event's, except a pull
+// request head that has failed DemoteAfter times or more, which waits behind
+// every fresh pull request. It still builds when nothing fresher waits, so a
+// blocked commit is never dropped. The default branch and tags are never
+// demoted: they are what ships.
+func (w *Watcher) priority(job Job) ports.QueuePriority {
+	p := admission.PriorityFor(job.Event)
+	if p != ports.PriorityChange {
+		return p
+	}
+	if n := engine.Failures(w.Store, job.SHA, job.Ref); n >= DemoteAfter {
+		w.logger().Info("waiting behind fresh work: this head has failed before",
+			"ref", job.Ref, "sha", run.ShortSHA(job.SHA), "failures", n)
+		return ports.PriorityRetry
+	}
+	return p
 }
 
 // nextTick is when this box's next tick is due, or zero when it does not
