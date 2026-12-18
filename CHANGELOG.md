@@ -14,11 +14,15 @@ All notable changes to kiln are documented here. The format follows
   from the moment the box first found the commit eligible to its verified
   result, runner minutes per result, retries, the inconclusive rate and
   each outcome (passed, reused, failed, inconclusive, publish failed,
-  superseded, environment); `--box all` gives every installed box and the
+  environment). A commit whose last attempt was superseded (its head moved
+  on) is counted apart, never as a result; its runs still count as runner
+  time, attempts and retries. `--box all` gives every installed box and the
   machine, and `--json` the same as data. Attempts of one commit of one ref
   are one result. Each run now records `timing.discovered`, kept across
   deferrals in `.kiln/discovered.json`, and splits its queue time into
-  `load_wait` and `slot_wait`. Read-only: nothing about admission or the
+  `load_wait` and `slot_wait`. That file and `.kiln/baseline.json` are
+  now written like the ledger, to a fresh temporary file renamed into
+  place, so a link at either is replaced, never written through. Read-only: nothing about admission or the
   gate changes. Older ledgers load: a run without `discovered` is measured
   from its start less its queue time.
 
