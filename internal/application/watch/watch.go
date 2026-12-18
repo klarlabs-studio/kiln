@@ -285,6 +285,15 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 	// than each job sitting through the same bound behind the same machine.
 	full, loaded := false, false
 	docker := w.dockerProbe(ctx)
+	seen := discoveries{}
+	if !dryRun {
+		seen = loadDiscoveries(w.Dir)
+		defer func() {
+			if err := seen.save(w.Dir, w.now()); err != nil {
+				w.logger().Debug("could not record when jobs were discovered", "err", err)
+			}
+		}()
+	}
 	for _, job := range jobs {
 		verdict, wait := w.coverage(job)
 		if verdict == engine.Republish && !dryRun {
@@ -300,8 +309,13 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 			}
 			verdict, wait = engine.DecideGate(w.Store, job.SHA, job.Ref, w.now(), w.Engine.Inputs(w.Pipeline))
 		}
+		var discovered time.Time
+		if verdict == engine.Build && !dryRun {
+			discovered = seen.first(job, w.now())
+		}
 		switch {
 		case verdict == engine.Built:
+			delete(seen, discoveryKey(job))
 			result.Skipped = append(result.Skipped, job)
 			continue
 		case verdict == engine.Backoff || verdict == engine.Settled || verdict == engine.Stopped:
@@ -353,7 +367,7 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 			return result, err
 		}
 
-		outcome := w.execute(ctx, job, time.Since(queued))
+		outcome := w.execute(ctx, job, attempt{queued: time.Since(queued), discovered: discovered, slot: slot})
 		_ = slot.Release()
 		result.Executed = append(result.Executed, outcome)
 
@@ -494,23 +508,37 @@ func (w *Watcher) reserve(ctx context.Context, job Job, result *Result) {
 	result.Queued = append(result.Queued, Queued{Job: job, Place: place})
 }
 
+// attempt is what the tick knows about a job's run before it starts: how
+// long it waited, when the job was first eligible, and the slot admission
+// handed it, which says what the wait was for (#192).
+type attempt struct {
+	queued     time.Duration
+	discovered time.Time
+	slot       ports.BuildSlot
+}
+
 // execute builds one job.
-func (w *Watcher) execute(ctx context.Context, job Job, queued time.Duration) Outcome {
+func (w *Watcher) execute(ctx context.Context, job Job, at attempt) Outcome {
 	log := w.logger()
 	log.Info("building", "ref", job.Ref, "sha", run.ShortSHA(job.SHA),
 		"event", job.Event.String(), "fork", job.Fork)
 
-	r, runErr := w.Engine.Execute(ctx, engine.Request{
-		SHA:      job.SHA,
-		Event:    job.Event,
-		Fork:     job.Fork,
-		Ref:      job.Ref,
-		Repo:     w.Repo,
-		Dir:      w.Dir,
-		Pipeline: w.Pipeline,
-		Output:   w.Output,
-		Queued:   queued,
-	})
+	req := engine.Request{
+		SHA:        job.SHA,
+		Event:      job.Event,
+		Fork:       job.Fork,
+		Ref:        job.Ref,
+		Repo:       w.Repo,
+		Dir:        w.Dir,
+		Pipeline:   w.Pipeline,
+		Output:     w.Output,
+		Queued:     at.queued,
+		Discovered: at.discovered,
+	}
+	if waits, ok := admission.WaitsOf(at.slot); ok {
+		req.Admitted, req.LoadWait, req.SlotWait = true, waits.Load, waits.Slot
+	}
+	r, runErr := w.Engine.Execute(ctx, req)
 	if runErr != nil {
 		log.Error("job failed", "ref", job.Ref, "sha", run.ShortSHA(job.SHA), "err", runErr)
 	}

@@ -91,6 +91,17 @@ type Run struct {
 	// other (#188).
 	Note string `json:"note,omitempty"`
 
+	// ProofNote is the warden note object this run's proof of its own commit
+	// stands on: the note a skip verified, or the one confirmed after its
+	// gate. Empty for a tree-keyed reuse, whose proof is another commit's,
+	// and for a run with no note to stand on (#242).
+	ProofNote string `json:"proof_note,omitempty"`
+
+	// SourceNote is the note object the source summary attached to this
+	// run's artifacts was made from: ProofNote, read back from the
+	// repository warden attested in. Empty when none was attached (#242).
+	SourceNote string `json:"source_note,omitempty"`
+
 	// RepublishRefused says why this failed run's note may not be
 	// republished, once Republish has found it so. Its retry is a gate.
 	RepublishRefused string `json:"republish_refused,omitempty"`
@@ -158,9 +169,18 @@ type Load struct {
 // Timing is where a run's time went, as Go durations. A phase the run did
 // not reach is empty.
 type Timing struct {
+	// Discovered is when the box first found this commit of this ref
+	// eligible to build, across deferrals and earlier attempts, as RFC 3339:
+	// where the time to a result is measured from (#192). Empty on runs not
+	// discovered by a watch, and on older ledgers.
+	Discovered string `json:"discovered,omitempty"`
 	// Queue is the wait for a build slot and the machine's load before the
 	// run started.
 	Queue string `json:"queue,omitempty"`
+	// LoadWait and SlotWait split Queue: the time charged to the machine's
+	// load, and to a build slot and the builds ahead in line (#182, #192).
+	LoadWait string `json:"load_wait,omitempty"`
+	SlotWait string `json:"slot_wait,omitempty"`
 	// Gate is the gate itself.
 	Gate string `json:"gate,omitempty"`
 	// Publication is pushing the proof note and confirming it on the remote.

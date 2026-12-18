@@ -220,6 +220,11 @@ type Env struct {
 	// (KILN_TOOLGUARD_VENDOR_TEAMS, separated by commas or spaces), as the
 	// operator wrote them. Empty, the default, lets none through (#224).
 	ToolGuardVendorTeams string
+	// WardenSigner is KILN_WARDEN_SIGNER, the signer warden signs a source
+	// summary with: "" or "local" for warden's own key, "ssh" for the SSH
+	// key KILN_WARDEN_SSH_KEY names, as the repository's gate signs (#242).
+	WardenSigner string
+	WardenSSHKey string
 	// GitFilters is KILN_GIT_FILTERS: the filter drivers a checkout may run
 	// (#238). Empty runs none; "lfs" runs kiln's pinned git-lfs.
 	GitFilters string
@@ -281,6 +286,8 @@ func Load() Env {
 		SlotDir:              strings.TrimSpace(os.Getenv("KILN_SLOT_DIR")),
 		ToolGuardDir:         strings.TrimSpace(os.Getenv("KILN_TOOLGUARD_DIR")),
 		ToolGuardVendorTeams: strings.TrimSpace(os.Getenv("KILN_TOOLGUARD_VENDOR_TEAMS")),
+		WardenSigner:         strings.TrimSpace(os.Getenv("KILN_WARDEN_SIGNER")),
+		WardenSSHKey:         strings.TrimSpace(os.Getenv("KILN_WARDEN_SSH_KEY")),
 		GitFilters:           strings.TrimSpace(os.Getenv("KILN_GIT_FILTERS")),
 		MinFree:              gibibytes(os.Getenv("KILN_MIN_FREE_GB"), DefaultMinFreeGB),
 	}

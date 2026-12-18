@@ -36,6 +36,13 @@ type ProvenanceResult struct {
 	ProvenCommit string
 }
 
+// SourceSummary is warden's signed verification summary (VSA) of one note
+// object, and the id of the note it was made from (#242).
+type SourceSummary struct {
+	VSA  []byte
+	Note string
+}
+
 // ProvenanceVerifier answers whether a commit carries trustworthy provenance.
 type ProvenanceVerifier interface {
 	Verify(ctx context.Context, repoDir, sha string, policy isolation.Policy) ProvenanceResult
@@ -149,6 +156,13 @@ type NoteRepublisher interface {
 // also the only way when warden posts its own status, since warden posts it
 // only from a run in which it published the note.
 var ErrProvenanceUnpublished = errors.New("gate passed, but its provenance note is not on the remote")
+
+// ErrSummarySigner reports that warden's source summary is not signed by the
+// SSH key the box names (KILN_WARDEN_SIGNER=ssh), or that the key cannot be
+// used. Warden falls back to its own key when it cannot use the SSH one, and
+// every consumer pinning the SSH key rejects that summary, so the publish
+// fails rather than shipping it (review of #246, N1).
+var ErrSummarySigner = errors.New("the source summary is not signed by the box's SSH key")
 
 // ErrNoRemote reports that the repository has no such remote at all: a local
 // checkout run by hand, with nowhere to publish to and nobody else to verify

@@ -50,6 +50,13 @@ type Request struct {
 	// Queued is how long the request waited for a build slot and the
 	// machine's load before it reached the engine, for the run's Timing.
 	Queued time.Duration
+	// Discovered is when the caller first found this commit of this ref
+	// eligible to build, across deferrals; zero when it does not know (#192).
+	Discovered time.Time
+	// Admitted says the machine's admission let the request in; LoadWait and
+	// SlotWait then split Queued by what it waited for (#192).
+	Admitted           bool
+	LoadWait, SlotWait time.Duration
 }
 
 // SourceAttester produces the source gate's own attestation for a commit.
@@ -59,7 +66,9 @@ type Request struct {
 // skip re-proving, this carries warden's verdict to whoever ends up holding
 // the artifact.
 type SourceAttester interface {
-	SourceAttestation(ctx context.Context, repoDir, sha string) ([]byte, error)
+	// SourceAttestation makes the summary of note, the exact note object
+	// the run stands on, for the commit sha reached by ref.
+	SourceAttestation(ctx context.Context, repoDir, sha, ref, note string) (ports.SourceSummary, error)
 }
 
 // Engine runs the phase sequence.
@@ -201,6 +210,13 @@ func (e *Engine) Execute(ctx context.Context, req Request) (*run.Run, error) {
 	r.Inputs = e.Inputs(req.Pipeline)
 	if req.Queued > 0 {
 		r.Timing = &run.Timing{Queue: req.Queued.Round(time.Second).String()}
+	}
+	if !req.Discovered.IsZero() {
+		timing(r).Discovered = req.Discovered.UTC().Format(time.RFC3339)
+	}
+	if req.Admitted {
+		timing(r).LoadWait = req.LoadWait.Round(time.Millisecond).String()
+		timing(r).SlotWait = req.SlotWait.Round(time.Millisecond).String()
 	}
 
 	if err := validate(req); err != nil {
@@ -435,6 +451,9 @@ func (e *Engine) doProve(
 	confirmed := false
 	if verdict.Skip() && expects {
 		verdict, confirmed = e.confirmSkip(ctx, req, policy, verdict, prior, log)
+		if confirmed {
+			r.ProofNote = prior.id
+		}
 	}
 	// Only when the commit's own note did not stand: the exact proof always
 	// comes first, and the tree key only ever lends another commit's.
@@ -547,13 +566,17 @@ func (e *Engine) confirmGateNote(
 		// publish to, and nobody else to verify against. Said, not failed —
 		// the first `kiln run` on a new repository must not trip over it.
 		log.Warn("no remote to confirm the provenance note on; it stays local", "remote", remoteOf(req))
+		if noteErr == nil {
+			r.ProofNote = note
+		}
 		return nil
 	case err != nil:
 		return err
 	case held == noteSame:
+		r.ProofNote = note
 		return nil
 	case held == noteOther:
-		return e.acceptRemoteNote(ctx, req, policy, log)
+		return e.standOnRemoteNote(ctx, req, r, policy, log)
 	case noteErr != nil:
 		return noteErr
 	}
@@ -565,8 +588,23 @@ func (e *Engine) confirmGateNote(
 		// Another note may have reached the remote meanwhile: a push that
 		// raced this one, refused as a conflict.
 		if again, herr := e.remoteHolds(ctx, req, note); herr == nil && again == noteOther {
-			return e.acceptRemoteNote(ctx, req, policy, log)
+			return e.standOnRemoteNote(ctx, req, r, policy, log)
 		}
+	}
+	if err == nil {
+		r.ProofNote = note
+	}
+	return err
+}
+
+// standOnRemoteNote is acceptRemoteNote, recording the remote's note as the
+// one the run stands on when it is accepted.
+func (e *Engine) standOnRemoteNote(
+	ctx context.Context, req Request, r *run.Run, policy isolation.Policy, log ports.Logger,
+) error {
+	theirs, err := e.acceptRemoteNote(ctx, req, policy, log)
+	if err == nil {
+		r.ProofNote = theirs
 	}
 	return err
 }
@@ -584,10 +622,10 @@ var errNoteUntrusted = errors.New("the note does not verify")
 // as good a proof as this run's when it verifies, as that exact object,
 // signed by a trusted key for this commit; and the remote must still hold
 // that object afterwards. Anything else is the conflict it looks like.
-func (e *Engine) acceptRemoteNote(ctx context.Context, req Request, policy isolation.Policy, log ports.Logger) error {
+func (e *Engine) acceptRemoteNote(ctx context.Context, req Request, policy isolation.Policy, log ports.Logger) (string, error) {
 	remote := remoteOf(req)
-	conflict := func(why string) error {
-		return fmt.Errorf("%w: %s holds a different note for %s than the one this run's gate wrote, and %s",
+	conflict := func(why string) (string, error) {
+		return "", fmt.Errorf("%w: %s holds a different note for %s than the one this run's gate wrote, and %s",
 			ports.ErrProvenanceUnpublished, remote, run.ShortSHA(req.SHA), why)
 	}
 	if e.NoteVerifier == nil {
@@ -608,7 +646,7 @@ func (e *Engine) acceptRemoteNote(ctx context.Context, req Request, policy isola
 	}
 	log.Info("the remote already holds a trusted note for this commit; it stands for this gate",
 		"remote", remote, "note", theirs)
-	return nil
+	return theirs, nil
 }
 
 // thisRunsNote is the object id of the note this run's gate wrote, or
@@ -840,8 +878,11 @@ func (e *Engine) doPublish(
 	e.persist(r, log)
 	e.report(ctx, func() error { return e.Checks.Start(ctx, ports.NamePublish, req.SHA) }, log, ports.NamePublish)
 
-	produced, err := e.publishAll(ctx, req, r, wanted,
-		e.provenanceInput(req, r, policy, gate), e.sourceSummary(ctx, req, log), log)
+	var produced []run.Artifact
+	vsa, err := e.sourceSummary(ctx, req, r, log)
+	if err == nil {
+		produced, err = e.publishAll(ctx, req, r, wanted, e.provenanceInput(req, r, policy, gate), vsa, log)
+	}
 
 	conclusion, title, summary := ports.PublishSummary(produced, err)
 	e.report(ctx, func() error {
@@ -924,16 +965,44 @@ func (e *Engine) publishAll(
 // logged, because "no source summary attached" is something an operator
 // enforcing one downstream needs to be able to find out about here rather than
 // at deploy time.
-func (e *Engine) sourceSummary(ctx context.Context, req Request, log ports.Logger) []byte {
+//
+// The summary is of the note the run stood on (r.ProofNote), never of
+// whatever the box's notes ref names by now: a gate, or a process it left
+// behind, can point that ref at another signed note between the run's
+// decision and its publish (#242). The note the summary was made from is read
+// back and must be that one; it is recorded on the run.
+//
+// Any failure to make it is "nothing to attach", except a summary that is not
+// signed by the SSH key the box names (ports.ErrSummarySigner): that error
+// fails the publish, since every consumer pinning that key would reject the
+// summary, and warden makes it without a word when it cannot use the key.
+func (e *Engine) sourceSummary(ctx context.Context, req Request, r *run.Run, log ports.Logger) ([]byte, error) {
 	if e.SourceAttester == nil {
-		return nil
+		return nil, nil
 	}
-	vsa, err := e.SourceAttester.SourceAttestation(ctx, req.Dir, req.SHA)
-	if err != nil {
-		log.Warn("no source summary to attach", "err", err)
-		return nil
+	switch {
+	case r.ProvenBy != "":
+		log.Warn("no source summary to attach: the proof is another commit's note (a tree-keyed reuse)",
+			"proven_by", r.ProvenBy)
+		return nil, nil
+	case r.ProofNote == "":
+		log.Warn("no source summary to attach: the run stands on no note of its commit's it verified")
+		return nil, nil
 	}
-	return vsa
+	sum, err := e.SourceAttester.SourceAttestation(ctx, req.Dir, req.SHA, req.Ref, r.ProofNote)
+	switch {
+	case errors.Is(err, ports.ErrSummarySigner):
+		return nil, err
+	case err != nil:
+		log.Warn("no source summary to attach", "note", r.ProofNote, "err", err)
+		return nil, nil
+	case sum.Note != r.ProofNote:
+		log.Warn("no source summary to attach: it was made from another note than the run stood on",
+			"note", r.ProofNote, "made_from", sum.Note)
+		return nil, nil
+	}
+	r.SourceNote = sum.Note
+	return sum.VSA, nil
 }
 
 // provenanceInput assembles the run-level facts every artifact's attestation
