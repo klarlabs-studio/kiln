@@ -157,6 +157,13 @@ type NoteRepublisher interface {
 // only from a run in which it published the note.
 var ErrProvenanceUnpublished = errors.New("gate passed, but its provenance note is not on the remote")
 
+// ErrSummarySigner reports that warden's source summary is not signed by the
+// SSH key the box names (KILN_WARDEN_SIGNER=ssh), or that the key cannot be
+// used. Warden falls back to its own key when it cannot use the SSH one, and
+// every consumer pinning the SSH key rejects that summary, so the publish
+// fails rather than shipping it (review of #246, N1).
+var ErrSummarySigner = errors.New("the source summary is not signed by the box's SSH key")
+
 // ErrNoRemote reports that the repository has no such remote at all: a local
 // checkout run by hand, with nowhere to publish to and nobody else to verify
 // against. Not a publication failure — there was never anywhere for the note

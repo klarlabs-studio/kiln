@@ -864,8 +864,11 @@ func (e *Engine) doPublish(
 	e.persist(r, log)
 	e.report(ctx, func() error { return e.Checks.Start(ctx, ports.NamePublish, req.SHA) }, log, ports.NamePublish)
 
-	produced, err := e.publishAll(ctx, req, r, wanted,
-		e.provenanceInput(req, r, policy, gate), e.sourceSummary(ctx, req, r, log), log)
+	var produced []run.Artifact
+	vsa, err := e.sourceSummary(ctx, req, r, log)
+	if err == nil {
+		produced, err = e.publishAll(ctx, req, r, wanted, e.provenanceInput(req, r, policy, gate), vsa, log)
+	}
 
 	conclusion, title, summary := ports.PublishSummary(produced, err)
 	e.report(ctx, func() error {
@@ -954,31 +957,38 @@ func (e *Engine) publishAll(
 // behind, can point that ref at another signed note between the run's
 // decision and its publish (#242). The note the summary was made from is read
 // back and must be that one; it is recorded on the run.
-func (e *Engine) sourceSummary(ctx context.Context, req Request, r *run.Run, log ports.Logger) []byte {
+//
+// Any failure to make it is "nothing to attach", except a summary that is not
+// signed by the SSH key the box names (ports.ErrSummarySigner): that error
+// fails the publish, since every consumer pinning that key would reject the
+// summary, and warden makes it without a word when it cannot use the key.
+func (e *Engine) sourceSummary(ctx context.Context, req Request, r *run.Run, log ports.Logger) ([]byte, error) {
 	if e.SourceAttester == nil {
-		return nil
+		return nil, nil
 	}
 	switch {
 	case r.ProvenBy != "":
 		log.Warn("no source summary to attach: the proof is another commit's note (a tree-keyed reuse)",
 			"proven_by", r.ProvenBy)
-		return nil
+		return nil, nil
 	case r.ProofNote == "":
 		log.Warn("no source summary to attach: the run stands on no note of its commit's it verified")
-		return nil
+		return nil, nil
 	}
 	sum, err := e.SourceAttester.SourceAttestation(ctx, req.Dir, req.SHA, req.Ref, r.ProofNote)
 	switch {
+	case errors.Is(err, ports.ErrSummarySigner):
+		return nil, err
 	case err != nil:
 		log.Warn("no source summary to attach", "note", r.ProofNote, "err", err)
-		return nil
+		return nil, nil
 	case sum.Note != r.ProofNote:
 		log.Warn("no source summary to attach: it was made from another note than the run stood on",
 			"note", r.ProofNote, "made_from", sum.Note)
-		return nil
+		return nil, nil
 	}
 	r.SourceNote = sum.Note
-	return sum.VSA
+	return sum.VSA, nil
 }
 
 // provenanceInput assembles the run-level facts every artifact's attestation

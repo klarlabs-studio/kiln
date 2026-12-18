@@ -16,6 +16,7 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/gitcred"
 	"go.klarlabs.de/kiln/internal/infrastructure/github"
 	"go.klarlabs.de/kiln/internal/infrastructure/provenance"
+	"go.klarlabs.de/kiln/internal/infrastructure/sshkey"
 
 	"gopkg.in/yaml.v3"
 
@@ -944,12 +945,24 @@ func (r *doctorReport) checkGitFilters(ctx context.Context, deps *boot.Deps) {
 	}
 }
 
-// checkSummarySigner warns when the box checkout's gate signs with an SSH key
-// and the box names no SSH signer for the source summary (#242): warden
-// attests the summary in a scratch with no .warden.yaml of the repository's,
-// so it signs with its own key, which a consumer pinning the SSH key rejects.
-// The checkout is read only to say so; it never names the signer.
+// checkSummarySigner checks the SSH key the box names for warden to sign
+// source summaries with, as warden will use it: warden falls back to its own
+// key, silently, when the key or the .pub beside it cannot be read (review of
+// #246, N1). It also warns when the box checkout's gate signs with an SSH key
+// and the box names no SSH signer (#242): warden attests the summary in a
+// scratch with no .warden.yaml of the repository's, so it signs with its own
+// key, which a consumer pinning the SSH key rejects. The checkout is read
+// only to say so; it never names the signer.
 func (r *doctorReport) checkSummarySigner(deps *boot.Deps) {
+	if strings.EqualFold(deps.Env.WardenSigner, "ssh") {
+		fp, err := sshkey.Fingerprint(deps.Env.WardenSSHKey)
+		if err != nil {
+			r.fail("KILN_WARDEN_SSH_KEY: %v: warden would sign source summaries with its own key instead", err)
+			return
+		}
+		r.ok("source summaries are signed with the SSH key %s (%s)", deps.Env.WardenSSHKey, fp)
+		return
+	}
 	raw, err := os.ReadFile(filepath.Join(deps.Dir, ".warden.yaml")) //nolint:gosec // the box checkout's own config, read to warn
 	if err != nil {
 		return
@@ -962,10 +975,6 @@ func (r *doctorReport) checkSummarySigner(deps *boot.Deps) {
 	if yaml.Unmarshal(raw, &cfg) != nil || !strings.EqualFold(cfg.Signing.Signer, "ssh") {
 		return
 	}
-	if !strings.EqualFold(deps.Env.WardenSigner, "ssh") {
-		r.warn("the gate signs with an SSH key (.warden.yaml), but source summaries are signed with warden's own " +
-			"key: set KILN_WARDEN_SIGNER=ssh and KILN_WARDEN_SSH_KEY to that key, and reinstall the box")
-		return
-	}
-	r.ok("source summaries are signed with the SSH key %s, as the gate signs", deps.Env.WardenSSHKey)
+	r.warn("the gate signs with an SSH key (.warden.yaml), but source summaries are signed with warden's own " +
+		"key: set KILN_WARDEN_SIGNER=ssh and KILN_WARDEN_SSH_KEY to that key, and reinstall the box")
 }

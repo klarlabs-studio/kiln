@@ -88,6 +88,15 @@ All notable changes to kiln are documented here. The format follows
     install` carries; a repository whose gate signs with an SSH key needs
     them, or a consumer pinning that key rejects the summary. `kiln doctor`
     warns when the checkout's gate signs with SSH and the box does not.
+  - Warden signs with its own key, without a word, when it cannot use the
+    SSH key it is named. Kiln refuses to start when `KILN_WARDEN_SSH_KEY`
+    is not a readable file with a public key beside it as `<key>.pub`, and
+    `kiln doctor` fails it and otherwise names the key's fingerprint. A
+    summary signed by any other key than that one fails the publish rather
+    than shipping.
+  - The scratch's `.warden.yaml` is always kiln's: the signer, and no
+    `trusted_keys`. A file or a link put there before kiln writes it names
+    warden neither a signer nor a roster.
   - With pinned keys, kiln verifies the note before it is summarised. With
     none, the summary attests an exact but unverified note: warden reports
     it as passed and gated (and signed, when it is), never as trusted.

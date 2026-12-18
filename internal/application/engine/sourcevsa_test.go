@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -163,6 +164,31 @@ func TestASourceSummaryOfAnotherNoteIsNotAttached(t *testing.T) {
 	}
 }
 
+// Review of #246, N1: warden signs with its own key, silently, when it cannot
+// use the SSH key the box names. A summary by another key than the box's is
+// never shipped, and nor is the artifact without it: the publish fails, so
+// the operator hears of it from the run, not from a consumer that rejects it.
+func TestASummaryByAnotherKeyThanTheBoxsFailsThePublish(t *testing.T) {
+	repos := newNoteRepos(t)
+	repos.box.Git("notes", "--ref=warden", "add", "-m", "signed: the verified note", repos.sha)
+	repos.box.Git("push", "-q", "origin", "refs/notes/warden:refs/notes/warden")
+	h := withRealNotes(t, repos)
+	h.verdict = ports.ProvenanceResult{Decision: ports.DecisionSkipped, Reason: "signed by a trusted key"}
+	h.engine.SourceAttester = attesterFunc(func(string) (ports.SourceSummary, error) {
+		return ports.SourceSummary{}, fmt.Errorf("%w: warden signed with its own key", ports.ErrSummarySigner)
+	})
+	request := repos.request(t)
+	request.Event, request.Ref = isolation.EventPush, "refs/heads/main"
+
+	r, err := h.engine.Execute(t.Context(), request)
+	if err == nil && r.Phase != run.PhaseFailed {
+		t.Fatalf("the run %s: want the publish failed", r.Phase)
+	}
+	if h.published != 0 {
+		t.Errorf("published %d artifacts without the summary the box signs", h.published)
+	}
+}
+
 // A tree-keyed reuse stands on another commit's note: no summary of this
 // commit's is attached, whatever its notes ref names.
 func TestATreeReuseAttachesNoSourceSummary(t *testing.T) {
@@ -173,11 +199,11 @@ func TestATreeReuseAttachesNoSourceSummary(t *testing.T) {
 		return ports.SourceSummary{VSA: []byte(`{}`)}, nil
 	})
 	r := &run.Run{ProvenBy: strings.Repeat("b", 40), ProofNote: ""}
-	if vsa := h.engine.sourceSummary(t.Context(), req(t, isolation.EventPush, false, "refs/heads/main"), r, obs.Discard()); vsa != nil || asked != 0 {
+	if vsa, _ := h.engine.sourceSummary(t.Context(), req(t, isolation.EventPush, false, "refs/heads/main"), r, obs.Discard()); vsa != nil || asked != 0 {
 		t.Errorf("attached %q, asked %d times", vsa, asked)
 	}
 	r = &run.Run{}
-	if vsa := h.engine.sourceSummary(t.Context(), req(t, isolation.EventPush, false, "refs/heads/main"), r, obs.Discard()); vsa != nil || asked != 0 {
+	if vsa, _ := h.engine.sourceSummary(t.Context(), req(t, isolation.EventPush, false, "refs/heads/main"), r, obs.Discard()); vsa != nil || asked != 0 {
 		t.Errorf("with no proof note: attached %q, asked %d times", vsa, asked)
 	}
 }

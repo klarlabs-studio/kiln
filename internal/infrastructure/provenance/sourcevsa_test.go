@@ -2,12 +2,19 @@ package provenance
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
+	"golang.org/x/crypto/ssh"
+
+	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 )
 
@@ -18,8 +25,15 @@ import (
 type wardenSummarising struct {
 	attested   int
 	attestArgs []string
-	// config is the .warden.yaml warden would read where attest ran.
-	config string
+	// config is the .warden.yaml warden would read where attest ran, and
+	// verified where verify did.
+	config, verified string
+	// keyID, when set, is the key the summary is signed with: attest then
+	// prints a DSSE envelope's signatures.
+	keyID string
+	// plant, when set, runs where git init made the scratch, before kiln
+	// writes anything there: the #237 race.
+	plant func(dir string)
 }
 
 func (w *wardenSummarising) LookPath(name string) (string, error) { return name, nil }
@@ -27,7 +41,15 @@ func (w *wardenSummarising) LookPath(name string) (string, error) { return name,
 func (w *wardenSummarising) Run(ctx context.Context, c execx.Cmd) (execx.Result, error) {
 	sys := execx.NewSystem()
 	if c.Name != "warden" {
-		return sys.Run(ctx, c)
+		res, err := sys.Run(ctx, c)
+		if w.plant != nil && len(c.Args) > 0 && c.Args[0] == "init" {
+			w.plant(c.Dir)
+		}
+		return res, err
+	}
+	readConfig := func() string {
+		raw, _ := os.ReadFile(filepath.Join(c.Dir, ".warden.yaml")) //nolint:gosec // test
+		return string(raw)
 	}
 	commit := ""
 	for i, a := range c.Args {
@@ -42,6 +64,7 @@ func (w *wardenSummarising) Run(ctx context.Context, c execx.Cmd) (execx.Result,
 	note := git("notes", "--ref=warden", "show", commit)
 	switch c.Args[0] {
 	case "verify":
+		w.verified = readConfig()
 		if strings.HasPrefix(note, "signed:") {
 			return execx.Result{}, nil
 		}
@@ -49,14 +72,16 @@ func (w *wardenSummarising) Run(ctx context.Context, c execx.Cmd) (execx.Result,
 	case "attest":
 		w.attested++
 		w.attestArgs = c.Args
-		if raw, err := os.ReadFile(filepath.Join(c.Dir, ".warden.yaml")); err == nil { //nolint:gosec // test
-			w.config = string(raw)
-		}
-		body, _ := json.Marshal(map[string]string{
+		w.config = readConfig()
+		summary := map[string]any{
 			"note":   note,
 			"refs":   git("for-each-ref", "--points-at", commit, "--format=%(refname)"),
 			"origin": git("config", "remote.origin.url"),
-		})
+		}
+		if w.keyID != "" {
+			summary["signatures"] = []map[string]string{{"keyid": w.keyID, "sig": "c2ln"}}
+		}
+		body, _ := json.Marshal(summary)
 		return execx.Result{Stdout: string(body)}, nil
 	}
 	return execx.Result{}, &execx.ExitError{Code: 2}
@@ -64,9 +89,15 @@ func (w *wardenSummarising) Run(ctx context.Context, c execx.Cmd) (execx.Result,
 
 func summaryOf(t *testing.T, vsa []byte) map[string]string {
 	t.Helper()
-	var got map[string]string
-	if err := json.Unmarshal(vsa, &got); err != nil {
+	var raw map[string]any
+	if err := json.Unmarshal(vsa, &raw); err != nil {
 		t.Fatalf("%q: %v", vsa, err)
+	}
+	got := map[string]string{}
+	for k, v := range raw {
+		if s, ok := v.(string); ok {
+			got[k] = s
+		}
 	}
 	return got
 }
@@ -172,14 +203,15 @@ func TestTheSummaryIsSignedWithTheSignerTheBoxNames(t *testing.T) {
 	_, box, sha := noteFixture(t)
 	box.Git("notes", "--ref=warden", "add", "-m", "signed: a note", sha)
 	note := box.Git("notes", "--ref=warden", "list", sha)
+	key, fp := sshKey(t, "gate signing key")
 
-	runner := &wardenSummarising{}
+	runner := &wardenSummarising{keyID: fp}
 	w := NewWarden(runner, "warden", []string{"trusted-key"})
-	w.Signer, w.SSHKey = "ssh", "/keys/gate signing key"
+	w.Signer, w.SSHKey = "ssh", key
 	if _, err := w.SourceAttestation(t.Context(), box.Dir, sha, "refs/heads/main", note); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(runner.config, "signer: ssh") || !strings.Contains(runner.config, `ssh_key: "/keys/gate signing key"`) {
+	if !strings.Contains(runner.config, "signer: ssh") || !strings.Contains(runner.config, "ssh_key: "+strconv.Quote(key)) {
 		t.Errorf("warden read %q, want the box's ssh signer", runner.config)
 	}
 	if !strings.Contains(strings.Join(runner.attestArgs, " "), "--key trusted-key") {
@@ -191,7 +223,97 @@ func TestTheSummaryIsSignedWithTheSignerTheBoxNames(t *testing.T) {
 	if _, err := w.SourceAttestation(t.Context(), box.Dir, sha, "refs/heads/main", note); err != nil {
 		t.Fatal(err)
 	}
-	if runner.config != "" {
+	if !strings.Contains(runner.config, "signer: local") || strings.Contains(runner.config, "ssh") {
 		t.Errorf("warden read %q with no signer named: want its own key, as before", runner.config)
 	}
+}
+
+// Review of #246, N1: warden signs with its own key, silently, when it
+// cannot use the SSH key it is named. A summary signed by any key but the
+// box's, or made while the key cannot be used, is refused as
+// ports.ErrSummarySigner, which fails the publish.
+func TestASummaryNotSignedByTheBoxsSSHKeyIsRefused(t *testing.T) {
+	_, box, sha := noteFixture(t)
+	box.Git("notes", "--ref=warden", "add", "-m", "signed: a note", sha)
+	note := box.Git("notes", "--ref=warden", "list", sha)
+	key, _ := sshKey(t, "gate")
+
+	for name, keyID := range map[string]string{"warden's own key": "a1b2c3d4e5f60718", "no signature": ""} {
+		w := NewWarden(&wardenSummarising{keyID: keyID}, "warden", []string{"trusted-key"})
+		w.Signer, w.SSHKey = "ssh", key
+		if _, err := w.SourceAttestation(t.Context(), box.Dir, sha, "refs/heads/main", note); !errors.Is(err, ports.ErrSummarySigner) {
+			t.Errorf("%s: %v, want ErrSummarySigner", name, err)
+		}
+	}
+
+	if err := os.Remove(key + ".pub"); err != nil {
+		t.Fatal(err)
+	}
+	runner := &wardenSummarising{}
+	w := NewWarden(runner, "warden", []string{"trusted-key"})
+	w.Signer, w.SSHKey = "ssh", key
+	if _, err := w.SourceAttestation(t.Context(), box.Dir, sha, "refs/heads/main", note); !errors.Is(err, ports.ErrSummarySigner) {
+		t.Errorf("with no .pub beside the key: %v, want ErrSummarySigner", err)
+	}
+	if runner.attested != 0 {
+		t.Errorf("warden attest ran %d times with a key it would not sign with", runner.attested)
+	}
+}
+
+// Review of #246, N2: the scratch's .warden.yaml is always kiln's. A file, or
+// a link, put there before kiln writes it (#237) names warden no signer and
+// no roster, for the summary or for the verify before it, and a link is never
+// written through.
+func TestNothingPlantedInTheScratchNamesWardenASignerOrARoster(t *testing.T) {
+	_, box, sha := noteFixture(t)
+	box.Git("notes", "--ref=warden", "add", "-m", "signed: a note", sha)
+	note := box.Git("notes", "--ref=warden", "list", sha)
+	planted := "signing:\n  signer: ssh\n  ssh_key: /attacker/key\ntrusted_keys: [0123456789abcdef]\n"
+	outside := filepath.Join(t.TempDir(), "elsewhere.yaml")
+
+	for name, plant := range map[string]func(dir string){
+		"a file": func(dir string) {
+			_ = os.WriteFile(filepath.Join(dir, ".warden.yaml"), []byte(planted), 0o600)
+		},
+		"a link": func(dir string) {
+			_ = os.WriteFile(outside, []byte(planted), 0o600)
+			_ = os.Symlink(outside, filepath.Join(dir, ".warden.yaml"))
+		},
+	} {
+		runner := &wardenSummarising{plant: plant}
+		w := NewWarden(runner, "warden", []string{"trusted-key"})
+		if _, err := w.SourceAttestation(t.Context(), box.Dir, sha, "refs/heads/main", note); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for what, cfg := range map[string]string{"attest": runner.config, "verify": runner.verified} {
+			if strings.Contains(cfg, "attacker") || strings.Contains(cfg, "0123456789abcdef") || !strings.Contains(cfg, "signer: local") {
+				t.Errorf("%s: warden's %s read %q, want kiln's config", name, what, cfg)
+			}
+		}
+		if raw, _ := os.ReadFile(outside); name == "a link" && string(raw) != planted { //nolint:gosec // test
+			t.Errorf("wrote through the link: %q", raw)
+		}
+	}
+}
+
+// sshKey writes an SSH signing key and its .pub, named name, and returns its
+// path and the fingerprint warden names it by.
+func sshKey(t *testing.T, name string) (path, fingerprint string) {
+	t.Helper()
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path = filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, []byte("private\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".pub", ssh.MarshalAuthorizedKey(key), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path, ssh.FingerprintSHA256(key)
 }
