@@ -227,8 +227,12 @@ All notable changes to kiln are documented here. The format follows
   build in line (a new lowest priority), holding a slot; deferred, they are
   not marked as fired, so the next tick asks again. kilnd waits like
   `kiln run`; a machine still full answers `POST /v1/run` with 503 and
-  `Retry-After: 60`, and a webhook build is dropped for the box's watch to
-  build.
+  `Retry-After: 60`. A webhook build, which nobody resends, asks again every
+  minute, keeping its place, until its hour-long deadline; a newer revision
+  of its ref ends it. **Behaviour changes:** scheduled tasks now run only
+  when the tick's discovery and builds succeeded (a failed tick asks again
+  next tick), and a job deferred only because docker is not answering does
+  not defer them.
 - **A trusted vendor's notarized self-update no longer stops every box
   (#224).** Claude Code, Docker Desktop and Ollama updated themselves during
   untrusted runs on 2026-12-16 and 17, and each time every box refused

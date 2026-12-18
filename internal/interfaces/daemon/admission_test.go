@@ -5,9 +5,13 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
+	"go.klarlabs.de/kiln/internal/domain/isolation"
+	"go.klarlabs.de/kiln/internal/infrastructure/github"
 )
 
 // fullMachine is a machine with every build slot taken.
@@ -50,5 +54,50 @@ func TestAKilndRunWaitsForABuildSlot(t *testing.T) {
 	}
 	if machine.tries == 0 && !strings.Contains(rec.Body.String(), "slot") {
 		t.Errorf("the machine's slots were never asked")
+	}
+}
+
+// fullThenFree has every slot taken for its first busy asks, then one free.
+type fullThenFree struct {
+	mu   sync.Mutex
+	busy int
+}
+
+func (f *fullThenFree) TryAcquire(string) (ports.BuildSlot, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.busy > 0 {
+		f.busy--
+		return nil, ports.ErrNoBuildSlot
+	}
+	return releaseNothing{}, nil
+}
+
+func (f *fullThenFree) Probe() error { return nil }
+
+type releaseNothing struct{}
+
+func (releaseNothing) Release() error { return nil }
+
+// Review of #250: a webhook build is answered 202 before it is admitted, and
+// no one resends it. A machine busy past the slot wait dropped a push to
+// main or a tag for good on a box with no watch. It now asks again, keeping
+// its place, until its background deadline.
+func TestAWebhookBuildOnABusyMachineAsksAgain(t *testing.T) {
+	srv, repo := newServer(t)
+	srv.Admission.Slots = &fullThenFree{busy: 2}
+	srv.Admission.SlotWait = 0
+	srv.BusyRetry = 10 * time.Millisecond
+	gates := 0
+	prove := srv.Deps.Engine.Prover
+	srv.Deps.Engine.Prover = ports.ProveFunc(func(ctx context.Context, r ports.ProveRequest) error {
+		gates++
+		return prove.Prove(ctx, r)
+	})
+
+	srv.startBackground(github.Job{SHA: repo.Head(), Event: isolation.EventPush, Ref: "refs/heads/main"})
+	srv.background.Wait()
+	if gates != 1 {
+		t.Errorf("the gate ran %d time(s): want one, once the machine had a slot", gates)
 	}
 }

@@ -323,7 +323,7 @@ which still wait behind it. Neither removes the other's places.
 |---|---|
 | `kiln watch` / `poll` | waits in line up to 15 minutes, then **defers** the job, keeping its place: exit 0, `queued` in the output, nothing written to the ledger, so the commit is neither blamed nor backed off and the next tick builds it from the same place. Remaining jobs in the tick take their places without waiting again. |
 | `kiln run`, MCP `kiln_run` | waits in line up to 15 minutes, then refuses, exit 75, naming the holders or the build first in line |
-| `kilnd` | waits in line like `kiln run`, then refuses `POST /v1/run` with 503 and `Retry-After: 60`; a webhook build is dropped with a log line, and the box's watch builds the commit |
+| `kilnd` | waits in line like `kiln run`, then refuses `POST /v1/run` with 503 and `Retry-After: 60`; a webhook build asks again every minute, keeping its place, until its one-hour deadline, then is dropped with a log line (a box's watch, if one serves the repository, builds the commit on its next tick) |
 
 Every process sharing the limit must agree on `KILN_MAX_PARALLEL` and the slot
 directory: a kiln with `KILN_MAX_PARALLEL=2` uses slots 0 and 1, one with `1`

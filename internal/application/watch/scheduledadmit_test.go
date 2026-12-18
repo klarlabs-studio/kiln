@@ -2,6 +2,7 @@ package watch
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -111,5 +112,52 @@ func TestAScheduledTaskWithNoSlotIsDeferredNotSkipped(t *testing.T) {
 	}
 	if len(sched.fired) != 0 {
 		t.Errorf("marked %v as fired though it never ran: the next tick would skip it for a day", sched.fired)
+	}
+}
+
+// Review of #250: a job deferred because docker is not answering says
+// nothing about the machine's slots or load. A scheduled task that needs no
+// docker still runs.
+func TestAJobDeferredForDockerDoesNotDeferTheScheduledTasks(t *testing.T) {
+	f := newFixture(t)
+	p, err := config.Parse(strings.NewReader(`
+apiVersion: kiln.klarlabs.de/v1
+kind: Pipeline
+on:
+  push: [prove, publish]
+publish:
+  - image: ghcr.io/klarlabs-studio/kiln
+watch:
+  remote: origin
+  ref: main
+tasks:
+  nightly:
+    on: [schedule]
+    every: 24h
+    run: "true"
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.watcher.Pipeline = p
+	f.watcher.Health = &stubHealth{docker: errors.New("Docker Desktop is unable to start")}
+	sched := &alwaysDue{}
+	f.watcher.Schedule = sched
+	slots := &fakeSlots{free: 1}
+	f.watcher.Admission.Slots = slots
+	tasks := &slotTasks{slots: slots}
+	eng := *f.watcher.Engine
+	eng.Tasks, eng.Worktrees = tasks, f.watcher.Worktrees
+	f.watcher.Engine = &eng
+
+	res, err := f.watcher.Once(t.Context(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Deferred) != 1 {
+		t.Fatalf("deferred %d job(s), want the one needing docker", len(res.Deferred))
+	}
+	if len(tasks.held) != 1 {
+		t.Errorf("the scheduled task did not run: a docker deferral was taken for a busy machine")
 	}
 }

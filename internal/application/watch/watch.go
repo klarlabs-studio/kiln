@@ -176,6 +176,10 @@ type Result struct {
 	// place of while they waited. Not built and not recorded: only the
 	// current head of a ref is worth a slot.
 	Superseded []Job
+	// Busy says the machine had no slot, or too high a load, for a job this
+	// tick. A job deferred because docker is not answering does not make it
+	// busy: that says nothing about the machine's slots (#250 review).
+	Busy bool `json:"-"`
 }
 
 // Queued is a deferred job holding a place in the machine's line.
@@ -267,7 +271,7 @@ func (w *Watcher) Once(ctx context.Context, dryRun bool) (Result, error) {
 	// tick's builds never wait behind a scheduled task, which waits in the
 	// machine's line like them (#196).
 	if !dryRun && err == nil {
-		w.runScheduled(ctx, remote, len(result.Deferred) > 0)
+		w.runScheduled(ctx, remote, result.Busy)
 	}
 	return result, err
 }
@@ -360,6 +364,7 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 			return result, ctx.Err()
 		}
 	}
+	result.Busy = full || loaded
 	return result, nil
 }
 

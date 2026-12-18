@@ -74,6 +74,9 @@ type Server struct {
 	// Admission is the machine's line and build slots, which every run waits
 	// in by the same rules as kiln run and the watch (#196).
 	Admission admission.Gate
+	// BusyRetry is how long a webhook build on a busy machine waits before
+	// it asks again, keeping its place. Zero is DefaultBusyRetry.
+	BusyRetry time.Duration
 }
 
 // ErrMachineBusy reports a run the machine did not admit within its wait:
@@ -353,7 +356,7 @@ func (s *Server) startBackground(job github.Job) {
 		ctx, cancel := context.WithTimeout(context.Background(), BackgroundTimeout)
 		defer cancel()
 
-		out, err := s.execute(ctx, job, 0)
+		out, err := s.executeWhenAdmitted(ctx, job)
 		if err != nil {
 			s.Log.Error("webhook build failed",
 				"sha", job.SHA, "ref", job.Ref, "event", job.Event.String(), "err", err)
@@ -362,6 +365,35 @@ func (s *Server) startBackground(job github.Job) {
 		s.Log.Info("webhook build complete",
 			"run", out.ID, "sha", job.SHA, "ref", job.Ref, "digest", out.Digest)
 	}()
+}
+
+// DefaultBusyRetry is how long a webhook build on a busy machine waits before
+// it asks for a slot again.
+const DefaultBusyRetry = time.Minute
+
+// executeWhenAdmitted runs a webhook build, asking again while the machine is
+// full or loaded, until the build's deadline (#250 review). The delivery was
+// answered 202 before it was admitted and nobody resends it: on a box with no
+// watch, a push to main or a tag dropped here would never be built. Each ask
+// takes the place the last one kept. A newer revision of the ref ends it.
+func (s *Server) executeWhenAdmitted(ctx context.Context, job github.Job) (mcpsrv.RunOutput, error) {
+	every := s.BusyRetry
+	if every <= 0 {
+		every = DefaultBusyRetry
+	}
+	for {
+		out, err := s.execute(ctx, job, 0)
+		if !errors.Is(err, ErrMachineBusy) || errors.Is(err, ports.ErrSuperseded) {
+			return out, err
+		}
+		s.Log.Info("the machine is busy: asking again for this webhook build",
+			"sha", job.SHA, "ref", job.Ref, "in", every, "err", err)
+		select {
+		case <-ctx.Done():
+			return out, fmt.Errorf("%w (gave up at the build's deadline)", err)
+		case <-time.After(every):
+		}
+	}
 }
 
 // execute resolves the commit and runs the engine under the repository lock.
