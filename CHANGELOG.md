@@ -8,6 +8,20 @@ All notable changes to kiln are documented here. The format follows
 
 ### Added
 
+- **`kiln status --stats`: how long a commit takes to a verified result
+  (#192).** The Throughput baseline (#190, step 1). Over `--window`
+  (default 24h) it reports results, verified results per hour, p50 and p90
+  from the moment the box first found the commit eligible to its verified
+  result, runner minutes per result, retries, the inconclusive rate and
+  each outcome (passed, reused, failed, inconclusive, publish failed,
+  superseded, environment); `--box all` gives every installed box and the
+  machine, and `--json` the same as data. Attempts of one commit of one ref
+  are one result. Each run now records `timing.discovered`, kept across
+  deferrals in `.kiln/discovered.json`, and splits its queue time into
+  `load_wait` and `slot_wait`. Read-only: nothing about admission or the
+  gate changes. Older ledgers load: a run without `discovered` is measured
+  from its start less its queue time.
+
 - **Boxes can run as their own user (#227, ADR 0015).** `kiln box install
   --user _kiln` writes the privileged steps to move a box off your account
   as a script for you to copy where only root can write, review and run with
