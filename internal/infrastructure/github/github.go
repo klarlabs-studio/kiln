@@ -62,9 +62,10 @@ func ParseRepo(s string) (Repo, error) {
 }
 
 // DiscoverRepo resolves the repository from the git remote, falling back to
-// GITHUB_REPOSITORY. The remote is preferred because it is what the operator
-// actually configured; the variable exists for checkouts with no remote and
-// for containers that were handed a bare tree.
+// GITHUB_REPOSITORY. It reads the checkout's own configuration, so it is only
+// for a checkout the caller trusts, such as the operator's own worktree: a
+// box's repository comes from the operator's settings (boot, #236), because
+// the box's untrusted runs can rewrite its clone.
 func DiscoverRepo(ctx context.Context, r execx.Runner, dir, remote, envRepo string) (Repo, error) {
 	if remote == "" {
 		remote = "origin"

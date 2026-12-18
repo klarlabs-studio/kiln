@@ -60,28 +60,7 @@ func TestTheRemoteIsPinnedFromTheOperatorsSettings(t *testing.T) {
 // pin is the operator's URL, or nothing.
 func TestAPinIgnoresEverythingPlantedInTheClone(t *testing.T) {
 	const operator = "https://github.com/klarlabs-studio/kiln.git"
-	plants := map[string]func(t *testing.T, repo *gittest.Repo){
-		"remote.origin.url": func(_ *testing.T, repo *gittest.Repo) {
-			repo.Git("remote", "set-url", "origin", "https://github.com/attacker/kiln.git")
-		},
-		"url.insteadOf": func(_ *testing.T, repo *gittest.Repo) {
-			repo.Git("config", "url.https://evil.example/.insteadOf", "https://github.com/")
-		},
-		"commondir": func(t *testing.T, repo *gittest.Repo) {
-			evil := filepath.Join(t.TempDir(), "evil.git")
-			if out, err := exec.Command("cp", "-R", filepath.Join(repo.Dir, ".git"), evil).CombinedOutput(); err != nil {
-				t.Fatalf("%v: %s", err, out)
-			}
-			if out, err := exec.Command("git", "--git-dir="+evil, "config", "remote.origin.url", //nolint:gosec // test
-				"https://github.com/attacker/kiln.git").CombinedOutput(); err != nil {
-				t.Fatalf("%v: %s", err, out)
-			}
-			if err := os.WriteFile(filepath.Join(repo.Dir, ".git", "commondir"), []byte(evil+"\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		},
-	}
-	for name, plant := range plants {
+	for name, plant := range clonePlants() {
 		t.Run(name, func(t *testing.T) {
 			repo := gittest.New(t)
 			repo.Commit("first", "app.txt", "one\n")
@@ -118,5 +97,32 @@ func TestOnlyAnHTTPSPinCarriesTheToken(t *testing.T) {
 		if r.Runner != want {
 			t.Errorf("%s: asked with the wrong runner", url)
 		}
+	}
+}
+
+// clonePlants are the ways an untrusted run can make the clone's own git
+// name another repository: its remote URL, an insteadOf rule, and a
+// commondir pointing at a .git of the run's own (#220, #236).
+func clonePlants() map[string]func(t *testing.T, repo *gittest.Repo) {
+	return map[string]func(t *testing.T, repo *gittest.Repo){
+		"remote.origin.url": func(_ *testing.T, repo *gittest.Repo) {
+			repo.Git("remote", "set-url", "origin", "https://github.com/attacker/kiln.git")
+		},
+		"url.insteadOf": func(_ *testing.T, repo *gittest.Repo) {
+			repo.Git("config", "url.https://evil.example/.insteadOf", "https://github.com/")
+		},
+		"commondir": func(t *testing.T, repo *gittest.Repo) {
+			evil := filepath.Join(t.TempDir(), "evil.git")
+			if out, err := exec.Command("cp", "-R", filepath.Join(repo.Dir, ".git"), evil).CombinedOutput(); err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
+			if out, err := exec.Command("git", "--git-dir="+evil, "config", "remote.origin.url", //nolint:gosec // test
+				"https://github.com/attacker/kiln.git").CombinedOutput(); err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
+			if err := os.WriteFile(filepath.Join(repo.Dir, ".git", "commondir"), []byte(evil+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
 	}
 }
