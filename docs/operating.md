@@ -1056,6 +1056,8 @@ kiln status --list 10    # the last ten
 kiln status <run-id>     # one run
 kiln status --json       # for scripting
 kiln status --box auto   # the ledger of the box watching this repository
+kiln status --stats --window 24h   # time to a verified result, p50/p90, per hour (#192)
+kiln status --stats --box all      # every installed box, and the machine
 ```
 
 A box records runs in its own clone (`kiln box install --dir`), so `kiln

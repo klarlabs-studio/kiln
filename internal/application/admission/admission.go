@@ -102,7 +102,7 @@ func (g Gate) Admit(ctx context.Context, entry ports.QueueEntry, kv ...any) (por
 			w.log.Warn("could not update the build queue as the build starts", "err", serr)
 			_ = ticket.Leave()
 		}
-		return slot, nil
+		return admitted{BuildSlot: slot, waits: Waits{Load: w.loadWaited, Slot: w.slotWaited}}, nil
 	case errors.Is(err, ports.ErrNoBuildSlot), errors.Is(err, ports.ErrMachineLoaded):
 		return nil, w.deferral(ticket, err)
 	case ctx.Err() != nil:
@@ -114,6 +114,27 @@ func (g Gate) Admit(ctx context.Context, entry ports.QueueEntry, kv ...any) (por
 		_ = ticket.Leave()
 		return nil, err
 	}
+}
+
+// Waits is how long an admitted build waited, by what for (#192).
+type Waits struct {
+	// Load is the time charged to the machine's load.
+	Load time.Duration
+	// Slot is the time charged to a build slot and the builds ahead.
+	Slot time.Duration
+}
+
+// admitted is a slot Admit handed out, with what its build waited for.
+type admitted struct {
+	ports.BuildSlot
+	waits Waits
+}
+
+// WaitsOf is what the build holding slot waited for, when Admit handed it
+// out.
+func WaitsOf(slot ports.BuildSlot) (Waits, bool) {
+	a, ok := slot.(admitted)
+	return a.waits, ok
 }
 
 // Reserve keeps entry's place in line without waiting in it, for a build a
