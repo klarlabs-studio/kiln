@@ -958,10 +958,11 @@ func (e *Engine) publishAll(
 // decision and its publish (#242). The note the summary was made from is read
 // back and must be that one; it is recorded on the run.
 //
-// Any failure to make it is "nothing to attach", except a summary that is not
-// signed by the SSH key the box names (ports.ErrSummarySigner): that error
-// fails the publish, since every consumer pinning that key would reject the
-// summary, and warden makes it without a word when it cannot use the key.
+// Any failure to make it is "nothing to attach", except ports.ErrSummarySigner:
+// a box that names an SSH signer got no summary signed by that key, because
+// warden signed with another (it does so without a word when it cannot use
+// the key) or signed nothing. That error fails the publish, since every
+// consumer pinning the key would reject the summary or miss it.
 func (e *Engine) sourceSummary(ctx context.Context, req Request, r *run.Run, log ports.Logger) ([]byte, error) {
 	if e.SourceAttester == nil {
 		return nil, nil

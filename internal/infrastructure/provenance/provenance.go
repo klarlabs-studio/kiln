@@ -261,11 +261,14 @@ const VSAPredicateType = "https://slsa.dev/verification_summary/v1"
 // warden signs with its own key, silently, when it cannot use the one it is
 // named (review of #246, N1). A summary by another key is an error wrapping
 // ports.ErrSummarySigner, which fails the publish rather than shipping a
-// summary every consumer pinning the SSH key rejects.
+// summary every consumer pinning the SSH key rejects. So is a warden attest
+// that fails, or prints nothing, on such a box (an encrypted key with no
+// agent, say): the box's key made no summary, and an artifact shipped
+// without one would hide that.
 //
-// The caller treats an error as "nothing to attach": the artifact is still
-// publishable and its build provenance still stands, it simply travels
-// without the source half attached.
+// The caller treats every other error as "nothing to attach": the artifact
+// is still publishable and its build provenance still stands, it simply
+// travels without the source half attached.
 func (w *Warden) SourceAttestation(ctx context.Context, repoDir, sha, ref, note string) (ports.SourceSummary, error) {
 	if strings.TrimSpace(sha) == "" || !isFullSHA(note) {
 		return ports.SourceSummary{}, fmt.Errorf("provenance: %q is not a full note object id for %s", note, shortSHA(sha))
@@ -298,8 +301,8 @@ func (w *Warden) SourceAttestation(ctx context.Context, repoDir, sha, ref, note 
 		}
 	}
 	// With keys pinned, kiln verifies the note before it is summarised, and
-	// warden is handed them as its roster: the scratch has no .warden.yaml
-	// for it to read one from. A box with none still carries a summary, of
+	// warden is handed them as its roster: the scratch's .warden.yaml is
+	// kiln's and names none. A box with none still carries a summary, of
 	// an exact but unverified note: warden reports it passed and gated
 	// (signed, if it is), never trusted. The binding to the exact note
 	// stands either way.
@@ -321,11 +324,15 @@ func (w *Warden) SourceAttestation(ctx context.Context, repoDir, sha, ref, note 
 		Dir:  scratch,
 	})
 	if err != nil {
-		return ports.SourceSummary{}, fmt.Errorf("provenance: warden attest: %w", err)
+		if detail := strings.TrimSpace(res.Stderr); detail != "" {
+			err = fmt.Errorf("%w: %s", err, detail)
+		}
+		return ports.SourceSummary{}, w.attestFailed(keyID, fmt.Errorf("provenance: warden attest: %w", err))
 	}
 	body := strings.TrimSpace(res.Stdout)
 	if body == "" || !strings.HasPrefix(body, "{") {
-		return ports.SourceSummary{}, fmt.Errorf("provenance: warden produced no attestation for %s", shortSHA(sha))
+		return ports.SourceSummary{}, w.attestFailed(keyID,
+			fmt.Errorf("provenance: warden produced no attestation for %s", shortSHA(sha)))
 	}
 	if keyID != "" {
 		if got := signedBy(body); got != keyID {
@@ -338,6 +345,15 @@ func (w *Warden) SourceAttestation(ctx context.Context, repoDir, sha, ref, note 
 		return ports.SourceSummary{}, fmt.Errorf("provenance: read back the attested note: %w", err)
 	}
 	return ports.SourceSummary{VSA: []byte(body), Note: read.Output()}, nil
+}
+
+// attestFailed is err, marked ports.ErrSummarySigner when the box names an
+// SSH signer (keyID): no summary by that key was made.
+func (w *Warden) attestFailed(keyID string, err error) error {
+	if keyID == "" {
+		return err
+	}
+	return fmt.Errorf("%w: the SSH key %s signed nothing: %w", ports.ErrSummarySigner, w.SSHKey, err)
 }
 
 // sshKeyID is the fingerprint warden names the box's SSH signer by, as the

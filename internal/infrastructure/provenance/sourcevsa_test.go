@@ -34,6 +34,11 @@ type wardenSummarising struct {
 	// plant, when set, runs where git init made the scratch, before kiln
 	// writes anything there: the #237 race.
 	plant func(dir string)
+	// attestFails, when set, makes warden attest exit non-zero, as it does
+	// when it cannot sign (an encrypted key with no agent).
+	attestFails bool
+	// attestPrints, when set, is all warden attest prints.
+	attestPrints *string
 }
 
 func (w *wardenSummarising) LookPath(name string) (string, error) { return name, nil }
@@ -73,6 +78,12 @@ func (w *wardenSummarising) Run(ctx context.Context, c execx.Cmd) (execx.Result,
 		w.attested++
 		w.attestArgs = c.Args
 		w.config = readConfig()
+		if w.attestFails {
+			return execx.Result{Stderr: "ssh signing: incorrect passphrase supplied to decrypt private key"}, &execx.ExitError{Code: 1}
+		}
+		if w.attestPrints != nil {
+			return execx.Result{Stdout: *w.attestPrints}, nil
+		}
 		summary := map[string]any{
 			"note":   note,
 			"refs":   git("for-each-ref", "--points-at", commit, "--format=%(refname)"),
@@ -316,4 +327,35 @@ func sshKey(t *testing.T, name string) (path, fingerprint string) {
 		t.Fatal(err)
 	}
 	return path, ssh.FingerprintSHA256(key)
+}
+
+// Review of #246 (follow-up): with an SSH signer named, a warden attest that
+// fails, or prints nothing, is no summary the box's key made: it fails the
+// publish (ErrSummarySigner) like a summary by another key, rather than the
+// artifact shipping without one. With warden's own key, it is still
+// "nothing to attach".
+func TestAnSSHBoxWhoseAttestFailsFailsThePublish(t *testing.T) {
+	_, box, sha := noteFixture(t)
+	box.Git("notes", "--ref=warden", "add", "-m", "signed: a note", sha)
+	note := box.Git("notes", "--ref=warden", "list", sha)
+	key, _ := sshKey(t, "gate")
+	empty := ""
+
+	for name, runner := range map[string]*wardenSummarising{
+		"attest exits non-zero": {attestFails: true},
+		"attest prints nothing": {attestPrints: &empty},
+	} {
+		w := NewWarden(runner, "warden", []string{"trusted-key"})
+		w.Signer, w.SSHKey = "ssh", key
+		if _, err := w.SourceAttestation(t.Context(), box.Dir, sha, "refs/heads/main", note); !errors.Is(err, ports.ErrSummarySigner) {
+			t.Errorf("ssh, %s: %v, want ErrSummarySigner", name, err)
+		}
+
+		runner.attested = 0
+		w = NewWarden(runner, "warden", []string{"trusted-key"})
+		_, err := w.SourceAttestation(t.Context(), box.Dir, sha, "refs/heads/main", note)
+		if err == nil || errors.Is(err, ports.ErrSummarySigner) {
+			t.Errorf("local, %s: %v, want an error that is not ErrSummarySigner", name, err)
+		}
+	}
 }

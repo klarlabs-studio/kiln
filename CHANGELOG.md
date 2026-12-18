@@ -93,7 +93,9 @@ All notable changes to kiln are documented here. The format follows
     is not a readable file with a public key beside it as `<key>.pub`, and
     `kiln doctor` fails it and otherwise names the key's fingerprint. A
     summary signed by any other key than that one fails the publish rather
-    than shipping.
+    than shipping, and so does a `warden attest` that fails or prints
+    nothing on such a box (an encrypted key with no agent, say), rather
+    than the artifact shipping without a summary.
   - The scratch's `.warden.yaml` is always kiln's: the signer, and no
     `trusted_keys`. A file or a link put there before kiln writes it names
     warden neither a signer nor a roster.
