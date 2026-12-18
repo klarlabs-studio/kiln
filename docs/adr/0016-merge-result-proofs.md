@@ -1,6 +1,6 @@
 # ADR 0016: A proof of the merge result stands for the update-branch commit
 
-- Status: proposed (2026-12-18)
+- Status: accepted (2026-12-18)
 - Deciders: owner
 - Issue: #208, option 1 (owner's go, 2026-12-18). Builds on
   [ADR 0008](0008-tree-keyed-proofs.md) and [ADR 0011](0011-tree-reuse-tries-every-published-candidate.md).
