@@ -263,6 +263,13 @@ The line is ordered by priority first, then by place:
 
 - **The default branch and release tags go ahead of pull requests.** Every
   pull request is measured against the default branch, and tags ship.
+- **A pull request head that keeps failing goes behind fresh pull requests.**
+  From its second failed run the same head asks for a place behind every
+  pull request that has not failed, on any box (#203). It still builds when
+  nothing fresher waits, so a blocked commit is never dropped; the box log
+  says `waiting behind fresh work` with the count. The default branch and
+  tags are never demoted. A head already holding a place keeps it until it
+  next runs.
 - **A place belongs to a revision of a ref, not to the process waiting in it.**
   A build whose wait runs out, a job a tick defers without waiting, or a box
   stopped or killed while it waits keeps its place as a *reservation*. The

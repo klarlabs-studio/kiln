@@ -199,6 +199,15 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **A pull request head that keeps failing waits behind fresh work (#203).**
+  A head whose runs failed for the box's reasons (a timeout, an
+  oversubscribed or inconclusive gate) was re-proved hourly at the priority
+  of fresh pull requests, so a box with many failing heads took as many turns
+  of the machine as one with work likely to pass. From its second failed run
+  a pull request head now takes a place behind every fresh pull request in
+  the admission line; it still builds when nothing fresher waits. The
+  default branch and tags are never demoted. Growing the retry interval past
+  an hour is left to #194.
 - **A trusted vendor's notarized self-update no longer stops every box
   (#224).** Claude Code, Docker Desktop and Ollama updated themselves during
   untrusted runs on 2026-12-16 and 17, and each time every box refused
