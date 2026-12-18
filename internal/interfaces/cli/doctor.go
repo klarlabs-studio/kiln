@@ -127,6 +127,7 @@ func (r *doctorReport) collect(ctx context.Context, deps *boot.Deps, sha, ref st
 		r.ok("github repository %s", deps.Repo)
 	}
 	r.checkRemotePin(ctx, deps)
+	r.checkGitFilters(ctx, deps)
 	r.ok("run ledger %s", deps.Store.Path())
 
 	r.section("pipeline")
@@ -923,5 +924,19 @@ func (r *doctorReport) checkRemotePin(ctx context.Context, deps *boot.Deps) {
 		r.warn("the clone's %s is %s, not the pinned URL: if that is the repository you mean, "+
 			"set KILN_REMOTE_URL to it and reinstall the box; if not, the clone's configuration was changed",
 			pin.Name, gitcred.RedactURL(clone))
+	}
+}
+
+// checkGitFilters warns about a repository whose checkout HEAD stores files
+// in Git LFS while KILN_GIT_FILTERS does not allow git-lfs: its checkouts
+// hold pointer files, and builds made from them are signed all the same
+// (#238).
+func (r *doctorReport) checkGitFilters(ctx context.Context, deps *boot.Deps) {
+	switch {
+	case deps.Checkout.LFS != "":
+		r.ok("Git LFS: checkouts run %s (KILN_GIT_FILTERS=lfs) against the pinned remote", deps.Checkout.LFS)
+	case worktree.NamesLFS(ctx, deps.Runner, deps.Dir, "HEAD", nil):
+		r.warn("this repository stores files in Git LFS, but KILN_GIT_FILTERS does not allow lfs: " +
+			"checkouts hold pointer files and builds are made from them; set KILN_GIT_FILTERS=lfs and reinstall the box")
 	}
 }

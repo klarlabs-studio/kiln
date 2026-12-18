@@ -43,6 +43,11 @@ type Tree struct {
 // watch's job, and a worktree that could reach the network would make prove
 // depend on remote state at exactly the moment it is supposed to be pinned.
 func Add(ctx context.Context, r execx.Runner, repoDir, sha string) (*Tree, error) {
+	return AddFiltered(ctx, r, repoDir, sha, Filters{})
+}
+
+// AddFiltered is Add with the filter drivers the operator allows (#238).
+func AddFiltered(ctx context.Context, r execx.Runner, repoDir, sha string, filters Filters) (*Tree, error) {
 	if strings.TrimSpace(sha) == "" {
 		return nil, fmt.Errorf("worktree: no commit to check out")
 	}
@@ -63,11 +68,19 @@ func Add(ctx context.Context, r execx.Runner, repoDir, sha string) (*Tree, error
 	// dir is what Close removes, which keeps cleanup a single RemoveAll.
 	target := dir + "/tree"
 
-	if _, err := r.Run(ctx, execx.Cmd{
+	// --no-checkout: the clone's configuration names the filter drivers a
+	// checkout runs, and the clone is the untrusted runs' to write (#238).
+	// The files are written by checkout below, which reads none of it.
+	_, err = r.Run(ctx, execx.Cmd{
 		Name: "git",
-		Args: []string{"worktree", "add", "--detach", "--force", target, sha},
+		Args: []string{"worktree", "add", "--detach", "--force", "--no-checkout", target, sha},
 		Dir:  repoDir,
-	}); err != nil {
+	})
+	if err == nil {
+		err = checkout(ctx, r, dir, target, sha, filters)
+	}
+	if err != nil {
+		_, _ = r.Run(context.WithoutCancel(ctx), execx.Cmd{Name: "git", Args: []string{"worktree", "remove", "--force", target}, Dir: repoDir})
 		_ = owner.Release()
 		_ = os.RemoveAll(dir)
 		return nil, fmt.Errorf("worktree: check out %s: %w", sha, err)
@@ -117,8 +130,13 @@ func (t *Tree) Close(ctx context.Context) error {
 // With runs fn inside a worktree at sha and cleans up afterwards, even when fn
 // panics. Every caller in Kiln uses this rather than Add/Close directly: a
 // forgotten Close leaks a checkout, and this shape makes forgetting impossible.
-func With(ctx context.Context, r execx.Runner, repoDir, sha string, fn func(dir string) error) (err error) {
-	tree, addErr := Add(ctx, r, repoDir, sha)
+func With(ctx context.Context, r execx.Runner, repoDir, sha string, fn func(dir string) error) error {
+	return WithFiltered(ctx, r, repoDir, sha, Filters{}, fn)
+}
+
+// WithFiltered is With with the filter drivers the operator allows (#238).
+func WithFiltered(ctx context.Context, r execx.Runner, repoDir, sha string, filters Filters, fn func(dir string) error) (err error) {
+	tree, addErr := AddFiltered(ctx, r, repoDir, sha, filters)
 	if addErr != nil {
 		return addErr
 	}

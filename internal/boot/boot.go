@@ -91,11 +91,13 @@ type Deps struct {
 	// Remote is the watched remote, its URL pinned at boot: every trusted
 	// decision about which commit a branch or tag names asks it (#220).
 	Remote remoteref.Remote
-	Store  *store.File
-	GitHub *github.Client
-	Checks ports.Reporter
-	Engine *engine.Engine
-	Log    ports.Logger
+	// Checkout are the filter drivers every checkout may run (#238).
+	Checkout worktree.Filters
+	Store    *store.File
+	GitHub   *github.Client
+	Checks   ports.Reporter
+	Engine   *engine.Engine
+	Log      ports.Logger
 
 	// output is where subprocess output goes for requests built from this
 	// graph. Unexported so surfaces read it through Output() rather than
@@ -207,6 +209,11 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 			"err", deps.RepoErr)
 	}
 	deps.GitHub = buildClient(env, deps.Repo, app, log)
+	if deps.Checkout, err = checkoutFilters(env, runner, deps.Remote); err != nil {
+		return nil, err
+	}
+	// A checkout of an LFS commit without git-lfs builds pointers: said.
+	deps.Checkout.Log = log
 	notes := provenance.NewNotes(deps.GitRunner)
 	deps.Checks = buildReporter(deps.GitHub, log)
 
@@ -218,10 +225,11 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 	wardenProvenance.RemoteURL = deps.Remote.URL
 
 	prover := buildProver(env, runner)
+	prover.Filters = deps.Checkout
 	deps.Engine = engine.New(engine.Engine{
 		Prover:           prover,
-		Publisher:        buildPublisher(env, runner, log, deps.Remote),
-		ReleasePublisher: buildReleasePublisher(ctx, env, runner, deps.GitHub, log),
+		Publisher:        buildPublisher(env, runner, log, deps.Remote, deps.Checkout),
+		ReleasePublisher: buildReleasePublisher(ctx, env, runner, deps.GitHub, log, deps.Checkout),
 		KilnVersion:      version.Version,
 		ToolVersions:     toolVersions(ctx, runner, env),
 		PhaseTimeout:     env.PhaseTimeout,
@@ -246,7 +254,7 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		// object first (#206, #210).
 		NoteVerifier: wardenProvenance,
 		Tasks:        buildTasks(env, runner),
-		Worktrees:    worktree.NewTrees(runner),
+		Worktrees:    &worktree.Trees{Runner: runner, Filters: deps.Checkout},
 		// A run without secrets is watched for git configuration it plants
 		// in the shared clone or the user's config; a trusted run refuses
 		// to start on any it left (#141).
@@ -421,12 +429,15 @@ func buildReporter(c *github.Client, log ports.Logger) ports.Reporter {
 // buildPublisher honours KILN_DRY. The dry publisher is a rehearsal that
 // reports a placeholder digest and Signed=false, so nothing downstream can
 // mistake it for a real artifact.
-func buildPublisher(env envconfig.Env, runner execx.Runner, log ports.Logger, remote remoteref.Remote) ports.Publisher {
+func buildPublisher(
+	env envconfig.Env, runner execx.Runner, log ports.Logger, remote remoteref.Remote, filters worktree.Filters,
+) ports.Publisher {
 	if env.Dry {
 		return publish.NewDry(log)
 	}
 	d := publish.NewDocker(runner, log)
 	d.Tips = remote
+	d.Filters = filters
 	d.SigningKey = env.CosignKey
 	if keys := repositoryKey(env, runner); keys != nil {
 		d.SigningKey, d.Keys = "", keys
@@ -528,10 +539,11 @@ func claimGoCache(base, clone string, log ports.Logger) string {
 // would rehearse nothing — but withholds the upload, so the dry publisher is
 // not substituted here the way it is for images.
 func buildReleasePublisher(
-	ctx context.Context, env envconfig.Env, runner execx.Runner, gh *github.Client, log ports.Logger,
+	ctx context.Context, env envconfig.Env, runner execx.Runner, gh *github.Client, log ports.Logger, filters worktree.Filters,
 ) ports.Publisher {
 	_ = ctx
 	g := publish.NewGoreleaser(runner, log, env.Token, env.Dry)
+	g.Filters = filters
 	if gh != nil && gh.Tokens != nil {
 		g.Tokens = gh.Tokens.Token
 	}
@@ -566,12 +578,32 @@ func (u releaseUploader) UploadReleaseAssetByTag(ctx context.Context, tag, name 
 
 // toolNames are the binaries kiln starts, by the names it starts them.
 func toolNames(env envconfig.Env) []string {
-	return []string{
+	names := []string{
 		"git", "sh", "go", "docker", "cosign",
 		env.Warden, env.Nox, env.Goreleaser,
 		// Not security or secret-tool: credstore runs them by their fixed
 		// system paths, never by a name PATH resolves (#230).
 	}
+	if env.AllowsLFS() {
+		// Pinned and watched like the rest: it runs in every checkout.
+		names = append(names, "git-lfs")
+	}
+	return names
+}
+
+// checkoutFilters are the filter drivers a checkout runs (#238): none, or
+// with KILN_GIT_FILTERS=lfs the git-lfs pinned now, asking the pinned remote.
+// A box that allows LFS and has no git-lfs refuses to boot: its builds would
+// otherwise fail at the first LFS path, or build pointer files.
+func checkoutFilters(env envconfig.Env, runner execx.Runner, remote remoteref.Remote) (worktree.Filters, error) {
+	if !env.AllowsLFS() {
+		return worktree.Filters{}, nil
+	}
+	path, err := runner.LookPath("git-lfs")
+	if err != nil || !filepath.IsAbs(path) {
+		return worktree.Filters{}, fmt.Errorf("boot: KILN_GIT_FILTERS=lfs, but git-lfs is not installed: %w", err)
+	}
+	return worktree.Filters{LFS: path, RemoteURL: remote.URL}, nil
 }
 
 // toolVersions records what the gate and the builders are, for the provenance
