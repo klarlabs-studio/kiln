@@ -71,8 +71,11 @@ type ForkApprover interface {
 
 // Watcher discovers and executes work.
 type Watcher struct {
-	Engine *engine.Engine
-	Store  ports.Ledger
+	// HeadCheck is how often a running pull request job asks the remote
+	// whether its head moved on (#245). Zero uses DefaultHeadCheck.
+	HeadCheck time.Duration
+	Engine    *engine.Engine
+	Store     ports.Ledger
 	// Forge answers which pull requests are open. An interface rather than
 	// *github.Client because that is the whole question this package asks of
 	// GitHub, and because a concrete client cannot be substituted in a test —
@@ -348,9 +351,24 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 			return result, err
 		}
 
-		outcome := w.execute(ctx, job, time.Since(queued))
+		// The tick asked the remote once, before this job waited behind
+		// the others and for its slot: a pull request may have moved on
+		// meanwhile, and a run of its old head counts for nothing (#245).
+		if head, moved := w.headMoved(ctx, job); moved {
+			_ = slot.Release()
+			w.logger().Info("superseded: the pull request's head moved on while it waited; not building",
+				"ref", job.Ref, "sha", run.ShortSHA(job.SHA), "head", run.ShortSHA(head))
+			result.Superseded = append(result.Superseded, job)
+			continue
+		}
+
+		outcome, superseded := w.executeWatched(ctx, job, time.Since(queued))
 		_ = slot.Release()
-		result.Executed = append(result.Executed, outcome)
+		if superseded {
+			result.Superseded = append(result.Superseded, job)
+		} else {
+			result.Executed = append(result.Executed, outcome)
+		}
 
 		// A cancelled context means the operator pressed Ctrl-C or the
 		// deadline passed. Continuing would run the remaining jobs against a
@@ -486,6 +504,89 @@ func (w *Watcher) reserve(ctx context.Context, job Job, result *Result) {
 	}
 	result.Deferred = append(result.Deferred, job)
 	result.Queued = append(result.Queued, Queued{Job: job, Place: place})
+}
+
+// DefaultHeadCheck is how often a running pull request job asks whether its
+// head moved on: one ls-remote a minute, against a run that holds the
+// machine's build slot for many.
+const DefaultHeadCheck = time.Minute
+
+// errHeadMoved cancels a run whose pull request head moved on.
+var errHeadMoved = errors.New("the pull request's head moved on")
+
+// headMoved reports whether a pull request job's ref names another commit on
+// the remote now, and which. A remote that cannot be asked is no answer: the
+// job builds, as it did before it could ask. Only pull requests: a branch
+// build of a commit the branch has passed still decides what was published
+// from it, and a tag names one commit.
+func (w *Watcher) headMoved(ctx context.Context, job Job) (string, bool) {
+	if job.Event != isolation.EventPullRequest || w.Git == nil {
+		return "", false
+	}
+	refs, err := w.Git.RemoteRefs(ctx, w.Dir, w.remote(), w.branch(), false, true)
+	if err != nil {
+		w.logger().Debug("could not ask whether a pull request's head moved", "ref", job.Ref, "err", err)
+		return "", false
+	}
+	for _, r := range refs.Pulls {
+		if r.Name == job.Ref {
+			return r.SHA, r.SHA != job.SHA
+		}
+	}
+	// The remote no longer has the ref at all: nothing asks for this head.
+	return "", true
+}
+
+// executeWatched builds one job; a pull request job's head is asked about
+// every HeadCheck while it runs, and a head that moved on cancels the run
+// (#245). superseded reports that it did: the run is recorded as such, not as
+// the commit's failure, and the slot goes back at once.
+func (w *Watcher) executeWatched(ctx context.Context, job Job, queued time.Duration) (Outcome, bool) {
+	if job.Event != isolation.EventPullRequest {
+		return w.execute(ctx, job, queued), false
+	}
+	runCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	every := w.HeadCheck
+	if every <= 0 {
+		every = DefaultHeadCheck
+	}
+	done := make(chan struct{})
+	watched := make(chan struct{})
+	go func() {
+		defer close(watched)
+		tick := time.NewTicker(every)
+		defer tick.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-runCtx.Done():
+				return
+			case <-tick.C:
+				if head, moved := w.headMoved(runCtx, job); moved {
+					w.logger().Info("superseded: the pull request's head moved on during its run; cancelling it",
+						"ref", job.Ref, "sha", run.ShortSHA(job.SHA), "head", run.ShortSHA(head))
+					cancel(errHeadMoved)
+					return
+				}
+			}
+		}
+	}()
+	outcome := w.execute(runCtx, job, queued)
+	close(done)
+	<-watched
+	if !errors.Is(context.Cause(runCtx), errHeadMoved) || ctx.Err() != nil {
+		return outcome, false
+	}
+	if r := outcome.Run; r != nil {
+		r.Fail(fmt.Errorf("cancelled: %w; its new head is built instead", errHeadMoved))
+		r.Cause = run.CauseSuperseded
+		if err := w.Store.Save(r); err != nil {
+			w.logger().Warn("could not record the cancelled run as superseded", "run", r.ID, "err", err)
+		}
+	}
+	return outcome, true
 }
 
 // execute builds one job.
