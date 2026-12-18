@@ -203,9 +203,10 @@ All notable changes to kiln are documented here. The format follows
   A head whose runs failed for the box's reasons (a timeout, an
   oversubscribed or inconclusive gate) was re-proved hourly at the priority
   of fresh pull requests, so a box with many failing heads took as many turns
-  of the machine as one with work likely to pass. From its second failed run
-  a pull request head now takes a place behind every fresh pull request in
-  the admission line; it still builds when nothing fresher waits. The
+  of the machine as one with work likely to pass. From its second such run
+  (a commit its gate rejected, or a superseded run, does not count) a pull
+  request head now takes a place behind every fresh pull request in the
+  admission line; it still builds when nothing fresher waits. The
   default branch and tags are never demoted. Growing the retry interval past
   an hour is left to #194.
 - **A trusted vendor's notarized self-update no longer stops every box

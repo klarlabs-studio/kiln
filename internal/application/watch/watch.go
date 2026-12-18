@@ -451,8 +451,8 @@ func (w *Watcher) priority(job Job) ports.QueuePriority {
 	if p != ports.PriorityChange {
 		return p
 	}
-	if n := engine.Failures(w.Store, job.SHA, job.Ref); n >= DemoteAfter {
-		w.logger().Info("waiting behind fresh work: this head has failed before",
+	if n := engine.BoxFailures(w.Store, job.SHA, job.Ref); n >= DemoteAfter {
+		w.logger().Debug("waiting behind fresh work: this head has failed before",
 			"ref", job.Ref, "sha", run.ShortSHA(job.SHA), "failures", n)
 		return ports.PriorityRetry
 	}

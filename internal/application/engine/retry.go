@@ -157,19 +157,42 @@ func backoff(failures int) time.Duration {
 	return min(delay, RetryCap)
 }
 
-// failureHistory counts consecutive failed runs for a commit and returns when
-// the most recent one finished, and that run.
-// Failures counts the failed runs of sha on ref since its last success: none
-// once it built. The admission line uses it to put a head that keeps failing
-// behind fresh work (#203).
-func Failures(s ports.Ledger, sha, ref string) int {
-	if s == nil || AlreadyBuilt(s, sha, ref) {
+// BoxFailures counts the runs of sha on ref that failed for the box's
+// reasons: its environment or the publication of its proof, or a record too
+// old to say. None once the commit succeeded. A commit its gate rejected is
+// settled by the retry policy, not re-proved hourly, and a superseded run
+// (#245) says nothing about the commit, so neither counts. The admission
+// line uses it to put a head that keeps failing behind fresh work (#203).
+// One scan of the ledger.
+func BoxFailures(s ports.Ledger, sha, ref string) int {
+	if s == nil {
 		return 0
 	}
-	n, _, _ := failureHistory(s, sha, ref)
+	runs, err := s.List()
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, r := range runs {
+		if r == nil || r.SHA != sha || r.Ref != ref {
+			continue
+		}
+		if r.Phase == run.PhaseSucceeded {
+			return 0
+		}
+		if r.Phase != run.PhaseFailed {
+			continue
+		}
+		switch r.Cause {
+		case run.CauseEnvironment, run.CauseProvenance, "":
+			n++
+		}
+	}
 	return n
 }
 
+// failureHistory counts consecutive failed runs for a commit and returns when
+// the most recent one finished, and that run.
 func failureHistory(s ports.Ledger, sha, ref string) (int, time.Time, *run.Run) {
 	runs, err := s.List()
 	if err != nil {

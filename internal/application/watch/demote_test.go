@@ -52,3 +52,26 @@ func TestAHeadThatKeepsFailingAsksForAPlaceBehindFreshWork(t *testing.T) {
 		t.Errorf("a failing default branch asks for %d, want PriorityTrunk", got)
 	}
 }
+
+// Review of #248: only the box's reasons demote a head. A commit its gate
+// rejected waits for a change to its inputs or a day (settled), so it is not
+// re-proved hourly; a superseded run says nothing about the commit (#245).
+func TestOnlyTheBoxsFailuresDemoteAHead(t *testing.T) {
+	at := time.Date(2026, 12, 18, 8, 0, 0, 0, time.UTC)
+	for name, cause := range map[string]run.Cause{
+		"the commit's own failures": run.CauseCommit,
+		"superseded runs":           run.Cause("superseded"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			pr := Job{SHA: "aaa", Ref: "refs/pull/1/head", Event: isolation.EventPullRequest, Label: "PR #1"}
+			s := store.NewMemory()
+			w := &Watcher{Store: s, Dir: t.TempDir(), Repo: "o/r"}
+			failRun(t, s, pr, cause, at)
+			failRun(t, s, pr, cause, at.Add(time.Hour))
+			failRun(t, s, pr, cause, at.Add(2*time.Hour))
+			if got := w.queueEntry(t.Context(), pr).Priority; got != ports.PriorityChange {
+				t.Errorf("after three such failures: %d, want PriorityChange", got)
+			}
+		})
+	}
+}
