@@ -37,6 +37,8 @@ type Warden struct {
 	// GoCache is the kiln-owned Go build cache the gate's children use, or
 	// empty to leave GOCACHE as the environment has it. See package gocache.
 	GoCache string
+	// Filters are the filter drivers its checkout may run (#238).
+	Filters worktree.Filters
 }
 
 // NewWarden builds a prover.
@@ -71,7 +73,7 @@ func (w *Warden) Prove(ctx context.Context, req ports.ProveRequest) error {
 		}
 	}
 
-	return worktree.With(ctx, w.Runner, req.RepoDir, req.SHA, func(dir string) error {
+	return worktree.WithFiltered(ctx, w.Runner, req.RepoDir, req.SHA, w.Filters, func(dir string) error {
 		if err := materialize(req.RepoDir, dir, req.Materialize, req.Policy); err != nil {
 			return err
 		}
