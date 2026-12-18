@@ -228,7 +228,8 @@ All notable changes to kiln are documented here. The format follows
   not marked as fired, so the next tick asks again. kilnd waits like
   `kiln run`; a machine still full answers `POST /v1/run` with 503 and
   `Retry-After: 60`. A webhook build, which nobody resends, asks again every
-  minute, keeping its place, until its hour-long deadline; a newer revision
+  minute, keeping its place, for up to an hour; once admitted it has a
+  full hour to build, so a build admitted late is not cut short mid-gate; a newer revision
   of its ref ends it. **Behaviour changes:** scheduled tasks now run only
   when the tick's discovery and builds succeeded (a failed tick asks again
   next tick), and a job deferred only because docker is not answering does

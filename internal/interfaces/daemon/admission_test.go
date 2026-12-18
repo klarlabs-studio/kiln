@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"os"
 	"strings"
@@ -99,5 +100,62 @@ func TestAWebhookBuildOnABusyMachineAsksAgain(t *testing.T) {
 	srv.background.Wait()
 	if gates != 1 {
 		t.Errorf("the gate ran %d time(s): want one, once the machine had a slot", gates)
+	}
+}
+
+// Review of #250 (second round): the wait and the build shared one
+// BackgroundTimeout, so a build admitted near the end of it was killed
+// mid-gate, recorded as the box's fault. The wait has its own deadline and
+// the build, once admitted, a whole BuildTimeout of its own.
+func TestAWebhookBuildAdmittedLateGetsItsWholeBuildBudget(t *testing.T) {
+	srv, repo := newServer(t)
+	srv.Admission.Slots = &fullThenFree{busy: 3}
+	srv.Admission.SlotWait = 0
+	srv.BusyRetry = 200 * time.Millisecond
+	srv.AdmissionWait = 2 * time.Second
+	srv.BuildTimeout = 30 * time.Second
+	var buildErr error
+	gates := 0
+	prove := srv.Deps.Engine.Prover
+	srv.Deps.Engine.Prover = ports.ProveFunc(func(ctx context.Context, r ports.ProveRequest) error {
+		// Admitted after ~600ms of a 2s wait: the gate outlives the wait.
+		gates++
+		select {
+		case <-ctx.Done():
+			buildErr = ctx.Err()
+			return ctx.Err()
+		case <-time.After(2 * time.Second):
+		}
+		return prove.Prove(ctx, r)
+	})
+
+	srv.startBackground(github.Job{SHA: repo.Head(), Event: isolation.EventPush, Ref: "refs/heads/main"})
+	srv.background.Wait()
+	if gates != 1 {
+		t.Fatalf("the gate ran %d time(s): want one, once admitted", gates)
+	}
+	if buildErr != nil {
+		t.Errorf("the gate was cancelled by the admission wait's deadline: %v", buildErr)
+	}
+}
+
+// The build budget still bounds the build: a hung gate is cancelled at it.
+func TestAWebhookBuildIsBoundedByItsBuildBudget(t *testing.T) {
+	srv, repo := newServer(t)
+	srv.BuildTimeout = 100 * time.Millisecond
+	var buildErr error
+	srv.Deps.Engine.Prover = ports.ProveFunc(func(ctx context.Context, _ ports.ProveRequest) error {
+		select {
+		case <-ctx.Done():
+			buildErr = ctx.Err()
+		case <-time.After(5 * time.Second):
+		}
+		return buildErr
+	})
+
+	srv.startBackground(github.Job{SHA: repo.Head(), Event: isolation.EventPush, Ref: "refs/heads/main"})
+	srv.background.Wait()
+	if !errors.Is(buildErr, context.DeadlineExceeded) {
+		t.Errorf("a hung gate ended with %v, want the build budget's deadline", buildErr)
 	}
 }

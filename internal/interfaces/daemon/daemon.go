@@ -47,13 +47,19 @@ import (
 // attempt to exhaust memory.
 const MaxBodyBytes = 4 << 20
 
-// BackgroundTimeout bounds a webhook-triggered build.
+// BackgroundTimeout bounds a webhook-triggered build, from its admission.
 //
 // GitHub's ten-second delivery window is not the build budget: the handler
 // answers 202 immediately and the build continues on its own context, which
 // therefore needs a deadline of its own or a hung docker pull would pin a
-// goroutine forever.
+// goroutine forever. It starts once the build is admitted: the time spent
+// waiting for the machine is AdmissionWait's, so a build admitted late is
+// not killed mid-gate and recorded as the box's fault (#250 review).
 const BackgroundTimeout = 60 * time.Minute
+
+// DefaultAdmissionWait is how long a webhook build waits for the machine to
+// admit it, asking again while it is busy, before it is given up.
+const DefaultAdmissionWait = 60 * time.Minute
 
 // Server is the HTTP surface.
 type Server struct {
@@ -77,6 +83,12 @@ type Server struct {
 	// BusyRetry is how long a webhook build on a busy machine waits before
 	// it asks again, keeping its place. Zero is DefaultBusyRetry.
 	BusyRetry time.Duration
+	// AdmissionWait bounds how long a webhook build waits to be admitted.
+	// Zero is DefaultAdmissionWait.
+	AdmissionWait time.Duration
+	// BuildTimeout bounds a webhook build once admitted. Zero is
+	// BackgroundTimeout.
+	BuildTimeout time.Duration
 }
 
 // ErrMachineBusy reports a run the machine did not admit within its wait:
@@ -257,7 +269,7 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 	// commit-ish like "main" resolved twice can name two commits.
 	run, err := s.execute(r.Context(), github.Job{
 		SHA: claim.SHA, Ref: ref, Event: event, Fork: req.Fork,
-	}, pr)
+	}, pr, 0)
 	if errors.Is(err, ErrMachineBusy) {
 		w.Header().Set("Retry-After", "60")
 		writeError(w, http.StatusServiceUnavailable, err.Error())
@@ -353,7 +365,11 @@ func (s *Server) startBackground(job github.Job) {
 	go func() {
 		defer s.background.Done()
 
-		ctx, cancel := context.WithTimeout(context.Background(), BackgroundTimeout)
+		wait := s.AdmissionWait
+		if wait <= 0 {
+			wait = DefaultAdmissionWait
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), wait)
 		defer cancel()
 
 		out, err := s.executeWhenAdmitted(ctx, job)
@@ -376,13 +392,15 @@ const DefaultBusyRetry = time.Minute
 // answered 202 before it was admitted and nobody resends it: on a box with no
 // watch, a push to main or a tag dropped here would never be built. Each ask
 // takes the place the last one kept. A newer revision of the ref ends it.
+// ctx bounds the wait; the build, once admitted, has a BuildTimeout of its
+// own.
 func (s *Server) executeWhenAdmitted(ctx context.Context, job github.Job) (mcpsrv.RunOutput, error) {
 	every := s.BusyRetry
 	if every <= 0 {
 		every = DefaultBusyRetry
 	}
 	for {
-		out, err := s.execute(ctx, job, 0)
+		out, err := s.execute(ctx, job, 0, s.buildTimeout())
 		if !errors.Is(err, ErrMachineBusy) || errors.Is(err, ports.ErrSuperseded) {
 			return out, err
 		}
@@ -396,13 +414,26 @@ func (s *Server) executeWhenAdmitted(ctx context.Context, job github.Job) (mcpsr
 	}
 }
 
+// buildTimeout is the budget of a webhook build from its admission.
+func (s *Server) buildTimeout() time.Duration {
+	if s.BuildTimeout > 0 {
+		return s.BuildTimeout
+	}
+	return BackgroundTimeout
+}
+
 // execute resolves the commit and runs the engine under the repository lock.
+//
+// ctx bounds everything up to admission. A positive budget gives the build,
+// once admitted, a deadline of its own, detached from ctx's: a build
+// admitted at the end of a long wait still gets all of it. Zero runs the
+// build on ctx, as a synchronous request does.
 //
 // kilnd is the surface most likely to be handed concurrent work: GitHub
 // delivers a push and a pull_request within the same second all the time, and
 // each starts its own background build. Without the lock they would race each
 // other's worktrees and ledger writes on one checkout.
-func (s *Server) execute(ctx context.Context, job github.Job, pr int) (mcpsrv.RunOutput, error) {
+func (s *Server) execute(ctx context.Context, job github.Job, pr int, budget time.Duration) (mcpsrv.RunOutput, error) {
 	d := s.Deps
 
 	// A push or tag job carries the full object id its claim was checked
@@ -454,6 +485,11 @@ func (s *Server) execute(ctx context.Context, job github.Job, pr int) (mcpsrv.Ru
 		return mcpsrv.RunOutput{}, fmt.Errorf("admission: %w", err)
 	}
 	defer func() { _ = slot.Release() }()
+	if budget > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), budget)
+		defer cancel()
+	}
 
 	output := &tailBuffer{max: maxLoggedOutput}
 	rec, execErr := d.Engine.Execute(ctx, engine.Request{
