@@ -26,12 +26,15 @@ import (
 	"sync"
 	"time"
 
+	"go.klarlabs.de/kiln/internal/application/admission"
 	"go.klarlabs.de/kiln/internal/application/engine"
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/boot"
 	"go.klarlabs.de/kiln/internal/domain/forge"
 	"go.klarlabs.de/kiln/internal/domain/isolation"
+	"go.klarlabs.de/kiln/internal/infrastructure/gitcli"
 	"go.klarlabs.de/kiln/internal/infrastructure/github"
+	"go.klarlabs.de/kiln/internal/infrastructure/loadavg"
 	"go.klarlabs.de/kiln/internal/infrastructure/lock"
 	"go.klarlabs.de/kiln/internal/infrastructure/obs"
 	"go.klarlabs.de/kiln/internal/infrastructure/store"
@@ -67,7 +70,16 @@ type Server struct {
 	background sync.WaitGroup
 	// runs admits one synchronous POST /v1/run at a time.
 	runs chan struct{}
+
+	// Admission is the machine's line and build slots, which every run waits
+	// in by the same rules as kiln run and the watch (#196).
+	Admission admission.Gate
 }
+
+// ErrMachineBusy reports a run the machine did not admit within its wait:
+// every build slot taken, the load too high, or a newer revision of the ref
+// in line. Not a failure of the commit; ask again later.
+var ErrMachineBusy = errors.New("the machine is busy")
 
 // ErrNoToken reports a server that would have booted without authentication.
 var ErrNoToken = errors.New("KILN_TOKEN is required: kilnd builds and signs artifacts, so it never serves anonymously")
@@ -80,10 +92,14 @@ func New(deps *boot.Deps, token, webhookSecret string, log ports.Logger) (*Serve
 	if log == nil {
 		log = obs.Discard()
 	}
-	return &Server{
+	s := &Server{
 		Deps: deps, Log: log, Token: token, WebhookSecret: webhookSecret,
 		runs: make(chan struct{}, 1),
-	}, nil
+	}
+	if deps != nil {
+		s.Admission = deps.Admission(loadavg.System{}, lock.DefaultSlotWait)
+	}
+	return s, nil
 }
 
 // Handler builds the route table.
@@ -239,6 +255,11 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 	run, err := s.execute(r.Context(), github.Job{
 		SHA: claim.SHA, Ref: ref, Event: event, Fork: req.Fork,
 	}, pr)
+	if errors.Is(err, ErrMachineBusy) {
+		w.Header().Set("Retry-After", "60")
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
 	if err != nil && run.ID == "" {
 		// Nothing ran: a bad commit, an unreadable repository.
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -383,6 +404,24 @@ func (s *Server) execute(ctx context.Context, job github.Job, pr int) (mcpsrv.Ru
 			fork = boot.ForkUnknown
 		}
 	}
+
+	// The repository first, then the machine, as kiln run does: a run waits
+	// in the machine's line, holding no slot, and builds once admitted
+	// (#196). A machine still full or loaded is ErrMachineBusy: nothing about
+	// the commit was judged.
+	slot, err := s.Admission.Admit(ctx, ports.QueueEntry{
+		Holder: "kilnd " + d.Dir + " " + job.Event.String() + " " + job.Ref,
+		Repo:   repoName(d), Ref: job.Ref, SHA: sha,
+		Priority:   admission.PriorityFor(job.Event),
+		Supersedes: admission.Supersedes(ctx, gitcli.New(d.Runner), d.Dir, sha, false),
+	}, "ref", job.Ref, "sha", sha)
+	switch {
+	case errors.Is(err, ports.ErrNoBuildSlot), errors.Is(err, ports.ErrMachineLoaded), errors.Is(err, ports.ErrSuperseded):
+		return mcpsrv.RunOutput{}, fmt.Errorf("%w: %w", ErrMachineBusy, err)
+	case err != nil:
+		return mcpsrv.RunOutput{}, fmt.Errorf("admission: %w", err)
+	}
+	defer func() { _ = slot.Release() }()
 
 	output := &tailBuffer{max: maxLoggedOutput}
 	rec, execErr := d.Engine.Execute(ctx, engine.Request{
