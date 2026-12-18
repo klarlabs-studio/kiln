@@ -237,14 +237,16 @@ func TestResolvePullForkWithoutATokenAssumesFork(t *testing.T) {
 	}
 }
 
-// A box on a non-GitHub remote still records where its source came from, so
-// the provenance can name the repository a release is created from (ADR 0002).
+// A box pinned to a non-GitHub remote still records where its source came
+// from, so the provenance can name the repository a release is created from
+// (ADR 0002). The pin, not the clone, names it (#236).
 func TestANonGitHubRemoteStillNamesTheSource(t *testing.T) {
 	repo := gittest.New(t)
 	repo.Commit("first", "app.txt", "one\n")
-	repo.Git("remote", "add", "origin", "https://oauth2:SECRETVALUE@gitlab.example.com/team/app.git")
+	e := env(t)
+	e.RemoteURL = "https://oauth2:SECRETVALUE@gitlab.example.com/team/app.git"
 
-	deps := build(t, repo.Dir, env(t))
+	deps := build(t, repo.Dir, e)
 
 	if deps.RepoErr == nil {
 		t.Fatal("RepoErr = nil: a GitLab remote is not a GitHub repository, and checks must stay off")
@@ -257,9 +259,10 @@ func TestANonGitHubRemoteStillNamesTheSource(t *testing.T) {
 func TestAGitHubRemoteIsNamedByItsSlug(t *testing.T) {
 	repo := gittest.New(t)
 	repo.Commit("first", "app.txt", "one\n")
-	repo.Git("remote", "add", "origin", "https://github.com/felixgeelhaar/glossa.git")
+	e := env(t)
+	e.RemoteURL = "https://github.com/felixgeelhaar/glossa.git"
 
-	deps := build(t, repo.Dir, env(t))
+	deps := build(t, repo.Dir, e)
 
 	if got, want := deps.RepoName(), "felixgeelhaar/glossa"; got != want {
 		t.Errorf("RepoName() = %q, want %q", got, want)
@@ -269,9 +272,10 @@ func TestAGitHubRemoteIsNamedByItsSlug(t *testing.T) {
 func TestALocalRemoteNamesNoSource(t *testing.T) {
 	repo := gittest.New(t)
 	repo.Commit("first", "app.txt", "one\n")
-	repo.Git("remote", "add", "origin", "/srv/git/app.git")
+	e := env(t)
+	e.RemoteURL = "/srv/git/app.git"
 
-	deps := build(t, repo.Dir, env(t))
+	deps := build(t, repo.Dir, e)
 
 	if got := deps.RepoName(); got != "" {
 		t.Errorf("RepoName() = %q for a local path, want empty", got)

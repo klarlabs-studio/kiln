@@ -79,6 +79,24 @@ All notable changes to kiln are documented here. The format follows
   note the summary was read back from as `source_note`; a summary of any
   other note is not attached. A tree-keyed reuse, whose proof is another
   commit's note, attaches none.
+- **The repository a box acts for comes only from the operator's settings
+  (#236).** Boot read it from the clone's `git remote get-url` at every
+  start, and an untrusted run can rewrite the clone's remote URL, add an
+  `insteadOf` rule or point `.git/commondir` at a `.git` of its own. The
+  repository decides whether a pull request is a fork: a clone naming
+  `attacker/kiln` had pull request N looked up there, where a fork's pull
+  request in the real repository could come back as the repository's own,
+  with secrets, publishing and the proof skip. It also admits webhook
+  deliveries, receives Checks and proposals, and names the source in
+  provenance. It is now the pinned remote's (`KILN_REMOTE_URLS`,
+  `KILN_REMOTE_URL`, #220) when that is on github.com, else
+  `GITHUB_REPOSITORY`; two settings that disagree name none. A non-GitHub pin
+  still names the source in provenance. `kiln box list` and `--box auto` read
+  a box's repository from its unit, not its clone. **Upgrade:** a box whose
+  unit sets neither `KILN_REMOTE_URL` nor `GITHUB_REPOSITORY` (any installed
+  before #220) names no repository: its checks are off and every pull
+  request is treated as a fork until it is reinstalled with `kiln box
+  install`, which records the URL. `kiln doctor` says so.
 - **Every proof kiln acts on is verified as that exact note object (#213).**
   A trusted skip, the republish of a failed run's note, and a tree-keyed
   reuse ran `warden verify` against the box's `refs/notes/warden` and then
