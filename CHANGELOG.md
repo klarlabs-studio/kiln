@@ -74,13 +74,18 @@ All notable changes to kiln are documented here. The format follows
   trusted run's `git worktree add` ran it with secrets in reach. Checkouts
   now add the worktree with `--no-checkout` and write its files through a git
   directory of kiln's own that reads none of the clone's or the user's
-  configuration: no driver runs, whatever its name. **Git LFS:** an LFS path
-  is now checked out as its pointer file. A box whose builds need the
-  objects sets `KILN_GIT_FILTERS=lfs`: kiln then runs the git-lfs it pinned
-  at boot (watched by the tool guard; boot refuses without one), asking the
-  pinned remote, with no kiln token, so a private repository's LFS objects
-  cannot be fetched yet. Git that a trusted run's tools start later still
-  reads the clone's configuration (#237).
+  configuration or attributes files: no driver runs, whatever its name, and
+  your global `core.autocrlf` or `~/.config/git/attributes` no longer change
+  the bytes a build is made of. **Git LFS:** an LFS path is now checked out
+  as its pointer file, which the run's log and `kiln doctor` warn about. A
+  box whose builds need the objects sets `KILN_GIT_FILTERS=lfs`: kiln then
+  runs the git-lfs it pinned at boot as one `filter-process` (watched by the
+  tool guard; boot refuses without one), asking the pinned remote, with no
+  kiln token, so a private repository's LFS objects cannot be fetched yet.
+  A blobless (partial) clone cannot be checked out this way. Residuals
+  (#237): a process a gate left behind can race the private directory, and
+  git that a trusted run's tools start later still reads the clone's
+  configuration.
 - **The repository a box acts for comes only from the operator's settings
   (#236).** Boot read it from the clone's `git remote get-url` at every
   start, and an untrusted run can rewrite the clone's remote URL, add an
