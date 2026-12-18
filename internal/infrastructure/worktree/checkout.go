@@ -1,0 +1,155 @@
+package worktree
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"go.klarlabs.de/kiln/internal/infrastructure/execx"
+)
+
+// Filters are the filter drivers a checkout may run (#238): none, unless
+// the operator allows Git LFS (KILN_GIT_FILTERS=lfs).
+type Filters struct {
+	// LFS is the absolute path of the git-lfs kiln pinned at boot, or empty
+	// for none: an LFS path is then checked out as its pointer file.
+	LFS string
+	// RemoteURL is the operator's pinned remote (#220), which git-lfs asks
+	// for the objects. Empty leaves git-lfs only its local store.
+	RemoteURL string
+	// Log is told when a checkout builds LFS pointers. Nil says nothing.
+	Log Warner
+}
+
+// Warner is the part of a logger a checkout uses.
+type Warner interface {
+	Warn(msg string, kv ...any)
+}
+
+// checkout writes sha's files into target, a worktree `git worktree add
+// --no-checkout` made, and fills its index.
+//
+// A filter driver (filter.<name>.smudge or .process) runs a command for every
+// path whose attributes name it, and the names and commands come from the
+// clone's configuration, its info/attributes and the user's global config: all
+// of them the untrusted runs can write, and a process one left behind can
+// write after the git guard finished (#237). Naming the drivers to switch off
+// cannot work, as any name can be written after it was read. So the files are
+// written by a git that reads none of that configuration: a git directory of
+// kiln's own, private to this checkout, borrowing the clone's objects
+// through alternates, with no global or system configuration. Only the
+// commit's own .gitattributes apply, and only the drivers kiln writes into that
+// directory's configuration run: none, or the pinned git-lfs.
+func checkout(ctx context.Context, r execx.Runner, outer, target, sha string, filters Filters) error {
+	res, err := r.Run(ctx, execx.Cmd{
+		Name: "git",
+		Args: []string{"rev-parse", "--path-format=absolute", "--git-common-dir", "--git-path", "index", "--show-object-format"},
+		Dir:  target,
+	})
+	if err != nil {
+		return err
+	}
+	// One path per line: a path may hold spaces.
+	lines := strings.Split(strings.TrimRight(res.Stdout, "\n"), "\n")
+	if len(lines) != 3 {
+		return fmt.Errorf("unexpected rev-parse output %q", res.Stdout)
+	}
+	common, index, format := lines[0], lines[1], lines[2]
+
+	scratch := filepath.Join(outer, "checkout.git")
+	defer func() { _ = os.RemoveAll(scratch) }()
+	env := checkoutEnv(index)
+	if _, err := r.Run(ctx, execx.Cmd{
+		Name: "git", Args: []string{"init", "--bare", "--quiet", "--template=", "--object-format=" + format, scratch},
+		Dir: outer, Env: env,
+	}); err != nil {
+		return err
+	}
+	alternates := filepath.Join(scratch, "objects", "info", "alternates")
+	if err := os.MkdirAll(filepath.Dir(alternates), 0o700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(alternates, []byte(filepath.Join(common, "objects")+"\n"), 0o600); err != nil {
+		return err
+	}
+	for _, kv := range filters.config() {
+		if _, err := r.Run(ctx, execx.Cmd{
+			Name: "git", Args: []string{"config", "--file", filepath.Join(scratch, "config"), kv[0], kv[1]},
+			Dir: outer, Env: env,
+		}); err != nil {
+			return err
+		}
+	}
+	if _, err := r.Run(ctx, execx.Cmd{
+		Name: "git",
+		Args: []string{"--git-dir=" + scratch, "--work-tree=" + target, "read-tree", "--reset", "-u", sha},
+		Dir:  target, Env: env,
+	}); err != nil {
+		return err
+	}
+	if filters.LFS == "" && filters.Log != nil && NamesLFS(ctx, r, target, sha, env, "--git-dir="+scratch) {
+		filters.Log.Warn("this commit stores files in Git LFS, and they were checked out as pointer files: "+
+			"the build sees the pointers, not the objects; set KILN_GIT_FILTERS=lfs if it needs them", "commit", sha)
+	}
+	return nil
+}
+
+// NamesLFS reports whether a .gitattributes file in rev's tree names the
+// lfs filter. It reads blobs only: no attribute, driver or textconv runs.
+// gitArgs come before the command (a --git-dir); env nil inherits.
+func NamesLFS(ctx context.Context, r execx.Runner, dir, rev string, env []string, gitArgs ...string) bool {
+	args := append(append([]string{}, gitArgs...), "grep", "-q", "-I", "-e", "filter=lfs", rev, "--",
+		".gitattributes", ":(glob)**/.gitattributes")
+	_, err := r.Run(ctx, execx.Cmd{Name: "git", Args: args, Dir: dir, Env: env})
+	return err == nil
+}
+
+// config is what the checkout's git directory is configured with. No
+// attributes file of the user's ($XDG_CONFIG_HOME/git/attributes, which no
+// GIT_CONFIG_* setting turns off): only the commit's own .gitattributes say
+// how its bytes are written.
+func (f Filters) config() [][2]string {
+	kv := [][2]string{{"core.attributesFile", os.DevNull}}
+	if f.LFS == "" {
+		return kv
+	}
+	// The long-running process: one git-lfs for the checkout, not one per
+	// object. Required, so an object git-lfs cannot fetch fails the
+	// checkout rather than building a pointer.
+	kv = append(kv,
+		[2]string{"filter.lfs.process", shellQuote(f.LFS) + " filter-process"},
+		[2]string{"filter.lfs.required", "true"},
+	)
+	if f.RemoteURL != "" {
+		kv = append(kv, [2]string{"remote.origin.url", f.RemoteURL})
+	}
+	return kv
+}
+
+// checkoutEnv is the environment of the checkout's git: the parent's, with
+// no git location or configuration of its own, no global or system
+// configuration, no prompt, and the worktree's index.
+func checkoutEnv(index string) []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if strings.HasPrefix(name, "GIT_") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	return append(env,
+		"GIT_INDEX_FILE="+index,
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL="+os.DevNull,
+		"GIT_ATTR_NOSYSTEM=1",
+		"GIT_TERMINAL_PROMPT=0",
+	)
+}
+
+// shellQuote quotes s for the shell git runs a driver command with.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
