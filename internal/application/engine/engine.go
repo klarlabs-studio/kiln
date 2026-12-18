@@ -84,6 +84,11 @@ type Engine struct {
 	// set KILN_PROOF_KEY=tree (#191). Nil, the default, keys every proof by
 	// its commit, as before.
 	TreeProofs ports.TreeProofs
+	// EquivalentProofs is the proof key `equivalent`, set only on a box
+	// whose operator listed it in KILN_PROOF_KEY (#208, ADR 0016): a
+	// trusted proof of a merge result stands for the update-branch commit
+	// with the same tree and parents. Nil, the default, never lends one.
+	EquivalentProofs ports.EquivalentProofs
 	// Republisher publishes a note the box holds with kiln's own git and
 	// token: the one warden wrote in this run when warden's push failed
 	// (#193), and one an earlier run left, for Republish (#188). Nil leaves
@@ -456,10 +461,14 @@ func (e *Engine) doProve(
 		}
 	}
 	// Only when the commit's own note did not stand: the exact proof always
-	// comes first, and the tree key only ever lends another commit's.
+	// comes first, then the tree key, then the equivalent key (#208); both
+	// only ever lend another commit's.
 	treeRunner := ""
 	if !verdict.Skip() {
 		verdict, treeRunner = e.treeKey(ctx, req, policy, verdict, log)
+		if !verdict.Skip() {
+			verdict = e.equivalentKey(ctx, req, policy, verdict, log)
+		}
 		if verdict.Skip() {
 			// The proven commit's note was confirmed on the remote before
 			// the reuse was allowed; this commit has none of its own.

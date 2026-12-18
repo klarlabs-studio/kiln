@@ -215,6 +215,43 @@ warden's key file included; that is the gap confinement closes, not this.
 The ledger records the reuse as `proven_by: <commit>` beside `skipped`, and the
 `Kiln / Prove` check names the proven commit.
 
+### Merge-result proofs (`KILN_PROOF_KEY=equivalent`)
+
+A box that lists `equivalent` in `KILN_PROOF_KEY` also lets the trusted proof
+of a *merge result* stand in for the commit a forge's update-branch made from
+the same head and base (#208, [ADR 0016](adr/0016-merge-result-proofs.md)).
+The operator gates the merge result with `warden run pre-push --merge-result
+origin/main`, which proves M′ = merge(H, B) and publishes it as
+`refs/warden/merge/<M′>`; the forge's M differs from M′ only in its id,
+message, author and dates.
+
+Only after the commit's own note and the tree key did not stand, only for a
+trusted head, and only when both of these accept it:
+
+- `warden verify --proof-key equivalent` under the box's pinned keys
+  (`KILN_TRUSTED_KEYS`, never the checkout's roster): a full, local run with
+  no drifted dependencies, the same tree and ordered parents `[head, base]`, a
+  base on the default branch's first-parent line, and no commit-scoped step
+  (declared `commit_scoped:`, or a command visibly reading the commit) in the
+  commit's or the base's configuration (warden ADR 0012);
+- kiln's own check, read from git with replace refs off: the same tree, the
+  same two parents in order (read with `cat-file`, so a forge-signed merge
+  reads like any other), and a base parent on the first-parent line of the
+  watched branch as the remote itself names it now (#220), never the clone;
+  a commit main reaches only through a merge's second parent is not.
+
+The proof rests on one note object, exactly as a tree reuse does: M′'s note as
+the box held it before and after verify, verified itself as that object, and
+the one the remote holds. Every refusal, and a warden too old to know the key,
+runs the gate and is logged with its reason. A fork's run never borrows a
+proof. The ledger records `proven_by: <M′>`, the `Kiln / Prove` check names
+it, and no source summary is attached for the commit: the proof is M′'s.
+
+The residual is warden's: a step that reads the commit's own metadata where
+its command line does not show it (a script stamping `git rev-parse HEAD`) is
+lent from M′ to M unless the repository declares it `commit_scoped:` (warden
+ADR 0012 §4).
+
 ## Worktrees
 
 Prove and publish each check the commit out into a fresh temp directory with

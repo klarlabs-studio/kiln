@@ -339,3 +339,32 @@ func TestBuildClaimsTheUntrustedGoCache(t *testing.T) {
 		t.Error("the untrusted cache was not claimed")
 	}
 }
+
+// The proof keys are the box's opt-in, never the pipeline's (#191, #208).
+func TestBuildWiresTheOptedInProofKeys(t *testing.T) {
+	repo := gittest.New(t)
+	repo.Commit("first", "app.txt", "one\n")
+
+	cases := []struct {
+		value            string
+		tree, equivalent bool
+	}{
+		{"", false, false},
+		{"tree", true, false},
+		{"equivalent", false, true},
+		{"tree,equivalent", true, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.value, func(t *testing.T) {
+			e := env(t)
+			e.ProofKey = tc.value
+			deps := build(t, repo.Dir, e)
+			if got := deps.Engine.TreeProofs != nil; got != tc.tree {
+				t.Errorf("tree key wired = %v, want %v", got, tc.tree)
+			}
+			if got := deps.Engine.EquivalentProofs != nil; got != tc.equivalent {
+				t.Errorf("equivalent key wired = %v, want %v", got, tc.equivalent)
+			}
+		})
+	}
+}

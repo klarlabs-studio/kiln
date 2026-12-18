@@ -7,16 +7,24 @@ import (
 
 func TestProofKey(t *testing.T) {
 	tests := []struct {
-		value   string
-		tree    bool
-		wantErr bool
+		value            string
+		tree, equivalent bool
+		wantErr          bool
 	}{
-		{"", false, false},
-		{"commit", false, false},
-		{"tree", true, false},
-		{" tree ", true, false},
-		{"Tree", false, true},
-		{"yes", false, true},
+		{"", false, false, false},
+		{"commit", false, false, false},
+		{"tree", true, false, false},
+		{" tree ", true, false, false},
+		// The equivalent key (#208, ADR 0016), alone or with the tree key.
+		{"equivalent", false, true, false},
+		{"tree,equivalent", true, true, false},
+		{"equivalent, tree", true, true, false},
+		{"Tree", false, false, true},
+		{"yes", false, false, true},
+		{"tree,", false, false, true},
+		{"tree,tree", false, false, true},
+		{"commit,tree", false, false, true},
+		{"tree,merge", false, false, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.value, func(t *testing.T) {
@@ -31,6 +39,9 @@ func TestProofKey(t *testing.T) {
 			}
 			if !tt.wantErr && env.TreeProofs() != tt.tree {
 				t.Errorf("TreeProofs() = %v, want %v", env.TreeProofs(), tt.tree)
+			}
+			if !tt.wantErr && env.EquivalentProofs() != tt.equivalent {
+				t.Errorf("EquivalentProofs() = %v, want %v", env.EquivalentProofs(), tt.equivalent)
 			}
 		})
 	}
