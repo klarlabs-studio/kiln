@@ -14,16 +14,19 @@ package provenance
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
 
 	"go.klarlabs.de/kiln/internal/domain/isolation"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
+	"go.klarlabs.de/kiln/internal/infrastructure/sshkey"
 )
 
 // Skip reports whether the prove phase may be satisfied by the note.
@@ -41,6 +44,18 @@ type Warden struct {
 	// TrustedKeys are operator-pinned signer keys. Empty disables skipping
 	// entirely — see Verify.
 	TrustedKeys []string
+	// RemoteURL is the operator's pinned remote (#220), which a source
+	// summary names the commit's repository by. Empty names none.
+	RemoteURL string
+	// Signer and SSHKey are the signer warden signs a source summary with:
+	// "" or "local" for warden's own key, "ssh" with SSHKey for an SSH key
+	// (KILN_WARDEN_SIGNER, KILN_WARDEN_SSH_KEY). warden reads its signer from
+	// the .warden.yaml where it runs, and a summary is attested in a scratch
+	// with none (#242), so kiln names it from its own configuration, never a
+	// checkout's.
+	Signer, SSHKey string
+	// Log is told what a summary leaves out. Nil says nothing.
+	Log ports.Logger
 }
 
 // NewWarden builds a verifier.
@@ -131,6 +146,9 @@ func (w *Warden) noteScratch(ctx context.Context, repoDir, sha, note string) (st
 	if _, err := git(dir, "init", "-q"); err != nil {
 		return dir, fmt.Errorf("init: %w", err)
 	}
+	if err := w.writeConfig(dir); err != nil {
+		return dir, fmt.Errorf("name warden's configuration: %w", err)
+	}
 	alternates := filepath.Join(dir, ".git", "objects", "info", "alternates")
 	if err := os.WriteFile(alternates, []byte(filepath.Join(common.Output(), "objects")+"\n"), 0o600); err != nil {
 		return dir, err
@@ -138,7 +156,9 @@ func (w *Warden) noteScratch(ctx context.Context, repoDir, sha, note string) (st
 	if kind, err := git(dir, "cat-file", "-t", note); err != nil || kind.Output() != "blob" {
 		return dir, fmt.Errorf("%s is not a note object this box holds", note)
 	}
-	if _, err := git(dir, "update-ref", "HEAD", sha); err != nil {
+	// Detached: a branch of the scratch's own pointing at the commit would
+	// be named as one of its source refs by warden attest (#242).
+	if _, err := git(dir, "update-ref", "--no-deref", "HEAD", sha); err != nil {
 		return dir, fmt.Errorf("the box does not hold commit %s: %w", shortSHA(sha), err)
 	}
 	if _, err := git(dir, "-c", "user.name=kiln", "-c", "user.email=kiln@localhost",
@@ -223,11 +243,73 @@ const VSAPredicateType = "https://slsa.dev/verification_summary/v1"
 // verifier, the policy file, the levels reached and the time — in a standard
 // shape a generic SLSA consumer already understands.
 //
-// It is best-effort. A commit with no note, or a warden too old to emit a VSA,
-// yields nothing rather than failing the build: the artifact is still
-// publishable and its build provenance still stands, it simply travels without
-// the source half attached.
-func (w *Warden) SourceAttestation(ctx context.Context, repoDir, sha string) ([]byte, error) {
+// It summarises note, the exact note object the run stood on, never whatever
+// the box's refs/notes/warden names by the time of the publish: a gate, or a
+// process it left behind, can point that ref at another signed note for the
+// commit in between (#242). So warden attests in the scratch repository
+// VerifyNote stages that one object in (re-hashed: its id must be note), after
+// that object verifies there as signed by a pinned key, when keys are pinned.
+// The scratch names the run's ref, which kiln checked against the remote, and
+// the pinned remote URL as its origin; its .warden.yaml is kiln's, naming only
+// the box's signer; nothing of the box's own refs or configuration. The note
+// is read back afterwards and returned with the summary, so the caller can
+// compare it with the one it stood on. That comparison catches a faulty
+// adapter, not an attacker: the note read back is the one this adapter
+// staged, and what makes it the run's note is the staging and its re-hash.
+//
+// With an SSH signer named, the signature warden made must be by that key:
+// warden signs with its own key, silently, when it cannot use the one it is
+// named (review of #246, N1). A summary by another key is an error wrapping
+// ports.ErrSummarySigner, which fails the publish rather than shipping a
+// summary every consumer pinning the SSH key rejects.
+//
+// The caller treats an error as "nothing to attach": the artifact is still
+// publishable and its build provenance still stands, it simply travels
+// without the source half attached.
+func (w *Warden) SourceAttestation(ctx context.Context, repoDir, sha, ref, note string) (ports.SourceSummary, error) {
+	if strings.TrimSpace(sha) == "" || !isFullSHA(note) {
+		return ports.SourceSummary{}, fmt.Errorf("provenance: %q is not a full note object id for %s", note, shortSHA(sha))
+	}
+	scratch, err := w.noteScratch(ctx, repoDir, sha, note)
+	if scratch != "" {
+		defer func() { _ = os.RemoveAll(scratch) }()
+	}
+	if err != nil {
+		return ports.SourceSummary{}, fmt.Errorf("provenance: stage note %s: %w", note, err)
+	}
+	git := func(args ...string) error {
+		_, err := w.Runner.Run(ctx, execx.Cmd{Name: "git", Args: args, Dir: scratch})
+		return err
+	}
+	if strings.HasPrefix(ref, "refs/") && git("check-ref-format", ref) == nil {
+		if err := git("update-ref", ref, sha); err != nil {
+			return ports.SourceSummary{}, fmt.Errorf("provenance: name %s in the scratch: %w", ref, err)
+		}
+	} else if ref != "" && w.Log != nil {
+		w.Log.Warn("the source summary names no source ref: the run's ref is not a full ref name", "ref", ref)
+	}
+	keyID, err := w.sshKeyID()
+	if err != nil {
+		return ports.SourceSummary{}, err
+	}
+	if w.RemoteURL != "" {
+		if err := git("config", "remote.origin.url", w.RemoteURL); err != nil {
+			return ports.SourceSummary{}, fmt.Errorf("provenance: name the remote in the scratch: %w", err)
+		}
+	}
+	// With keys pinned, kiln verifies the note before it is summarised, and
+	// warden is handed them as its roster: the scratch has no .warden.yaml
+	// for it to read one from. A box with none still carries a summary, of
+	// an exact but unverified note: warden reports it passed and gated
+	// (signed, if it is), never trusted. The binding to the exact note
+	// stands either way.
+	args := []string{"attest", "--commit", sha, "--predicate", "vsa", "--sign"}
+	if len(w.TrustedKeys) > 0 {
+		if v := w.verifyIn(ctx, scratch, sha); !v.Skip() {
+			return ports.SourceSummary{}, fmt.Errorf("provenance: note %s does not verify: %s", shortSHA(note), v.Reason)
+		}
+		args = append(args, "--key", strings.Join(w.TrustedKeys, ","))
+	}
 	// --sign is what makes this worth carrying. Without it warden emits a bare
 	// statement that kiln would have to sign on warden's behalf, and a
 	// consumer reading that signature learns only that kiln says warden said
@@ -235,18 +317,80 @@ func (w *Warden) SourceAttestation(ctx context.Context, repoDir, sha string) ([]
 	// against warden's own public key.
 	res, err := w.Runner.Run(ctx, execx.Cmd{
 		Name: w.Binary,
-		Args: []string{"attest", "--commit", sha, "--predicate", "vsa", "--sign"},
-		Dir:  repoDir,
+		Args: args,
+		Dir:  scratch,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("provenance: warden attest: %w", err)
+		return ports.SourceSummary{}, fmt.Errorf("provenance: warden attest: %w", err)
 	}
-
 	body := strings.TrimSpace(res.Stdout)
 	if body == "" || !strings.HasPrefix(body, "{") {
-		return nil, fmt.Errorf("provenance: warden produced no attestation for %s", shortSHA(sha))
+		return ports.SourceSummary{}, fmt.Errorf("provenance: warden produced no attestation for %s", shortSHA(sha))
 	}
-	return []byte(body), nil
+	if keyID != "" {
+		if got := signedBy(body); got != keyID {
+			return ports.SourceSummary{}, fmt.Errorf("%w: warden signed with %q, not the SSH key %s (%s)",
+				ports.ErrSummarySigner, got, w.SSHKey, keyID)
+		}
+	}
+	read, err := w.Runner.Run(ctx, execx.Cmd{Name: "git", Args: []string{"notes", "--ref=" + NotesRef, "list", sha}, Dir: scratch})
+	if err != nil {
+		return ports.SourceSummary{}, fmt.Errorf("provenance: read back the attested note: %w", err)
+	}
+	return ports.SourceSummary{VSA: []byte(body), Note: read.Output()}, nil
+}
+
+// sshKeyID is the fingerprint warden names the box's SSH signer by, as the
+// keyid of what it signs, or "" when the box names warden's own key.
+func (w *Warden) sshKeyID() (string, error) {
+	if !strings.EqualFold(w.Signer, "ssh") {
+		return "", nil
+	}
+	fp, err := sshkey.Fingerprint(w.SSHKey)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ports.ErrSummarySigner, err)
+	}
+	return fp, nil
+}
+
+// signedBy is the keyid of the first signature on a DSSE envelope.
+func signedBy(envelope string) string {
+	var e struct {
+		Signatures []struct {
+			KeyID string `json:"keyid"`
+		} `json:"signatures"`
+	}
+	if json.Unmarshal([]byte(envelope), &e) != nil || len(e.Signatures) == 0 {
+		return ""
+	}
+	return e.Signatures[0].KeyID
+}
+
+// writeConfig gives warden, in dir, the only .warden.yaml it reads there:
+// kiln's, naming the box's signer (an SSH key, or warden's own) and no
+// trusted keys, since the roster is handed over as --key. It is written
+// whatever the signer, so nothing else placed in the scratch before it, a
+// file or a link (#237), can name warden a signer or a roster (review of
+// #246, N2).
+func (w *Warden) writeConfig(dir string) error {
+	cfg := "signing:\n  signer: local\ntrusted_keys: []\n"
+	if strings.EqualFold(w.Signer, "ssh") {
+		cfg = "signing:\n  signer: ssh\n  ssh_key: " + strconv.Quote(w.SSHKey) + "\ntrusted_keys: []\n"
+	}
+	path := filepath.Join(dir, ".warden.yaml")
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	// O_EXCL: a link put there since the remove is refused, never followed.
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // kiln's own scratch
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString(cfg); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 func shortSHA(sha string) string {
