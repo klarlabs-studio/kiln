@@ -235,10 +235,19 @@ audit session. The uid is the boundary. **Residuals, decided:**
   clone mounted runs inside the engine's VM: no sweep sees it, and on Linux
   it is outside the Landlock domain. kiln does not stop containers by
   creation time, as the engine is shared by every box of the user and that
-  would stop other boxes' trusted builds. What such a container writes to
-  watched git files or `PATH` stops the next trusted run (the guards'
-  kept hashes); writes elsewhere (a shared dependency cache) are not
-  covered. Follow-up: #262.
+  would stop other boxes' trusted builds. A trusted run does not start
+  while any running container mounts, writable, the clone, a directory
+  above or inside it, the user's git configuration, a `PATH` directory the
+  box user can write, or kiln's records and cache (`containerguard`,
+  #262): it names the container, and starts once it is gone. What such a
+  container wrote before it exited stops the next trusted run when it is
+  a watched git file or `PATH` (the guards' kept hashes); writes elsewhere
+  (a shared dependency cache), a container that rewrote a watched file
+  and its record together before exiting, and an engine kiln does not ask
+  (a run that switches the docker context in `~/.docker`, or starts an
+  engine of its own) are not covered. A box with no docker CLI, or whose
+  engine is stopped, has no container to wait for; one kiln cannot read
+  refuses. Follow-up: #262.
 - **One uid for several boxes.** Boxes of the same user (`_kiln`) share the
   uid, so a sweep after one box's untrusted run stops a detached helper
   another box's trusted run started meanwhile (a build daemon), and that

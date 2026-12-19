@@ -470,6 +470,18 @@ func includes(path string, body []byte) []string {
 	return out
 }
 
+// Paths are what the guard watches that no one clone holds: the user's
+// global git configuration and the files its includes name, and the
+// directory of the records (#262: a container that can write one of them
+// keeps trusted runs out).
+func (g *Guard) Paths() []string {
+	paths := watched("")
+	if record, err := g.record(string(filepath.Separator)); err == nil {
+		paths = append(paths, filepath.Dir(record))
+	}
+	return paths
+}
+
 func (g *Guard) record(repoDir string) (string, error) {
 	dir := g.StateDir
 	if dir == "" {

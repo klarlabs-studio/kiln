@@ -23,6 +23,7 @@ import (
 	"go.klarlabs.de/kiln/internal/application/engine"
 	"go.klarlabs.de/kiln/internal/domain/config"
 	"go.klarlabs.de/kiln/internal/infrastructure/checks"
+	"go.klarlabs.de/kiln/internal/infrastructure/containerguard"
 	"go.klarlabs.de/kiln/internal/infrastructure/credstore"
 	"go.klarlabs.de/kiln/internal/infrastructure/envconfig"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
@@ -239,6 +240,7 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 
 	prover := buildProver(env, runner)
 	prover.Filters = deps.Checkout
+	gitGuard := &gitguard.Guard{StateDir: env.GitGuardDir}
 	deps.Engine = engine.New(engine.Engine{
 		Prover:           prover,
 		Publisher:        buildPublisher(env, runner, log, deps.Remote, deps.Checkout),
@@ -272,7 +274,7 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		// in the shared clone or the user's config; a trusted run refuses
 		// to start on any it left (#141). Its records are where the box's
 		// settings say (KILN_GITGUARD_DIR), so a test's are its own (#263).
-		GitGuard: &gitguard.Guard{StateDir: env.GitGuardDir},
+		GitGuard: gitGuard,
 		// What such a run leaves running outside its process group is
 		// stopped before the guards compare (#237): on a macOS box with its
 		// own user. A box as the operator says it cannot; Linux has Landlock.
@@ -280,12 +282,18 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		// The same runs are watched for a binary planted on PATH, which a
 		// trusted run would execute with its secrets (#167).
 		ToolGuard: tools,
-		Proposer:  github.NewProposer(deps.GitHub),
-		KeepRoot:  filepath.Dir(deps.Store.Path()),
-		Services:  service.New(runner, log),
-		Checks:    deps.Checks,
-		Store:     deps.Store,
-		Log:       log,
+		// A container such a run left on the box's docker engine is out of
+		// the sweep's reach: trusted runs wait while one can write what
+		// they read (#262).
+		Containers: &containerguard.Guard{Runner: runner, Paths: func() []string {
+			return watchedOutsideTheClone(gitGuard, tools)
+		}},
+		Proposer: github.NewProposer(deps.GitHub),
+		KeepRoot: filepath.Dir(deps.Store.Path()),
+		Services: service.New(runner, log),
+		Checks:   deps.Checks,
+		Store:    deps.Store,
+		Log:      log,
 	})
 	if env.TreeProofs() {
 		// Opt-in, per box, never per pipeline (#191, warden ADR 0010).
@@ -734,4 +742,17 @@ func (d *Deps) RepoName() string {
 		return d.Repo.String()
 	}
 	return d.Source
+}
+
+// watchedOutsideTheClone are the paths the box's guards and sweep keep that
+// no one clone holds: the user's git configuration, the PATH directories the
+// box user can write, and kiln's records (#262).
+func watchedOutsideTheClone(git *gitguard.Guard, tools *toolguard.Guard) []string {
+	paths := append(git.Paths(), tools.Paths()...)
+	// The sweep's records, and the guards' wherever their settings leave
+	// them by default.
+	if base, err := os.UserCacheDir(); err == nil {
+		paths = append(paths, filepath.Join(base, "kiln"))
+	}
+	return paths
 }

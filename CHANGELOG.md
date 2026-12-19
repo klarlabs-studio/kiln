@@ -101,6 +101,19 @@ All notable changes to kiln are documented here. The format follows
 
 ### Security
 
+- **A trusted run waits while a container can write what it reads (#262).**
+  A run without secrets can start a container detached on the box's docker
+  engine, where no process sweep stops it. Before a trusted run starts,
+  kiln lists the running containers and refuses while one mounts, writable,
+  the clone (or a directory above or inside it), the user's git
+  configuration, a `PATH` directory the box user can write, or kiln's
+  records and cache, naming the container. Read-only mounts and volumes do
+  not count, and containers are never judged by when they started, so
+  another box's trusted build on the same engine is not a reason to wait.
+  No docker CLI or a stopped engine has nothing to wait for; an engine kiln
+  cannot read refuses. A container mounting your home directory writable
+  (a dev container) now holds a box running as you until it stops.
+
 - **A lent proof is judged on the note object it lends (#239).** A
   tree-keyed reuse (`KILN_PROOF_KEY=tree`) or a merge-result loan
   (`equivalent`) rests on the proven commit's note object the box holds.
