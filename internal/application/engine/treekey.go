@@ -31,13 +31,15 @@ import (
 //   - The reuse rests on one note object, as a skip of the commit's own
 //     note does (#199, #210): the proven commit's note the box held before
 //     warden verified it, still held after, verified itself as that exact
-//     object (#213), and held by the remote too. warden's tree-scope
-//     checks (tree, fingerprint, commit-scoped steps) still read the notes
-//     ref; binding those to the object needs warden to name the note it
-//     lent (#239).
+//     object (#213), and held by the remote too.
 //     Kiln learns which commit warden lends the proof from only from a
-//     first verify, so it reads that commit's note, verifies again, and
-//     reads it once more: the second verify is the one the reuse rests on.
+//     first verify, so it reads that commit's note and verifies again,
+//     pinned to that object (#239, warden verify --note-object): warden's
+//     tree-scope checks (tree, fingerprint, runner, commit-scoped steps)
+//     then judge the object the reuse rests on, not whatever the notes ref
+//     names while warden runs. The second verify is the one the reuse rests
+//     on, and it must name that object back. A warden that cannot pin lends
+//     nothing, and the gate runs.
 //   - Several commits can share the tree, and warden lends the first that
 //     qualifies (#216). One whose note the remote does not hold, or holds
 //     in another version, cannot back a reuse; it is excluded and warden is
@@ -61,8 +63,8 @@ func (e *Engine) treeKey(
 		return exact, ""
 	}
 	lent, why := e.borrow(ctx, req, policy, lender{
-		verify: func(exclude []string) ports.ProvenanceResult {
-			return e.TreeProofs.Verify(ctx, req.Dir, req.SHA, runner, exclude)
+		verify: func(exclude []string, note string) ports.ProvenanceResult {
+			return e.TreeProofs.Verify(ctx, req.Dir, req.SHA, runner, exclude, note)
 		},
 		// warden compares the trees as the clone shows them; kiln compares
 		// them as the verified commit objects name them (#241).
@@ -78,10 +80,11 @@ func (e *Engine) treeKey(
 
 // lender is a proof key that lends another commit's proof: the tree key or
 // the equivalent key. verify asks warden, excluding the candidates kiln
-// ruled out; check, when set, is kiln's own judgement of the candidate
-// warden lent, "" when it may stand.
+// ruled out, and judging only the pinned note object when note is set
+// (#239); check, when set, is kiln's own judgement of the candidate warden
+// lent, "" when it may stand.
 type lender struct {
-	verify func(exclude []string) ports.ProvenanceResult
+	verify func(exclude []string, note string) ports.ProvenanceResult
 	check  func(proven string) string
 }
 
@@ -89,7 +92,7 @@ type lender struct {
 // l. It returns the verdict when one does, otherwise why not; a refusal is
 // the caller's to turn into a gate run.
 func (e *Engine) borrow(ctx context.Context, req Request, policy isolation.Policy, l lender) (ports.ProvenanceResult, string) {
-	first := l.verify(nil)
+	first := l.verify(nil, "")
 	if !first.Skip() {
 		return ports.ProvenanceResult{}, first.Reason
 	}
@@ -110,7 +113,7 @@ func (e *Engine) borrow(ctx context.Context, req Request, policy isolation.Polic
 			return ports.ProvenanceResult{}, strings.Join(passed, "; ")
 		}
 		excluded = append(excluded, first.ProvenCommit)
-		first = l.verify(excluded)
+		first = l.verify(excluded, "")
 		switch {
 		case !first.Skip():
 			return ports.ProvenanceResult{}, strings.Join(append(passed, first.Reason), "; ")
@@ -138,9 +141,19 @@ func (e *Engine) lend(
 	if err != nil || before == "" {
 		return ports.ProvenanceResult{}, "the box holds no note for " + run.ShortSHA(proven) + " to lend its proof", false
 	}
-	lent := l.verify(excluded)
+	// The verify the reuse rests on judges before itself (#239): warden
+	// reads that object, not the notes ref, and names it back.
+	lent := l.verify(excluded, before)
 	if !lent.Skip() || lent.ProvenCommit != proven {
-		return ports.ProvenanceResult{}, "the proof of " + run.ShortSHA(proven) + " did not stand on a second verify", false
+		why := "the proof of " + run.ShortSHA(proven) + " in note " + before + " did not stand on a second verify"
+		if lent.Reason != "" && !lent.Skip() {
+			why += ": " + lent.Reason
+		}
+		return ports.ProvenanceResult{}, why, false
+	}
+	if lent.ProvenNote != before {
+		return ports.ProvenanceResult{}, "warden judged note " + lent.ProvenNote + " of " + run.ShortSHA(proven) +
+			", not " + before + ", the one the box holds", false
 	}
 	if after, err := e.Republisher.LocalNote(ctx, req.Dir, proven); err != nil || after != before {
 		return ports.ProvenanceResult{}, "the box's note for " + run.ShortSHA(proven) + " changed while it was verified", false

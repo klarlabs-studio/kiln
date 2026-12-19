@@ -34,8 +34,8 @@ func (e *Engine) equivalentKey(
 	}
 	remote, branch := watched(req.Pipeline)
 	lent, why := e.borrow(ctx, req, policy, lender{
-		verify: func(exclude []string) ports.ProvenanceResult {
-			return e.EquivalentProofs.Verify(ctx, req.Dir, req.SHA, exclude)
+		verify: func(exclude []string, note string) ports.ProvenanceResult {
+			return e.EquivalentProofs.Verify(ctx, req.Dir, req.SHA, exclude, note)
 		},
 		check: func(proven string) string {
 			return e.EquivalentProofs.SameMerge(ctx, req.Dir, req.SHA, proven, remote, branch)
