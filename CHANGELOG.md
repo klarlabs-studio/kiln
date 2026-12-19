@@ -340,6 +340,33 @@ All notable changes to kiln are documented here. The format follows
   exclude and says so; the equivalent key's check is per key too. Safe
   before and after: a refusal always ran the gate.
 
+- **A process an untrusted run leaves outside its process group no longer
+  outlives the run on a macOS box with its own user (#237).** A step that
+  called `setsid()` escaped the group kill and could rewrite the clone after
+  the git and tool guards compared. Before they compare, kiln now stops every
+  process of the box user that started during the run and hangs off launchd
+  rather than kiln or anything older, and lists again until none remain. A
+  sweep that cannot prove that, or a kiln that died mid-run, keeps trusted
+  runs out until a later sweep does. A box running as the operator cannot
+  tell the run's processes from the operator's, so it does not sweep; its
+  runs and `kiln doctor` say so.
+  What a sweep cannot stop is covered too: the git guard keeps its hashes
+  after an untrusted run and checks them before every trusted run, as the
+  tool guard does, so a deferred write (a job the run scheduled) stops the
+  next trusted run; and trusted runs refuse while the box user has a
+  crontab, queued `at` jobs or a launchd job it loaded itself. Only kiln or
+  an older process of the box user holds a process (a child of the running
+  cron does not), and a pid is killed only while a fresh listing still
+  shows the same process. A run that deletes its sweep record escapes the
+  sweep; it stays open (#262), since sweeping without one would stop the
+  other boxes sharing the box uid. A record from before the machine booted
+  is dropped unswept.
+  **For a box:** an operator's own edit of a watched git file (`.git/config`,
+  the box user's `~/.gitconfig`) now also stops trusted runs until its
+  record is deleted, as the refusal says; `kiln box install`'s own move of
+  the remote to HTTPS does not. Add the box user to
+  `/usr/lib/cron/cron.deny`.
+
 - **A pull request head that keeps failing waits behind fresh work (#203).**
   A head whose runs failed for the box's reasons (a timeout, an
   oversubscribed or inconclusive gate) was re-proved hourly at the priority

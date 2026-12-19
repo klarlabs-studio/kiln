@@ -33,6 +33,7 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/loadavg"
 	"go.klarlabs.de/kiln/internal/infrastructure/obs"
 	"go.klarlabs.de/kiln/internal/infrastructure/pipelinefile"
+	"go.klarlabs.de/kiln/internal/infrastructure/procsweep"
 	"go.klarlabs.de/kiln/internal/infrastructure/prove"
 	"go.klarlabs.de/kiln/internal/infrastructure/provenance"
 	"go.klarlabs.de/kiln/internal/infrastructure/publish"
@@ -271,6 +272,10 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		// in the shared clone or the user's config; a trusted run refuses
 		// to start on any it left (#141).
 		GitGuard: gitguard.New(),
+		// What such a run leaves running outside its process group is
+		// stopped before the guards compare (#237): on a macOS box with its
+		// own user. A box as the operator says it cannot; Linux has Landlock.
+		Sweeper: procsweep.ForThisBox(),
 		// The same runs are watched for a binary planted on PATH, which a
 		// trusted run would execute with its secrets (#167).
 		ToolGuard: tools,

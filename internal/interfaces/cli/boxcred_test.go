@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"go.klarlabs.de/kiln/internal/infrastructure/gitguard"
 )
 
 func boxCredentials(t *testing.T, a *agent) string {
@@ -37,6 +39,31 @@ func TestBoxInstallGivesTheBoxAnUnattendedPush(t *testing.T) {
 	}
 	if url := repo.Git("remote", "get-url", "--push", "origin"); url != "https://github.com/o/r.git" {
 		t.Errorf("push url = %s", url)
+	}
+}
+
+// The remote's move is kiln's own write: the git guard's baseline moves with
+// it, so the box's next trusted run starts (#237 re-review).
+func TestBoxInstallMovesTheGitGuardsBaseline(t *testing.T) {
+	repo := repoWith(t, "")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	repo.Git("remote", "add", "origin", "git@github.com:o/r.git")
+	guard := &gitguard.Guard{StateDir: t.TempDir()}
+	w, err := guard.Watch(t.Context(), repo.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Finish(); err != nil {
+		t.Fatal(err)
+	}
+
+	boxCredentials(t, &agent{repo: repo.Dir, every: 5 * time.Minute, guard: guard})
+
+	if url := repo.Git("remote", "get-url", "origin"); url != "https://github.com/o/r.git" {
+		t.Fatalf("remote = %s", url)
+	}
+	if err := guard.Clean(t.Context(), repo.Dir); err != nil {
+		t.Errorf("the next trusted run refuses after the install's own write: %v", err)
 	}
 }
 

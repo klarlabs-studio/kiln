@@ -120,6 +120,11 @@ type Engine struct {
 	// a run without secrets, and keeps a trusted run from starting while one
 	// appeared or changed since (#167). Nil skips both.
 	ToolGuard ports.ToolGuard
+	// Sweeper stops the processes a run without secrets leaves behind
+	// outside its process group, before the guards compare, and keeps a
+	// trusted run from starting while one could not be proved gone (#237).
+	// Nil skips it.
+	Sweeper ports.ProcessSweeper
 	// GitHub opens the pull requests tasks propose. Nil pushes the branch and
 	// stops there, which is the right behaviour on a box with no token: the
 	// work is not thrown away, it just needs a human to notice it.
@@ -259,6 +264,10 @@ func (e *Engine) guarded(ctx context.Context, req Request, r *run.Run, policy is
 		}
 		return e.phases(ctx, req, r, policy, log)
 	}
+	sweep, err := e.beginSweep(ctx, req, log)
+	if err != nil {
+		return err
+	}
 	var tools ports.ToolWatch
 	if e.ToolGuard != nil {
 		w, err := e.ToolGuard.Watch(ctx, req.Dir, req.Fork)
@@ -278,6 +287,16 @@ func (e *Engine) guarded(ctx context.Context, req Request, r *run.Run, policy is
 	runErr := e.phases(ctx, req, r, policy, log)
 
 	var tampered, finishErrs []error
+	// Before the guards compare: a process the run left outside its group
+	// could otherwise write after they did (#237). The guards still compare
+	// when the sweep fails, and restore what was changed so far.
+	if sweep != nil {
+		if err := sweep.Finish(context.WithoutCancel(ctx)); err != nil {
+			log.Error("an untrusted run left processes behind that kiln could not stop; "+
+				"trusted runs refuse until a sweep proves them gone", "err", err)
+			tampered = append(tampered, fmt.Errorf("%w: %w", ports.ErrRunLeftovers, err))
+		}
+	}
 	if git != nil {
 		changed, err := git.Finish()
 		finishErrs = append(finishErrs, err)
@@ -309,10 +328,30 @@ func (e *Engine) guarded(ctx context.Context, req Request, r *run.Run, policy is
 	return errors.Join(finishErrs...)
 }
 
+// beginSweep starts the sweep of a run without secrets (#237). A box that
+// cannot sweep runs as before, and says so.
+func (e *Engine) beginSweep(ctx context.Context, req Request, log ports.Logger) (ports.RunSweep, error) {
+	if e.Sweeper == nil {
+		return nil, nil
+	}
+	sweep, err := e.Sweeper.Begin(ctx, req.Dir)
+	if errors.Is(err, ports.ErrSweepUnavailable) {
+		log.Warn("processes this untrusted run leaves outside its process group are not swept",
+			"why", err.Error(), "fix", "run the box as its own user (kiln box install --user, ADR 0015)")
+		return nil, nil
+	}
+	return sweep, err
+}
+
 // trustedMayStart refuses a run with secrets while an untrusted run's
-// leftovers would reach it: a binary on PATH (#167) or git configuration
-// (#141).
+// leftovers would reach it: a process it left running (#237), a binary on
+// PATH (#167) or git configuration (#141).
 func (e *Engine) trustedMayStart(ctx context.Context, dir string) error {
+	if e.Sweeper != nil {
+		if err := e.Sweeper.Clean(ctx, dir); err != nil {
+			return err
+		}
+	}
 	if e.ToolGuard != nil {
 		if err := e.ToolGuard.Verify(ctx); err != nil {
 			return err

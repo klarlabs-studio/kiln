@@ -16,6 +16,7 @@ import (
 
 	"go.klarlabs.de/kiln/internal/infrastructure/envconfig"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
+	"go.klarlabs.de/kiln/internal/infrastructure/gitguard"
 	"go.klarlabs.de/kiln/internal/infrastructure/toolguard"
 )
 
@@ -172,6 +173,9 @@ type agent struct {
 	env map[string]string
 	// keepSSH leaves a github.com SSH remote as it is (#193).
 	keepSSH bool
+	// guard is the git guard whose baseline kiln's own write to the
+	// clone's config moves; nil is the box's default.
+	guard *gitguard.Guard
 }
 
 // command is what the schedule runs.
