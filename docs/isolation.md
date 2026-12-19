@@ -180,9 +180,12 @@ How a sweep decides, and what it cannot reach:
 - **pid reuse.** Each round stops the leftovers (SIGSTOP), lists again, and
   kills only a pid that still names the same process (the same start and
   uid). Any other stopped pid is continued and judged in the next round.
-- **No record needed.** Every trusted start sweeps the box user's processes
-  that started after this kiln did and hang off launchd, whether or not a
-  record says to: a run can delete its record.
+- **Only from a run's own start.** A trusted start sweeps only when a
+  record says a run of its repository was not proved clean, and only from
+  that run's start. Boxes share the box uid by default (ADR 0015), and every
+  box's kiln and the box user's docker VM hang off launchd, so a sweep from
+  anything earlier stops them (a sibling box restarted after this kiln
+  would be killed again after every restart).
 - **Scheduled work.** A sweep stops what runs, not what fires later. Trusted
   runs refuse while the box user has a crontab entry, a queued `at` job, or
   a job in its launchd domain (`user/<uid>`) loaded from anything but a
@@ -193,7 +196,9 @@ How a sweep decides, and what it cannot reach:
   the tool guard does for `PATH`. Whatever wrote after the run (a job that
   fired between checks, a container) stops the next trusted run. An
   operator's own edit of a watched file does too, until its record is
-  deleted, as the refusal says.
+  deleted, as the refusal says. kiln's own write (`kiln box install` moving
+  the remote to HTTPS) moves the baseline with it, and only when the
+  baseline still held before it, so it launders nothing.
 
 Nothing a process cannot shed marks it as the run's on macOS: kqueue's
 `NOTE_TRACK` is unsupported, and an unprivileged process cannot start an
@@ -213,9 +218,13 @@ audit session. The uid is the boundary. **Residuals, decided:**
   another box's trusted run started meanwhile (a build daemon), and that
   build may fail. Integrity holds; availability does not. A user per box
   removes it (#262).
-- **Record deletion** no longer skips a sweep (above); a run can still
-  delete the guards' records, which the git and tool guards share as a
-  class (#167).
+- **Record deletion.** The sweep record is in the box user's cache, so a
+  run can delete it, and a process it left behind then outlives every
+  later sweep. Sweeping without a record would stop the other boxes of a
+  shared uid (above), so this stays open with the guards' records, which
+  a run can delete the same way (#167): their kept hashes still catch what
+  such a process writes to watched git files or `PATH`. A user per box, or
+  the VM, removes it (#262).
 - A job in the box user's launchd domain that respawns is refused, not
   removed: the operator removes it.
 

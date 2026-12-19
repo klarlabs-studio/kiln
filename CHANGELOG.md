@@ -307,14 +307,16 @@ All notable changes to kiln are documented here. The format follows
   after an untrusted run and checks them before every trusted run, as the
   tool guard does, so a deferred write (a job the run scheduled) stops the
   next trusted run; and trusted runs refuse while the box user has a
-  crontab, queued `at` jobs or a launchd job it loaded itself. Every trusted
-  start sweeps what started after kiln did, whether or not a record says
-  to, since a run can delete the record. Only kiln or an older process of
-  the box user holds a process (a child of the running cron does not), and
-  a pid is killed only while a fresh listing still shows the same process.
+  crontab, queued `at` jobs or a launchd job it loaded itself. Only kiln or
+  an older process of the box user holds a process (a child of the running
+  cron does not), and a pid is killed only while a fresh listing still
+  shows the same process. A run that deletes its sweep record escapes the
+  sweep; it stays open (#262), since sweeping without one would stop the
+  other boxes sharing the box uid.
   **For a box:** an operator's own edit of a watched git file (`.git/config`,
   the box user's `~/.gitconfig`) now also stops trusted runs until its
-  record is deleted, as the refusal says. Add the box user to
+  record is deleted, as the refusal says; `kiln box install`'s own move of
+  the remote to HTTPS does not. Add the box user to
   `/usr/lib/cron/cron.deny`.
 
 - **A pull request head that keeps failing waits behind fresh work (#203).**

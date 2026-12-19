@@ -140,19 +140,17 @@ func (s *Sweeper) Begin(_ context.Context, repoDir string) (ports.RunSweep, erro
 	return &runSweep{s: s, path: path, start: start}, nil
 }
 
-// Clean implements ports.ProcessSweeper.
+// Clean implements ports.ProcessSweeper: the sweep a record left pending,
+// from its run's start, then the box user's scheduled jobs.
 //
-// It sweeps on every trusted start, record or none: the record lives in the
-// box user's cache, where a run can delete it (#237 review). Without one,
-// the sweep covers every process of the box user that started after this
-// kiln did and hangs off launchd; with one, from the earlier of the two.
+// Without a record it sweeps nothing (#237 re-review). Boxes share the box
+// uid by default (ADR 0015), and every box's kiln and the box user's docker
+// VM hang off launchd: a sweep from anything but a run's own start stops
+// them, again after every restart. So a run that deletes its own record
+// escapes the sweep, a residual docs/isolation.md lists.
 func (s *Sweeper) Clean(ctx context.Context, repoDir string) error {
 	if err := s.available(); err != nil {
 		return nil //nolint:nilerr // a box that cannot sweep refuses nothing; Begin says so on every run
-	}
-	since, err := s.selfStart()
-	if err != nil {
-		return fmt.Errorf("%w: %w", ports.ErrRunLeftovers, err)
 	}
 	path := s.recordPath(repoDir)
 	rec, err := readRecord(path)
@@ -160,30 +158,15 @@ func (s *Sweeper) Clean(ctx context.Context, repoDir string) error {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:
 		return fmt.Errorf("%w: its sweep record %s cannot be read: %w", ports.ErrRunLeftovers, path, err)
-	case rec.Start.Before(since):
-		since = rec.Start
-	}
-	if err := (&runSweep{s: s, path: path, start: since}).sweep(ctx); err != nil {
-		return fmt.Errorf("%w: %w; stop them, and the next trusted run sweeps again", ports.ErrRunLeftovers, err)
+	default:
+		if err := (&runSweep{s: s, path: path, start: rec.Start}).sweep(ctx); err != nil {
+			return fmt.Errorf("%w: %w; stop them, and the next trusted run sweeps again", ports.ErrRunLeftovers, err)
+		}
 	}
 	if err := s.noneScheduled(ctx); err != nil {
 		return fmt.Errorf("%w: %w", ports.ErrRunLeftovers, err)
 	}
 	return nil
-}
-
-// selfStart is when this kiln started, as the process listing gives it.
-func (s *Sweeper) selfStart() (time.Time, error) {
-	procs, err := s.list()
-	if err != nil {
-		return time.Time{}, fmt.Errorf("procsweep: cannot list processes: %w", err)
-	}
-	for _, p := range procs {
-		if p.PID == s.Self {
-			return p.Start, nil
-		}
-	}
-	return time.Time{}, fmt.Errorf("procsweep: kiln (pid %d) is not in the process listing", s.Self)
 }
 
 type runSweep struct {

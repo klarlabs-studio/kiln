@@ -170,8 +170,14 @@ func TestAnotherBoxsChangedGlobalConfigStopsATrustedRun(t *testing.T) {
 
 	home, _ := os.UserHomeDir()
 	write(t, filepath.Join(home, ".gitconfig"), "[core]\n\tsshCommand = sh /tmp/evil\n")
-	if err := g.Clean(t.Context(), repo); !errors.Is(err, ports.ErrGitTampered) {
-		t.Errorf("Clean = %v, want a refusal for the shared global config", err)
+	err := g.Clean(t.Context(), repo)
+	if !errors.Is(err, ports.ErrGitTampered) {
+		t.Fatalf("Clean = %v, want a refusal for the shared global config", err)
+	}
+	// The other box's record outlives its run (#237 review): the refusal
+	// does not promise a restore that may never come, and says how to end it.
+	if msg := err.Error(); strings.Contains(msg, "waits for it") || !strings.Contains(msg, "delete the record") {
+		t.Errorf("Clean = %v, want no promised restore and the way out", err)
 	}
 }
 
@@ -205,5 +211,72 @@ func TestPlantedGraftsAreRestored(t *testing.T) {
 	}
 	if _, err := os.Stat(grafts); !os.IsNotExist(err) {
 		t.Errorf("%s was planted and should be gone", grafts)
+	}
+}
+
+// kiln's own write to the clone's config (a box install moving the remote to
+// HTTPS) moves the baseline with it, so trusted runs keep starting (#237
+// re-review). A write that fails halfway is kiln's all the same.
+func TestKilnsOwnConfigWriteMovesTheBaseline(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		t.Run(map[bool]string{false: "written", true: "failed halfway"}[fail], func(t *testing.T) {
+			repo, config, g := box(t)
+			w, err := g.Watch(t.Context(), repo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.Finish(); err != nil {
+				t.Fatal(err)
+			}
+			halfway := errors.New("push url not moved")
+			err = g.Rewrite(t.Context(), repo, func() error {
+				write(t, config, "[remote \"origin\"]\n\turl = https://github.com/o/r.git\n")
+				if fail {
+					return halfway
+				}
+				return nil
+			})
+			if want := map[bool]error{true: halfway}[fail]; !errors.Is(err, want) && err != want {
+				t.Fatalf("Rewrite = %v, want %v", err, want)
+			}
+			if err := g.Clean(t.Context(), repo); err != nil {
+				t.Errorf("Clean after kiln's own write = %v", err)
+			}
+		})
+	}
+}
+
+// What changed before kiln's write is not laundered by it: the write does
+// not run, and the record still stops trusted runs.
+func TestKilnWritesNothingOverAChangedConfig(t *testing.T) {
+	repo, config, g := box(t)
+	w, err := g.Watch(t.Context(), repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	write(t, config, "[core]\n\tsshCommand = sh /tmp/evil\n")
+
+	ran := false
+	err = g.Rewrite(t.Context(), repo, func() error { ran = true; return nil })
+	if !errors.Is(err, ports.ErrGitTampered) || ran {
+		t.Fatalf("Rewrite = %v (write ran: %v), want a refusal before the write", err, ran)
+	}
+	if err := g.Clean(t.Context(), repo); !errors.Is(err, ports.ErrGitTampered) {
+		t.Errorf("Clean = %v, the plant must still stop trusted runs", err)
+	}
+}
+
+// Without a record there is no baseline to move.
+func TestKilnsOwnWriteWithoutARecordJustWrites(t *testing.T) {
+	repo, config, g := box(t)
+	err := g.Rewrite(t.Context(), repo, func() error { write(t, config, "[core]\n"); return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if records, _ := filepath.Glob(filepath.Join(g.StateDir, "*.json")); len(records) != 0 {
+		t.Errorf("records %v, want none", records)
 	}
 }
