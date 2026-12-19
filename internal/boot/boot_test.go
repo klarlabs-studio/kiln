@@ -2,6 +2,7 @@ package boot
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -366,5 +367,36 @@ func TestBuildWiresTheOptedInProofKeys(t *testing.T) {
 				t.Errorf("equivalent key wired = %v, want %v", got, tc.equivalent)
 			}
 		})
+	}
+}
+
+// #252: KILN_WARDEN_SIGNER is per process, so `kiln watch --repos` would sign
+// every repository's source summaries with the one SSH key. Repositories
+// whose gates sign with different keys cannot all be served that way, and
+// one key vouching for every repository is not what a consumer pinning it
+// for one of them agreed to. A fleet refuses the SSH signer; one box per
+// repository (kiln box install) names each its own key.
+func TestAFleetRefusesOneSSHKeyForEveryRepository(t *testing.T) {
+	repo := gittest.New(t)
+	repo.Commit("first", "app.txt", "one\n")
+	key := filepath.Join(t.TempDir(), "gate")
+	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key).CombinedOutput(); err != nil {
+		t.Fatalf("ssh-keygen: %v %s", err, out)
+	}
+	e := env(t)
+	e.WardenSigner, e.WardenSSHKey = "ssh", key
+
+	_, err := Build(t.Context(), Options{Dir: repo.Dir, Env: &e, Log: obs.Discard(), Fleet: true})
+	if err == nil || !strings.Contains(err.Error(), "KILN_WARDEN_SIGNER") {
+		t.Fatalf("Build = %v, want a refusal naming KILN_WARDEN_SIGNER", err)
+	}
+	// One repository, one box: the key is that repository's.
+	if _, err := Build(t.Context(), Options{Dir: repo.Dir, Env: &e, Log: obs.Discard()}); err != nil {
+		t.Errorf("a single-repository box refused its SSH signer: %v", err)
+	}
+	// A fleet with warden's own key is unchanged.
+	e.WardenSigner, e.WardenSSHKey = "", ""
+	if _, err := Build(t.Context(), Options{Dir: repo.Dir, Env: &e, Log: obs.Discard(), Fleet: true}); err != nil {
+		t.Errorf("a fleet with warden's own key was refused: %v", err)
 	}
 }

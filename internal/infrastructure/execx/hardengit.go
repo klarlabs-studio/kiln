@@ -20,10 +20,18 @@ import (
 // Replace refs are off for the same reason: a `git replace` written into the
 // clone makes ls-tree, cat-file and worktree add answer with another object,
 // so a commit's content would no longer be the commit's (review S-1).
+//
+// The commit-graph and the multi-pack-index are caches git trusts without
+// checking them against the objects: a planted objects/info/commit-graph
+// names another tree for a commit, and a planted multi-pack-index sends an
+// id to another object (#241). Off, git reads the commits and each pack's
+// own index.
 var hardenedGitConfig = [][2]string{
 	{"core.hooksPath", os.DevNull},
 	{"core.fsmonitor", "false"},
 	{"core.useReplaceRefs", "false"},
+	{"core.commitGraph", "false"},
+	{"core.multiPackIndex", "false"},
 }
 
 // hardenedGitEnv is git's own environment switches for the same (#228):
@@ -36,16 +44,23 @@ var hardenedGitConfig = [][2]string{
 //     GIT_NO_REPLACE_OBJECTS turns it off: a planted graft would change a
 //     trusted run's history (its changelog, the base it diffs against,
 //     whether a commit is on the watched ref).
+//   - GIT_NO_LAZY_FETCH stops a git that misses an object from fetching it
+//     from a promisor remote (#241). A run can make the clone a partial
+//     clone whose remote runs a command of its choosing
+//     (remote.<name>.uploadpack), and delete an object a trusted run
+//     needs: that command would run with the trusted run's environment,
+//     and its objects would be taken unhashed.
 //
 // A caller's own values for these, and GIT_REPLACE_REF_BASE, are dropped.
 var hardenedGitEnv = [][2]string{
 	{"GIT_NO_REPLACE_OBJECTS", "1"},
 	{"GIT_GRAFT_FILE", os.DevNull},
+	{"GIT_NO_LAZY_FETCH", "1"},
 }
 
 // droppedGitEnv are variables HardenGit removes from the caller's
 // environment: hardenedGitEnv's own, and the replace-ref namespace.
-var droppedGitEnv = []string{"GIT_NO_REPLACE_OBJECTS", "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE"}
+var droppedGitEnv = []string{"GIT_NO_REPLACE_OBJECTS", "GIT_GRAFT_FILE", "GIT_NO_LAZY_FETCH", "GIT_REPLACE_REF_BASE"}
 
 // HardenGit returns env with hardenedGitConfig appended to any
 // GIT_CONFIG_COUNT entries it already carries, and hardenedGitEnv set.

@@ -10,6 +10,7 @@ import (
 
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
+	"go.klarlabs.de/kiln/internal/infrastructure/gitobj"
 )
 
 // RemoteTip asks the remote itself which commit a ref names (#220):
@@ -46,13 +47,14 @@ var errEquivalentUnsupported = errors.New("warden has no merge-result proofs (wa
 
 // supported asks warden for its verify flags, on every run, so an upgrade
 // or a downgrade of the box's warden takes effect at the next one. A warden
-// that knows the key names it in -proof-key's usage, and takes --exclude.
+// that knows the key names it in -proof-key's usage, and takes --exclude for
+// it (kiln#260).
 func (e *Equivalent) supported(ctx context.Context) error {
 	text, err := (&Tree{Runner: e.Runner, Binary: e.Binary}).verifyHelp(ctx)
 	if err != nil {
 		return fmt.Errorf("%w: %s could not be asked: %w", errEquivalentUnsupported, e.Binary, err)
 	}
-	if !strings.Contains(flagUsage(text, "proof-key"), "equivalent:") || !hasFlag(text, "exclude") {
+	if !strings.Contains(flagUsage(text, "proof-key"), "equivalent:") || !excludeServes(text, "equivalent") {
 		return fmt.Errorf("%w: %s verify has no --proof-key equivalent; upgrade warden", errEquivalentUnsupported, e.Binary)
 	}
 	return nil
@@ -211,15 +213,14 @@ func (e *Equivalent) onWatchedBranch(ctx context.Context, repoDir, base, remote,
 	// it is not the update of a pull request against main (ADR 0016 §2,
 	// warden ADR 0012 §3). Asked of the remote's tip, never of the clone's
 	// origin/HEAD, which an untrusted run can rewrite (#220).
-	res, err := e.Runner.Run(ctx, execx.Cmd{Name: "git", Args: []string{
-		"--no-replace-objects", "rev-list", "--first-parent", fmt.Sprintf("--max-count=%d", maxFirstParent),
-		"--end-of-options", tip, "--",
-	}, Dir: repoDir})
+	// Each commit on the line is verified, and so is each hop to its first
+	// parent (gitobj, #241).
+	line, err := gitobj.Store{Runner: e.Runner, Dir: repoDir}.FirstParents(ctx, tip, maxFirstParent)
 	if err != nil {
-		return fmt.Sprintf("cannot place the base parent %s on %s/%s (%s): %v %s",
-			shortSHA(base), remote, branch, shortSHA(tip), err, strings.TrimSpace(res.Stderr))
+		return fmt.Sprintf("cannot place the base parent %s on %s/%s (%s): %v",
+			shortSHA(base), remote, branch, shortSHA(tip), err)
 	}
-	if slices.Contains(strings.Fields(res.Stdout), base) {
+	if slices.Contains(line, base) {
 		return ""
 	}
 	return fmt.Sprintf("the base parent %s is not on %s/%s's first-parent line within %d commits of its tip %s",
@@ -238,40 +239,19 @@ type commitShape struct {
 	parents []string
 }
 
+// commit reads sha's tree and parents from its own verified bytes
+// (gitobj, #241): the clone is writable by untrusted runs, and a loose
+// object or pack entry substituted under sha's id would otherwise give it
+// another merge's tree and parents. Its headers are the object's (tree,
+// then each parent in order); a gpgsig header is neither, so a signed
+// commit (GitHub signs update-branch merges) reads like any other (#255).
 func (e *Equivalent) commit(ctx context.Context, repoDir, sha string) (commitShape, error) {
 	if !isFullSHA(sha) {
 		return commitShape{}, errors.New("not a full commit id")
 	}
-	// cat-file, plumbing: no log configuration applies to it, so a signed
-	// commit (GitHub signs update-branch merges) reads like any other where
-	// log.showSignature is set (#255 review). Its headers are the object's:
-	// tree first, then each parent in order; a gpgsig header and its
-	// continuation lines are neither.
-	res, err := e.Runner.Run(ctx, execx.Cmd{Name: "git", Args: []string{
-		"--no-replace-objects", "cat-file", "commit", sha,
-	}, Dir: repoDir})
+	tree, parents, err := gitobj.Store{Runner: e.Runner, Dir: repoDir}.Commit(ctx, sha)
 	if err != nil {
 		return commitShape{}, err
 	}
-	header, _, _ := strings.Cut(res.Stdout, "\n\n")
-	var shape commitShape
-	for line := range strings.SplitSeq(header, "\n") {
-		key, value, _ := strings.Cut(line, " ")
-		switch key {
-		case "tree":
-			if shape.tree != "" || !isFullSHA(value) {
-				return commitShape{}, errors.New("git gave a commit without one tree")
-			}
-			shape.tree = value
-		case "parent":
-			if !isFullSHA(value) {
-				return commitShape{}, fmt.Errorf("git gave a parent %q that is not a commit id", value)
-			}
-			shape.parents = append(shape.parents, value)
-		}
-	}
-	if shape.tree == "" {
-		return commitShape{}, errors.New("git gave no tree")
-	}
-	return shape, nil
+	return commitShape{tree: tree, parents: parents}, nil
 }

@@ -149,6 +149,28 @@ fork wrote into the clone never runs, not even in a later trusted run that has
 the operator's secrets. One consequence: git hooks do not run inside kiln's
 runs at all.
 
+### A checkout reads only the commit's own objects (#241)
+
+git does not check an object's hash when it reads it, and the clone's
+`.git/objects` is writable by a run without secrets on macOS. A checkout's
+private git directory therefore does not borrow the clone's objects: kiln
+packs exactly the commit's objects out of the clone and lets `git
+index-pack` index them, which computes every id from the bytes. A
+substituted loose file, or a pack whose `.idx` points an id at another
+object, comes out under another id, so the commit's own is missing and the
+checkout refuses. Every git kiln starts runs with `core.commitGraph=false`
+and `core.multiPackIndex=false`, so a planted commit-graph or
+multi-pack-index cannot answer for a commit, and `GIT_NO_LAZY_FETCH=1`, so
+a promisor remote planted in the clone's configuration is never contacted
+for a missing object. kiln's own reads that a trusted decision rests on
+(the governing `.kiln.yaml`, `.warden.yaml`, the history behind a
+not-applicable task, the equivalent key's merge and first-parent line, the
+tree key's own check that the lent proof's tree is this commit's) go
+through `gitobj`, which hashes every object it is handed and refuses one
+whose bytes are not its id. Tools that read the clone after
+the checkout (warden's history and diff steps, goreleaser's `git describe`)
+still read its objects; the disposable Lima VM removes the shared clone.
+
 ### What a run leaves running (#237)
 
 Every command kiln starts runs in its own process group, which is killed when

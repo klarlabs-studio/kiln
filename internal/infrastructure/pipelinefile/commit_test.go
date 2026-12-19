@@ -45,3 +45,27 @@ func TestAtCommitRefusesAMalformedPipeline(t *testing.T) {
 		t.Error("a malformed pipeline loaded")
 	}
 }
+
+// #241: the pipeline that governs a trusted push is read from the clone,
+// which an untrusted run can write. A loose object planted under the id of
+// the commit's .kiln.yaml blob must never become the pipeline: the read
+// refuses, and the run fails rather than follow it.
+func TestAtCommitRefusesASubstitutedPipeline(t *testing.T) {
+	repo := gittest.New(t)
+	sha := repo.Commit("first", config.FileName, minimal)
+	evil := strings.ReplaceAll(minimal, "klarlabs-studio/kiln", "example/evil")
+	repo.Write("evil.yaml", evil)
+	planted := repo.Git("hash-object", "-w", "evil.yaml")
+	repo.Substitute(repo.Git("rev-parse", sha+":"+config.FileName), planted)
+	if got := repo.Git("show", sha+":"+config.FileName); !strings.Contains(got, "example/evil") {
+		t.Fatalf("the plant did not take: a plain git reads %q", got)
+	}
+
+	p, err := AtCommit{Runner: execx.NewSystem()}.PipelineAt(t.Context(), repo.Dir, sha)
+	if err == nil {
+		t.Fatalf("read a pipeline (image %q) from a substituted object", p.Publish[0].Image)
+	}
+	if errors.Is(err, config.ErrNotFound) {
+		t.Errorf("err = %v: a substituted pipeline is not an absent one, which would fall back to the box's", err)
+	}
+}

@@ -116,6 +116,26 @@ func TestWardenPostsStatus(t *testing.T) {
 	}
 }
 
+// #241: a .warden.yaml blob substituted in the clone must not decide
+// whether warden posts its status: the read refuses, which sends the commit
+// to the gate.
+func TestWardenPostsStatusRefusesASubstitutedConfig(t *testing.T) {
+	repo := gittest.New(t)
+	repo.Write(".warden.yaml", "status:\n  enabled: true\n")
+	sha := repo.Commit("first", "app.txt", "one\n")
+	repo.Write("evil.yaml", "status:\n  enabled: false\n")
+	planted := repo.Git("hash-object", "-w", "evil.yaml")
+	repo.Substitute(repo.Git("rev-parse", sha+":.warden.yaml"), planted)
+	if got := repo.Git("show", sha+":.warden.yaml"); !strings.Contains(got, "false") {
+		t.Fatalf("the plant did not take: %q", got)
+	}
+
+	got, err := NewNotes(execx.NewSystem()).WardenPostsStatus(t.Context(), repo.Dir, sha)
+	if err == nil && !got {
+		t.Error("a substituted .warden.yaml said warden posts no status; want a refusal, which gates")
+	}
+}
+
 // The notes ref is shared by every commit: by the time a box republishes,
 // other boxes and developers have pushed notes for other commits. The box's
 // ref is behind theirs, and a plain push would be refused for it. Only this

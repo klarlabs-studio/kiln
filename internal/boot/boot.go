@@ -131,6 +131,16 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 	if err := env.Validate(); err != nil {
 		return nil, err
 	}
+	// KILN_WARDEN_SIGNER is the process's, so a fleet would sign every
+	// repository's source summary with one SSH key (#252): repositories whose
+	// gates sign with different keys cannot all be served, and one key would
+	// vouch for repositories its consumers never pinned it for. One box per
+	// repository names each its own key.
+	if opts.Fleet && strings.EqualFold(env.WardenSigner, "ssh") {
+		return nil, errors.New("boot: KILN_WARDEN_SIGNER=ssh is per process, and kiln watch --repos would sign " +
+			"every repository's source summaries with that one key; install one box per repository " +
+			"(kiln box install), each with its own KILN_WARDEN_SSH_KEY, or leave KILN_WARDEN_SIGNER unset")
+	}
 
 	log := opts.Log
 	if log == nil {
