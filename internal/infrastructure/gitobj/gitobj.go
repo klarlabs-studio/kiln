@@ -280,6 +280,12 @@ func hashOf(kind string, body []byte, idLen int) string {
 	if idLen == 64 {
 		h = sha256.New()
 	} else {
+		// SHA-1 is the object format's, not a choice: an id computed any
+		// other way would match nothing. What a substitution needs is a
+		// second preimage of an id git already accepted (its own hashing
+		// refuses collision-attack objects on fetch), which SHA-1 still
+		// resists.
+		// nox:ignore CRYPTO-001 -- git's object id, a second-preimage check of objects git accepted
 		h = sha1.New() //nolint:gosec // git's object format
 	}
 	_, _ = fmt.Fprintf(h, "%s %d\x00", kind, len(body)) // a hash never fails a write
