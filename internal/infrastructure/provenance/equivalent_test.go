@@ -82,6 +82,9 @@ func TestAWardenTooOldForMergeResultProofsProves(t *testing.T) {
 		// review): only -proof-key's own usage lists its values.
 		"equivalent named elsewhere": treeHelp + "\n  -exclude string\n    \twith --proof-key equivalent: comma-separated commits ...\n" +
 			"  -mode string\n    \tequivalent: a mode of another flag\n",
+		// kiln#260: an -exclude scoped to the tree key alone (warden#443
+		// without warden#448) cannot exclude a merge result.
+		"exclude for the tree key alone": strings.Replace(equivalentHelp, "with --proof-key equivalent:", "with --proof-key tree:", 1),
 	} {
 		t.Run(name, func(t *testing.T) {
 			fake := execx.NewFake().

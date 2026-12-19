@@ -239,3 +239,55 @@ func TestOnlyAFlagLineDefinesAFlag(t *testing.T) {
 		}
 	}
 }
+
+// wardenMainHelp is `warden verify -h` from warden after warden#448 and
+// before a tree-key --exclude (warden#443): -exclude is the equivalent
+// key's alone, and warden refuses it with --proof-key tree (kiln#260).
+const wardenMainHelp = treeHelp + "\n  -exclude string\n    \twith --proof-key equivalent: comma-separated commits whose proofs not to lend, ruled out by the caller; the next candidate is tried\n" +
+	"  -json\n    \temit the verdict as JSON\n"
+
+// kiln#260: an -exclude flag that warden scopes to another proof key is not
+// one the tree key may send. kiln does not ask, and the search ends at the
+// first candidate, as with a warden that has no -exclude at all.
+func TestAnExcludeForAnotherKeyIsNotSentWithTheTreeKey(t *testing.T) {
+	fake := execx.NewFake().
+		On("warden verify -h", execx.Response{ExitCode: 2, Stderr: wardenMainHelp}).
+		On("warden verify --commit", execx.Response{ExitCode: 2, Stderr: "warden: --exclude applies only with --proof-key equivalent"})
+
+	got := treeWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, runnerKey, []string{headSHA})
+
+	if got.Skip() || !strings.Contains(got.Reason, "--exclude") {
+		t.Errorf("verdict = %+v, want a reprove that says warden cannot exclude for the tree key", got)
+	}
+	if fake.Ran("warden verify --commit") {
+		t.Errorf("sent --exclude with the tree key to a warden that scopes it to another key: %s", fake.Transcript())
+	}
+}
+
+// Every way a warden can scope -exclude to the tree key, alone or with
+// another, is read as support; any other scope is not.
+func TestExcludeSupportIsReadPerProofKey(t *testing.T) {
+	for _, c := range []struct {
+		usage            string
+		tree, equivalent bool
+	}{
+		{"  -exclude string\n    \twith --proof-key tree: commits not to lend", true, false},
+		{"  -exclude string\n    \twith --proof-key equivalent: commits not to lend", false, true},
+		{"  -exclude string\n    \twith --proof-key tree or equivalent: commits not to lend", true, true},
+		{"  -exclude string\n    \twith --proof-key equivalent or tree: commits not to lend", true, true},
+		{"  -exclude string\n    \twith --proof-key tree, equivalent: commits not to lend", true, true},
+		// A key named only in the description, not the scope, is not one.
+		{"  -exclude string\n    \twith --proof-key equivalent: commits a tree proof would not lend", false, true},
+		{"  -exclude string\n    \tcommits not to lend", false, false},
+		{"  -exclude string\n    \twith --proof-key treeish: commits not to lend", false, false},
+		{"  -key string\n    \twith --proof-key tree: see -exclude", false, false},
+		{"", false, false},
+	} {
+		if got := excludeServes(c.usage, "tree"); got != c.tree {
+			t.Errorf("tree: excludeServes(%q) = %v, want %v", c.usage, got, c.tree)
+		}
+		if got := excludeServes(c.usage, "equivalent"); got != c.equivalent {
+			t.Errorf("equivalent: excludeServes(%q) = %v, want %v", c.usage, got, c.equivalent)
+		}
+	}
+}

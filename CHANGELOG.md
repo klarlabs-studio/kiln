@@ -293,6 +293,17 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **The tree key asks warden to exclude a candidate only when warden can
+  (#260).** kiln read any `-exclude` line in `warden verify -h` as tree-key
+  support. Since warden#448, `-exclude` is the equivalent key's alone, and
+  warden refuses it with `--proof-key tree`, so every excluding tree verify
+  failed and the candidate search of ADR 0011 ended at the first candidate
+  with warden's usage error. kiln now reads which keys a flag's own usage
+  scopes it to ("with --proof-key tree: …", "tree or equivalent: …") and
+  sends `--exclude` only for those. With today's warden the tree key does not
+  exclude and says so; the equivalent key's check is per key too. Safe
+  before and after: a refusal always ran the gate.
+
 - **A pull request head that keeps failing waits behind fresh work (#203).**
   A head whose runs failed for the box's reasons (a timeout, an
   oversubscribed or inconclusive gate) was re-proved hourly at the priority
