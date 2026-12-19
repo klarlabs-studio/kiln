@@ -80,10 +80,11 @@ func (t *Tree) supported(ctx context.Context) error {
 	return nil
 }
 
-// canExclude says whether warden's tree-keyed verify takes --exclude
-// (kiln#216); an older warden would reject the flag. It reads the flags this
-// run's RunnerID asked for, and asks only when nothing has asked yet.
-func (t *Tree) canExclude(ctx context.Context) bool {
+// takes says whether warden's verify defines -name: --exclude (kiln#216) or
+// --note-object (kiln#239); an older warden would reject the flag. It reads
+// the flags this run's RunnerID asked for, and asks only when nothing has
+// asked yet.
+func (t *Tree) takes(ctx context.Context, name string) bool {
 	t.mu.Lock()
 	text := t.help
 	t.mu.Unlock()
@@ -96,7 +97,7 @@ func (t *Tree) canExclude(ctx context.Context) bool {
 		t.help = text
 		t.mu.Unlock()
 	}
-	return hasFlag(text, "exclude")
+	return hasFlag(text, name)
 }
 
 // hasFlag says whether a Go flag usage text defines -name: a line of its
@@ -129,12 +130,15 @@ func (t *Tree) verifyHelp(ctx context.Context) (string, error) {
 
 // treeVerdict is the part of `warden verify --json` the decision reads.
 type treeVerdict struct {
-	Validated    bool     `json:"validated"`
-	Trusted      bool     `json:"trusted"`
-	External     bool     `json:"external"`
-	Scope        string   `json:"scope"`
-	ProofKey     string   `json:"proof_key"`
-	ProvenCommit string   `json:"proven_commit"`
+	Validated    bool   `json:"validated"`
+	Trusted      bool   `json:"trusted"`
+	External     bool   `json:"external"`
+	Scope        string `json:"scope"`
+	ProofKey     string `json:"proof_key"`
+	ProvenCommit string `json:"proven_commit"`
+	// ProvenNote is the note object warden judged, named only on a verify
+	// pinned with --note-object (warden#449).
+	ProvenNote   string   `json:"proven_note"`
 	Failures     []string `json:"failures"`
 	NotRechecked []string `json:"not_rechecked"`
 	TreeRefusals []struct {
@@ -153,7 +157,12 @@ type treeVerdict struct {
 //
 // exclude names candidates the caller ruled out (kiln#216). Each must be a
 // full commit id, and warden must take --exclude; otherwise nothing is lent.
-func (t *Tree) Verify(ctx context.Context, repoDir, sha, runner string, exclude []string) ports.ProvenanceResult {
+//
+// note, when set, pins the note object the proof may be lent from (kiln#239):
+// warden judges that object alone, read from the object store, and must name
+// it back as proven_note. It must be a full object id, and warden must take
+// --note-object; otherwise nothing is lent, and the gate runs in full.
+func (t *Tree) Verify(ctx context.Context, repoDir, sha, runner string, exclude []string, note string) ports.ProvenanceResult {
 	switch {
 	case len(t.TrustedKeys) == 0:
 		return reprove("no KILN_TRUSTED_KEYS pinned: a tree-scoped proof is reused only when a pinned key signed it")
@@ -174,10 +183,16 @@ func (t *Tree) Verify(ctx context.Context, repoDir, sha, runner string, exclude 
 				return reprove(fmt.Sprintf("cannot exclude %q: not a full commit id", c))
 			}
 		}
-		if !t.canExclude(ctx) {
+		if !t.takes(ctx, "exclude") {
 			return reprove(t.Binary + " verify has no --exclude, so it cannot skip a proof kiln ruled out; upgrade warden")
 		}
 		args = append(args, "--exclude", strings.Join(exclude, ","))
+	}
+	if note != "" {
+		if why := pinRefusal(note, func() bool { return t.takes(ctx, "note-object") }, t.Binary); why != "" {
+			return reprove(why)
+		}
+		args = append(args, "--note-object", note)
 	}
 	res, err := t.Runner.Run(ctx, execx.Cmd{Name: t.Binary, Args: args, Dir: repoDir})
 	var notFound *execx.NotFoundError
@@ -191,7 +206,7 @@ func (t *Tree) Verify(ctx context.Context, repoDir, sha, runner string, exclude 
 		}
 		return reprove("warden verify --proof-key tree gave no verdict kiln can read")
 	}
-	if why := v.refusal(sha); why != "" || err != nil {
+	if why := v.refusal(sha, note); why != "" || err != nil {
 		if why == "" {
 			why = fmt.Sprintf("warden verify exited with %v", err)
 		}
@@ -200,14 +215,15 @@ func (t *Tree) Verify(ctx context.Context, repoDir, sha, runner string, exclude 
 	return ports.ProvenanceResult{
 		Decision:     ports.DecisionSkipped,
 		ProvenCommit: v.ProvenCommit,
+		ProvenNote:   v.ProvenNote,
 		Reason: fmt.Sprintf("the trusted proof of %s stands for %s: identical tree, same policy, tools and runner (proof key: tree)",
 			shortSHA(v.ProvenCommit), shortSHA(sha)),
 	}
 }
 
-// refusal says why v does not let another commit's proof stand for sha, or
-// "" when it does.
-func (v treeVerdict) refusal(sha string) string {
+// refusal says why v does not let another commit's proof stand for sha,
+// lent from the pinned note when one is set, or "" when it does.
+func (v treeVerdict) refusal(sha, note string) string {
 	switch {
 	case !v.Validated:
 		return v.reasons()
@@ -227,6 +243,37 @@ func (v treeVerdict) refusal(sha string) string {
 		return "the proof attests an external run"
 	case v.Scope != "full":
 		return "the proof does not cover the full scope"
+	}
+	return v.pinMismatch(note)
+}
+
+// pinMismatch says why a verdict is not about the pinned note, or "" when
+// it is, or nothing was pinned. warden names the object it judged; a
+// verdict about any other object, or one naming none, is not the one the
+// lent proof rests on (kiln#239).
+func (v treeVerdict) pinMismatch(note string) string {
+	switch {
+	case note == "":
+		return ""
+	case v.ProvenNote == "":
+		return "warden named no note object, so its verdict is not bound to " + note
+	case v.ProvenNote != note:
+		return "warden judged note " + v.ProvenNote + ", not the pinned " + note
+	}
+	return ""
+}
+
+// pinRefusal says why note cannot be pinned on a verify, or "" when it
+// can: it must be a full object id, which warden cannot read as a revision
+// or an option, and warden must take --note-object (warden#449). A warden
+// without it would reject the flag; unpinned, its tree-scope checks would
+// read whatever the notes ref names, so nothing is lent and the gate runs.
+func pinRefusal(note string, takesPin func() bool, binary string) string {
+	switch {
+	case !isFullSHA(note):
+		return fmt.Sprintf("cannot pin note %q: not a full object id", note)
+	case !takesPin():
+		return binary + " verify has no --note-object, so a lent proof's tree-scope checks cannot be bound to the note it rests on; upgrade warden"
 	}
 	return ""
 }

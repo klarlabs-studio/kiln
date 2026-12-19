@@ -36,7 +36,7 @@ func TestAnEquivalentMergeResultIsLent(t *testing.T) {
 		On("warden verify -h", execx.Response{ExitCode: 2, Stderr: equivalentHelp}).
 		On("warden verify --commit", execx.Response{Stdout: lent(mergeResult)})
 
-	got := equivalentWarden(fake, "KEY1", "KEY2").Verify(t.Context(), "/repo", mergeSHA, nil)
+	got := equivalentWarden(fake, "KEY1", "KEY2").Verify(t.Context(), "/repo", mergeSHA, nil, "")
 
 	if !got.Skip() || got.ProvenCommit != mergeResult {
 		t.Fatalf("verdict = %+v, want the merge result's proof lent", got)
@@ -60,14 +60,14 @@ func TestExcludedMergeResultsAreNamedToWarden(t *testing.T) {
 		On("warden verify -h", execx.Response{ExitCode: 2, Stderr: equivalentHelp}).
 		On("warden verify --commit", execx.Response{Stdout: lent(headSHA)})
 
-	got := equivalentWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, []string{mergeResult})
+	got := equivalentWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, []string{mergeResult}, "")
 	if !got.Skip() {
 		t.Fatalf("verdict = %+v", got)
 	}
 	if line := fake.Find("warden verify --commit").String(); !strings.Contains(line, "--exclude "+mergeResult) {
 		t.Errorf("verify did not exclude the ruled-out candidate: %s", line)
 	}
-	if bad := equivalentWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, []string{"main"}); bad.Skip() {
+	if bad := equivalentWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, []string{"main"}, ""); bad.Skip() {
 		t.Errorf("a non-commit exclusion was passed on: %+v", bad)
 	}
 }
@@ -88,7 +88,7 @@ func TestAWardenTooOldForMergeResultProofsProves(t *testing.T) {
 				On("warden verify -h", execx.Response{ExitCode: 2, Stderr: help}).
 				On("warden verify --commit", execx.Response{Stdout: lent(mergeResult)})
 
-			got := equivalentWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, nil)
+			got := equivalentWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, nil, "")
 
 			if got.Skip() || !strings.Contains(got.Reason, "upgrade warden") {
 				t.Errorf("verdict = %+v, want a reprove that says to upgrade warden", got)
@@ -132,7 +132,7 @@ func TestEveryRefusalProvesAndIsNamed(t *testing.T) {
 				On("warden verify -h", execx.Response{ExitCode: 2, Stderr: equivalentHelp}).
 				On("warden verify --commit", resp)
 
-			got := equivalentWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, nil)
+			got := equivalentWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, nil, "")
 
 			if got.Skip() {
 				t.Fatalf("lent despite %s: %+v", name, got)
@@ -169,7 +169,7 @@ func TestAnythingButAClearLoanProves(t *testing.T) {
 			fake := execx.NewFake().
 				On("warden verify -h", execx.Response{ExitCode: 2, Stderr: equivalentHelp}).
 				On("warden verify --commit", resp)
-			if got := equivalentWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, nil); got.Skip() {
+			if got := equivalentWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, nil, ""); got.Skip() {
 				t.Errorf("lent: %+v", got)
 			}
 		})
@@ -180,7 +180,7 @@ func TestNoPinnedKeyNoLoan(t *testing.T) {
 	fake := execx.NewFake().
 		On("warden verify -h", execx.Response{ExitCode: 2, Stderr: equivalentHelp}).
 		On("warden verify --commit", execx.Response{Stdout: lent(mergeResult)})
-	if got := equivalentWarden(fake).Verify(t.Context(), "/repo", mergeSHA, nil); got.Skip() || fake.Find("warden verify --commit") != nil {
+	if got := equivalentWarden(fake).Verify(t.Context(), "/repo", mergeSHA, nil, ""); got.Skip() || fake.Find("warden verify --commit") != nil {
 		t.Errorf("lent without a pinned key: %+v", got)
 	}
 }

@@ -29,9 +29,29 @@ type equivalents struct {
 	// commit are the same merge of the watched branch.
 	mergeRefusal string
 	merges       []string // "sha proven remote branch" per check
+	// pins and judged are as for trees: the note each verify pinned, and
+	// warden's verdict on a pinned object (#239).
+	pins   []string
+	judged map[string]ports.ProvenanceResult
 }
 
-func (f *equivalents) Verify(_ context.Context, _, _ string, exclude []string) ports.ProvenanceResult {
+func (f *equivalents) Verify(_ context.Context, _, _ string, exclude []string, note string) ports.ProvenanceResult {
+	f.pins = append(f.pins, note)
+	v := f.verify(exclude)
+	if note == "" || !v.Skip() {
+		return v
+	}
+	if f.judged != nil {
+		v = f.judged[note]
+	}
+	if v.Skip() {
+		v.ProvenNote = note
+	}
+	return v
+}
+
+// verify is warden's unpinned verdict.
+func (f *equivalents) verify(exclude []string) ports.ProvenanceResult {
 	f.verifies++
 	f.excluded = append(f.excluded, slices.Clone(exclude))
 	if f.candidates == nil {
@@ -260,8 +280,8 @@ type changingDuring struct {
 	change func()
 }
 
-func (c *changingDuring) Verify(ctx context.Context, dir, sha string, exclude []string) ports.ProvenanceResult {
-	v := c.equivalents.Verify(ctx, dir, sha, exclude)
+func (c *changingDuring) Verify(ctx context.Context, dir, sha string, exclude []string, note string) ports.ProvenanceResult {
+	v := c.equivalents.Verify(ctx, dir, sha, exclude, note)
 	if c.verifies == 2 {
 		c.change()
 	}
@@ -320,5 +340,25 @@ func TestKilnsOwnMergeCheckEndsTheSearch(t *testing.T) {
 	h.assertGated(t, r, err)
 	if len(eq.merges) != 1 || eq.verifies != 2 {
 		t.Errorf("merge checks %d, verifies %d: want one candidate judged, then the gate", len(eq.merges), eq.verifies)
+	}
+}
+
+// #239 for the equivalent key: the verify the loan rests on judges the note
+// object the box holds for M′, not whatever the ref names while warden runs.
+// The box holds note-m2, whose dependencies drifted; the ref named the
+// undrifted note-m only during the verify.
+func TestAMergeResultLoanIsJudgedOnTheNoteItLends(t *testing.T) {
+	eq := lendable()
+	eq.judged = map[string]ports.ProvenanceResult{
+		"note-m":  eq.verdict,
+		"note-m2": {Decision: ports.DecisionReprove, Reason: "f00d000: dependencies drifted"},
+	}
+	h, notes, _ := equivHarness(t, eq)
+	notes.local[mergeResultSHA], notes.remote[mergeResultSHA] = "note-m2", "note-m2"
+
+	r, err := h.engine.Execute(t.Context(), req(t, isolation.EventPullRequest, false, prRef))
+	h.assertGated(t, r, err)
+	if !slices.Equal(eq.pins, []string{"", "note-m2"}) {
+		t.Errorf("verifies pinned %q, want the second pinned to the box's note-m2", eq.pins)
 	}
 }

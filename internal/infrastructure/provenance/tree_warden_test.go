@@ -70,18 +70,22 @@ func TestTreeProofsWithARealWarden(t *testing.T) {
 	if err := tree.supported(t.Context()); err != nil {
 		t.Fatalf("this warden has no tree proofs: %v", err)
 	}
-	got := tree.Verify(t.Context(), box.Dir, merged, runner, nil)
+	got := tree.Verify(t.Context(), box.Dir, merged, runner, nil, "")
 	if !got.Skip() || got.ProvenCommit != head {
 		t.Fatalf("the merge of a proven head was not covered: %+v", got)
 	}
+	assertPinned(t, box.Git("notes", "--ref", "warden", "list", head), head, tree.takes(t.Context(), "note-object"),
+		func(note string) ports.ProvenanceResult {
+			return tree.Verify(t.Context(), box.Dir, merged, runner, nil, note)
+		})
 	// The caller ruled the head's proof out (kiln#216): nothing else has the
 	// tree yet, so nothing stands.
-	if excluded := tree.Verify(t.Context(), box.Dir, merged, runner, []string{head}); excluded.Skip() {
+	if excluded := tree.Verify(t.Context(), box.Dir, merged, runner, []string{head}, ""); excluded.Skip() {
 		t.Errorf("an excluded proof was lent: %+v", excluded)
 	}
 	// A second commit with the tree, proven too: with either excluded, the
 	// other stands. Only a warden with --exclude can be asked.
-	if !tree.canExclude(t.Context()) {
+	if !tree.takes(t.Context(), "exclude") {
 		t.Fatalf("%s verify has no --exclude (kiln#216)", bin)
 	}
 	box.Git("checkout", "-q", "feature")
@@ -90,17 +94,17 @@ func TestTreeProofsWithARealWarden(t *testing.T) {
 	gate(again, isolation.For(isolation.EventPush, false))
 	box.Git("checkout", "-q", "main")
 	for ex, want := range map[string]string{head: again, again: head} {
-		if got := tree.Verify(t.Context(), box.Dir, merged, runner, []string{ex}); !got.Skip() || got.ProvenCommit != want {
+		if got := tree.Verify(t.Context(), box.Dir, merged, runner, []string{ex}, ""); !got.Skip() || got.ProvenCommit != want {
 			t.Errorf("excluding %s: %+v; want the proof of %s", ex[:7], got, want[:7])
 		}
 	}
-	if both := tree.Verify(t.Context(), box.Dir, merged, runner, []string{head, again}); both.Skip() {
+	if both := tree.Verify(t.Context(), box.Dir, merged, runner, []string{head, again}, ""); both.Skip() {
 		t.Errorf("both candidates excluded, still lent: %+v", both)
 	}
-	if other := tree.Verify(t.Context(), box.Dir, merged, runner+"-changed", nil); other.Skip() {
+	if other := tree.Verify(t.Context(), box.Dir, merged, runner+"-changed", nil, ""); other.Skip() {
 		t.Errorf("a changed runner identity still reused the proof: %+v", other)
 	}
-	if unpinned := NewTree(sys, bin, []string{"0000000000000000"}, noIdentity).Verify(t.Context(), box.Dir, merged, runner, nil); unpinned.Skip() {
+	if unpinned := NewTree(sys, bin, []string{"0000000000000000"}, noIdentity).Verify(t.Context(), box.Dir, merged, runner, nil, ""); unpinned.Skip() {
 		t.Errorf("a proof signed by an unpinned key was reused: %+v", unpinned)
 	}
 
@@ -109,8 +113,29 @@ func TestTreeProofsWithARealWarden(t *testing.T) {
 	box.Git("checkout", "-q", "-b", "fork", "main")
 	forkHead := box.Commit("a fork's change", "fork.txt", "fork\n")
 	gate(forkHead, isolation.For(isolation.EventPullRequest, true))
-	if fork := tree.Verify(t.Context(), box.Dir, merge("fork"), runner, nil); fork.Skip() {
+	if fork := tree.Verify(t.Context(), box.Dir, merge("fork"), runner, nil, ""); fork.Skip() {
 		t.Errorf("a fork's proof stood for its merge: %+v", fork)
+	}
+}
+
+// assertPinned checks a verify pinned to the proven commit's note object
+// (kiln#239) against a real warden. One that takes --note-object lends the
+// proof from that object and names it back, and lends nothing from another
+// object (the proven commit itself). One that does not lends nothing at all.
+func assertPinned(t *testing.T, note, proven string, takesPin bool, verify func(note string) ports.ProvenanceResult) {
+	t.Helper()
+	got := verify(note)
+	if !takesPin {
+		if got.Skip() || !strings.Contains(got.Reason, "--note-object") {
+			t.Errorf("a warden without --note-object: %+v; want nothing lent, naming the flag", got)
+		}
+		return
+	}
+	if !got.Skip() || got.ProvenCommit != proven || got.ProvenNote != note {
+		t.Errorf("pinned to %s: %+v; want the proof of %s, from that note", note[:7], got, proven[:7])
+	}
+	if other := verify(proven); other.Skip() {
+		t.Errorf("pinned to an object that is no note: %+v", other)
 	}
 }
 

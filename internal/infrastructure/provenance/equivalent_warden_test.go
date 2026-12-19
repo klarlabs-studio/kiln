@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/gittest"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 	"go.klarlabs.de/kiln/internal/infrastructure/remoteref"
@@ -65,27 +66,30 @@ func TestMergeResultProofsWithARealWarden(t *testing.T) {
 	remote := remoteref.Remote{Name: "origin", URL: origin.Dir, Runner: sys}
 	key := fingerprint(t, bin)
 	eq := NewEquivalent(sys, bin, []string{key}, remote)
-	if err := eq.supported(t.Context()); err != nil {
+	if _, err := eq.supported(t.Context()); err != nil {
 		t.Fatalf("this warden has no merge-result proofs: %v", err)
 	}
 
-	got := eq.Verify(t.Context(), box.Dir, m, nil)
+	got := eq.Verify(t.Context(), box.Dir, m, nil, "")
 	if !got.Skip() || got.ProvenCommit != mPrime {
 		t.Fatalf("the update-branch commit was not covered by the merge result: %+v", got)
 	}
+	help, _ := eq.supported(t.Context())
+	assertPinned(t, box.Git("notes", "--ref", "warden", "list", mPrime), mPrime, hasFlag(help, "note-object"),
+		func(note string) ports.ProvenanceResult { return eq.Verify(t.Context(), box.Dir, m, nil, note) })
 	if why := eq.SameMerge(t.Context(), box.Dir, m, mPrime, "origin", "main"); why != "" {
 		t.Errorf("kiln's own check refused the same merge: %s", why)
 	}
 
 	// Refusals, each a gate run.
-	if excluded := eq.Verify(t.Context(), box.Dir, m, []string{mPrime}); excluded.Skip() {
+	if excluded := eq.Verify(t.Context(), box.Dir, m, []string{mPrime}, ""); excluded.Skip() {
 		t.Errorf("an excluded merge result was lent: %+v", excluded)
 	}
-	if unpinned := NewEquivalent(sys, bin, []string{"0000000000000000"}, remote).Verify(t.Context(), box.Dir, m, nil); unpinned.Skip() {
+	if unpinned := NewEquivalent(sys, bin, []string{"0000000000000000"}, remote).Verify(t.Context(), box.Dir, m, nil, ""); unpinned.Skip() {
 		t.Errorf("a merge result signed by an unpinned key was lent: %+v", unpinned)
 	}
 	swapped := box.Git("commit-tree", tree, "-p", base, "-p", head, "-m", "swapped parents")
-	if s := eq.Verify(t.Context(), box.Dir, swapped, nil); s.Skip() {
+	if s := eq.Verify(t.Context(), box.Dir, swapped, nil, ""); s.Skip() {
 		t.Errorf("a merge with swapped parents was covered: %+v", s)
 	}
 	// A merge of another base: the same head merged into a branch posing as
@@ -93,7 +97,7 @@ func TestMergeResultProofsWithARealWarden(t *testing.T) {
 	box.Git("checkout", "-q", "-b", "posing", head)
 	crafted := box.Commit("crafted base", "x.txt", "x\n")
 	other := box.Git("commit-tree", box.Git("merge-tree", "--write-tree", head, crafted), "-p", head, "-p", crafted, "-m", "M")
-	if o := eq.Verify(t.Context(), box.Dir, other, nil); o.Skip() {
+	if o := eq.Verify(t.Context(), box.Dir, other, nil, ""); o.Skip() {
 		t.Errorf("a merge of another base was covered: %+v", o)
 	}
 }
@@ -112,7 +116,7 @@ func TestARealWardenWithoutMergeResultsIsTooOld(t *testing.T) {
 	}
 	box := gittest.New(t)
 	sha := box.Commit("first", "README.md", "one\n")
-	got := NewEquivalent(execx.NewSystem(), bin, []string{"0000000000000000"}, nil).Verify(t.Context(), box.Dir, sha, nil)
+	got := NewEquivalent(execx.NewSystem(), bin, []string{"0000000000000000"}, nil).Verify(t.Context(), box.Dir, sha, nil, "")
 	if got.Skip() || !strings.Contains(got.Reason, "upgrade warden") {
 		t.Fatalf("verdict = %+v, want a reprove saying to upgrade warden", got)
 	}

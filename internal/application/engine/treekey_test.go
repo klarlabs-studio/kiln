@@ -39,6 +39,16 @@ type trees struct {
 	ignoreExclude bool
 	// during runs inside the given verify (1-based), as warden reads notes.
 	during func(verify int)
+	// pins is the note object each verify pinned, in order: "" for none.
+	pins []string
+	// judged, when set, is warden's verdict on a pinned note object: what
+	// warden verify --note-object answers (#239). Unset, a pinned verify
+	// gives the unpinned verdict and names the pinned object, as a warden
+	// that accepts it does.
+	judged map[string]ports.ProvenanceResult
+	// names, when set, is the object a pinned verdict names, given the
+	// pinned one; unset, it names the pinned object.
+	names func(pinned string) string
 }
 
 // candidate is a tree-identical proof; refused is warden's reason not to
@@ -55,9 +65,28 @@ func (f *trees) RunnerID(context.Context, config.Pipeline, isolation.Policy) (st
 	return runnerID, nil
 }
 
-func (f *trees) Verify(_ context.Context, _, _, runner string, exclude []string) ports.ProvenanceResult {
-	f.verifies++
+func (f *trees) Verify(_ context.Context, _, _, runner string, exclude []string, note string) ports.ProvenanceResult {
 	f.verifiedRunner = runner
+	f.pins = append(f.pins, note)
+	v := f.verify(exclude)
+	if note == "" || !v.Skip() {
+		return v
+	}
+	if f.judged != nil {
+		v = f.judged[note]
+	}
+	if v.Skip() {
+		v.ProvenNote = note
+		if f.names != nil {
+			v.ProvenNote = f.names(note)
+		}
+	}
+	return v
+}
+
+// verify is warden's unpinned verdict: the first candidate that qualifies.
+func (f *trees) verify(exclude []string) ports.ProvenanceResult {
+	f.verifies++
 	f.excluded = append(f.excluded, slices.Clone(exclude))
 	if f.during != nil {
 		f.during(f.verifies)
@@ -604,6 +633,66 @@ func TestATreeReuseVerifiesTheExactNoteItStandsOn(t *testing.T) {
 	h.assertGated(t, r, err)
 	if !slices.Contains(v.asked, provenSHA+" note-p") {
 		t.Errorf("verified %q, want the proven commit's note object note-p", v.asked)
+	}
+}
+
+// #239: warden's tree-scope checks (tree, fingerprint, runner, commit-scoped
+// steps) must judge the note object the reuse rests on. Two notes for P are
+// signed by a pinned key, for P, full scope: A, whose fingerprint matches
+// this box, and B, an older one whose does not. The box's ref names B before
+// and after warden verifies, and A only while it does. Unpinned, warden
+// accepts A, kiln lends B, and B's tree scope was never judged. Pinned,
+// warden judges B itself and refuses it.
+func TestATreeReuseIsJudgedOnTheNoteItLends(t *testing.T) {
+	tp := reusable()
+	tp.judged = map[string]ports.ProvenanceResult{
+		"note-a": tp.verdict,
+		"note-b": {Decision: ports.DecisionReprove, Reason: "beef000: fingerprint differs: tools"},
+	}
+	h, notes := treeHarness(t, tp)
+	notes.local[provenSHA], notes.remote[provenSHA] = "note-b", "note-b"
+	h.engine.NoteVerifier = &exactNotes{trusted: map[string]string{"note-a": provenSHA, "note-b": provenSHA}}
+
+	r, err := h.engine.Execute(t.Context(), proveOnly(t, isolation.EventPush, false, "refs/heads/main"))
+	h.assertGated(t, r, err)
+	if !slices.Contains(tp.pins, "note-b") {
+		t.Errorf("verifies pinned %q, want the note the box holds, note-b", tp.pins)
+	}
+}
+
+// The verify the reuse rests on is pinned to the note object the box held
+// before it, and warden must name that object back.
+func TestATreeReusePinsTheNoteItRestsOn(t *testing.T) {
+	tp := reusable()
+	h, _ := treeHarness(t, tp)
+	h.engine.NoteVerifier = &exactNotes{trusted: map[string]string{"note-p": provenSHA}}
+
+	r, err := h.engine.Execute(t.Context(), proveOnly(t, isolation.EventPush, false, "refs/heads/main"))
+	if err != nil || h.proved != 0 || r.ProvenBy != provenSHA {
+		t.Fatalf("err=%v proved=%d proven_by=%q: want the reuse", err, h.proved, r.ProvenBy)
+	}
+	if !slices.Equal(tp.pins, []string{"", "note-p"}) {
+		t.Errorf("verifies pinned %q, want the first unpinned and the second pinned to note-p", tp.pins)
+	}
+}
+
+// A pinned verdict that names another object, or none, lends nothing: the
+// reuse rests only on the object warden judged.
+func TestATreeReuseRefusesAVerdictOnAnotherNote(t *testing.T) {
+	for name, named := range map[string]string{
+		"another object": "note-q",
+		// A warden that took the pin and named nothing back.
+		"no object": "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			tp := reusable()
+			tp.names = func(string) string { return named }
+			h, _ := treeHarness(t, tp)
+			h.engine.NoteVerifier = &exactNotes{trusted: map[string]string{"note-p": provenSHA}}
+
+			r, err := h.engine.Execute(t.Context(), proveOnly(t, isolation.EventPush, false, "refs/heads/main"))
+			h.assertGated(t, r, err)
+		})
 	}
 }
 

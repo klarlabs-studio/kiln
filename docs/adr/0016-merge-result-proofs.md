@@ -130,7 +130,8 @@ exactly that commit, wherever it ran.
   strategy) is a refusal, never a wrong reuse.
 - **Residuals carried over:**
   - warden's verify reads the notes ref, and Kiln binds the exact object
-    afterwards (#239);
+    afterwards (#239). Since closed: the verify a loan rests on is pinned to
+    that object (`--note-object`, warden#449);
   - trees and parents are read from the clone's object database, which an
     untrusted run can substitute on macOS (#241). Kiln's own check of the
     parents reads the same objects.

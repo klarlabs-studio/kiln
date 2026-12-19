@@ -47,15 +47,17 @@ var errEquivalentUnsupported = errors.New("warden has no merge-result proofs (wa
 // supported asks warden for its verify flags, on every run, so an upgrade
 // or a downgrade of the box's warden takes effect at the next one. A warden
 // that knows the key names it in -proof-key's usage, and takes --exclude.
-func (e *Equivalent) supported(ctx context.Context) error {
+// It returns the usage text, so the caller reads its other flags without
+// asking again.
+func (e *Equivalent) supported(ctx context.Context) (string, error) {
 	text, err := (&Tree{Runner: e.Runner, Binary: e.Binary}).verifyHelp(ctx)
 	if err != nil {
-		return fmt.Errorf("%w: %s could not be asked: %w", errEquivalentUnsupported, e.Binary, err)
+		return "", fmt.Errorf("%w: %s could not be asked: %w", errEquivalentUnsupported, e.Binary, err)
 	}
 	if !strings.Contains(flagUsage(text, "proof-key"), "equivalent:") || !hasFlag(text, "exclude") {
-		return fmt.Errorf("%w: %s verify has no --proof-key equivalent; upgrade warden", errEquivalentUnsupported, e.Binary)
+		return "", fmt.Errorf("%w: %s verify has no --proof-key equivalent; upgrade warden", errEquivalentUnsupported, e.Binary)
 	}
-	return nil
+	return text, nil
 }
 
 // flagUsage is the usage a Go flag usage text gives for -name: its own line
@@ -85,7 +87,10 @@ func flagUsage(usage, name string) string {
 // answer that says, in every field it reads, that another commit's full,
 // local proof, signed by a pinned key, is lent through the equivalent key;
 // anything else is a reprove, which costs one gate run.
-func (e *Equivalent) Verify(ctx context.Context, repoDir, sha string, exclude []string) ports.ProvenanceResult {
+//
+// note, when set, pins the note object the proof may be lent from, as for
+// the tree key (kiln#239).
+func (e *Equivalent) Verify(ctx context.Context, repoDir, sha string, exclude []string, note string) ports.ProvenanceResult {
 	switch {
 	case len(e.TrustedKeys) == 0:
 		return reprove("no KILN_TRUSTED_KEYS pinned: a merge-result proof is lent only when a pinned key signed it")
@@ -97,7 +102,8 @@ func (e *Equivalent) Verify(ctx context.Context, repoDir, sha string, exclude []
 			return reprove(fmt.Sprintf("cannot exclude %q: not a full commit id", c))
 		}
 	}
-	if err := e.supported(ctx); err != nil {
+	help, err := e.supported(ctx)
+	if err != nil {
 		return reprove(err.Error())
 	}
 	args := []string{
@@ -108,6 +114,12 @@ func (e *Equivalent) Verify(ctx context.Context, repoDir, sha string, exclude []
 	}
 	if len(exclude) > 0 {
 		args = append(args, "--exclude", strings.Join(exclude, ","))
+	}
+	if note != "" {
+		if why := pinRefusal(note, func() bool { return hasFlag(help, "note-object") }, e.Binary); why != "" {
+			return reprove(why)
+		}
+		args = append(args, "--note-object", note)
 	}
 	res, err := e.Runner.Run(ctx, execx.Cmd{Name: e.Binary, Args: args, Dir: repoDir})
 	var notFound *execx.NotFoundError
@@ -121,7 +133,7 @@ func (e *Equivalent) Verify(ctx context.Context, repoDir, sha string, exclude []
 		}
 		return reprove("warden verify --proof-key equivalent gave no verdict kiln can read")
 	}
-	if why := v.equivalentRefusal(sha); why != "" || err != nil {
+	if why := v.equivalentRefusal(sha, note); why != "" || err != nil {
 		if why == "" {
 			why = fmt.Sprintf("warden verify exited with %v", err)
 		}
@@ -130,14 +142,16 @@ func (e *Equivalent) Verify(ctx context.Context, repoDir, sha string, exclude []
 	return ports.ProvenanceResult{
 		Decision:     ports.DecisionSkipped,
 		ProvenCommit: v.ProvenCommit,
+		ProvenNote:   v.ProvenNote,
 		Reason: fmt.Sprintf("the trusted proof of the merge result %s stands for %s: same tree, same parents (proof key: equivalent)",
 			shortSHA(v.ProvenCommit), shortSHA(sha)),
 	}
 }
 
 // equivalentRefusal says why v does not lend another commit's proof to sha
-// through the equivalent key, or "" when it does.
-func (v treeVerdict) equivalentRefusal(sha string) string {
+// through the equivalent key, from the pinned note when one is set, or ""
+// when it does.
+func (v treeVerdict) equivalentRefusal(sha, note string) string {
 	switch {
 	case !v.Validated:
 		return v.reasons()
@@ -156,7 +170,7 @@ func (v treeVerdict) equivalentRefusal(sha string) string {
 	case v.Scope != "full":
 		return "the proof does not cover the full scope"
 	}
-	return ""
+	return v.pinMismatch(note)
 }
 
 // SameMerge is kiln's own check that proven may stand for sha (kiln ADR 0016
