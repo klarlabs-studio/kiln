@@ -39,6 +39,15 @@ type trees struct {
 	ignoreExclude bool
 	// during runs inside the given verify (1-based), as warden reads notes.
 	during func(verify int)
+	// treeRefusal is kiln's own tree check's answer; sameTrees records
+	// what it was asked, "sha proven".
+	treeRefusal string
+	sameTrees   []string
+}
+
+func (f *trees) SameTree(_ context.Context, _, sha, proven string) string {
+	f.sameTrees = append(f.sameTrees, sha+" "+proven)
+	return f.treeRefusal
 }
 
 // candidate is a tree-identical proof; refused is warden's reason not to
@@ -615,5 +624,22 @@ func TestATreeReuseStandsOnAnExactNoteThatVerifies(t *testing.T) {
 	r, err := h.engine.Execute(t.Context(), proveOnly(t, isolation.EventPush, false, "refs/heads/main"))
 	if err != nil || h.proved != 0 || r.ProvenBy != provenSHA {
 		t.Errorf("err=%v proved=%d proven_by=%q: want the reuse", err, h.proved, r.ProvenBy)
+	}
+}
+
+// #241: warden compares trees as the clone shows them, and an untrusted run
+// can substitute this commit's object with one naming the proven commit's
+// tree. kiln's own check, on verified objects, decides too: its refusal
+// gates, whatever warden lent.
+func TestATreeReuseNeedsKilnsOwnTreeCheck(t *testing.T) {
+	tp := reusable()
+	tp.treeRefusal = "abc1234's commit object does not hash to its id"
+	h, _ := treeHarness(t, tp)
+	h.engine.NoteVerifier = &exactNotes{trusted: map[string]string{"note-p": provenSHA}}
+
+	r, err := h.engine.Execute(t.Context(), proveOnly(t, isolation.EventPush, false, "refs/heads/main"))
+	h.assertGated(t, r, err)
+	if !slices.Contains(tp.sameTrees, sha+" "+provenSHA) {
+		t.Errorf("kiln's tree check asked %q, want this commit against the proven one", tp.sameTrees)
 	}
 }

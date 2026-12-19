@@ -24,7 +24,10 @@ import (
 //   - A warden without tree proofs, or an identity that cannot be derived,
 //     keeps the commit key for this run, record and reuse alike.
 //   - warden decides the match: tree, policy, tools, platform, runner,
-//     pinned signer, scope, commit-scoped steps.
+//     pinned signer, scope, commit-scoped steps. kiln checks the trees
+//     again itself, from verified commit objects (SameTree, #241): warden
+//     reads the clone, where an untrusted run can substitute this commit's
+//     object with one naming the proven commit's tree.
 //   - The reuse rests on one note object, as a skip of the commit's own
 //     note does (#199, #210): the proven commit's note the box held before
 //     warden verified it, still held after, verified itself as that exact
@@ -60,6 +63,11 @@ func (e *Engine) treeKey(
 	lent, why := e.borrow(ctx, req, policy, lender{
 		verify: func(exclude []string) ports.ProvenanceResult {
 			return e.TreeProofs.Verify(ctx, req.Dir, req.SHA, runner, exclude)
+		},
+		// warden compares the trees as the clone shows them; kiln compares
+		// them as the verified commit objects name them (#241).
+		check: func(proven string) string {
+			return e.TreeProofs.SameTree(ctx, req.Dir, req.SHA, proven)
 		},
 	})
 	if why != "" {

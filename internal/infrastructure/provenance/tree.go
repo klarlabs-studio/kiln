@@ -12,6 +12,7 @@ import (
 	"go.klarlabs.de/kiln/internal/domain/config"
 	"go.klarlabs.de/kiln/internal/domain/isolation"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
+	"go.klarlabs.de/kiln/internal/infrastructure/gitobj"
 	"go.klarlabs.de/kiln/internal/infrastructure/runnerid"
 )
 
@@ -259,4 +260,25 @@ func isFullSHA(s string) bool {
 
 func reprove(reason string) ports.ProvenanceResult {
 	return ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: reason}
+}
+
+// SameTree is kiln's own check that proven's proof may stand for sha under
+// the tree key: both commit objects, read verified (gitobj, #241), name the
+// same tree. warden compares trees as the clone shows them, and an
+// untrusted run can substitute sha's commit with one naming proven's tree,
+// so the gate would never judge sha's own files.
+func (t *Tree) SameTree(ctx context.Context, repoDir, sha, proven string) string {
+	store := gitobj.Store{Runner: t.Runner, Dir: repoDir}
+	own, _, err := store.Commit(ctx, sha)
+	if err != nil {
+		return "cannot read " + shortSHA(sha) + " verified: " + err.Error()
+	}
+	lent, _, err := store.Commit(ctx, proven)
+	if err != nil {
+		return "cannot read the proven commit " + shortSHA(proven) + " verified: " + err.Error()
+	}
+	if own != lent {
+		return fmt.Sprintf("trees differ: %s has %s, %s has %s", shortSHA(proven), lent, shortSHA(sha), own)
+	}
+	return ""
 }

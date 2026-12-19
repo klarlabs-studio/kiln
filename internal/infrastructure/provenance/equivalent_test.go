@@ -331,6 +331,51 @@ func TestAReplaceRefCannotForgeTheSameMerge(t *testing.T) {
 	}
 }
 
+// #241: the same forgery with no replace ref at all. The forged merge's
+// loose object is overwritten with the lookalike's bytes, which git reads
+// under the forged id without hashing them. kiln's own check reads verified
+// objects only, and refuses.
+func TestASubstitutedObjectCannotForgeTheSameMerge(t *testing.T) {
+	f := newMerges(t)
+	f.box.Git("checkout", "-q", "-b", "posing-as-main", f.head)
+	crafted := f.box.Commit("crafted base", "x.txt", "x\n")
+	ct := f.box.Git("merge-tree", "--write-tree", f.head, crafted)
+	forgeMerge := f.box.Git("commit-tree", ct, "-p", f.head, "-p", crafted, "-m", "a merge of a crafted base")
+	lookalike := f.box.Git("commit-tree", f.box.Git("rev-parse", f.mPrim+"^{tree}"), "-p", f.head, "-p", f.base, "-m", "lookalike")
+	f.box.Substitute(forgeMerge, lookalike)
+	if got := f.box.Git("show", "-s", "--format=%P", forgeMerge); got != f.head+" "+f.base {
+		t.Fatalf("the plant did not take (parents %q)", got)
+	}
+
+	if why := f.check(t, &remoteTip{sha: f.base, found: true}, forgeMerge, f.mPrim); why == "" {
+		t.Fatal("a substituted object made another merge pass as the merge result")
+	}
+}
+
+// #241: the base's place on main's first-parent line is read from verified
+// commits too. A commit on main's line substituted with one whose first
+// parent is a crafted base must not put that base on the line.
+func TestASubstitutedFirstParentLineCannotPlaceABase(t *testing.T) {
+	f := newMerges(t)
+	// main: first → base → next. The crafted base hangs off first.
+	next := f.box.Commit("main again", "next.txt", "next\n")
+	f.box.Git("checkout", "-q", "-b", "crafted", f.box.Git("rev-parse", f.base+"^"))
+	crafted := f.box.Commit("crafted base", "x.txt", "x\n")
+	ct := f.box.Git("merge-tree", "--write-tree", f.head, crafted)
+	m := f.box.Git("commit-tree", ct, "-p", f.head, "-p", crafted, "-m", "M")
+	mPrim := f.box.Git("-c", "user.name=warden", "commit-tree", ct, "-p", f.head, "-p", crafted, "-m", "M (warden)")
+	// next, as git reads it, now has crafted as its first parent.
+	evilNext := f.box.Git("commit-tree", f.box.Git("rev-parse", next+"^{tree}"), "-p", crafted, "-m", "main again")
+	f.box.Substitute(next, evilNext)
+	if got := f.box.Git("rev-list", "--first-parent", next); !strings.Contains(got, crafted) {
+		t.Fatalf("the plant did not take: %s", got)
+	}
+
+	if why := f.check(t, &remoteTip{sha: next, found: true}, m, mPrim); why == "" {
+		t.Fatal("a substituted commit put a crafted base on main's first-parent line")
+	}
+}
+
 // A base main reaches only through a merge's second parent is not on main's
 // first-parent line: it was never main's tip, so a merge of it is not "the
 // update of this pull request against main" (ADR 0016 §2, warden ADR 0012
