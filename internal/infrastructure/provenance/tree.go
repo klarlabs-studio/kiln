@@ -89,22 +89,27 @@ func (t *Tree) canExclude(ctx context.Context) bool { return t.takes(ctx, "exclu
 
 // takes says whether warden's verify takes -name with the tree key: defined,
 // and scoped to it (kiln#260): --exclude (kiln#216) or --note-object
-// (kiln#239). It reads the flags this run's RunnerID asked for, and asks
-// only when nothing has asked yet.
+// (kiln#239).
 func (t *Tree) takes(ctx context.Context, name string) bool {
+	return serves(t.usage(ctx), name, "tree")
+}
+
+// usage is warden's `verify -h`: the flags this run's RunnerID asked for,
+// asked only when nothing has asked yet. "" when warden cannot be asked.
+func (t *Tree) usage(ctx context.Context) string {
 	t.mu.Lock()
 	text := t.help
 	t.mu.Unlock()
 	if text == "" {
 		var err error
 		if text, err = t.verifyHelp(ctx); err != nil {
-			return false
+			return ""
 		}
 		t.mu.Lock()
 		t.help = text
 		t.mu.Unlock()
 	}
-	return serves(text, name, "tree")
+	return text
 }
 
 // hasFlag says whether a Go flag usage text defines -name: a line of its
@@ -145,10 +150,14 @@ type treeVerdict struct {
 	ProvenCommit string `json:"proven_commit"`
 	// ProvenNote is the note object warden judged, named only on a verify
 	// pinned with --note-object (warden#449).
-	ProvenNote   string   `json:"proven_note"`
-	Failures     []string `json:"failures"`
-	NotRechecked []string `json:"not_rechecked"`
-	TreeRefusals []struct {
+	ProvenNote string `json:"proven_note"`
+	// ProvenNoteHashVerified says warden read ProvenNote once and checked
+	// that its bytes hash to its id (warden#455): git does not, so without
+	// it another note planted under that id could be what was judged.
+	ProvenNoteHashVerified bool     `json:"proven_note_hash_verified"`
+	Failures               []string `json:"failures"`
+	NotRechecked           []string `json:"not_rechecked"`
+	TreeRefusals           []struct {
 		Commit  string   `json:"commit"`
 		Reasons []string `json:"reasons"`
 	} `json:"tree_refusals"`
@@ -196,7 +205,7 @@ func (t *Tree) Verify(ctx context.Context, repoDir, sha, runner string, exclude 
 		args = append(args, "--exclude", strings.Join(exclude, ","))
 	}
 	if note != "" {
-		if why := pinRefusal(note, func() bool { return t.takes(ctx, "note-object") }, t.Binary); why != "" {
+		if why := pinRefusal(note, func() string { return t.usage(ctx) }, "tree", t.Binary); why != "" {
 			return reprove(why)
 		}
 		args = append(args, "--note-object", note)
@@ -266,21 +275,32 @@ func (v treeVerdict) pinMismatch(note string) string {
 		return "warden named no note object, so its verdict is not bound to " + note
 	case v.ProvenNote != note:
 		return "warden judged note " + v.ProvenNote + ", not the pinned " + note
+	case !v.ProvenNoteHashVerified:
+		return "warden did not say it hash-verified note " + note + " (proven_note_hash_verified), " +
+			"so another note planted under its id could be what it judged"
 	}
 	return ""
 }
 
-// pinRefusal says why note cannot be pinned on a verify, or "" when it
-// can: it must be a full object id, which warden cannot read as a revision
-// or an option, and warden must take --note-object (warden#449). A warden
-// without it would reject the flag; unpinned, its tree-scope checks would
-// read whatever the notes ref names, so nothing is lent and the gate runs.
-func pinRefusal(note string, takesPin func() bool, binary string) string {
-	switch {
-	case !isFullSHA(note):
+// pinRefusal says why note cannot be pinned on a verify for key, or "" when
+// it can: it must be a full object id, which warden cannot read as a
+// revision or an option, and warden's usage must scope --note-object to key
+// (warden#449) and say the object is hash-verified (warden#455). A warden
+// without the flag would reject it; unpinned, its tree-scope checks would
+// read whatever the notes ref names. One that reads the object unverified
+// can judge another note planted under its id, since git does not check.
+// Either way nothing is lent, and the gate runs.
+func pinRefusal(note string, usage func() string, key, binary string) string {
+	if !isFullSHA(note) {
 		return fmt.Sprintf("cannot pin note %q: not a full object id", note)
-	case !takesPin():
+	}
+	help := usage()
+	switch {
+	case !serves(help, "note-object", key):
 		return binary + " verify has no --note-object, so a lent proof's tree-scope checks cannot be bound to the note it rests on; upgrade warden"
+	case !strings.Contains(flagUsage(help, "note-object"), "hash-verified"):
+		return binary + " verify --note-object does not hash-verify the note it reads, so another note planted under its id " +
+			"could be judged (warden#455); upgrade warden"
 	}
 	return ""
 }

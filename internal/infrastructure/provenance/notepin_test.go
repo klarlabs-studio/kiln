@@ -15,12 +15,23 @@ import (
 const pinnedNote = "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0"
 
 // noteObjectHelp is the line of `warden verify -h` a warden that pins a note
-// object prints (warden#449).
-const noteObjectHelp = "\n  -note-object string\n    \twith --proof-key tree or equivalent: the full object id of the one note a proof may be lent from ..."
+// object and hash-verifies it prints (warden#455).
+const noteObjectHelp = "\n  -note-object string\n    \twith --proof-key tree or equivalent: the full object id of the one note a proof may be lent from; it is read from the object store, never from refs/notes/warden, in one read that is hash-verified (bytes that do not hash to the id are refused, and --json reports proven_note_hash_verified: true, kiln#239) ..."
 
-// withNote is a verdict that names the note object warden judged.
+// unverifiedNoteObjectHelp is the same line from warden#449, which read the
+// pinned object without checking that its bytes hash to its id.
+const unverifiedNoteObjectHelp = "\n  -note-object string\n    \twith --proof-key tree or equivalent: the full object id of the one note a proof may be lent from; it is read from the object store, never from refs/notes/warden ..."
+
+// withNote is a verdict that names the note object warden judged and says
+// it hash-verified it (warden#455).
 func withNote(verdict, note string) string {
-	return strings.Replace(verdict, `"proven_commit"`, `"proven_note":"`+note+`","proven_commit"`, 1)
+	return withNoteVerified(verdict, note, `,"proven_note_hash_verified":true`)
+}
+
+// withNoteVerified names note as judged, with hashVerified as the
+// proven_note_hash_verified member it adds ("" for none).
+func withNoteVerified(verdict, note, hashVerified string) string {
+	return strings.Replace(verdict, `"proven_commit"`, `"proven_note":"`+note+`"`+hashVerified+`,"proven_commit"`, 1)
 }
 
 // pinning is one proof key's adapter, as the pin tests drive it.
@@ -161,5 +172,54 @@ func TestAMalformedPinIsRefused(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// kiln#239, warden#455: git does not hash-check a loose object it reads, so
+// a warden that reads the pinned object without checking its bytes against
+// its id can judge another note planted under that id. A loan stands only
+// on a verdict that says the pinned object was hash-verified: the member
+// missing, false, or true of another note lends nothing.
+func TestAPinnedVerdictMustSayThePinnedNoteWasHashVerified(t *testing.T) {
+	for name, k := range pinningKeys() {
+		for what, verdict := range map[string]string{
+			"missing":              withNoteVerified(k.verdict(provenOf(k)), pinnedNote, ""),
+			"false":                withNoteVerified(k.verdict(provenOf(k)), pinnedNote, `,"proven_note_hash_verified":false`),
+			"not a boolean":        withNoteVerified(k.verdict(provenOf(k)), pinnedNote, `,"proven_note_hash_verified":"true"`),
+			"true of another note": withNote(k.verdict(provenOf(k)), strings.Repeat("b", 40)),
+			"true, no note named":  strings.Replace(k.verdict(provenOf(k)), `"proven_commit"`, `"proven_note_hash_verified":true,"proven_commit"`, 1),
+		} {
+			t.Run(name+"/"+what, func(t *testing.T) {
+				fake := execx.NewFake().
+					On("warden verify -h", execx.Response{ExitCode: 2, Stderr: k.help + noteObjectHelp}).
+					On("warden verify --commit", execx.Response{Stdout: verdict})
+
+				if got := k.verify(t, fake, pinnedNote); got.Skip() {
+					t.Errorf("lent on %s: %+v", verdict, got)
+				}
+			})
+		}
+	}
+}
+
+// A warden whose -note-object does not say it hash-verifies the object
+// (warden#449, before #455) is not asked to pin: nothing is lent, and the
+// reason says to upgrade warden.
+func TestAWardenThatDoesNotHashVerifyThePinLendsNothing(t *testing.T) {
+	for name, k := range pinningKeys() {
+		t.Run(name, func(t *testing.T) {
+			fake := execx.NewFake().
+				On("warden verify -h", execx.Response{ExitCode: 2, Stderr: k.help + unverifiedNoteObjectHelp}).
+				On("warden verify --commit", execx.Response{Stdout: withNote(k.verdict(provenOf(k)), pinnedNote)})
+
+			got := k.verify(t, fake, pinnedNote)
+
+			if got.Skip() || !strings.Contains(got.Reason, "hash-verif") || !strings.Contains(got.Reason, "upgrade warden") {
+				t.Errorf("verdict = %+v, want a reprove that says warden does not hash-verify the pinned note", got)
+			}
+			if fake.Ran("warden verify --commit") {
+				t.Errorf("asked a warden that does not hash-verify the pin: %s", fake.Transcript())
+			}
+		})
 	}
 }

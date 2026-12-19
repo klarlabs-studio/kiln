@@ -117,7 +117,7 @@ func (e *Equivalent) Verify(ctx context.Context, repoDir, sha string, exclude []
 		args = append(args, "--exclude", strings.Join(exclude, ","))
 	}
 	if note != "" {
-		if why := pinRefusal(note, func() bool { return serves(help, "note-object", "equivalent") }, e.Binary); why != "" {
+		if why := pinRefusal(note, func() string { return help }, "equivalent", e.Binary); why != "" {
 			return reprove(why)
 		}
 		args = append(args, "--note-object", note)

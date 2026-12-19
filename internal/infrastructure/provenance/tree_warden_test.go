@@ -128,6 +128,31 @@ func TestTreeProofsWithARealWarden(t *testing.T) {
 	if fork := tree.Verify(t.Context(), box.Dir, merge("fork"), runner, nil, ""); fork.Skip() {
 		t.Errorf("a fork's proof stood for its merge: %+v", fork)
 	}
+
+	// kiln#239, warden#455: the pinned note's loose object swapped for
+	// another trusted note's, one of a commit with the same tree. git does
+	// not hash-check what it reads, so only warden checking the bytes against
+	// the pinned id keeps the loan off note B.
+	if !strings.Contains(flagUsage(help, "note-object"), "hash-verified") {
+		return
+	}
+	box.Git("checkout", "-q", "feature")
+	box.Git("commit", "-q", "--allow-empty", "--no-verify", "-m", "same tree, another note")
+	other := box.Head()
+	gate(other, isolation.For(isolation.EventPush, false))
+	box.Git("checkout", "-q", "main")
+	pinned, planted := box.Git("notes", "--ref", "warden", "list", head), box.Git("notes", "--ref", "warden", "list", other)
+	box.Substitute(pinned, planted)
+	if box.Git("cat-file", "blob", pinned) != box.Git("cat-file", "blob", planted) {
+		t.Fatal("fixture: git does not read the planted note under the pinned id")
+	}
+	swapped := tree.Verify(t.Context(), box.Dir, merged, runner, nil, pinned)
+	if swapped.Skip() {
+		t.Errorf("lent from another note planted under the pinned id %s: %+v", pinned[:7], swapped)
+	}
+	if !strings.Contains(swapped.Reason, "hash") {
+		t.Errorf("refused, but not for the planted bytes: %s", swapped.Reason)
+	}
 }
 
 // assertPinned checks a verify pinned to the proven commit's note object
@@ -143,10 +168,18 @@ func assertPinned(t *testing.T, note, proven, help, key string, verify func(note
 	if hasFlag(help, "note-object") && !takesPin {
 		t.Errorf("warden defines -note-object, and kiln does not read it as serving the %s key:\n%s", key, flagUsage(help, "note-object"))
 	}
+	hashVerifies := strings.Contains(flagUsage(help, "note-object"), "hash-verified")
 	got := verify(note)
-	if !takesPin {
+	switch {
+	case !takesPin:
 		if got.Skip() || !strings.Contains(got.Reason, "--note-object") {
 			t.Errorf("a warden without --note-object: %+v; want nothing lent, naming the flag", got)
+		}
+		return
+	case !hashVerifies:
+		// warden#449 before #455: it pins, but reads the object unverified.
+		if got.Skip() || !strings.Contains(got.Reason, "hash-verify") {
+			t.Errorf("a warden that does not hash-verify the pin: %+v; want nothing lent, saying so", got)
 		}
 		return
 	}

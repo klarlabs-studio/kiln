@@ -131,7 +131,8 @@ exactly that commit, wherever it ran.
 - **Residuals carried over:**
   - warden's verify reads the notes ref, and Kiln binds the exact object
     afterwards (#239). Since closed: the verify a loan rests on is pinned to
-    that object (`--note-object`, warden#449);
+    that object (`--note-object`, warden#449), read hash-verified
+    (warden#455);
   - trees and parents are read from the clone's object database, which an
     untrusted run can substitute on macOS (#241). Kiln's own check now
     reads verified objects (`gitobj`: each commit on the way hashed

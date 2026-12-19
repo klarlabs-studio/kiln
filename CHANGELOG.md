@@ -112,11 +112,15 @@ All notable changes to kiln are documented here. The format follows
   was never judged. The verify a loan rests on is now pinned to that object
   (`warden verify --note-object`, warden#449): warden reads it from the
   object store, not the ref, and must name it back as `proven_note` for the
-  same `proven_commit`.
+  same `proven_commit`. git does not hash-check a loose object it reads, so
+  another trusted note's bytes planted under the pinned id would have been
+  judged in its place: warden now reads the object once and checks its
+  bytes against the id (warden#455), and kiln lends only when the verdict
+  says so (`proven_note_hash_verified: true`) for the pinned object.
   **What changes for a box:** a box with `tree` or `equivalent` in
-  `KILN_PROOF_KEY` needs a warden with `--note-object`. With an older one
-  nothing is lent and every such run proves in full, saying "upgrade
-  warden" in the prove check.
+  `KILN_PROOF_KEY` needs a warden whose `--note-object` is hash-verified
+  (warden#455). With an older one nothing is lent and every such run proves
+  in full, saying "upgrade warden" in the prove check.
 
 - **The source summary describes the proof the run stood on (#242).** The
   warden VSA attached to a published artifact was made at publish time from
