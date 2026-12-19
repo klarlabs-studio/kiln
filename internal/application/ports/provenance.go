@@ -34,6 +34,10 @@ type ProvenanceResult struct {
 	// is not the commit asked about: a tree-keyed proof of a commit with the
 	// same tree (#191). Empty for a commit's own note.
 	ProvenCommit string
+	// ProvenNote is the note object warden judged, when the caller pinned
+	// one (kiln#239, warden verify --note-object): the object the lent proof
+	// rests on. Empty otherwise.
+	ProvenNote string
 }
 
 // SourceSummary is warden's signed verification summary (VSA) of one note
@@ -86,7 +90,12 @@ type TreeProofs interface {
 	// exclude names commits whose proofs the caller has ruled out (#216); the
 	// next tree-identical candidate is tried instead. A warden that cannot
 	// exclude answers a non-empty exclude with a reprove, never by ignoring it.
-	Verify(ctx context.Context, repoDir, sha, runner string, exclude []string) ProvenanceResult
+	//
+	// note, when set, pins the one note object warden may lend the proof
+	// from (#239): warden judges that object, not whatever refs/notes/warden
+	// names while it runs, and a skip names it as ProvenNote. A warden that
+	// cannot pin answers a pinned verify with a reprove, never by ignoring it.
+	Verify(ctx context.Context, repoDir, sha, runner string, exclude []string, note string) ProvenanceResult
 	// SameTree is kiln's own check, apart from warden's: sha and proven have
 	// the same tree, read from their verified commit objects (#241). warden
 	// reads the clone, where an untrusted run can substitute sha's commit
@@ -111,9 +120,9 @@ type EquivalentProofs interface {
 	// else, a warden too old to know the key included, is a reprove whose
 	// reason says why.
 	//
-	// exclude names candidates the caller has ruled out (#216), as for
-	// TreeProofs.
-	Verify(ctx context.Context, repoDir, sha string, exclude []string) ProvenanceResult
+	// exclude names candidates the caller has ruled out (#216), and note
+	// pins the note object warden may lend from (#239), as for TreeProofs.
+	Verify(ctx context.Context, repoDir, sha string, exclude []string, note string) ProvenanceResult
 	// SameMerge is kiln's own check, apart from warden's: sha and proven
 	// have the same tree and the same two parents in order, read from git
 	// with replace refs off, and the base parent is on the first-parent

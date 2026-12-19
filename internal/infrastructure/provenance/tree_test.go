@@ -41,7 +41,7 @@ func refused(reasons ...string) execx.Response {
 func TestAnExactTreeAndRunnerMatchIsReused(t *testing.T) {
 	fake := execx.NewFake().On("warden verify", execx.Response{Stdout: reused(headSHA)})
 
-	got := treeWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, runnerKey, nil)
+	got := treeWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, runnerKey, nil, "")
 
 	if !got.Skip() || got.ProvenCommit != headSHA {
 		t.Fatalf("verdict = %+v, want skipped, proven by %s", got, headSHA)
@@ -82,7 +82,7 @@ func TestEveryRefusalFallsBackToTheGate(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			fake := execx.NewFake().On("warden verify", resp)
-			got := treeWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, runnerKey, nil)
+			got := treeWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, runnerKey, nil, "")
 			if got.Skip() || got.Decision != ports.DecisionReprove {
 				t.Fatalf("verdict = %+v, want reprove", got)
 			}
@@ -95,7 +95,7 @@ func TestEveryRefusalFallsBackToTheGate(t *testing.T) {
 
 func TestARefusalSaysWhy(t *testing.T) {
 	fake := execx.NewFake().On("warden verify", refused("fingerprint differs: runner"))
-	got := treeWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, runnerKey, nil)
+	got := treeWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, runnerKey, nil, "")
 	if !strings.Contains(got.Reason, "runner") || !strings.Contains(got.Reason, headSHA[:7]) {
 		t.Errorf("reason %q does not say which proof was refused and why", got.Reason)
 	}
@@ -103,7 +103,7 @@ func TestARefusalSaysWhy(t *testing.T) {
 
 func TestNoPinnedKeyNoTreeReuse(t *testing.T) {
 	fake := execx.NewFake()
-	got := treeWarden(fake).Verify(t.Context(), "/repo", mergeSHA, runnerKey, nil)
+	got := treeWarden(fake).Verify(t.Context(), "/repo", mergeSHA, runnerKey, nil, "")
 	if got.Skip() {
 		t.Fatal("reused a proof with no pinned signer")
 	}
@@ -114,7 +114,7 @@ func TestNoPinnedKeyNoTreeReuse(t *testing.T) {
 
 func TestNoRunnerNoTreeReuse(t *testing.T) {
 	fake := execx.NewFake().On("warden verify", execx.Response{Stdout: reused(headSHA)})
-	if got := treeWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, " ", nil); got.Skip() {
+	if got := treeWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, " ", nil, ""); got.Skip() {
 		t.Fatal("reused a proof under an empty runner identity")
 	}
 }
@@ -162,7 +162,7 @@ func TestAnExcludedCandidateIsPassedToWarden(t *testing.T) {
 		On("warden verify -h", execx.Response{ExitCode: 2, Stderr: excludeHelp}).
 		On("warden verify --commit", execx.Response{Stdout: reused(headSHA)})
 	const other = "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"
-	got := treeWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, runnerKey, []string{other, "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"})
+	got := treeWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, runnerKey, []string{other, "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"}, "")
 	if !got.Skip() || got.ProvenCommit != headSHA {
 		t.Fatalf("verdict = %+v", got)
 	}
@@ -177,7 +177,7 @@ func TestAWardenWithoutExcludeIsNotAskedToExclude(t *testing.T) {
 	fake := execx.NewFake().
 		On("warden verify -h", execx.Response{ExitCode: 2, Stderr: treeHelp}).
 		On("warden verify --commit", execx.Response{Stdout: reused(headSHA)})
-	got := treeWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, runnerKey, []string{headSHA})
+	got := treeWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, runnerKey, []string{headSHA}, "")
 	if got.Skip() {
 		t.Fatalf("lent a proof while unable to exclude: %+v", got)
 	}
@@ -194,7 +194,7 @@ func TestAWardenWithoutExcludeIsNotAskedToExclude(t *testing.T) {
 func TestAMalformedExclusionIsRefused(t *testing.T) {
 	fake := execx.NewFake().On("warden verify -h", execx.Response{ExitCode: 2, Stderr: excludeHelp})
 	for _, bad := range []string{"", "HEAD", "--all", headSHA[:12]} {
-		if got := treeWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, runnerKey, []string{bad}); got.Skip() {
+		if got := treeWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, runnerKey, []string{bad}, ""); got.Skip() {
 			t.Errorf("exclusion %q: lent %+v", bad, got)
 		}
 	}
@@ -214,7 +214,7 @@ func TestTheFlagsAreAskedOncePerRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, ex := range [][]string{{mergeSHA}, {mergeSHA, headSHA}} {
-		if got := tree.Verify(t.Context(), "/repo", mergeSHA, runnerKey, ex); !got.Skip() {
+		if got := tree.Verify(t.Context(), "/repo", mergeSHA, runnerKey, ex, ""); !got.Skip() {
 			t.Fatalf("verdict = %+v", got)
 		}
 	}
@@ -255,7 +255,7 @@ func TestAnExcludeForAnotherKeyIsNotSentWithTheTreeKey(t *testing.T) {
 		On("warden verify -h", execx.Response{ExitCode: 2, Stderr: wardenMainHelp}).
 		On("warden verify --commit", execx.Response{ExitCode: 2, Stderr: "warden: --exclude applies only with --proof-key equivalent"})
 
-	got := treeWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, runnerKey, []string{headSHA})
+	got := treeWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, runnerKey, []string{headSHA}, "")
 
 	if got.Skip() || !strings.Contains(got.Reason, "--exclude") {
 		t.Errorf("verdict = %+v, want a reprove that says warden cannot exclude for the tree key", got)
@@ -284,11 +284,11 @@ func TestExcludeSupportIsReadPerProofKey(t *testing.T) {
 		{"  -key string\n    \twith --proof-key tree: see -exclude", false, false},
 		{"", false, false},
 	} {
-		if got := excludeServes(c.usage, "tree"); got != c.tree {
-			t.Errorf("tree: excludeServes(%q) = %v, want %v", c.usage, got, c.tree)
+		if got := serves(c.usage, "exclude", "tree"); got != c.tree {
+			t.Errorf("tree: serves(%q, exclude) = %v, want %v", c.usage, got, c.tree)
 		}
-		if got := excludeServes(c.usage, "equivalent"); got != c.equivalent {
-			t.Errorf("equivalent: excludeServes(%q) = %v, want %v", c.usage, got, c.equivalent)
+		if got := serves(c.usage, "exclude", "equivalent"); got != c.equivalent {
+			t.Errorf("equivalent: serves(%q, exclude) = %v, want %v", c.usage, got, c.equivalent)
 		}
 	}
 }

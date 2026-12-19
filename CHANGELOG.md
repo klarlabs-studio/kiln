@@ -101,6 +101,27 @@ All notable changes to kiln are documented here. The format follows
 
 ### Security
 
+- **A lent proof is judged on the note object it lends (#239).** A
+  tree-keyed reuse (`KILN_PROOF_KEY=tree`) or a merge-result loan
+  (`equivalent`) rests on the proven commit's note object the box holds.
+  warden's tree-scope checks (tree, fingerprint, runner, commit-scoped steps)
+  read whatever `refs/notes/warden` named while warden ran, so a gate, or a
+  process it left behind, could point the ref at a matching trusted note
+  during the verify and back at an older one, whose fingerprint or runner
+  differs, before and after. The loan then stood on a note whose tree scope
+  was never judged. The verify a loan rests on is now pinned to that object
+  (`warden verify --note-object`, warden#449): warden reads it from the
+  object store, not the ref, and must name it back as `proven_note` for the
+  same `proven_commit`. git does not hash-check a loose object it reads, so
+  another trusted note's bytes planted under the pinned id would have been
+  judged in its place: warden now reads the object once and checks its
+  bytes against the id (warden#455), and kiln lends only when the verdict
+  says so (`proven_note_hash_verified: true`) for the pinned object.
+  **What changes for a box:** a box with `tree` or `equivalent` in
+  `KILN_PROOF_KEY` needs a warden whose `--note-object` is hash-verified
+  (warden#455). With an older one nothing is lent and every such run proves
+  in full, saying "upgrade warden" in the prove check.
+
 - **The source summary describes the proof the run stood on (#242).** The
   warden VSA attached to a published artifact was made at publish time from
   whatever the box's `refs/notes/warden` named then. A gate, or a process it
@@ -189,7 +210,7 @@ All notable changes to kiln are documented here. The format follows
   accepted remote note already did (#206, #210): staged alone in a scratch
   repository, signed by a pinned key, for exactly that commit, full scope.
   A tree-keyed reuse's tree-scope checks still read the ref, because warden
-  does not yet name the note it lends (#239).
+  does not yet name the note it lends (#239, since closed).
   git does not hash-check an object it reads, so a gate could also overwrite
   the note's loose object with another, trusted note's bytes, with no race at
   all. The staged note is now re-hashed and refused unless its id is the

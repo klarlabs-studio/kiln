@@ -84,22 +84,32 @@ func (t *Tree) supported(ctx context.Context) error {
 // canExclude says whether warden's tree-keyed verify takes --exclude
 // (kiln#216): -exclude scoped to the tree key, not only defined (kiln#260).
 // An older warden, or one whose -exclude serves another key alone, would
-// reject the flag. It reads the flags this run's RunnerID asked for, and
-// asks only when nothing has asked yet.
-func (t *Tree) canExclude(ctx context.Context) bool {
+// reject the flag.
+func (t *Tree) canExclude(ctx context.Context) bool { return t.takes(ctx, "exclude") }
+
+// takes says whether warden's verify takes -name with the tree key: defined,
+// and scoped to it (kiln#260): --exclude (kiln#216) or --note-object
+// (kiln#239).
+func (t *Tree) takes(ctx context.Context, name string) bool {
+	return serves(t.usage(ctx), name, "tree")
+}
+
+// usage is warden's `verify -h`: the flags this run's RunnerID asked for,
+// asked only when nothing has asked yet. "" when warden cannot be asked.
+func (t *Tree) usage(ctx context.Context) string {
 	t.mu.Lock()
 	text := t.help
 	t.mu.Unlock()
 	if text == "" {
 		var err error
 		if text, err = t.verifyHelp(ctx); err != nil {
-			return false
+			return ""
 		}
 		t.mu.Lock()
 		t.help = text
 		t.mu.Unlock()
 	}
-	return excludeServes(text, "tree")
+	return text
 }
 
 // hasFlag says whether a Go flag usage text defines -name: a line of its
@@ -132,15 +142,22 @@ func (t *Tree) verifyHelp(ctx context.Context) (string, error) {
 
 // treeVerdict is the part of `warden verify --json` the decision reads.
 type treeVerdict struct {
-	Validated    bool     `json:"validated"`
-	Trusted      bool     `json:"trusted"`
-	External     bool     `json:"external"`
-	Scope        string   `json:"scope"`
-	ProofKey     string   `json:"proof_key"`
-	ProvenCommit string   `json:"proven_commit"`
-	Failures     []string `json:"failures"`
-	NotRechecked []string `json:"not_rechecked"`
-	TreeRefusals []struct {
+	Validated    bool   `json:"validated"`
+	Trusted      bool   `json:"trusted"`
+	External     bool   `json:"external"`
+	Scope        string `json:"scope"`
+	ProofKey     string `json:"proof_key"`
+	ProvenCommit string `json:"proven_commit"`
+	// ProvenNote is the note object warden judged, named only on a verify
+	// pinned with --note-object (warden#449).
+	ProvenNote string `json:"proven_note"`
+	// ProvenNoteHashVerified says warden read ProvenNote once and checked
+	// that its bytes hash to its id (warden#455): git does not, so without
+	// it another note planted under that id could be what was judged.
+	ProvenNoteHashVerified bool     `json:"proven_note_hash_verified"`
+	Failures               []string `json:"failures"`
+	NotRechecked           []string `json:"not_rechecked"`
+	TreeRefusals           []struct {
 		Commit  string   `json:"commit"`
 		Reasons []string `json:"reasons"`
 	} `json:"tree_refusals"`
@@ -156,7 +173,12 @@ type treeVerdict struct {
 //
 // exclude names candidates the caller ruled out (kiln#216). Each must be a
 // full commit id, and warden must take --exclude; otherwise nothing is lent.
-func (t *Tree) Verify(ctx context.Context, repoDir, sha, runner string, exclude []string) ports.ProvenanceResult {
+//
+// note, when set, pins the note object the proof may be lent from (kiln#239):
+// warden judges that object alone, read from the object store, and must name
+// it back as proven_note. It must be a full object id, and warden must take
+// --note-object; otherwise nothing is lent, and the gate runs in full.
+func (t *Tree) Verify(ctx context.Context, repoDir, sha, runner string, exclude []string, note string) ports.ProvenanceResult {
 	switch {
 	case len(t.TrustedKeys) == 0:
 		return reprove("no KILN_TRUSTED_KEYS pinned: a tree-scoped proof is reused only when a pinned key signed it")
@@ -182,6 +204,12 @@ func (t *Tree) Verify(ctx context.Context, repoDir, sha, runner string, exclude 
 		}
 		args = append(args, "--exclude", strings.Join(exclude, ","))
 	}
+	if note != "" {
+		if why := pinRefusal(note, func() string { return t.usage(ctx) }, "tree", t.Binary); why != "" {
+			return reprove(why)
+		}
+		args = append(args, "--note-object", note)
+	}
 	res, err := t.Runner.Run(ctx, execx.Cmd{Name: t.Binary, Args: args, Dir: repoDir})
 	var notFound *execx.NotFoundError
 	if errors.As(err, &notFound) {
@@ -194,7 +222,7 @@ func (t *Tree) Verify(ctx context.Context, repoDir, sha, runner string, exclude 
 		}
 		return reprove("warden verify --proof-key tree gave no verdict kiln can read")
 	}
-	if why := v.refusal(sha); why != "" || err != nil {
+	if why := v.refusal(sha, note); why != "" || err != nil {
 		if why == "" {
 			why = fmt.Sprintf("warden verify exited with %v", err)
 		}
@@ -203,14 +231,15 @@ func (t *Tree) Verify(ctx context.Context, repoDir, sha, runner string, exclude 
 	return ports.ProvenanceResult{
 		Decision:     ports.DecisionSkipped,
 		ProvenCommit: v.ProvenCommit,
+		ProvenNote:   v.ProvenNote,
 		Reason: fmt.Sprintf("the trusted proof of %s stands for %s: identical tree, same policy, tools and runner (proof key: tree)",
 			shortSHA(v.ProvenCommit), shortSHA(sha)),
 	}
 }
 
-// refusal says why v does not let another commit's proof stand for sha, or
-// "" when it does.
-func (v treeVerdict) refusal(sha string) string {
+// refusal says why v does not let another commit's proof stand for sha,
+// lent from the pinned note when one is set, or "" when it does.
+func (v treeVerdict) refusal(sha, note string) string {
 	switch {
 	case !v.Validated:
 		return v.reasons()
@@ -230,6 +259,48 @@ func (v treeVerdict) refusal(sha string) string {
 		return "the proof attests an external run"
 	case v.Scope != "full":
 		return "the proof does not cover the full scope"
+	}
+	return v.pinMismatch(note)
+}
+
+// pinMismatch says why a verdict is not about the pinned note, or "" when
+// it is, or nothing was pinned. warden names the object it judged; a
+// verdict about any other object, or one naming none, is not the one the
+// lent proof rests on (kiln#239).
+func (v treeVerdict) pinMismatch(note string) string {
+	switch {
+	case note == "":
+		return ""
+	case v.ProvenNote == "":
+		return "warden named no note object, so its verdict is not bound to " + note
+	case v.ProvenNote != note:
+		return "warden judged note " + v.ProvenNote + ", not the pinned " + note
+	case !v.ProvenNoteHashVerified:
+		return "warden did not say it hash-verified note " + note + " (proven_note_hash_verified), " +
+			"so another note planted under its id could be what it judged"
+	}
+	return ""
+}
+
+// pinRefusal says why note cannot be pinned on a verify for key, or "" when
+// it can: it must be a full object id, which warden cannot read as a
+// revision or an option, and warden's usage must scope --note-object to key
+// (warden#449) and say the object is hash-verified (warden#455). A warden
+// without the flag would reject it; unpinned, its tree-scope checks would
+// read whatever the notes ref names. One that reads the object unverified
+// can judge another note planted under its id, since git does not check.
+// Either way nothing is lent, and the gate runs.
+func pinRefusal(note string, usage func() string, key, binary string) string {
+	if !isFullSHA(note) {
+		return fmt.Sprintf("cannot pin note %q: not a full object id", note)
+	}
+	help := usage()
+	switch {
+	case !serves(help, "note-object", key):
+		return binary + " verify has no --note-object, so a lent proof's tree-scope checks cannot be bound to the note it rests on; upgrade warden"
+	case !strings.Contains(flagUsage(help, "note-object"), "hash-verified"):
+		return binary + " verify --note-object does not hash-verify the note it reads, so another note planted under its id " +
+			"could be judged (warden#455); upgrade warden"
 	}
 	return ""
 }
@@ -264,15 +335,16 @@ func reprove(reason string) ports.ProvenanceResult {
 	return ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: reason}
 }
 
-// excludeServes says whether a Go flag usage text defines -exclude for the
-// proof key key: its own usage opens with "with --proof-key <keys>:", and
-// key is one of those keys ("tree", "tree or equivalent", "tree,
-// equivalent"). warden scopes a verify flag to the keys it serves and
-// refuses it with any other, so an -exclude for another key is not one this
-// key may send (kiln#260: warden#448's -exclude is the equivalent key's
-// alone). A key named only in the description does not count.
-func excludeServes(usage, key string) bool {
-	desc := strings.Join(strings.Fields(flagUsage(usage, "exclude")), " ")
+// serves says whether a Go flag usage text defines -flag for the proof key
+// key: its own usage opens with "with --proof-key <keys>:", and key is one
+// of those keys ("tree", "tree or equivalent", "tree, equivalent"). warden
+// scopes a verify flag to the keys it serves and refuses it with any other,
+// so a flag for another key is not one this key may send (kiln#260:
+// warden#448's -exclude is the equivalent key's alone; warden#449's
+// -note-object serves both). A key named only in the description does not
+// count.
+func serves(usage, flag, key string) bool {
+	desc := strings.Join(strings.Fields(flagUsage(usage, flag)), " ")
 	_, rest, ok := strings.Cut(desc, "with --proof-key ")
 	if !ok {
 		return false
