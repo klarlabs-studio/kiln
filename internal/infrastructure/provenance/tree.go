@@ -82,8 +82,10 @@ func (t *Tree) supported(ctx context.Context) error {
 }
 
 // canExclude says whether warden's tree-keyed verify takes --exclude
-// (kiln#216); an older warden would reject the flag. It reads the flags this
-// run's RunnerID asked for, and asks only when nothing has asked yet.
+// (kiln#216): -exclude scoped to the tree key, not only defined (kiln#260).
+// An older warden, or one whose -exclude serves another key alone, would
+// reject the flag. It reads the flags this run's RunnerID asked for, and
+// asks only when nothing has asked yet.
 func (t *Tree) canExclude(ctx context.Context) bool {
 	t.mu.Lock()
 	text := t.help
@@ -97,7 +99,7 @@ func (t *Tree) canExclude(ctx context.Context) bool {
 		t.help = text
 		t.mu.Unlock()
 	}
-	return hasFlag(text, "exclude")
+	return excludeServes(text, "tree")
 }
 
 // hasFlag says whether a Go flag usage text defines -name: a line of its
@@ -176,7 +178,7 @@ func (t *Tree) Verify(ctx context.Context, repoDir, sha, runner string, exclude 
 			}
 		}
 		if !t.canExclude(ctx) {
-			return reprove(t.Binary + " verify has no --exclude, so it cannot skip a proof kiln ruled out; upgrade warden")
+			return reprove(t.Binary + " verify has no --exclude for the tree key, so it cannot skip a proof kiln ruled out; upgrade warden")
 		}
 		args = append(args, "--exclude", strings.Join(exclude, ","))
 	}
@@ -260,6 +262,31 @@ func isFullSHA(s string) bool {
 
 func reprove(reason string) ports.ProvenanceResult {
 	return ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: reason}
+}
+
+// excludeServes says whether a Go flag usage text defines -exclude for the
+// proof key key: its own usage opens with "with --proof-key <keys>:", and
+// key is one of those keys ("tree", "tree or equivalent", "tree,
+// equivalent"). warden scopes a verify flag to the keys it serves and
+// refuses it with any other, so an -exclude for another key is not one this
+// key may send (kiln#260: warden#448's -exclude is the equivalent key's
+// alone). A key named only in the description does not count.
+func excludeServes(usage, key string) bool {
+	desc := strings.Join(strings.Fields(flagUsage(usage, "exclude")), " ")
+	_, rest, ok := strings.Cut(desc, "with --proof-key ")
+	if !ok {
+		return false
+	}
+	scope, _, ok := strings.Cut(rest, ":")
+	if !ok {
+		return false
+	}
+	for _, k := range strings.FieldsFunc(strings.ReplaceAll(strings.ReplaceAll(scope, " or ", ","), " and ", ","), func(r rune) bool { return r == ',' }) {
+		if strings.TrimSpace(k) == key {
+			return true
+		}
+	}
+	return false
 }
 
 // SameTree is kiln's own check that proven's proof may stand for sha under

@@ -47,13 +47,14 @@ var errEquivalentUnsupported = errors.New("warden has no merge-result proofs (wa
 
 // supported asks warden for its verify flags, on every run, so an upgrade
 // or a downgrade of the box's warden takes effect at the next one. A warden
-// that knows the key names it in -proof-key's usage, and takes --exclude.
+// that knows the key names it in -proof-key's usage, and takes --exclude for
+// it (kiln#260).
 func (e *Equivalent) supported(ctx context.Context) error {
 	text, err := (&Tree{Runner: e.Runner, Binary: e.Binary}).verifyHelp(ctx)
 	if err != nil {
 		return fmt.Errorf("%w: %s could not be asked: %w", errEquivalentUnsupported, e.Binary, err)
 	}
-	if !strings.Contains(flagUsage(text, "proof-key"), "equivalent:") || !hasFlag(text, "exclude") {
+	if !strings.Contains(flagUsage(text, "proof-key"), "equivalent:") || !excludeServes(text, "equivalent") {
 		return fmt.Errorf("%w: %s verify has no --proof-key equivalent; upgrade warden", errEquivalentUnsupported, e.Binary)
 	}
 	return nil
