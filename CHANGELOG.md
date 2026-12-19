@@ -293,6 +293,42 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **A substituted object in the clone no longer reaches a build (#241).**
+  git does not check an object's hash when it reads it, and an untrusted run
+  on macOS can write the clone's objects: a planted loose file, or a pack
+  whose `.idx` points an id at another object, was checked out as the
+  commit's content. A checkout now gets a store of its own holding exactly
+  the commit's objects, packed from the clone and indexed by `index-pack`,
+  which computes every id from the bytes: a substituted object comes out
+  under another id, and the checkout refuses. Every git kiln starts also has
+  `core.commitGraph=false` and `core.multiPackIndex=false`, so a planted
+  commit-graph or multi-pack-index cannot name another tree or object, and
+  `GIT_NO_LAZY_FETCH=1`, so a promisor remote a run configured is never
+  contacted (and its `uploadpack` command never run) for an object a run
+  deleted.
+  kiln's own reads of the clone that a trusted decision rests on now hash
+  every object themselves (`gitobj`: `git cat-file --batch` supplies the
+  bytes, kiln checks each against its id, from the commit down to the
+  blob): the `.kiln.yaml` that governs a trusted push (ADR 0005/0009), the
+  `.warden.yaml` that decides a republish, the history that excuses a task
+  whose script a commit predates, the merge, parents and first-parent line
+  the equivalent key checks, and a new kiln-side tree check for the tree
+  key (warden compares trees as the clone shows them, so a substituted
+  commit object naming the proven commit's tree would have lent a proof to
+  files no gate judged). Before, an untrusted run could substitute
+  main's unchanged `.kiln.yaml` blob, and the next trusted push ran its
+  `run:` with the box's secrets.
+
+- **The source-summary signer is checked against the gate's effective key
+  (#252).** `kiln doctor` asked only the checkout's own `.warden.yaml`,
+  so a signer inherited through `extends:` went unnoticed, and a child that
+  overrode one was misread. It now asks warden which key it signs the
+  checkout's gate with (`warden key show` there) and warns when the summary
+  signer is warden's own key while the gate signs with an SSH key, or when
+  the two SSH keys differ. `kiln watch --repos` now refuses
+  `KILN_WARDEN_SIGNER=ssh`: the setting is per process, so one key would
+  sign every repository's summaries. Run one box per repository instead.
+
 - **The tree key asks warden to exclude a candidate only when warden can
   (#260).** kiln read any `-exclude` line in `warden verify -h` as tree-key
   support. Since warden#448, `-exclude` is the equivalent key's alone, and
