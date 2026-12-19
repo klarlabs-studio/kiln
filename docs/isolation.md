@@ -244,10 +244,13 @@ audit session. The uid is the boundary. **Residuals, decided:**
   a watched git file or `PATH` (the guards' kept hashes); writes elsewhere
   (a shared dependency cache), a container that rewrote a watched file
   and its record together before exiting, and an engine kiln does not ask
-  (a run that switches the docker context in `~/.docker`, or starts an
-  engine of its own) are not covered. A box with no docker CLI, or whose
-  engine is stopped, has no container to wait for; one kiln cannot read
-  refuses. Follow-up: #262.
+  are not covered. A box whose unit sets `DOCKER_HOST` (as `kiln box
+  install --user` asks of one with its own engine) refuses while that
+  engine cannot be reached, since a run can unlink its socket and leave
+  its containers running. A box without one asks the current docker
+  context, which a run can switch in `~/.docker`, and takes an engine it
+  cannot reach for none; so does a box with no docker CLI. Any other
+  answer kiln cannot read refuses. Follow-up: #262.
 - **One uid for several boxes.** Boxes of the same user (`_kiln`) share the
   uid, so a sweep after one box's untrusted run stops a detached helper
   another box's trusted run started meanwhile (a build daemon), and that

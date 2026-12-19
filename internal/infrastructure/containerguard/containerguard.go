@@ -41,6 +41,8 @@ type Guard struct {
 	// git configuration, the directories on PATH, kiln's records. Asked at
 	// every check: an include can name another file since.
 	Paths func() []string
+	// Host is the engine the box's unit declares (DOCKER_HOST), or empty.
+	Host string
 	// Timeout bounds one check. Zero means DefaultTimeout.
 	Timeout time.Duration
 }
@@ -59,9 +61,10 @@ type container struct {
 
 // Clean implements ports.ContainerGuard.
 //
-// No docker CLI, or an engine that is not running, has no container to
-// refuse for. Anything else kiln cannot read refuses: a container it cannot
-// see into is one it cannot clear.
+// No docker CLI, or no engine where the CLI looks when the box declares
+// none, has no container to refuse for. Anything else kiln cannot read
+// refuses, a declared engine that cannot be reached included: a container
+// it cannot see into is one it cannot clear.
 func (g *Guard) Clean(ctx context.Context, repoDir string) error {
 	if _, err := g.Runner.LookPath("docker"); err != nil {
 		return nil
@@ -78,7 +81,14 @@ func (g *Guard) Clean(ctx context.Context, repoDir string) error {
 	res, err := g.Runner.Run(ctx, execx.Cmd{Name: "docker", Args: []string{"ps", "--no-trunc", "--quiet"}})
 	if err != nil {
 		if engineDown(err) {
-			return nil
+			if g.Host == "" {
+				return nil
+			}
+			// The box declares its engine, and a run can unlink its socket:
+			// the containers keep running, unseen.
+			return fmt.Errorf("%w: the box's docker engine (DOCKER_HOST=%s) cannot be reached, so kiln cannot "+
+				"rule out a container a run left there; start it, or check what removed its socket: %w",
+				ports.ErrContainerRunning, g.Host, err)
 		}
 		return fmt.Errorf("%w: kiln cannot list the running containers to rule one out: %w", ports.ErrContainerRunning, err)
 	}
@@ -199,14 +209,15 @@ func within(p, dir string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-// engineDown reports a docker CLI that reached no engine: none running.
+// engineDown reports a docker CLI that reached no engine, in either
+// wording it has used.
 func engineDown(err error) bool {
 	var exit *execx.ExitError
 	if !errors.As(err, &exit) {
 		return false
 	}
 	return strings.Contains(exit.Stderr, "Cannot connect to the Docker daemon") ||
-		strings.Contains(exit.Stderr, "Is the docker daemon running")
+		strings.Contains(exit.Stderr, "failed to connect to the docker API")
 }
 
 func short(id string) string {

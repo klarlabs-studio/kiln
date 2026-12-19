@@ -110,7 +110,9 @@ All notable changes to kiln are documented here. The format follows
   records and cache, naming the container. Read-only mounts and volumes do
   not count, and containers are never judged by when they started, so
   another box's trusted build on the same engine is not a reason to wait.
-  No docker CLI or a stopped engine has nothing to wait for; an engine kiln
+  An engine the box's unit declares (`DOCKER_HOST`) that cannot be reached
+  refuses, since a run can unlink its socket; with none declared, no
+  docker CLI or no engine has nothing to wait for. Any other answer kiln
   cannot read refuses. A container mounting your home directory writable
   (a dev container) now holds a box running as you until it stops.
 

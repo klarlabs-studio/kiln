@@ -285,7 +285,7 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		// A container such a run left on the box's docker engine is out of
 		// the sweep's reach: trusted runs wait while one can write what
 		// they read (#262).
-		Containers: &containerguard.Guard{Runner: runner, Paths: func() []string {
+		Containers: &containerguard.Guard{Runner: runner, Host: os.Getenv("DOCKER_HOST"), Paths: func() []string {
 			return watchedOutsideTheClone(gitGuard, tools)
 		}},
 		Proposer: github.NewProposer(deps.GitHub),

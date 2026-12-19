@@ -194,3 +194,34 @@ func (slowEngine) Run(ctx context.Context, _ execx.Cmd) (execx.Result, error) {
 		return execx.Result{}, nil
 	}
 }
+
+// Both ways the docker CLI says it reached no engine: no engine, nothing to
+// wait for, on a box that declares none.
+func TestNoEngineAtTheDefaultSocketIsNoContainer(t *testing.T) {
+	repo, _, g := box(t)
+	for _, stderr := range []string{
+		"Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?",
+		"failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct and " +
+			"if the daemon is running: dial unix /var/run/docker.sock: connect: no such file or directory",
+	} {
+		g.Runner = execx.NewFake().On("docker ps", execx.Response{ExitCode: 1, Stderr: stderr})
+		if err := g.Clean(t.Context(), repo); err != nil {
+			t.Errorf("%q: Clean = %v, want nil", stderr, err)
+		}
+	}
+}
+
+// A box whose unit declares its engine (DOCKER_HOST, which a run cannot
+// rewrite) refuses while that engine cannot be reached: a run can unlink
+// the engine's socket, which leaves its containers running and unseen.
+func TestADeclaredEngineThatCannotBeReachedRefuses(t *testing.T) {
+	repo, _, g := box(t)
+	g.Host = "unix:///Users/_kiln/.colima/default/docker.sock"
+	g.Runner = execx.NewFake().On("docker ps", execx.Response{ExitCode: 1,
+		Stderr: "failed to connect to the docker API at unix:///Users/_kiln/.colima/default/docker.sock; " +
+			"check if the path is correct and if the daemon is running: dial unix: connect: no such file or directory"})
+	err := g.Clean(t.Context(), repo)
+	if !errors.Is(err, ports.ErrContainerRunning) || !strings.Contains(err.Error(), g.Host) {
+		t.Errorf("Clean = %v, want a refusal naming %s", err, g.Host)
+	}
+}

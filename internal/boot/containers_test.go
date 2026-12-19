@@ -19,6 +19,7 @@ func TestTheContainerGuardWatchesWhatTheOtherGuardsDo(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("XDG_CACHE_HOME", "")
 	t.Setenv("GIT_CONFIG_GLOBAL", "")
+	t.Setenv("DOCKER_HOST", "unix:///srv/engine/docker.sock")
 	repo := gittest.New(t)
 	repo.Commit("first", "app.txt", "one\n")
 	e := env(t)
@@ -27,6 +28,9 @@ func TestTheContainerGuardWatchesWhatTheOtherGuardsDo(t *testing.T) {
 	g, ok := deps.Engine.Containers.(*containerguard.Guard)
 	if !ok || g.Paths == nil {
 		t.Fatalf("Containers = %#v, want a container guard that knows the watched paths", deps.Engine.Containers)
+	}
+	if g.Host != "unix:///srv/engine/docker.sock" {
+		t.Errorf("Host = %q, want the box's DOCKER_HOST: a declared engine that cannot be reached refuses", g.Host)
 	}
 	cache, err := os.UserCacheDir()
 	if err != nil {
