@@ -224,6 +224,10 @@ func newAgent(repo string, every time.Duration, branchesOnly bool) (*agent, erro
 			return nil, err
 		}
 	}
+	// The box would refuse to boot on it, or keep its records in its clone.
+	if err := envconfig.ValidateGitGuardDir(a.env["KILN_GITGUARD_DIR"]); err != nil {
+		return nil, err
+	}
 	a.pinKubeconfig()
 	a.label = "de.klarlabs.kiln." + sanitise(filepath.Base(repo))
 

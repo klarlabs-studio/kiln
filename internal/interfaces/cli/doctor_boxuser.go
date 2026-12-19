@@ -24,6 +24,8 @@ type boxHost struct {
 	usersDir   string   // the users' homes, probed as a box user
 	// lookupUID is the user database: a name's uid.
 	lookupUID func(name string) (int, error)
+	// lookupHome is the user database: a name's home directory.
+	lookupHome func(name string) (string, error)
 }
 
 func currentBoxHost() (boxHost, bool) {
@@ -43,6 +45,13 @@ func currentBoxHost() (boxHost, bool) {
 				return 0, err
 			}
 			return strconv.Atoi(u.Uid)
+		},
+		lookupHome: func(n string) (string, error) {
+			u, err := user.Lookup(n)
+			if err != nil {
+				return "", err
+			}
+			return u.HomeDir, nil
 		},
 	}, true
 }

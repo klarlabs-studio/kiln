@@ -192,7 +192,7 @@ func save(record string, snap snapshot) error {
 	if err := os.MkdirAll(filepath.Dir(record), 0o700); err != nil {
 		return fmt.Errorf("gitguard: %w", err)
 	}
-	if err := replace(record, func(tmp string) error { return os.WriteFile(tmp, raw, 0o600) }); err != nil {
+	if err := replaceFile(record, raw, 0o600); err != nil {
 		return fmt.Errorf("gitguard: %w", err)
 	}
 	return nil
@@ -268,11 +268,9 @@ func (e entry) restore(path string) error {
 			return fmt.Errorf("the file %s links to (%s) changed; kiln does not write through a link, review and restore it",
 				path, e.Link)
 		}
-		return replace(path, func(tmp string) error { return os.Symlink(e.Link, tmp) })
+		return replaceLink(path, e.Link)
 	case e.Mode.IsRegular():
-		return replace(path, func(tmp string) error {
-			return os.WriteFile(tmp, e.body, e.Mode.Perm()) //nolint:gosec // restoring kiln's own snapshot
-		})
+		return replaceFile(path, e.body, e.Mode.Perm())
 	default:
 		return fmt.Errorf("%s was a %s, which kiln does not restore", path, e.Mode.Type())
 	}
@@ -292,30 +290,117 @@ func removeAny(path string) error {
 	return os.Remove(path)
 }
 
-// replace makes a temporary sibling of path with build, then renames it over
-// path, which a rename replaces without following.
-func replace(path string, build func(tmp string) error) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".kiln-restore-*")
+// beforeFill runs once the temporary file exists and before its content is
+// written: the window a writer of the directory has to swap it (tests).
+var beforeFill = func(string) {}
+
+// replaceFile puts body at path with perm, never half-written and never
+// through a link (#266). The content goes through the handle of a temporary
+// file created beside path (O_EXCL), is synced, and the file is renamed over
+// path, which a rename replaces without following. Writing the temporary
+// name again would follow a link planted there in the meantime by anything
+// that can write the directory: a clone's .git, which an untrusted run
+// wrote, or the records' directory.
+func replaceFile(path string, body []byte, perm fs.FileMode) error {
+	tmp, f, err := temp(path)
 	if err != nil {
 		return err
 	}
-	tmp := f.Name()
+	defer func() { _ = os.Remove(tmp) }()
+	beforeFill(tmp)
+	made, err := fill(f, body, perm)
+	if err != nil {
+		return err
+	}
+	return swapIn(tmp, path, made)
+}
+
+// fill writes body through f, sets its mode, syncs it and closes it, and
+// returns what it wrote: the file the rename must put in place.
+func fill(f *os.File, body []byte, perm fs.FileMode) (os.FileInfo, error) {
+	_, err := f.Write(body)
+	if err == nil {
+		err = f.Chmod(perm)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	var made os.FileInfo
+	if err == nil {
+		made, err = f.Stat()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return made, err
+}
+
+// replaceLink puts a symlink to target at path. os.Symlink does not follow
+// and fails on a name that exists, so a name is safe here.
+func replaceLink(path, target string) error {
+	tmp, f, err := temp(path)
+	if err != nil {
+		return err
+	}
 	_ = f.Close()
 	_ = os.Remove(tmp)
 	defer func() { _ = os.Remove(tmp) }()
-	if err := build(tmp); err != nil {
+	if err := os.Symlink(target, tmp); err != nil {
 		return err
 	}
+	made, err := os.Lstat(tmp)
+	if err != nil {
+		return err
+	}
+	return swapIn(tmp, path, made)
+}
+
+// temp creates an empty temporary sibling of path, exclusively.
+func temp(path string) (string, *os.File, error) {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", nil, err
+	}
+	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".kiln-restore-*")
+	if err != nil {
+		return "", nil, err
+	}
+	return f.Name(), f, nil
+}
+
+// swapIn renames tmp over path and checks that what now stands at path is
+// made, the file kiln wrote: one swapped in under the temporary name before
+// the rename is not taken for kiln's.
+func swapIn(tmp, path string, made os.FileInfo) error {
 	if info, err := os.Lstat(path); err == nil && info.IsDir() {
 		if err := os.RemoveAll(path); err != nil {
 			return err
 		}
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	now, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(made, now) {
+		return fmt.Errorf("%s was swapped while kiln wrote it (a %s stands there, not kiln's file): "+
+			"something else writes that directory", path, typeName(now.Mode()))
+	}
+	return nil
+}
+
+func typeName(m fs.FileMode) string {
+	switch {
+	case m.IsRegular():
+		return "file"
+	case m.Type() == fs.ModeSymlink:
+		return "symlink"
+	case m.IsDir():
+		return "directory"
+	}
+	return m.Type().String()
 }
 
 // changed lists the watched paths whose state is not what was recorded,
@@ -490,6 +575,12 @@ func (g *Guard) record(repoDir string) (string, error) {
 			return "", fmt.Errorf("gitguard: %w", err)
 		}
 		dir = filepath.Join(base, "kiln", "gitguard")
+	}
+	// Relative, the records would follow the working directory: a clone an
+	// untrusted run writes, or a different directory for every command
+	// (#266). Refused, so no watch starts and no trusted run either.
+	if !filepath.IsAbs(dir) {
+		return "", fmt.Errorf("gitguard: the state directory %q is not absolute", dir)
 	}
 	abs, err := filepath.Abs(repoDir)
 	if err != nil {
