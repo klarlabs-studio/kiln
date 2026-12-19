@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
+	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 )
 
 // Proc is one process as a listing gives it.
@@ -66,6 +67,9 @@ type Sweeper struct {
 	list func() ([]Proc, error)
 	kill func(pid int, sig syscall.Signal) error
 	now  func() time.Time
+	// scheduled names what the box user has scheduled to run later
+	// (jobLister). Nil schedules nothing (tests).
+	scheduled func(ctx context.Context) ([]string, error)
 }
 
 // New builds the sweeper for this process, its records in dir.
@@ -73,7 +77,27 @@ func New(dir string) *Sweeper {
 	return &Sweeper{
 		Dir: dir, UID: os.Getuid(), Self: os.Getpid(), GOOS: runtime.GOOS,
 		list: listProcs, kill: syscall.Kill, now: time.Now,
+		scheduled: jobLister{Runner: execx.NewSystem(), UID: os.Getuid(), rootOwned: rootOwned}.jobs,
 	}
+}
+
+// noneScheduled says why the box user's scheduled jobs keep trusted runs
+// out, or nil when it has none (#237 review): a crontab entry or a launchd
+// job fires after a sweep proved the box clean, so no sweep covers it.
+func (s *Sweeper) noneScheduled(ctx context.Context) error {
+	if s.scheduled == nil {
+		return nil
+	}
+	jobs, err := s.scheduled(ctx)
+	switch {
+	case err != nil:
+		return fmt.Errorf("procsweep: cannot tell whether the box user scheduled anything: %w", err)
+	case len(jobs) > 0:
+		return fmt.Errorf("procsweep: the box user has scheduled work that would run after any sweep: %s; "+
+			"remove it (crontab -r, atrm, launchctl bootout) as the box user, and add it to /usr/lib/cron/cron.deny",
+			strings.Join(jobs, "; "))
+	}
+	return nil
 }
 
 // available says why this box cannot sweep, or nil.
@@ -117,19 +141,49 @@ func (s *Sweeper) Begin(_ context.Context, repoDir string) (ports.RunSweep, erro
 }
 
 // Clean implements ports.ProcessSweeper.
+//
+// It sweeps on every trusted start, record or none: the record lives in the
+// box user's cache, where a run can delete it (#237 review). Without one,
+// the sweep covers every process of the box user that started after this
+// kiln did and hangs off launchd; with one, from the earlier of the two.
 func (s *Sweeper) Clean(ctx context.Context, repoDir string) error {
+	if err := s.available(); err != nil {
+		return nil //nolint:nilerr // a box that cannot sweep refuses nothing; Begin says so on every run
+	}
+	since, err := s.selfStart()
+	if err != nil {
+		return fmt.Errorf("%w: %w", ports.ErrRunLeftovers, err)
+	}
 	path := s.recordPath(repoDir)
 	rec, err := readRecord(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return nil
 	case err != nil:
 		return fmt.Errorf("%w: its sweep record %s cannot be read: %w", ports.ErrRunLeftovers, path, err)
+	case rec.Start.Before(since):
+		since = rec.Start
 	}
-	if err := (&runSweep{s: s, path: path, start: rec.Start}).Finish(ctx); err != nil {
+	if err := (&runSweep{s: s, path: path, start: since}).sweep(ctx); err != nil {
 		return fmt.Errorf("%w: %w; stop them, and the next trusted run sweeps again", ports.ErrRunLeftovers, err)
 	}
+	if err := s.noneScheduled(ctx); err != nil {
+		return fmt.Errorf("%w: %w", ports.ErrRunLeftovers, err)
+	}
 	return nil
+}
+
+// selfStart is when this kiln started, as the process listing gives it.
+func (s *Sweeper) selfStart() (time.Time, error) {
+	procs, err := s.list()
+	if err != nil {
+		return time.Time{}, fmt.Errorf("procsweep: cannot list processes: %w", err)
+	}
+	for _, p := range procs {
+		if p.PID == s.Self {
+			return p.Start, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("procsweep: kiln (pid %d) is not in the process listing", s.Self)
 }
 
 type runSweep struct {
@@ -138,10 +192,24 @@ type runSweep struct {
 	start time.Time
 }
 
-// Finish implements ports.RunSweep: stop every leftover, list again, until
-// a listing shows none. Each round stops them all first (SIGSTOP), so none
-// forks while the others are killed.
+// Finish implements ports.RunSweep: the sweep, then the box user's
+// scheduled jobs, which no sweep stops.
 func (r *runSweep) Finish(ctx context.Context) error {
+	if err := r.sweep(ctx); err != nil {
+		return err
+	}
+	return r.s.noneScheduled(ctx)
+}
+
+// sweep stops every leftover, and lists again, until a listing shows none. Each round stops them all first (SIGSTOP), so none
+// forks while the others are killed.
+//
+// A pid can be reused between the listing and the signal: the leftover
+// exits, and another process of the box user gets its pid. So a stopped
+// pid is killed only when a fresh listing still shows the same process
+// (the same start and uid), which a stopped process cannot stop being; any
+// other is continued (SIGCONT) and judged again in the next round.
+func (r *runSweep) sweep(ctx context.Context) error {
 	var left []Proc
 	for round := range maxRounds {
 		procs, err := r.s.list()
@@ -158,8 +226,24 @@ func (r *runSweep) Finish(ctx context.Context) error {
 		for _, p := range left {
 			_ = r.s.kill(p.PID, syscall.SIGSTOP)
 		}
+		now, err := r.s.list()
+		if err != nil {
+			return fmt.Errorf("procsweep: cannot list processes: %w", err)
+		}
+		still := make(map[int]Proc, len(now))
+		for _, p := range now {
+			still[p.PID] = p
+		}
 		for _, p := range left {
-			_ = r.s.kill(p.PID, syscall.SIGKILL)
+			cur, ok := still[p.PID]
+			switch {
+			case !ok:
+				// Gone between the two listings.
+			case cur.UID == p.UID && cur.Start.Equal(p.Start):
+				_ = r.s.kill(p.PID, syscall.SIGKILL)
+			default:
+				_ = r.s.kill(p.PID, syscall.SIGCONT)
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -189,9 +273,9 @@ func (s *Sweeper) scoped(procs []Proc) []Proc {
 
 // leftovers are the processes of uid that started at or after start and
 // whose parent chain reaches launchd (or breaks) before it reaches self or a
-// process older than start. kiln's own work hangs off kiln; another box's
-// kiln and the box user's docker VM are older than the run; a process that
-// left its group is reparented to launchd when its parent exits.
+// process of uid older than start. kiln's own work hangs off kiln; another
+// box's kiln and the box user's docker VM are older than the run; a process
+// that left its group is reparented to launchd when its parent exits.
 func leftovers(procs []Proc, self, uid int, start time.Time) []Proc {
 	byPID := make(map[int]Proc, len(procs))
 	for _, p := range procs {
@@ -202,16 +286,18 @@ func leftovers(procs []Proc, self, uid int, start time.Time) []Proc {
 		if p.UID != uid || p.PID == self || p.PID <= 1 || p.Start.Before(start) {
 			continue
 		}
-		if !heldByOlder(p, byPID, self, start) {
+		if !heldByOlder(p, byPID, self, uid, start) {
 			out = append(out, p)
 		}
 	}
 	return out
 }
 
-// heldByOlder walks p's parents: true at self or a process older than
-// start, false at launchd, a missing parent or a loop.
-func heldByOlder(p Proc, byPID map[int]Proc, self int, start time.Time) bool {
+// heldByOlder walks p's parents: true at self or a process of uid older
+// than start, false at launchd, a missing parent or a loop. An older process
+// of another user holds nothing (#237 review): a child the running cron or
+// sshd forked for the box user during the run is the run's, not the box's.
+func heldByOlder(p Proc, byPID map[int]Proc, self, uid int, start time.Time) bool {
 	seen := map[int]bool{p.PID: true}
 	for pid := p.PPID; ; {
 		switch {
@@ -225,7 +311,7 @@ func heldByOlder(p Proc, byPID map[int]Proc, self int, start time.Time) bool {
 		if !ok {
 			return false
 		}
-		if parent.Start.Before(start) {
+		if parent.UID == uid && parent.Start.Before(start) {
 			return true
 		}
 		pid = parent.PPID

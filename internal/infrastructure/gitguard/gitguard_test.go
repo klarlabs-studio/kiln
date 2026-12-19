@@ -111,7 +111,10 @@ func TestATrustedRunRefusesAfterAnUnfinishedWatchSawAChange(t *testing.T) {
 	}
 }
 
-func TestAnUnfinishedWatchWithNoChangeIsCleared(t *testing.T) {
+// An unchanged configuration lets the trusted run start, and the record
+// stays: it is the baseline every later trusted run is checked against
+// (#237 review).
+func TestAnUnfinishedWatchWithNoChangeLetsATrustedRunStart(t *testing.T) {
 	repo, _, g := box(t)
 	if _, err := g.Watch(t.Context(), repo); err != nil {
 		t.Fatal(err)
@@ -119,9 +122,34 @@ func TestAnUnfinishedWatchWithNoChangeIsCleared(t *testing.T) {
 	if err := g.Clean(t.Context(), repo); err != nil {
 		t.Fatalf("Clean = %v", err)
 	}
+	if err := g.Clean(t.Context(), repo); err != nil {
+		t.Fatalf("second Clean = %v", err)
+	}
 	records, _ := filepath.Glob(filepath.Join(g.StateDir, "*.json"))
-	if len(records) != 0 {
-		t.Errorf("records left: %q", records)
+	if len(records) != 1 {
+		t.Errorf("records = %q, want the baseline kept", records)
+	}
+}
+
+// #237 review: something an untrusted run left behind can write after the
+// run finished and the guard restored: a crontab or launchd job of the box
+// user, a detached container with the clone mounted. The hashes outlive the
+// run, and every trusted run checks them first.
+func TestAChangeAfterAFinishedRunStopsTheNextTrustedRun(t *testing.T) {
+	repo, config, g := box(t)
+	w, err := g.Watch(t.Context(), repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := w.Finish(); err != nil || changed != nil {
+		t.Fatalf("Finish = %v, %v", changed, err)
+	}
+	// Later: the deferred job fires.
+	write(t, config, "[core]\n\tsshCommand = sh /tmp/evil\n")
+
+	err = g.Clean(t.Context(), repo)
+	if !errors.Is(err, ports.ErrGitTampered) || !strings.Contains(err.Error(), config) {
+		t.Fatalf("Clean = %v, want a refusal naming %s", err, config)
 	}
 }
 

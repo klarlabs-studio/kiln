@@ -60,3 +60,30 @@ func TestABrokenChainIsALeftover(t *testing.T) {
 		t.Errorf("leftovers = %+v, want all three", got)
 	}
 }
+
+// Only kiln itself, or a process of the box user older than the run, holds
+// a process (#237 review). A child of an older process of another user (a
+// cron job the running cron forked, an ssh session's shell under sshd) is
+// a leftover: the box user started it, and nothing of the box's holds it.
+func TestAnOlderProcessOfAnotherUserHoldsNothing(t *testing.T) {
+	start := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	before, during := start.Add(-time.Hour), start.Add(time.Minute)
+	const box, self = 450, 100
+	procs := []Proc{
+		{PID: 1, PPID: 0, UID: 0, Start: before, Name: "launchd"},
+		{PID: self, PPID: 1, UID: box, Start: before, Name: "kiln"},
+		{PID: 700, PPID: 1, UID: 0, Start: before, Name: "cron"},
+		{PID: 701, PPID: 700, UID: box, Start: during, Name: "sh"},
+		{PID: 710, PPID: 1, UID: 0, Start: before, Name: "sshd"},
+		{PID: 711, PPID: 710, UID: 0, Start: during, Name: "sshd"},
+		{PID: 712, PPID: 711, UID: box, Start: during, Name: "zsh"},
+	}
+	var pids []int
+	for _, p := range leftovers(procs, self, box, start) {
+		pids = append(pids, p.PID)
+	}
+	slices.Sort(pids)
+	if !slices.Equal(pids, []int{701, 712}) {
+		t.Errorf("leftovers = %v, want the cron child and the ssh shell [701 712]", pids)
+	}
+}

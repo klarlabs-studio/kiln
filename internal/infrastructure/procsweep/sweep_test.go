@@ -2,8 +2,10 @@ package procsweep
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -18,11 +20,19 @@ type table struct {
 	killed []int
 	// survive keeps these pids listed whatever is sent to them.
 	survive map[int]bool
+	// sent is every signal, "pid SIG".
+	sent []string
+	// onStop runs when a pid is stopped, as the world moves on.
+	onStop func(pid int)
 }
 
-func (tb *table) list() ([]Proc, error) { return tb.procs, nil }
+func (tb *table) list() ([]Proc, error) { return slices.Clone(tb.procs), nil }
 
 func (tb *table) kill(pid int, sig syscall.Signal) error {
+	tb.sent = append(tb.sent, fmt.Sprintf("%d %s", pid, sigName(sig)))
+	if sig == syscall.SIGSTOP && tb.onStop != nil {
+		tb.onStop(pid)
+	}
 	if sig != syscall.SIGKILL {
 		return nil
 	}
@@ -76,7 +86,7 @@ func TestALeftoverThatWillNotGoKeepsTrustedRunsOut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tb.procs = []Proc{{PID: 400, PPID: 1, UID: 450, Start: time.Now().Add(time.Second), Name: "respawner"}}
+	tb.procs = []Proc{kilnAt(time.Now().Add(-time.Hour)), {PID: 400, PPID: 1, UID: 450, Start: time.Now().Add(time.Second), Name: "respawner"}}
 
 	err = sweep.Finish(t.Context())
 	if err == nil || !strings.Contains(err.Error(), "400") {
@@ -85,9 +95,10 @@ func TestALeftoverThatWillNotGoKeepsTrustedRunsOut(t *testing.T) {
 	if err := s.Clean(t.Context(), "/box/repo"); !errors.Is(err, ports.ErrRunLeftovers) {
 		t.Fatalf("Clean = %v, want ErrRunLeftovers while it survives", err)
 	}
-	// Another repository's trusted run is not this one's record.
-	if err := s.Clean(t.Context(), "/box/other"); err != nil {
-		t.Errorf("another repository refused: %v", err)
+	// Another repository's trusted run refuses too: every trusted start
+	// sweeps what started after kiln, record or none (#237 review).
+	if err := s.Clean(t.Context(), "/box/other"); !errors.Is(err, ports.ErrRunLeftovers) {
+		t.Errorf("another repository: Clean = %v, want ErrRunLeftovers while it survives", err)
 	}
 	// Gone (the operator stopped it): the next trusted run starts.
 	tb.survive = nil
@@ -110,7 +121,12 @@ func TestAKilnThatDiedMidRunIsSweptBeforeTheNextTrustedRun(t *testing.T) {
 	// No Finish: the process was killed. A new kiln, a new pid.
 	s2 := testSweeper(t, tb)
 	s2.Dir, s2.Self = s.Dir, 101
-	tb.procs = []Proc{{PID: 400, PPID: 1, UID: 450, Start: time.Now().Add(time.Second)}}
+	// The new kiln started after the dead run's leftover: only the record
+	// reaches back to it.
+	tb.procs = []Proc{
+		{PID: 400, PPID: 1, UID: 450, Start: time.Now().Add(time.Second)},
+		{PID: 101, PPID: 1, UID: 450, Start: time.Now().Add(time.Minute), Name: "kiln"},
+	}
 
 	if err := s2.Clean(t.Context(), "/box/repo"); err != nil {
 		t.Fatalf("Clean: %v", err)
@@ -161,5 +177,86 @@ func TestForThisBoxOnALoginAccountSweepsNothing(t *testing.T) {
 	}
 	if err := s.Clean(t.Context(), t.TempDir()); err != nil {
 		t.Errorf("Clean = %v", err)
+	}
+}
+
+func sigName(sig syscall.Signal) string {
+	switch sig {
+	case syscall.SIGSTOP:
+		return "STOP"
+	case syscall.SIGKILL:
+		return "KILL"
+	case syscall.SIGCONT:
+		return "CONT"
+	}
+	return sig.String()
+}
+
+// kilnAt is this kiln in a listing, started at start.
+func kilnAt(start time.Time) Proc {
+	return Proc{PID: 100, PPID: 1, UID: 450, Start: start, Name: "kiln"}
+}
+
+// pid reuse (#237 review): a leftover that exits between the listing and
+// the kill can hand its pid to another process of the box user. A pid is
+// killed only when, stopped, a fresh listing still shows the same process
+// (the same start); anything else that was stopped is let go on.
+func TestAReusedPIDIsNotKilled(t *testing.T) {
+	tb := &table{}
+	s := testSweeper(t, tb)
+	sweep, err := s.Begin(t.Context(), "/box/repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	tb.procs = []Proc{kilnAt(now.Add(-time.Hour)), {PID: 400, PPID: 1, UID: 450, Start: now.Add(time.Second), Name: "escapee"}}
+	tb.onStop = func(pid int) {
+		if pid != 400 {
+			return
+		}
+		// The escapee exited before the stop; its pid now names another
+		// box's process, held by that box's kiln.
+		tb.procs = []Proc{
+			kilnAt(now.Add(-time.Hour)),
+			{PID: 300, PPID: 1, UID: 450, Start: now.Add(-time.Hour), Name: "other kiln"},
+			{PID: 400, PPID: 300, UID: 450, Start: now.Add(2 * time.Second), Name: "other box's helper"},
+		}
+		tb.onStop = nil
+	}
+
+	if err := sweep.Finish(t.Context()); err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+	if slices.Contains(tb.sent, "400 KILL") {
+		t.Errorf("killed a reused pid: %v", tb.sent)
+	}
+	if !slices.Contains(tb.sent, "400 CONT") {
+		t.Errorf("left a reused pid stopped: %v", tb.sent)
+	}
+}
+
+// The record lives in the box user's cache, where a run can delete it
+// (#237 review). Every trusted start sweeps anyway: a process of the box
+// user that started after this kiln and hangs off launchd is a leftover,
+// record or none.
+func TestATrustedStartSweepsWithoutARecord(t *testing.T) {
+	tb := &table{}
+	s := testSweeper(t, tb)
+	kilnStart := time.Now().Add(-time.Hour)
+	tb.procs = []Proc{
+		{PID: 1, PPID: 0, UID: 0, Start: kilnStart.Add(-time.Hour), Name: "launchd"},
+		kilnAt(kilnStart),
+		{PID: 300, PPID: 1, UID: 450, Start: kilnStart.Add(-time.Minute), Name: "older"},
+		{PID: 400, PPID: 1, UID: 450, Start: kilnStart.Add(time.Minute), Name: "escapee"},
+	}
+	if records(t, s) != 0 {
+		t.Fatal("fixture: a record")
+	}
+
+	if err := s.Clean(t.Context(), "/box/repo"); err != nil {
+		t.Fatalf("Clean: %v", err)
+	}
+	if !slices.Equal(tb.killed, []int{400}) {
+		t.Errorf("killed %v, want the escapee [400], and nothing older than kiln", tb.killed)
 	}
 }

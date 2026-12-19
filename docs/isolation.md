@@ -168,16 +168,56 @@ a tool after the guards compared.
   operator's own processes, so none is made. Each such run says so, and
   `kiln doctor` names the fix: move the box to its own user.
 - **Linux:** Landlock keeps a run without secrets off `.git` and `PATH`, and
-  every descendant keeps that domain, so a leftover cannot do this harm.
+  every descendant keeps that domain, so a leftover process cannot do this
+  harm. A container it starts on the box's docker engine is not in that
+  domain (below).
+
+How a sweep decides, and what it cannot reach:
+
+- **Holders.** Only kiln itself, or a process of the box user older than
+  the run, holds a process. A child that an older process of another user
+  forked for the box user (the running cron, sshd) is a leftover.
+- **pid reuse.** Each round stops the leftovers (SIGSTOP), lists again, and
+  kills only a pid that still names the same process (the same start and
+  uid). Any other stopped pid is continued and judged in the next round.
+- **No record needed.** Every trusted start sweeps the box user's processes
+  that started after this kiln did and hang off launchd, whether or not a
+  record says to: a run can delete its record.
+- **Scheduled work.** A sweep stops what runs, not what fires later. Trusted
+  runs refuse while the box user has a crontab entry, a queued `at` job, or
+  a job in its launchd domain (`user/<uid>`) loaded from anything but a
+  root-owned plist; so does the end of the untrusted run. A stock Mac's
+  `/usr/lib/cron/cron.deny` names only Guest: add the box user to it.
+- **Deferred writes.** The git guard keeps the hashes it took when an
+  untrusted run started, and every trusted run compares against them, as
+  the tool guard does for `PATH`. Whatever wrote after the run (a job that
+  fired between checks, a container) stops the next trusted run. An
+  operator's own edit of a watched file does too, until its record is
+  deleted, as the refusal says.
 
 Nothing a process cannot shed marks it as the run's on macOS: kqueue's
 `NOTE_TRACK` is unsupported, and an unprivileged process cannot start an
-audit session. The uid is the boundary. **Residuals:** the record lives in
-the box user's cache, so a run can delete it and kill kiln to skip the
-re-sweep; a long-lived process another box's trusted run started detached
-during this run is stopped too (it is not told apart from a leftover); a job
-started through the box user's launchd domain is respawned and refused, not
-removed.
+audit session. The uid is the boundary. **Residuals, decided:**
+
+- **Detached containers.** A run without secrets can reach the box user's
+  docker engine (`connect(2)` is not confined), and `docker run -d` with the
+  clone mounted runs inside the engine's VM: no sweep sees it, and on Linux
+  it is outside the Landlock domain. kiln does not stop containers by
+  creation time, as the engine is shared by every box of the user and that
+  would stop other boxes' trusted builds. What such a container writes to
+  watched git files or `PATH` stops the next trusted run (the guards'
+  kept hashes); writes elsewhere (a shared dependency cache) are not
+  covered. Follow-up: #262.
+- **One uid for several boxes.** Boxes of the same user (`_kiln`) share the
+  uid, so a sweep after one box's untrusted run stops a detached helper
+  another box's trusted run started meanwhile (a build daemon), and that
+  build may fail. Integrity holds; availability does not. A user per box
+  removes it (#262).
+- **Record deletion** no longer skips a sweep (above); a run can still
+  delete the guards' records, which the git and tool guards share as a
+  class (#167).
+- A job in the box user's launchd domain that respawns is refused, not
+  removed: the operator removes it.
 
 ## Fail closed on "I don't know"
 

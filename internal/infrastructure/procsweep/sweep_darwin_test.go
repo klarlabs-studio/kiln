@@ -58,6 +58,7 @@ func TestALeftoverThatLeftItsGroupIsStoppedBeforeItWrites(t *testing.T) {
 		nonce := fmt.Sprintf("kiln-237-sweep-%d", time.Now().UnixNano())
 		s := New(t.TempDir())
 		s.Scope = argvNames(nonce)
+		s.scheduled = nil // the developer's own crontab and launchd jobs are not the test's
 		sweep, err := s.Begin(t.Context(), "/box/repo")
 		if err != nil {
 			t.Fatal(err)
@@ -87,6 +88,7 @@ func waitFor(path string, d time.Duration) error {
 func sweepNow(t *testing.T, nonce string) {
 	s := New(t.TempDir())
 	s.Scope = argvNames(nonce)
+	s.scheduled = nil // the developer's own crontab and launchd jobs are not the test's
 	if sweep, err := s.Begin(t.Context(), "/cleanup"); err == nil {
 		s.now = func() time.Time { return time.Now().Add(-time.Hour) }
 		_ = sweep.Finish(t.Context())

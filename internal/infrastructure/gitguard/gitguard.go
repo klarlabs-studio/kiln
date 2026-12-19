@@ -77,6 +77,11 @@ func (g *Guard) Watch(ctx context.Context, repoDir string) (ports.GitWatch, erro
 
 // Clean implements ports.GitGuard.
 //
+// The records are the hashes taken when an untrusted run started, and they
+// outlive the run: something it left behind can write after the guard
+// restored (#237 review), so every trusted run compares against them, and
+// they go only when the next untrusted run's watch replaces them.
+//
 // Besides this repository's own pending record, every other box's is read
 // for the files boxes share: the user's global git configuration. With
 // KILN_MAX_PARALLEL above one, another box's fork may be running right now,
@@ -109,7 +114,9 @@ func (g *Guard) Clean(_ context.Context, repoDir string) error {
 		}
 		switch {
 		case len(changed) > 0 && record == own:
-			return fmt.Errorf("%w: an untrusted run did not finish, and since it started %s changed. "+
+			return fmt.Errorf("%w: since the last untrusted run started, %s changed: the run did not finish, "+
+				"or something it left behind (a crontab or launchd job of the box user, a detached process or "+
+				"container, #237) changed it afterwards. "+
 				"Kiln kept no copy to restore from. Review them (git config --list --show-origin, "+
 				"and any filter, credential, sshCommand or include entries), then delete %s to let trusted runs start",
 				ports.ErrGitTampered, strings.Join(changed, ", "), record)
@@ -117,11 +124,10 @@ func (g *Guard) Clean(_ context.Context, repoDir string) error {
 			return fmt.Errorf("%w: another box's untrusted run is watching %s, which has changed; "+
 				"this trusted run waits for it to finish and restore (pending record %s)",
 				ports.ErrGitTampered, strings.Join(changed, ", "), record)
-		case record == own:
-			if err := os.Remove(record); err != nil {
-				return fmt.Errorf("gitguard: %w", err)
-			}
 		}
+		// An unchanged record stays: it is the baseline every later
+		// trusted run is checked against, until the next untrusted run's
+		// watch replaces it (#237 review).
 	}
 	return nil
 }
@@ -160,9 +166,9 @@ func (w *watch) Finish() ([]string, error) {
 	if len(failed) > 0 {
 		return changed, errors.Join(failed...)
 	}
-	if err := os.Remove(w.record); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return changed, fmt.Errorf("gitguard: %w", err)
-	}
+	// The record stays as the baseline: what was restored is what it
+	// hashes, and a later change (a deferred job the run scheduled) stops
+	// the next trusted run (#237 review).
 	return changed, nil
 }
 

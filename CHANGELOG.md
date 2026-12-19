@@ -302,7 +302,20 @@ All notable changes to kiln are documented here. The format follows
   sweep that cannot prove that, or a kiln that died mid-run, keeps trusted
   runs out until a later sweep does. A box running as the operator cannot
   tell the run's processes from the operator's, so it does not sweep; its
-  runs and `kiln doctor` say so. Linux is covered by Landlock.
+  runs and `kiln doctor` say so.
+  What a sweep cannot stop is covered too: the git guard keeps its hashes
+  after an untrusted run and checks them before every trusted run, as the
+  tool guard does, so a deferred write (a job the run scheduled) stops the
+  next trusted run; and trusted runs refuse while the box user has a
+  crontab, queued `at` jobs or a launchd job it loaded itself. Every trusted
+  start sweeps what started after kiln did, whether or not a record says
+  to, since a run can delete the record. Only kiln or an older process of
+  the box user holds a process (a child of the running cron does not), and
+  a pid is killed only while a fresh listing still shows the same process.
+  **For a box:** an operator's own edit of a watched git file (`.git/config`,
+  the box user's `~/.gitconfig`) now also stops trusted runs until its
+  record is deleted, as the refusal says. Add the box user to
+  `/usr/lib/cron/cron.deny`.
 
 - **A pull request head that keeps failing waits behind fresh work (#203).**
   A head whose runs failed for the box's reasons (a timeout, an
