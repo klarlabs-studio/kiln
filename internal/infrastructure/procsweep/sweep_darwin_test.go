@@ -94,3 +94,17 @@ func sweepNow(t *testing.T, nonce string) {
 		_ = sweep.Finish(t.Context())
 	}
 }
+
+// The real boot time is read, and is before this test started.
+func TestTheBootTimeIsReadFromTheKernel(t *testing.T) {
+	booted, err := bootTime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if booted.IsZero() || !booted.Before(time.Now()) {
+		t.Errorf("boot time %v", booted)
+	}
+	if New(t.TempDir()).boot == nil {
+		t.Error("a box's sweeper does not know when the machine booted")
+	}
+}

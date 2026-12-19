@@ -70,6 +70,9 @@ type Sweeper struct {
 	// scheduled names what the box user has scheduled to run later
 	// (jobLister). Nil schedules nothing (tests).
 	scheduled func(ctx context.Context) ([]string, error)
+	// boot is when the machine booted. Nil, or an error, never skips a
+	// sweep.
+	boot func() (time.Time, error)
 }
 
 // New builds the sweeper for this process, its records in dir.
@@ -78,6 +81,7 @@ func New(dir string) *Sweeper {
 		Dir: dir, UID: os.Getuid(), Self: os.Getpid(), GOOS: runtime.GOOS,
 		list: listProcs, kill: syscall.Kill, now: time.Now,
 		scheduled: jobLister{Runner: execx.NewSystem(), UID: os.Getuid(), rootOwned: rootOwned}.jobs,
+		boot:      bootTime,
 	}
 }
 
@@ -147,7 +151,9 @@ func (s *Sweeper) Begin(_ context.Context, repoDir string) (ports.RunSweep, erro
 // uid by default (ADR 0015), and every box's kiln and the box user's docker
 // VM hang off launchd: a sweep from anything but a run's own start stops
 // them, again after every restart. So a run that deletes its own record
-// escapes the sweep, a residual docs/isolation.md lists.
+// escapes the sweep, a residual docs/isolation.md lists. A record from
+// before the machine booted names a run nothing of which is alive: it goes
+// unswept.
 func (s *Sweeper) Clean(ctx context.Context, repoDir string) error {
 	if err := s.available(); err != nil {
 		return nil //nolint:nilerr // a box that cannot sweep refuses nothing; Begin says so on every run
@@ -158,6 +164,13 @@ func (s *Sweeper) Clean(ctx context.Context, repoDir string) error {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:
 		return fmt.Errorf("%w: its sweep record %s cannot be read: %w", ports.ErrRunLeftovers, path, err)
+	case s.bootedSince(rec.Start):
+		// The recorded run died with the machine: nothing of it is alive,
+		// and every box's kiln and the docker VM started after it (#237
+		// final review).
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("%w: procsweep: %w", ports.ErrRunLeftovers, err)
+		}
 	default:
 		if err := (&runSweep{s: s, path: path, start: rec.Start}).sweep(ctx); err != nil {
 			return fmt.Errorf("%w: %w; stop them, and the next trusted run sweeps again", ports.ErrRunLeftovers, err)
@@ -167,6 +180,17 @@ func (s *Sweeper) Clean(ctx context.Context, repoDir string) error {
 		return fmt.Errorf("%w: %w", ports.ErrRunLeftovers, err)
 	}
 	return nil
+}
+
+// bootedSince says whether the machine booted after start, so no process
+// of a run that began then can still be alive. A boot time kiln cannot read
+// says no.
+func (s *Sweeper) bootedSince(start time.Time) bool {
+	if s.boot == nil {
+		return false
+	}
+	booted, err := s.boot()
+	return err == nil && !booted.IsZero() && start.Before(booted)
 }
 
 type runSweep struct {

@@ -1,6 +1,7 @@
 package procsweep
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -272,6 +273,69 @@ func TestATrustedStartLeavesTheOtherBoxesAlone(t *testing.T) {
 		}
 		if !slices.Equal(tb.killed, []int{400}) {
 			t.Errorf("killed %v, want only the run's escapee [400]", tb.killed)
+		}
+	})
+}
+
+// A record from before the machine booted names a run nothing of which can
+// still be alive (#237 final review): kiln died with the machine (a reboot,
+// an upgrade). Sweeping from it would stop every sibling box's kiln and the
+// docker VM, all started since the boot. The record goes, nothing is
+// signalled, and the scheduled-job check still runs.
+func TestARecordFromBeforeTheBootSweepsNothing(t *testing.T) {
+	now := time.Now()
+	booted := now.Add(-10 * time.Minute)
+	procs := []Proc{
+		{PID: 1, PPID: 0, UID: 0, Start: booted, Name: "launchd"},
+		{PID: 300, PPID: 1, UID: 450, Start: booted.Add(time.Minute), Name: "kiln (box B)"},
+		{PID: 301, PPID: 300, UID: 450, Start: booted.Add(time.Minute), Name: "box B's step"},
+		{PID: 310, PPID: 1, UID: 450, Start: booted.Add(2 * time.Minute), Name: "limactl"},
+		kilnAt(booted.Add(3 * time.Minute)),
+	}
+	begin := func(t *testing.T, tb *table) *Sweeper {
+		t.Helper()
+		s := testSweeper(t, tb)
+		s.now = func() time.Time { return now.Add(-time.Hour) }
+		if _, err := s.Begin(t.Context(), "/box/repo"); err != nil {
+			t.Fatal(err)
+		}
+		s.now = time.Now
+		s.boot = func() (time.Time, error) { return booted, nil }
+		return s
+	}
+
+	t.Run("swept nothing", func(t *testing.T) {
+		tb := &table{procs: slices.Clone(procs)}
+		s := begin(t, tb)
+		if err := s.Clean(t.Context(), "/box/repo"); err != nil {
+			t.Fatalf("Clean: %v", err)
+		}
+		if len(tb.sent) != 0 {
+			t.Errorf("signalled %v, want nothing: the recorded run died with the machine", tb.sent)
+		}
+		if records(t, s) != 0 {
+			t.Error("the record from before the boot stayed")
+		}
+	})
+
+	t.Run("scheduled work still refuses", func(t *testing.T) {
+		tb := &table{procs: slices.Clone(procs)}
+		s := begin(t, tb)
+		s.scheduled = func(context.Context) ([]string, error) { return []string{"crontab: * * * * * sh x"}, nil }
+		if err := s.Clean(t.Context(), "/box/repo"); !errors.Is(err, ports.ErrRunLeftovers) {
+			t.Errorf("Clean = %v, want the crontab to keep trusted runs out", err)
+		}
+	})
+
+	t.Run("boot time unreadable", func(t *testing.T) {
+		tb := &table{procs: append(slices.Clone(procs), Proc{PID: 400, PPID: 1, UID: 450, Start: now.Add(time.Second), Name: "escapee"})}
+		s := begin(t, tb)
+		s.boot = func() (time.Time, error) { return time.Time{}, errors.New("no sysctl") }
+		if err := s.Clean(t.Context(), "/box/repo"); err != nil {
+			t.Fatalf("Clean: %v", err)
+		}
+		if !slices.Contains(tb.killed, 400) {
+			t.Errorf("killed %v: a boot time kiln cannot read must not skip the sweep", tb.killed)
 		}
 	})
 }

@@ -207,7 +207,11 @@ How a sweep decides, and what it cannot reach:
   that run's start. Boxes share the box uid by default (ADR 0015), and every
   box's kiln and the box user's docker VM hang off launchd, so a sweep from
   anything earlier stops them (a sibling box restarted after this kiln
-  would be killed again after every restart).
+  would be killed again after every restart). A record from before the
+  machine last booted (`kern.boottime`) names a run nothing of which is
+  alive: it is dropped unswept, and the scheduled-job check still runs. A
+  kiln that died without a reboot leaves a record whose sweep stops the
+  sibling boxes started since, once (#262).
 - **Scheduled work.** A sweep stops what runs, not what fires later. Trusted
   runs refuse while the box user has a crontab entry, a queued `at` job, or
   a job in its launchd domain (`user/<uid>`) loaded from anything but a

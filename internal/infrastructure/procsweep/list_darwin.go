@@ -25,3 +25,12 @@ func listProcs() ([]Proc, error) {
 	}
 	return out, nil
 }
+
+// bootTime is when the machine booted (kern.boottime).
+func bootTime() (time.Time, error) {
+	tv, err := unix.SysctlTimeval("kern.boottime")
+	if err != nil {
+		return time.Time{}, err
+	}
+	return time.Unix(tv.Sec, int64(tv.Usec)*1000), nil
+}

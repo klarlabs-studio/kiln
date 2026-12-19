@@ -359,7 +359,8 @@ All notable changes to kiln are documented here. The format follows
   cron does not), and a pid is killed only while a fresh listing still
   shows the same process. A run that deletes its sweep record escapes the
   sweep; it stays open (#262), since sweeping without one would stop the
-  other boxes sharing the box uid.
+  other boxes sharing the box uid. A record from before the machine booted
+  is dropped unswept.
   **For a box:** an operator's own edit of a watched git file (`.git/config`,
   the box user's `~/.gitconfig`) now also stops trusted runs until its
   record is deleted, as the refusal says; `kiln box install`'s own move of
