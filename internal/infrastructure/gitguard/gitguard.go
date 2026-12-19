@@ -77,6 +77,11 @@ func (g *Guard) Watch(ctx context.Context, repoDir string) (ports.GitWatch, erro
 
 // Clean implements ports.GitGuard.
 //
+// The records are the hashes taken when an untrusted run started, and they
+// outlive the run: something it left behind can write after the guard
+// restored (#237 review), so every trusted run compares against them, and
+// they go only when the next untrusted run's watch replaces them.
+//
 // Besides this repository's own pending record, every other box's is read
 // for the files boxes share: the user's global git configuration. With
 // KILN_MAX_PARALLEL above one, another box's fork may be running right now,
@@ -109,21 +114,86 @@ func (g *Guard) Clean(_ context.Context, repoDir string) error {
 		}
 		switch {
 		case len(changed) > 0 && record == own:
-			return fmt.Errorf("%w: an untrusted run did not finish, and since it started %s changed. "+
+			return fmt.Errorf("%w: since the last untrusted run started, %s changed: the run did not finish, "+
+				"or something it left behind (a crontab or launchd job of the box user, a detached process or "+
+				"container, #237) changed it afterwards. "+
 				"Kiln kept no copy to restore from. Review them (git config --list --show-origin, "+
 				"and any filter, credential, sshCommand or include entries), then delete %s to let trusted runs start",
 				ports.ErrGitTampered, strings.Join(changed, ", "), record)
 		case len(changed) > 0:
-			return fmt.Errorf("%w: another box's untrusted run is watching %s, which has changed; "+
-				"this trusted run waits for it to finish and restore (pending record %s)",
+			// The record outlives that box's run: a change found now may
+			// never be restored, and the message cannot promise it will.
+			return fmt.Errorf("%w: %s, which every box of this user reads, changed since another box's "+
+				"untrusted run began watching it (record %s). If that run is still going, it restores what it "+
+				"changed when it finishes, and the next trusted run here starts. If it has finished, nothing "+
+				"restores it: something the run left behind (#237) or someone else changed it afterwards. "+
+				"Review it (git config --list --show-origin, and any filter, credential, sshCommand or include "+
+				"entries), then delete the record to let trusted runs start",
 				ports.ErrGitTampered, strings.Join(changed, ", "), record)
-		case record == own:
-			if err := os.Remove(record); err != nil {
-				return fmt.Errorf("gitguard: %w", err)
-			}
 		}
+		// An unchanged record stays: it is the baseline every later
+		// trusted run is checked against, until the next untrusted run's
+		// watch replaces it (#237 review).
 	}
 	return nil
+}
+
+// Rewrite runs write, kiln's own change to the clone's .git/config (a box
+// install moving its remote to HTTPS), and moves this repository's baseline
+// to what it wrote, so trusted runs keep starting (#237 review). Only that
+// file's entry moves, and only after the baseline still held for every file
+// the record watches: kiln writes nothing over a change it did not make,
+// which keeps stopping trusted runs. A write that fails halfway is kiln's
+// all the same, and its error is returned as it is.
+func (g *Guard) Rewrite(_ context.Context, repoDir string, write func() error) error {
+	own, err := g.record(repoDir)
+	if err != nil {
+		return err
+	}
+	pending, err := load(own)
+	if errors.Is(err, fs.ErrNotExist) {
+		return write()
+	}
+	if err != nil {
+		return err
+	}
+	changed, err := pending.changed()
+	if err != nil {
+		return err
+	}
+	if len(changed) > 0 {
+		return fmt.Errorf("%w: kiln will not change %s: since the last untrusted run started, %s changed, "+
+			"and trusted runs stay stopped. Review them (git config --list --show-origin), "+
+			"then delete %s and try again", ports.ErrGitTampered, repoDir, strings.Join(changed, ", "), own)
+	}
+	wrote := write()
+	config := filepath.Join(repoDir, ".git", "config")
+	was, watched := pending[config]
+	if !watched {
+		return wrote
+	}
+	now, err := read(config)
+	if err != nil {
+		return errors.Join(wrote, err)
+	}
+	now.Vanishable = was.Vanishable
+	pending[config] = now
+	if err := save(own, pending); err != nil {
+		return errors.Join(wrote, err)
+	}
+	return wrote
+}
+
+// save replaces record with snap, never half-written.
+func save(record string, snap snapshot) error {
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(record), 0o700); err != nil {
+		return fmt.Errorf("gitguard: %w", err)
+	}
+	return replace(record, func(tmp string) error { return os.WriteFile(tmp, raw, 0o600) })
 }
 
 func load(record string) (snapshot, error) {
@@ -160,9 +230,9 @@ func (w *watch) Finish() ([]string, error) {
 	if len(failed) > 0 {
 		return changed, errors.Join(failed...)
 	}
-	if err := os.Remove(w.record); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return changed, fmt.Errorf("gitguard: %w", err)
-	}
+	// The record stays as the baseline: what was restored is what it
+	// hashes, and a later change (a deferred job the run scheduled) stops
+	// the next trusted run (#237 review).
 	return changed, nil
 }
 

@@ -45,7 +45,7 @@ func TestHardenGitDisablesHooksAndFsmonitor(t *testing.T) {
 
 	env := HardenGit(callers)
 
-	want := map[string]string{"user.name": "kiln", "core.hooksPath": "/dev/null", "core.fsmonitor": "false", "core.useReplaceRefs": "false"}
+	want := map[string]string{"user.name": "kiln", "core.hooksPath": "/dev/null", "core.fsmonitor": "false", "core.useReplaceRefs": "false", "core.commitGraph": "false", "core.multiPackIndex": "false"}
 	if got := gitConfig(t, env); !maps.Equal(got, want) {
 		t.Errorf("git sees %v, want %v", got, want)
 	}
@@ -55,7 +55,7 @@ func TestHardenGitDisablesHooksAndFsmonitor(t *testing.T) {
 }
 
 func TestHardenGitOnAnEmptyConfig(t *testing.T) {
-	want := map[string]string{"core.hooksPath": "/dev/null", "core.fsmonitor": "false", "core.useReplaceRefs": "false"}
+	want := map[string]string{"core.hooksPath": "/dev/null", "core.fsmonitor": "false", "core.useReplaceRefs": "false", "core.commitGraph": "false", "core.multiPackIndex": "false"}
 	if got := gitConfig(t, HardenGit([]string{"PATH=/bin"})); !maps.Equal(got, want) {
 		t.Errorf("git sees %v, want %v", got, want)
 	}
@@ -93,5 +93,22 @@ func TestHardenGitTurnsOffReplaceRefsAndGrafts(t *testing.T) {
 	}
 	if !slices.Contains(env, "PATH=/bin") {
 		t.Errorf("the rest of the environment was dropped: %v", env)
+	}
+}
+
+// #241: a run can make the clone a partial clone whose promisor remote runs
+// a command of its choosing, and delete an object a trusted run's git
+// needs. Lazy fetching is off for every git kiln starts, whatever the
+// caller's environment says.
+func TestHardenGitTurnsOffLazyFetch(t *testing.T) {
+	env := HardenGit([]string{"PATH=/bin", "GIT_NO_LAZY_FETCH=0"})
+	var got []string
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, "GIT_NO_LAZY_FETCH="); ok {
+			got = append(got, v)
+		}
+	}
+	if len(got) != 1 || got[0] != "1" {
+		t.Errorf("GIT_NO_LAZY_FETCH = %q, want exactly 1", got)
 	}
 }

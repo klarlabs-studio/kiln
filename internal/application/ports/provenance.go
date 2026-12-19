@@ -96,6 +96,12 @@ type TreeProofs interface {
 	// names while it runs, and a skip names it as ProvenNote. A warden that
 	// cannot pin answers a pinned verify with a reprove, never by ignoring it.
 	Verify(ctx context.Context, repoDir, sha, runner string, exclude []string, note string) ProvenanceResult
+	// SameTree is kiln's own check, apart from warden's: sha and proven have
+	// the same tree, read from their verified commit objects (#241). warden
+	// reads the clone, where an untrusted run can substitute sha's commit
+	// with one naming proven's tree. "" when they match, otherwise why not;
+	// a commit that cannot be read verified is a refusal.
+	SameTree(ctx context.Context, repoDir, sha, proven string) string
 }
 
 // EquivalentProofs is the proof key `equivalent`: a box's opt-in

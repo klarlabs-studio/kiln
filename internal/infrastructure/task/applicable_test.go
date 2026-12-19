@@ -95,6 +95,24 @@ func TestAScriptTheCommitDeletedIsStillAFailure(t *testing.T) {
 	wantFailure(t, res)
 }
 
+// #241: the history that shows the script was there is read from the clone,
+// which an untrusted run can write. Substituting the tree of the commit that
+// added the script with one that lacks it must not excuse the deletion.
+func TestASubstitutedHistoryDoesNotExcuseADeletedScript(t *testing.T) {
+	repo := oldCommit(t)
+	before := repo.Git("rev-parse", "HEAD^{tree}")
+	added := repo.Commit("add ci", "scripts/ci/build.sh", "#!/bin/sh\nexit 0\n")
+	repo.Git("rm", "-q", "scripts/ci/build.sh")
+	repo.Git("commit", "-q", "-m", "dodge the check")
+	repo.Substitute(repo.Git("rev-parse", added+"^{tree}"), before)
+	if got := repo.Git("log", "-1", "--format=%H", "HEAD", "--", "scripts/ci/build.sh"); got != "" {
+		t.Fatalf("the plant did not take: a plain git log names %s", got)
+	}
+
+	res, _ := run(t, repo.Dir, config.Task{Run: "bash scripts/ci/build.sh"}, trusted)
+	wantFailure(t, res)
+}
+
 // node_modules/.bin is gitignored: it is missing because nothing installed the
 // dependencies, which no commit could ever fix by itself containing it.
 func TestAMissingIgnoredFileIsStillAFailure(t *testing.T) {

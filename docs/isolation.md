@@ -149,6 +149,111 @@ fork wrote into the clone never runs, not even in a later trusted run that has
 the operator's secrets. One consequence: git hooks do not run inside kiln's
 runs at all.
 
+### A checkout reads only the commit's own objects (#241)
+
+git does not check an object's hash when it reads it, and the clone's
+`.git/objects` is writable by a run without secrets on macOS. A checkout's
+private git directory therefore does not borrow the clone's objects: kiln
+packs exactly the commit's objects out of the clone and lets `git
+index-pack` index them, which computes every id from the bytes. A
+substituted loose file, or a pack whose `.idx` points an id at another
+object, comes out under another id, so the commit's own is missing and the
+checkout refuses. Every git kiln starts runs with `core.commitGraph=false`
+and `core.multiPackIndex=false`, so a planted commit-graph or
+multi-pack-index cannot answer for a commit, and `GIT_NO_LAZY_FETCH=1`, so
+a promisor remote planted in the clone's configuration is never contacted
+for a missing object. kiln's own reads that a trusted decision rests on
+(the governing `.kiln.yaml`, `.warden.yaml`, the history behind a
+not-applicable task, the equivalent key's merge and first-parent line, the
+tree key's own check that the lent proof's tree is this commit's) go
+through `gitobj`, which hashes every object it is handed and refuses one
+whose bytes are not its id. Tools that read the clone after
+the checkout (warden's history and diff steps, goreleaser's `git describe`)
+still read its objects; the disposable Lima VM removes the shared clone.
+
+### What a run leaves running (#237)
+
+Every command kiln starts runs in its own process group, which is killed when
+the command ends. A process that calls `setsid()` or `setpgid()` leaves the
+group, so that kill never reaches it, and it could rewrite the clone or plant
+a tool after the guards compared.
+
+- **macOS, box with its own user (ADR 0015):** after each run without
+  secrets, and before the git and tool guards compare, kiln stops every
+  process of the box user that started during the run and hangs off launchd
+  rather than kiln or anything older (another box's kiln, the box user's
+  docker VM). Each round stops them all (SIGSTOP), kills them, and lists
+  again, until a listing shows none. A record kept from the run's start
+  until then makes every trusted run sweep again first, and refuse to start
+  while anything remains: a respawning job, or a kiln that died mid-run.
+- **macOS, box running as the operator:** a sweep by uid would stop the
+  operator's own processes, so none is made. Each such run says so, and
+  `kiln doctor` names the fix: move the box to its own user.
+- **Linux:** Landlock keeps a run without secrets off `.git` and `PATH`, and
+  every descendant keeps that domain, so a leftover process cannot do this
+  harm. A container it starts on the box's docker engine is not in that
+  domain (below).
+
+How a sweep decides, and what it cannot reach:
+
+- **Holders.** Only kiln itself, or a process of the box user older than
+  the run, holds a process. A child that an older process of another user
+  forked for the box user (the running cron, sshd) is a leftover.
+- **pid reuse.** Each round stops the leftovers (SIGSTOP), lists again, and
+  kills only a pid that still names the same process (the same start and
+  uid). Any other stopped pid is continued and judged in the next round.
+- **Only from a run's own start.** A trusted start sweeps only when a
+  record says a run of its repository was not proved clean, and only from
+  that run's start. Boxes share the box uid by default (ADR 0015), and every
+  box's kiln and the box user's docker VM hang off launchd, so a sweep from
+  anything earlier stops them (a sibling box restarted after this kiln
+  would be killed again after every restart). A record from before the
+  machine last booted (`kern.boottime`) names a run nothing of which is
+  alive: it is dropped unswept, and the scheduled-job check still runs. A
+  kiln that died without a reboot leaves a record whose sweep stops the
+  sibling boxes started since, once (#262).
+- **Scheduled work.** A sweep stops what runs, not what fires later. Trusted
+  runs refuse while the box user has a crontab entry, a queued `at` job, or
+  a job in its launchd domain (`user/<uid>`) loaded from anything but a
+  root-owned plist; so does the end of the untrusted run. A stock Mac's
+  `/usr/lib/cron/cron.deny` names only Guest: add the box user to it.
+- **Deferred writes.** The git guard keeps the hashes it took when an
+  untrusted run started, and every trusted run compares against them, as
+  the tool guard does for `PATH`. Whatever wrote after the run (a job that
+  fired between checks, a container) stops the next trusted run. An
+  operator's own edit of a watched file does too, until its record is
+  deleted, as the refusal says. kiln's own write (`kiln box install` moving
+  the remote to HTTPS) moves the baseline with it, and only when the
+  baseline still held before it, so it launders nothing.
+
+Nothing a process cannot shed marks it as the run's on macOS: kqueue's
+`NOTE_TRACK` is unsupported, and an unprivileged process cannot start an
+audit session. The uid is the boundary. **Residuals, decided:**
+
+- **Detached containers.** A run without secrets can reach the box user's
+  docker engine (`connect(2)` is not confined), and `docker run -d` with the
+  clone mounted runs inside the engine's VM: no sweep sees it, and on Linux
+  it is outside the Landlock domain. kiln does not stop containers by
+  creation time, as the engine is shared by every box of the user and that
+  would stop other boxes' trusted builds. What such a container writes to
+  watched git files or `PATH` stops the next trusted run (the guards'
+  kept hashes); writes elsewhere (a shared dependency cache) are not
+  covered. Follow-up: #262.
+- **One uid for several boxes.** Boxes of the same user (`_kiln`) share the
+  uid, so a sweep after one box's untrusted run stops a detached helper
+  another box's trusted run started meanwhile (a build daemon), and that
+  build may fail. Integrity holds; availability does not. A user per box
+  removes it (#262).
+- **Record deletion.** The sweep record is in the box user's cache, so a
+  run can delete it, and a process it left behind then outlives every
+  later sweep. Sweeping without a record would stop the other boxes of a
+  shared uid (above), so this stays open with the guards' records, which
+  a run can delete the same way (#167): their kept hashes still catch what
+  such a process writes to watched git files or `PATH`. A user per box, or
+  the VM, removes it (#262).
+- A job in the box user's launchd domain that respawns is refused, not
+  removed: the operator removes it.
+
 ## Fail closed on "I don't know"
 
 Kiln asks GitHub whether a pull request head lives in the same repository.

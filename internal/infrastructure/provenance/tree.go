@@ -12,6 +12,7 @@ import (
 	"go.klarlabs.de/kiln/internal/domain/config"
 	"go.klarlabs.de/kiln/internal/domain/isolation"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
+	"go.klarlabs.de/kiln/internal/infrastructure/gitobj"
 	"go.klarlabs.de/kiln/internal/infrastructure/runnerid"
 )
 
@@ -80,10 +81,16 @@ func (t *Tree) supported(ctx context.Context) error {
 	return nil
 }
 
-// takes says whether warden's verify defines -name: --exclude (kiln#216) or
-// --note-object (kiln#239); an older warden would reject the flag. It reads
-// the flags this run's RunnerID asked for, and asks only when nothing has
-// asked yet.
+// canExclude says whether warden's tree-keyed verify takes --exclude
+// (kiln#216): -exclude scoped to the tree key, not only defined (kiln#260).
+// An older warden, or one whose -exclude serves another key alone, would
+// reject the flag.
+func (t *Tree) canExclude(ctx context.Context) bool { return t.takes(ctx, "exclude") }
+
+// takes says whether warden's verify takes -name with the tree key: defined,
+// and scoped to it (kiln#260): --exclude (kiln#216) or --note-object
+// (kiln#239). It reads the flags this run's RunnerID asked for, and asks
+// only when nothing has asked yet.
 func (t *Tree) takes(ctx context.Context, name string) bool {
 	t.mu.Lock()
 	text := t.help
@@ -97,7 +104,7 @@ func (t *Tree) takes(ctx context.Context, name string) bool {
 		t.help = text
 		t.mu.Unlock()
 	}
-	return hasFlag(text, name)
+	return serves(text, name, "tree")
 }
 
 // hasFlag says whether a Go flag usage text defines -name: a line of its
@@ -183,8 +190,8 @@ func (t *Tree) Verify(ctx context.Context, repoDir, sha, runner string, exclude 
 				return reprove(fmt.Sprintf("cannot exclude %q: not a full commit id", c))
 			}
 		}
-		if !t.takes(ctx, "exclude") {
-			return reprove(t.Binary + " verify has no --exclude, so it cannot skip a proof kiln ruled out; upgrade warden")
+		if !t.canExclude(ctx) {
+			return reprove(t.Binary + " verify has no --exclude for the tree key, so it cannot skip a proof kiln ruled out; upgrade warden")
 		}
 		args = append(args, "--exclude", strings.Join(exclude, ","))
 	}
@@ -306,4 +313,51 @@ func isFullSHA(s string) bool {
 
 func reprove(reason string) ports.ProvenanceResult {
 	return ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: reason}
+}
+
+// serves says whether a Go flag usage text defines -flag for the proof key
+// key: its own usage opens with "with --proof-key <keys>:", and key is one
+// of those keys ("tree", "tree or equivalent", "tree, equivalent"). warden
+// scopes a verify flag to the keys it serves and refuses it with any other,
+// so a flag for another key is not one this key may send (kiln#260:
+// warden#448's -exclude is the equivalent key's alone; warden#449's
+// -note-object serves both). A key named only in the description does not
+// count.
+func serves(usage, flag, key string) bool {
+	desc := strings.Join(strings.Fields(flagUsage(usage, flag)), " ")
+	_, rest, ok := strings.Cut(desc, "with --proof-key ")
+	if !ok {
+		return false
+	}
+	scope, _, ok := strings.Cut(rest, ":")
+	if !ok {
+		return false
+	}
+	for _, k := range strings.FieldsFunc(strings.ReplaceAll(strings.ReplaceAll(scope, " or ", ","), " and ", ","), func(r rune) bool { return r == ',' }) {
+		if strings.TrimSpace(k) == key {
+			return true
+		}
+	}
+	return false
+}
+
+// SameTree is kiln's own check that proven's proof may stand for sha under
+// the tree key: both commit objects, read verified (gitobj, #241), name the
+// same tree. warden compares trees as the clone shows them, and an
+// untrusted run can substitute sha's commit with one naming proven's tree,
+// so the gate would never judge sha's own files.
+func (t *Tree) SameTree(ctx context.Context, repoDir, sha, proven string) string {
+	store := gitobj.Store{Runner: t.Runner, Dir: repoDir}
+	own, _, err := store.Commit(ctx, sha)
+	if err != nil {
+		return "cannot read " + shortSHA(sha) + " verified: " + err.Error()
+	}
+	lent, _, err := store.Commit(ctx, proven)
+	if err != nil {
+		return "cannot read the proven commit " + shortSHA(proven) + " verified: " + err.Error()
+	}
+	if own != lent {
+		return fmt.Sprintf("trees differ: %s has %s, %s has %s", shortSHA(proven), lent, shortSHA(sha), own)
+	}
+	return ""
 }

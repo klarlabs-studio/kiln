@@ -103,3 +103,22 @@ func (r *Repo) Clone(t *testing.T) *Repo {
 	c.Git("config", "user.name", "Kiln Test")
 	return c
 }
+
+// Substitute overwrites the loose object file of id with the loose file of
+// from, as an untrusted run that can write .git/objects would (#241): git
+// does not check an object's hash when it reads it, so a plain git then
+// reads from's content under id. Both must be loose objects.
+func (r *Repo) Substitute(id, from string) {
+	r.t.Helper()
+	path := func(id string) string { return filepath.Join(r.Dir, ".git", "objects", id[:2], id[2:]) }
+	raw, err := os.ReadFile(path(from))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if err := os.Chmod(path(id), 0o600); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := os.WriteFile(path(id), raw, 0o600); err != nil {
+		r.t.Fatal(err)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
+	"go.klarlabs.de/kiln/internal/infrastructure/gitobj"
 )
 
 // republishRef is where a republish builds the notes commit it pushes: the
@@ -147,14 +148,18 @@ func (n *Notes) drop(ctx context.Context, repoDir, ref string) {
 // requires it waiting forever. Anything kiln cannot settle — a config that
 // extends another, or one it cannot parse — is reported as true, which sends
 // the commit back to the gate.
+//
+// The file is read with every object checked against its id (gitobj,
+// #241): a substituted object is an error, which gates too.
 func (n *Notes) WardenPostsStatus(ctx context.Context, repoDir, sha string) (bool, error) {
+	store := gitobj.Store{Runner: n.Runner, Dir: repoDir}
 	for _, name := range []string{".warden.yaml", ".warden.yml"} {
-		res, err := n.git(ctx, repoDir, "show", sha+":"+name)
+		body, found, err := store.File(ctx, sha, name)
 		if err != nil {
-			if _, isExit := execx.ExitCode(err); isExit {
-				continue // not in the commit
-			}
 			return true, err
+		}
+		if !found {
+			continue // not in the commit
 		}
 		var cfg struct {
 			Extends string `yaml:"extends"`
@@ -162,7 +167,7 @@ func (n *Notes) WardenPostsStatus(ctx context.Context, repoDir, sha string) (boo
 				Enabled *bool `yaml:"enabled"`
 			} `yaml:"status"`
 		}
-		if err := yaml.Unmarshal([]byte(res.Stdout), &cfg); err != nil {
+		if err := yaml.Unmarshal(body, &cfg); err != nil {
 			return true, nil //nolint:nilerr // unreadable: assume it posts, and gate
 		}
 		if cfg.Status.Enabled != nil {

@@ -84,22 +84,30 @@ func TestTreeProofsWithARealWarden(t *testing.T) {
 		t.Errorf("an excluded proof was lent: %+v", excluded)
 	}
 	// A second commit with the tree, proven too: with either excluded, the
-	// other stands. Only a warden with --exclude can be asked.
-	if !tree.takes(t.Context(), "exclude") {
-		t.Fatalf("%s verify has no --exclude (kiln#216)", bin)
-	}
-	box.Git("checkout", "-q", "feature")
-	box.Git("commit", "-q", "--allow-empty", "--no-verify", "-m", "same tree again")
-	again := box.Head()
-	gate(again, isolation.For(isolation.EventPush, false))
-	box.Git("checkout", "-q", "main")
-	for ex, want := range map[string]string{head: again, again: head} {
-		if got := tree.Verify(t.Context(), box.Dir, merged, runner, []string{ex}, ""); !got.Skip() || got.ProvenCommit != want {
-			t.Errorf("excluding %s: %+v; want the proof of %s", ex[:7], got, want[:7])
+	// other stands. Only a warden whose -exclude serves the tree key
+	// (warden#443) can be asked; with any other, kiln does not send the
+	// flag and says so itself, and the search ends at the first candidate
+	// (kiln#260).
+	if tree.canExclude(t.Context()) {
+		box.Git("checkout", "-q", "feature")
+		box.Git("commit", "-q", "--allow-empty", "--no-verify", "-m", "same tree again")
+		again := box.Head()
+		gate(again, isolation.For(isolation.EventPush, false))
+		box.Git("checkout", "-q", "main")
+		for ex, want := range map[string]string{head: again, again: head} {
+			if got := tree.Verify(t.Context(), box.Dir, merged, runner, []string{ex}, ""); !got.Skip() || got.ProvenCommit != want {
+				t.Errorf("excluding %s: %+v; want the proof of %s", ex[:7], got, want[:7])
+			}
 		}
-	}
-	if both := tree.Verify(t.Context(), box.Dir, merged, runner, []string{head, again}, ""); both.Skip() {
-		t.Errorf("both candidates excluded, still lent: %+v", both)
+		if both := tree.Verify(t.Context(), box.Dir, merged, runner, []string{head, again}, ""); both.Skip() {
+			t.Errorf("both candidates excluded, still lent: %+v", both)
+		}
+	} else {
+		t.Logf("%s verify has no --exclude for the tree key: checking that kiln does not send it", bin)
+		if ex := tree.Verify(t.Context(), box.Dir, merged, runner, []string{head}, ""); ex.Skip() ||
+			!strings.Contains(ex.Reason, "no --exclude for the tree key") {
+			t.Errorf("excluding with a warden that cannot: %+v; want kiln's own refusal, the flag never sent", ex)
+		}
 	}
 	if other := tree.Verify(t.Context(), box.Dir, merged, runner+"-changed", nil, ""); other.Skip() {
 		t.Errorf("a changed runner identity still reused the proof: %+v", other)

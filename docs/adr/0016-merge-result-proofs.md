@@ -133,8 +133,10 @@ exactly that commit, wherever it ran.
     afterwards (#239). Since closed: the verify a loan rests on is pinned to
     that object (`--note-object`, warden#449);
   - trees and parents are read from the clone's object database, which an
-    untrusted run can substitute on macOS (#241). Kiln's own check of the
-    parents reads the same objects.
+    untrusted run can substitute on macOS (#241). Kiln's own check now
+    reads verified objects (`gitobj`: each commit on the way hashed
+    against its id, and each first-parent hop read from the verified
+    bytes); warden's verify still reads the clone.
 - Until warden ships the flag and the verify, Kiln changes nothing. The Kiln
   code lands with a warden version check, as `--exclude` did (ADR 0011).
 

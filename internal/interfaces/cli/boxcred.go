@@ -10,6 +10,7 @@ import (
 	"go.klarlabs.de/kiln/internal/domain/config"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 	"go.klarlabs.de/kiln/internal/infrastructure/gitcred"
+	"go.klarlabs.de/kiln/internal/infrastructure/gitguard"
 	"go.klarlabs.de/kiln/internal/infrastructure/pipelinefile"
 )
 
@@ -28,7 +29,18 @@ func (a *agent) setUpPush(ctx context.Context, io IO) error {
 	if err != nil {
 		return err
 	}
-	s, err := gitcred.Install(ctx, execx.NewSystem(), a.repo, remote, a.keepSSH)
+	guard := a.guard
+	if guard == nil {
+		guard = gitguard.New()
+	}
+	// The move is kiln's own write to the clone's config, which the git
+	// guard's baseline takes in, or every later trusted run would refuse
+	// (#237 review).
+	var s gitcred.Setup
+	err = guard.Rewrite(ctx, a.repo, func() (err error) {
+		s, err = gitcred.Install(ctx, execx.NewSystem(), a.repo, remote, a.keepSSH)
+		return err
+	})
 	if err != nil {
 		var exit *execx.ExitError
 		if errors.As(err, &exit) && s.Transport == "" {
