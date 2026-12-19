@@ -104,17 +104,28 @@ All notable changes to kiln are documented here. The format follows
 - **A trusted run waits while a container can write what it reads (#262).**
   A run without secrets can start a container detached on the box's docker
   engine, where no process sweep stops it. Before a trusted run starts,
-  kiln lists the running containers and refuses while one mounts, writable,
-  the clone (or a directory above or inside it), the user's git
-  configuration, a `PATH` directory the box user can write, or kiln's
-  records and cache, naming the container. Read-only mounts and volumes do
-  not count, and containers are never judged by when they started, so
+  kiln lists the containers and refuses while one that runs, or that the
+  engine can restart (any restart policy but `no`), can write the clone (or
+  a directory above or inside it), the user's git configuration, a `PATH`
+  directory the box user can write, or kiln's records and cache, naming the
+  container: by a writable bind mount, or a local volume bound to such a
+  path (`o=bind`, `device=`). Any container that runs privileged, in the
+  host's pid namespace, with capabilities or devices added, or with the
+  engine's socket mounted (read-only too) refuses as well: on colima and
+  Lima the engine's VM mounts `/Users`. Read-only mounts and plain volumes
+  do not count, and containers are never judged by when they started, so
   another box's trusted build on the same engine is not a reason to wait.
-  An engine the box's unit declares (`DOCKER_HOST`) that cannot be reached
-  refuses, since a run can unlink its socket; with none declared, no
-  docker CLI or no engine has nothing to wait for. Any other answer kiln
-  cannot read refuses. A container mounting your home directory writable
-  (a dev container) now holds a box running as you until it stops.
+  The engine is pinned when kiln starts (`DOCKER_HOST`, or the current
+  context's endpoint), and the check asks it alone, through a docker
+  configuration of kiln's own, so a run that switches the context in
+  `~/.docker` does not move it. An engine the box chose (`DOCKER_HOST`, or
+  a context other than `default`, such as Docker Desktop's or colima's)
+  that cannot be reached refuses, since a run can unlink its socket; only
+  the default endpoint being down, or no docker CLI, has nothing to wait
+  for. A context kiln cannot read when it starts, and any other answer it
+  cannot read, refuse. A container mounting your home directory writable
+  (a dev container) now holds a box running as you until it stops, and a
+  box on Docker Desktop waits while Docker Desktop is not running.
 
 - **The git guard writes nothing through a planted link (#266).** A
   restore of a watched git file, and the guard's own record, were built in a

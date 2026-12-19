@@ -17,24 +17,65 @@ import (
 type mount struct {
 	Type, Source, Destination string
 	RW                        bool
+	Name, Driver              string `json:",omitempty"`
+}
+
+// spec is one container as docker inspect shows it: its mounts, its
+// HostConfig and its State. A nil state is a running container.
+type spec struct {
+	mounts []mount
+	host   map[string]any
+	state  map[string]any
 }
 
 // engine scripts a docker engine running the given containers, by name.
 func engine(t *testing.T, running map[string][]mount) *execx.Fake {
 	t.Helper()
+	specs := map[string]spec{}
+	for name, m := range running {
+		specs[name] = spec{mounts: m}
+	}
+	return engineOf(t, specs, nil)
+}
+
+// engineOf scripts a docker engine with the given containers, by name, and
+// the given volumes' options, by volume name.
+func engineOf(t *testing.T, containers map[string]spec, volumes map[string]map[string]string) *execx.Fake {
+	t.Helper()
 	f := execx.NewFake()
 	var ids []string
-	for name := range running {
+	for name := range containers {
 		ids = append(ids, "id-"+name)
 	}
 	f.On("docker ps", execx.Response{Stdout: strings.Join(ids, "\n") + "\n"})
 	f.On("docker inspect", execx.Response{Fn: func(c execx.Cmd) (execx.Result, error) {
 		id := c.Args[len(c.Args)-1]
-		mounts, ok := running[strings.TrimPrefix(id, "id-")]
+		s, ok := containers[strings.TrimPrefix(id, "id-")]
 		if !ok {
 			return execx.Result{}, &execx.ExitError{Cmd: c.String(), Code: 1, Stderr: "Error: No such container: " + id}
 		}
-		raw, err := json.Marshal([]map[string]any{{"Id": id, "Name": "/" + strings.TrimPrefix(id, "id-"), "Mounts": mounts}})
+		state := s.state
+		if state == nil {
+			state = map[string]any{"Running": true, "Status": "running"}
+		}
+		host := s.host
+		if host == nil {
+			host = map[string]any{"RestartPolicy": map[string]any{"Name": "no"}}
+		}
+		raw, err := json.Marshal([]map[string]any{{"Id": id, "Name": "/" + strings.TrimPrefix(id, "id-"),
+			"Mounts": s.mounts, "State": state, "HostConfig": host}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return execx.Result{Stdout: string(raw)}, nil
+	}})
+	f.On("docker volume inspect", execx.Response{Fn: func(c execx.Cmd) (execx.Result, error) {
+		name := c.Args[len(c.Args)-1]
+		opts, ok := volumes[name]
+		if !ok {
+			return execx.Result{}, &execx.ExitError{Cmd: c.String(), Code: 1, Stderr: "Error response from daemon: get " + name + ": no such volume"}
+		}
+		raw, err := json.Marshal([]map[string]any{{"Name": name, "Driver": "local", "Options": opts}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -216,12 +257,12 @@ func TestNoEngineAtTheDefaultSocketIsNoContainer(t *testing.T) {
 // the engine's socket, which leaves its containers running and unseen.
 func TestADeclaredEngineThatCannotBeReachedRefuses(t *testing.T) {
 	repo, _, g := box(t)
-	g.Host = "unix:///Users/_kiln/.colima/default/docker.sock"
+	g.Engine = Engine{Host: "unix:///Users/_kiln/.colima/default/docker.sock", Declared: true}
 	g.Runner = execx.NewFake().On("docker ps", execx.Response{ExitCode: 1,
 		Stderr: "failed to connect to the docker API at unix:///Users/_kiln/.colima/default/docker.sock; " +
 			"check if the path is correct and if the daemon is running: dial unix: connect: no such file or directory"})
 	err := g.Clean(t.Context(), repo)
-	if !errors.Is(err, ports.ErrContainerRunning) || !strings.Contains(err.Error(), g.Host) {
-		t.Errorf("Clean = %v, want a refusal naming %s", err, g.Host)
+	if !errors.Is(err, ports.ErrContainerRunning) || !strings.Contains(err.Error(), g.Engine.Host) {
+		t.Errorf("Clean = %v, want a refusal naming %s", err, g.Engine.Host)
 	}
 }

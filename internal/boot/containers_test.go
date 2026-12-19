@@ -29,8 +29,8 @@ func TestTheContainerGuardWatchesWhatTheOtherGuardsDo(t *testing.T) {
 	if !ok || g.Paths == nil {
 		t.Fatalf("Containers = %#v, want a container guard that knows the watched paths", deps.Engine.Containers)
 	}
-	if g.Host != "unix:///srv/engine/docker.sock" {
-		t.Errorf("Host = %q, want the box's DOCKER_HOST: a declared engine that cannot be reached refuses", g.Host)
+	if want := (containerguard.Engine{Host: "unix:///srv/engine/docker.sock", Declared: true}); g.Engine != want {
+		t.Errorf("Engine = %+v, want the box's DOCKER_HOST pinned, %+v: a declared engine that cannot be reached refuses", g.Engine, want)
 	}
 	cache, err := os.UserCacheDir()
 	if err != nil {

@@ -713,7 +713,9 @@ What changes for the box:
 - **Docker**: not your Docker Desktop, which can mount your home into a
   container as you. Start an engine as the box user (colima, or Lima) and
   set `DOCKER_HOST`; install drops a `DOCKER_HOST` that points into your home
-  and says so.
+  and says so. The box pins that engine when it starts, and trusted runs
+  wait while it cannot be reached or a container on it can write what they
+  read ([isolation](isolation.md), #262).
 - **Tools**: `PATH` entries in your home (`~/go/bin`, `~/.cargo/bin`) are
   dropped. Install what is there system-wide. The kiln binary must be outside
   your home. `/opt/homebrew/bin` stays in its `PATH` and you can write it:

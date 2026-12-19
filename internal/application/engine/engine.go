@@ -356,15 +356,19 @@ func (e *Engine) trustedMayStart(ctx context.Context, dir string) error {
 			return err
 		}
 	}
-	// A container can still write after the guards compared: it goes
-	// first, so they compare what it can no longer change (#262).
-	if e.Containers != nil {
-		if err := e.Containers.Clean(ctx, dir); err != nil {
+	// The tools first: the container guard runs docker, which must be the
+	// binary the tool guard verified.
+	if e.ToolGuard != nil {
+		if err := e.ToolGuard.Verify(ctx); err != nil {
 			return err
 		}
 	}
-	if e.ToolGuard != nil {
-		if err := e.ToolGuard.Verify(ctx); err != nil {
+	// A container can still write after the guards compared: it goes
+	// before the git guard, so that compares what it can no longer change
+	// (#262). One that can write PATH refuses here, so the tools the tool
+	// guard verified stay as verified.
+	if e.Containers != nil {
+		if err := e.Containers.Clean(ctx, dir); err != nil {
 			return err
 		}
 	}

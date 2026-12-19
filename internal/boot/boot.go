@@ -166,6 +166,10 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 	if err := tools.Verify(ctx); err != nil {
 		return nil, err
 	}
+	// The docker engine a run can reach, pinned now, with the tools just
+	// verified and before any run of this kiln: a run can switch the
+	// current context, and the container guard must not follow (#262).
+	dockerEngine := containerguard.Pin(ctx, runner, os.Getenv)
 	if !worktree.IsRepo(ctx, runner, dir) {
 		return nil, fmt.Errorf("boot: %s is not a git repository — kiln builds commits, so it needs one", dir)
 	}
@@ -285,7 +289,7 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		// A container such a run left on the box's docker engine is out of
 		// the sweep's reach: trusted runs wait while one can write what
 		// they read (#262).
-		Containers: &containerguard.Guard{Runner: runner, Host: os.Getenv("DOCKER_HOST"), Paths: func() []string {
+		Containers: &containerguard.Guard{Runner: runner, Engine: dockerEngine, Paths: func() []string {
 			return watchedOutsideTheClone(gitGuard, tools)
 		}},
 		Proposer: github.NewProposer(deps.GitHub),

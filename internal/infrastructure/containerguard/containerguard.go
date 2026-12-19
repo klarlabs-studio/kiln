@@ -11,6 +11,15 @@
 // Containers are told apart by what they can write, never by when they were
 // created: the engine is shared by every box of the user, and a sibling
 // box's trusted build (a database for its tests) is no reason to refuse.
+// What can write is more than a writable bind mount: a bind-backed volume,
+// the engine's socket (a container started through it mounts anything), and
+// a privileged, host-pid, capability- or device-adding container, which on
+// colima and Lima reaches /Users through the VM. A stopped container the
+// engine restarts counts as running.
+//
+// The engine asked is the one pinned at boot (Pin), through a docker
+// configuration of kiln's own: the box user's config.json, which a run can
+// rewrite, never chooses it.
 package containerguard
 
 import (
@@ -34,15 +43,18 @@ const DefaultTimeout = 30 * time.Second
 
 // Guard implements ports.ContainerGuard.
 type Guard struct {
-	// Runner runs the docker CLI, with the box's environment: the engine
-	// its runs reach (DOCKER_HOST, or the current context).
+	// Runner runs the docker CLI. The check gives it an environment of its
+	// own: Engine's host and a docker configuration only kiln wrote.
 	Runner execx.Runner
 	// Paths are what the box's guards watch besides the clone: the user's
 	// git configuration, the directories on PATH, kiln's records. Asked at
 	// every check: an include can name another file since.
 	Paths func() []string
-	// Host is the engine the box's unit declares (DOCKER_HOST), or empty.
-	Host string
+	// Engine is the engine pinned at boot (Pin).
+	Engine Engine
+	// Environ is the environment the docker CLI starts from, before the
+	// check replaces what selects an engine. Nil means os.Environ.
+	Environ func() []string
 	// Timeout bounds one check. Zero means DefaultTimeout.
 	Timeout time.Duration
 }
@@ -53,19 +65,50 @@ type container struct {
 	Name   string `json:"Name"`
 	Mounts []struct {
 		Type        string `json:"Type"`
+		Name        string `json:"Name"`
+		Driver      string `json:"Driver"`
 		Source      string `json:"Source"`
 		Destination string `json:"Destination"`
 		RW          bool   `json:"RW"`
 	} `json:"Mounts"`
+	State struct {
+		Running    bool `json:"Running"`
+		Restarting bool `json:"Restarting"`
+	} `json:"State"`
+	HostConfig struct {
+		Privileged bool     `json:"Privileged"`
+		PidMode    string   `json:"PidMode"`
+		CapAdd     []string `json:"CapAdd"`
+		Devices    []struct {
+			PathOnHost string `json:"PathOnHost"`
+		} `json:"Devices"`
+		RestartPolicy struct {
+			Name string `json:"Name"`
+		} `json:"RestartPolicy"`
+	} `json:"HostConfig"`
+}
+
+// live reports whether c runs, or can run again before a trusted run ends:
+// the engine restarts a container under any restart policy but no.
+func (c container) live() bool {
+	if c.State.Running || c.State.Restarting {
+		return true
+	}
+	p := c.HostConfig.RestartPolicy.Name
+	return p != "" && p != "no"
 }
 
 // Clean implements ports.ContainerGuard.
 //
-// No docker CLI, or no engine where the CLI looks when the box declares
+// No docker CLI, or no engine at the default endpoint of a box that chose
 // none, has no container to refuse for. Anything else kiln cannot read
-// refuses, a declared engine that cannot be reached included: a container
-// it cannot see into is one it cannot clear.
+// refuses, the box's own engine being down included: a container it cannot
+// see into is one it cannot clear.
 func (g *Guard) Clean(ctx context.Context, repoDir string) error {
+	if g.Engine.Unresolved != "" {
+		return fmt.Errorf("%w: kiln could not pin the box's docker engine when it started (%s), so it cannot tell "+
+			"which engine a run reached; fix docker's configuration, then restart the box", ports.ErrContainerRunning, g.Engine.Unresolved)
+	}
 	if _, err := g.Runner.LookPath("docker"); err != nil {
 		return nil
 	}
@@ -78,35 +121,53 @@ func (g *Guard) Clean(ctx context.Context, repoDir string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	defer cancel()
-	res, err := g.Runner.Run(ctx, execx.Cmd{Name: "docker", Args: []string{"ps", "--no-trunc", "--quiet"}})
+	// A docker configuration of kiln's own, empty: the user's names the
+	// current context, and a run can rewrite it.
+	cfg, err := os.MkdirTemp("", "kiln-docker-")
+	if err != nil {
+		return fmt.Errorf("%w: kiln cannot make its own docker configuration: %w", ports.ErrContainerRunning, err)
+	}
+	defer func() { _ = os.RemoveAll(cfg) }()
+	k := &check{g: g, ctx: ctx, env: g.environ(cfg), volumes: map[string]volume{}}
+
+	// Stopped containers too: one the engine restarts can run again before
+	// the trusted run ends.
+	res, err := k.docker("ps", "-a", "--no-trunc", "--quiet")
 	if err != nil {
 		if engineDown(err) {
-			if g.Host == "" {
+			if !g.Engine.Declared {
 				return nil
 			}
-			// The box declares its engine, and a run can unlink its socket:
+			// The box chose its engine, and a run can unlink its socket:
 			// the containers keep running, unseen.
-			return fmt.Errorf("%w: the box's docker engine (DOCKER_HOST=%s) cannot be reached, so kiln cannot "+
+			return fmt.Errorf("%w: the box's docker engine (%s) cannot be reached, so kiln cannot "+
 				"rule out a container a run left there; start it, or check what removed its socket: %w",
-				ports.ErrContainerRunning, g.Host, err)
+				ports.ErrContainerRunning, g.Engine.Host, err)
 		}
-		return fmt.Errorf("%w: kiln cannot list the running containers to rule one out: %w", ports.ErrContainerRunning, err)
+		return fmt.Errorf("%w: kiln cannot list the containers to rule one out: %w", ports.ErrContainerRunning, err)
 	}
-	var watched []string
 	if g.Paths != nil {
-		watched = slices.Clone(g.Paths())
+		k.watched = slices.Clone(g.Paths())
 	}
-	watched = append(watched, repoDir)
+	k.watched = append(k.watched, repoDir)
+	k.sockets = engineSockets(g.Engine.Host)
 	var found []string
 	for id := range strings.FieldsSeq(res.Stdout) {
-		c, gone, err := g.inspect(ctx, id)
+		c, gone, err := k.inspect(id)
 		if gone {
 			continue
 		}
 		if err != nil {
+			return fmt.Errorf("%w: kiln cannot read container %s to rule it out: %w", ports.ErrContainerRunning, id, err)
+		}
+		if !c.live() {
+			continue
+		}
+		reach, err := k.reaching(c)
+		if err != nil {
 			return fmt.Errorf("%w: kiln cannot read container %s's mounts to rule it out: %w", ports.ErrContainerRunning, id, err)
 		}
-		found = append(found, c.reaching(watched)...)
+		found = append(found, reach...)
 	}
 	if len(found) > 0 {
 		return fmt.Errorf("%w: %s. A run without secrets can start a container detached on the box's "+
@@ -116,10 +177,58 @@ func (g *Guard) Clean(ctx context.Context, repoDir string) error {
 	return nil
 }
 
-// inspect reads one container. gone is true when it stopped and was removed
-// since the listing.
-func (g *Guard) inspect(ctx context.Context, id string) (c container, gone bool, err error) {
-	res, err := g.Runner.Run(ctx, execx.Cmd{Name: "docker", Args: []string{"inspect", "--type", "container", id}})
+// environ is the docker CLI's environment for one check: the box's, with
+// what selects an engine replaced by the pinned engine and cfg.
+func (g *Guard) environ(cfg string) []string {
+	base := os.Environ
+	if g.Environ != nil {
+		base = g.Environ
+	}
+	var env []string
+	for _, kv := range base() {
+		key, _, _ := strings.Cut(kv, "=")
+		switch key {
+		case "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG":
+			continue
+		}
+		env = append(env, kv)
+	}
+	env = append(env, "DOCKER_CONFIG="+cfg)
+	if g.Engine.Host != "" {
+		env = append(env, "DOCKER_HOST="+g.Engine.Host)
+	}
+	return env
+}
+
+// engineSockets are where an engine's socket is found: the pinned
+// endpoint's, and the paths the engine's VM (colima, Lima, Docker Desktop)
+// or a Linux host serve it at.
+func engineSockets(host string) []string {
+	out := []string{"/var/run/docker.sock", "/run/docker.sock"}
+	if p, ok := strings.CutPrefix(host, "unix://"); ok && p != "" {
+		out = append(out, p)
+	}
+	return out
+}
+
+// check is one Clean: the engine's answers, read once.
+type check struct {
+	g       *Guard
+	ctx     context.Context
+	env     []string
+	watched []string
+	sockets []string
+	volumes map[string]volume
+}
+
+func (k *check) docker(args ...string) (execx.Result, error) {
+	return k.g.Runner.Run(k.ctx, execx.Cmd{Name: "docker", Args: args, Env: k.env})
+}
+
+// inspect reads one container. gone is true when it was removed since the
+// listing.
+func (k *check) inspect(id string) (c container, gone bool, err error) {
+	res, err := k.docker("inspect", "--type", "container", id)
 	if err != nil {
 		var exit *execx.ExitError
 		if errors.As(err, &exit) && strings.Contains(strings.ToLower(exit.Stderr), "no such container") {
@@ -137,27 +246,120 @@ func (g *Guard) inspect(ctx context.Context, id string) (c container, gone bool,
 	return all[0], false, nil
 }
 
-// reaching describes each writable mount of c that reaches a watched path:
-// the path itself, a directory above it, or one inside it.
-func (c container) reaching(watched []string) []string {
-	var out []string
+// volume is where a local volume made with o=bind lands on the engine's
+// host: device, read-only when its options say ro.
+type volume struct {
+	device string
+	ro     bool
+}
+
+// volume reads a named volume of the local driver, once per check.
+func (k *check) volume(name string) (volume, error) {
+	if v, ok := k.volumes[name]; ok {
+		return v, nil
+	}
+	res, err := k.docker("volume", "inspect", name)
+	if err != nil {
+		return volume{}, err
+	}
+	var all []struct {
+		Options map[string]string `json:"Options"`
+	}
+	if err := json.Unmarshal([]byte(res.Stdout), &all); err != nil {
+		return volume{}, err
+	}
+	if len(all) != 1 {
+		return volume{}, fmt.Errorf("docker volume inspect returned %d volumes for one name", len(all))
+	}
+	var v volume
+	var bind bool
+	for o := range strings.SplitSeq(all[0].Options["o"], ",") {
+		switch strings.TrimSpace(o) {
+		case "bind", "rbind":
+			bind = true
+		case "ro":
+			v.ro = true
+		}
+	}
+	if bind {
+		v.device = all[0].Options["device"]
+	}
+	k.volumes[name] = v
+	return v, nil
+}
+
+// reaching describes how c reaches the host past its own filesystem: run
+// privileged or in the host's pid namespace, with capabilities or devices
+// added, with the engine's socket mounted (read-only too: connect(2) needs
+// no write), or with a watched path mounted writable, directly or through
+// a bind-backed volume.
+func (k *check) reaching(c container) ([]string, error) {
 	name := strings.TrimPrefix(c.Name, "/")
 	if name == "" {
 		name = c.ID
 	}
+	who := fmt.Sprintf("container %s (%s)", name, short(c.ID))
+	var out []string
+	h := c.HostConfig
+	if h.Privileged {
+		out = append(out, who+" runs privileged")
+	}
+	if h.PidMode == "host" {
+		out = append(out, who+" shares the host's pid namespace")
+	}
+	if len(h.CapAdd) > 0 {
+		out = append(out, fmt.Sprintf("%s adds capabilities %s", who, strings.Join(h.CapAdd, ",")))
+	}
+	if len(h.Devices) > 0 {
+		var devs []string
+		for _, d := range h.Devices {
+			devs = append(devs, d.PathOnHost)
+		}
+		out = append(out, fmt.Sprintf("%s maps devices %s", who, strings.Join(devs, ",")))
+	}
 	for _, m := range c.Mounts {
-		if !m.RW || m.Source == "" {
+		src, rw, what := m.Source, m.RW, m.Source
+		if m.Type == "volume" && m.Name != "" && (m.Driver == "local" || m.Driver == "") {
+			v, err := k.volume(m.Name)
+			if err != nil {
+				return nil, fmt.Errorf("volume %s: %w", m.Name, err)
+			}
+			if v.device != "" {
+				src, rw, what = v.device, rw && !v.ro, fmt.Sprintf("volume %s (bound to %s)", m.Name, v.device)
+			}
+		}
+		if src == "" {
 			continue
 		}
-		for _, w := range watched {
-			if overlaps(m.Source, w) {
-				out = append(out, fmt.Sprintf("container %s (%s) mounts %s writable at %s, which reaches %s",
-					name, short(c.ID), m.Source, m.Destination, w))
+		if sock := k.socketUnder(src); sock != "" {
+			out = append(out, fmt.Sprintf("%s mounts %s at %s, which holds the engine's socket %s", who, what, m.Destination, sock))
+			continue
+		}
+		if !rw {
+			continue
+		}
+		for _, w := range k.watched {
+			if overlaps(src, w) {
+				out = append(out, fmt.Sprintf("%s mounts %s writable at %s, which reaches %s", who, what, m.Destination, w))
 				break
 			}
 		}
 	}
-	return out
+	return out, nil
+}
+
+// socketUnder is the engine socket src is or holds, or "".
+func (k *check) socketUnder(src string) string {
+	for _, sock := range k.sockets {
+		for _, x := range forms(sock) {
+			for _, y := range forms(src) {
+				if within(x, y) {
+					return sock
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // overlaps reports whether one of a and b contains the other, compared as
