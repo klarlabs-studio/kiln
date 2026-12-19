@@ -74,7 +74,11 @@ func TestTreeProofsWithARealWarden(t *testing.T) {
 	if !got.Skip() || got.ProvenCommit != head {
 		t.Fatalf("the merge of a proven head was not covered: %+v", got)
 	}
-	assertPinned(t, box.Git("notes", "--ref", "warden", "list", head), head, tree.takes(t.Context(), "note-object"),
+	help, err := tree.verifyHelp(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertPinned(t, box.Git("notes", "--ref", "warden", "list", head), head, help, "tree",
 		func(note string) ports.ProvenanceResult {
 			return tree.Verify(t.Context(), box.Dir, merged, runner, nil, note)
 		})
@@ -130,8 +134,15 @@ func TestTreeProofsWithARealWarden(t *testing.T) {
 // (kiln#239) against a real warden. One that takes --note-object lends the
 // proof from that object and names it back, and lends nothing from another
 // object (the proven commit itself). One that does not lends nothing at all.
-func assertPinned(t *testing.T, note, proven string, takesPin bool, verify func(note string) ports.ProvenanceResult) {
+//
+// A warden whose help defines -note-object must be read as taking it for
+// key: otherwise this would check only the path that lends nothing.
+func assertPinned(t *testing.T, note, proven, help, key string, verify func(note string) ports.ProvenanceResult) {
 	t.Helper()
+	takesPin := serves(help, "note-object", key)
+	if hasFlag(help, "note-object") && !takesPin {
+		t.Errorf("warden defines -note-object, and kiln does not read it as serving the %s key:\n%s", key, flagUsage(help, "note-object"))
+	}
 	got := verify(note)
 	if !takesPin {
 		if got.Skip() || !strings.Contains(got.Reason, "--note-object") {

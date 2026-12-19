@@ -75,7 +75,7 @@ func TestMergeResultProofsWithARealWarden(t *testing.T) {
 		t.Fatalf("the update-branch commit was not covered by the merge result: %+v", got)
 	}
 	help, _ := eq.supported(t.Context())
-	assertPinned(t, box.Git("notes", "--ref", "warden", "list", mPrime), mPrime, hasFlag(help, "note-object"),
+	assertPinned(t, box.Git("notes", "--ref", "warden", "list", mPrime), mPrime, help, "equivalent",
 		func(note string) ports.ProvenanceResult { return eq.Verify(t.Context(), box.Dir, m, nil, note) })
 	if why := eq.SameMerge(t.Context(), box.Dir, m, mPrime, "origin", "main"); why != "" {
 		t.Errorf("kiln's own check refused the same merge: %s", why)
