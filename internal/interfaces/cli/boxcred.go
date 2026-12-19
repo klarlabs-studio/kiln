@@ -31,7 +31,9 @@ func (a *agent) setUpPush(ctx context.Context, io IO) error {
 	}
 	guard := a.guard
 	if guard == nil {
-		guard = gitguard.New()
+		// The records the box will read: its own KILN_GITGUARD_DIR, carried
+		// from this shell into its unit, or the default.
+		guard = &gitguard.Guard{StateDir: a.env["KILN_GITGUARD_DIR"]}
 	}
 	// The move is kiln's own write to the clone's config, which the git
 	// guard's baseline takes in, or every later trusted run would refuse

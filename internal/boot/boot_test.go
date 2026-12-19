@@ -41,6 +41,9 @@ func env(t *testing.T) envconfig.Env {
 		// boxes a live box's: what an untrusted run recorded there would
 		// fail these tests, or pass them for the wrong reason.
 		ToolGuardDir: t.TempDir(),
+		// And every git guard record (#141), which since #237 outlive their
+		// run; a test's must not reach a live box either (#263).
+		GitGuardDir: t.TempDir(),
 	}
 }
 
@@ -68,6 +71,28 @@ func TestBuildOnARepositoryWithAPipeline(t *testing.T) {
 	}
 	if deps.Engine == nil || deps.Store == nil || deps.Checks == nil {
 		t.Errorf("graph incomplete: %+v", deps)
+	}
+}
+
+// #263: the git guard keeps its records where the box's settings say, as
+// the tool guard does. With the default, kilnd's tests wrote theirs into the
+// cache of the user running the suite, which every live box of that user
+// reads before each trusted run.
+func TestTheGitGuardKeepsItsRecordsWhereTheSettingsSay(t *testing.T) {
+	repo := gittest.New(t)
+	repo.Commit("first", "app.txt", "one\n")
+	e := env(t)
+	deps := build(t, repo.Dir, e)
+
+	w, err := deps.Engine.GitGuard.Watch(t.Context(), repo.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	if records, _ := filepath.Glob(filepath.Join(e.GitGuardDir, "*.json")); len(records) != 1 {
+		t.Errorf("records in %s: %v, want the watch's one", e.GitGuardDir, records)
 	}
 }
 

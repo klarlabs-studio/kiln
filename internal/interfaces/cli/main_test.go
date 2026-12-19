@@ -43,6 +43,10 @@ func TestMain(m *testing.M) {
 	if err := os.Setenv("KILN_TOOLGUARD_DIR", filepath.Join(dir, "toolguard")); err != nil {
 		panic(err)
 	}
+	// The git guard's too (#263): every box of the user reads them all.
+	if err := os.Setenv("KILN_GITGUARD_DIR", filepath.Join(dir, "gitguard")); err != nil {
+		panic(err)
+	}
 	// Nor the keychain of the user running the suite: kiln runs
 	// /usr/bin/security by absolute path, so PATH cannot stand a script in for
 	// it. Every test that wants one uses withStubKeychain.

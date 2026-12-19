@@ -270,8 +270,9 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		Worktrees:    &worktree.Trees{Runner: runner, Filters: deps.Checkout},
 		// A run without secrets is watched for git configuration it plants
 		// in the shared clone or the user's config; a trusted run refuses
-		// to start on any it left (#141).
-		GitGuard: gitguard.New(),
+		// to start on any it left (#141). Its records are where the box's
+		// settings say (KILN_GITGUARD_DIR), so a test's are its own (#263).
+		GitGuard: &gitguard.Guard{StateDir: env.GitGuardDir},
 		// What such a run leaves running outside its process group is
 		// stopped before the guards compare (#237): on a macOS box with its
 		// own user. A box as the operator says it cannot; Linux has Landlock.

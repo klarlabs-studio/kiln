@@ -62,15 +62,11 @@ func (g *Guard) Watch(ctx context.Context, repoDir string) (ports.GitWatch, erro
 	if err != nil {
 		return nil, err
 	}
-	raw, err := json.Marshal(snap)
-	if err != nil {
+	// Replaced whole, never rewritten in place: every box of the user reads
+	// every record before a trusted run, and one caught half-written would
+	// refuse that run (#263).
+	if err := save(record, snap); err != nil {
 		return nil, err
-	}
-	if err := os.MkdirAll(filepath.Dir(record), 0o700); err != nil {
-		return nil, fmt.Errorf("gitguard: %w", err)
-	}
-	if err := os.WriteFile(record, raw, 0o600); err != nil {
-		return nil, fmt.Errorf("gitguard: %w", err)
 	}
 	return &watch{snap: snap, record: record}, nil
 }
@@ -97,9 +93,12 @@ func (g *Guard) Clean(_ context.Context, repoDir string) error {
 	}
 	shared := watched("")
 	for _, record := range records {
-		pending, err := load(record)
+		pending, err := g.pending(record)
 		if err != nil {
 			return err
+		}
+		if pending == nil {
+			continue
 		}
 		if record != own {
 			for path := range pending {
@@ -193,7 +192,20 @@ func save(record string, snap snapshot) error {
 	if err := os.MkdirAll(filepath.Dir(record), 0o700); err != nil {
 		return fmt.Errorf("gitguard: %w", err)
 	}
-	return replace(record, func(tmp string) error { return os.WriteFile(tmp, raw, 0o600) })
+	if err := replace(record, func(tmp string) error { return os.WriteFile(tmp, raw, 0o600) }); err != nil {
+		return fmt.Errorf("gitguard: %w", err)
+	}
+	return nil
+}
+
+// pending is the record at path, or nil when it is gone: another box's
+// listing can name a record its operator deletes before it is read (#263).
+func (g *Guard) pending(record string) (snapshot, error) {
+	s, err := load(record)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	return s, err
 }
 
 func load(record string) (snapshot, error) {
