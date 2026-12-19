@@ -119,7 +119,7 @@ func TestAStoppedContainerThatCanRestartCounts(t *testing.T) {
 	})
 }
 
-// The guard asks the engine pinned at boot, through a docker configuration
+// The guard asks the engine the unit pins, through a docker configuration
 // of its own: a run can rewrite ~/.docker/config.json's currentContext, or
 // the unit's environment names a context, and neither moves the check to
 // an engine with nothing on it (#268 review).

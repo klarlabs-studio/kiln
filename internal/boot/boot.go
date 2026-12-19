@@ -166,10 +166,10 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 	if err := tools.Verify(ctx); err != nil {
 		return nil, err
 	}
-	// The docker engine a run can reach, pinned now, with the tools just
-	// verified and before any run of this kiln: a run can switch the
-	// current context, and the container guard must not follow (#262).
-	dockerEngine := containerguard.Pin(ctx, runner, os.Getenv)
+	// The docker engine a run can reach: the one kiln box install pinned in
+	// the unit, never the current context, which a run can switch before
+	// it forces a restart (#262).
+	dockerEngine := containerguard.Pinned(os.Getenv)
 	if !worktree.IsRepo(ctx, runner, dir) {
 		return nil, fmt.Errorf("boot: %s is not a git repository — kiln builds commits, so it needs one", dir)
 	}

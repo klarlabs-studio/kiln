@@ -30,7 +30,7 @@ func TestARealDetachedContainerOnTheCloneRefusesATrustedStart(t *testing.T) {
 		t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", id).Run() })
 		return id
 	}
-	g := &Guard{Runner: execx.NewSystem(), Engine: Pin(t.Context(), execx.NewSystem(), os.Getenv)}
+	g := &Guard{Runner: execx.NewSystem(), Engine: installed(t)}
 
 	ro := start(":ro")
 	if err := g.Clean(t.Context(), repo); err != nil {
@@ -55,7 +55,7 @@ func TestARealDetachedContainerOnTheCloneRefusesATrustedStart(t *testing.T) {
 // The review's proof, against a real engine (opt-in, as above): a run that
 // switches the current context to an engine with nothing on it, by
 // DOCKER_CONTEXT or a config.json of its own, does not move the check off
-// the engine pinned at boot. A privileged container, and a stopped one the
+// the engine the unit pins. A privileged container, and a stopped one the
 // engine restarts, refuse too.
 func TestARealEngineCheckDoesNotFollowASwitchedContext(t *testing.T) {
 	if os.Getenv("KILN_DOCKER_TESTS") != "1" {
@@ -72,10 +72,7 @@ func TestARealEngineCheckDoesNotFollowASwitchedContext(t *testing.T) {
 		t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", id).Run() })
 		return id
 	}
-	engine := Pin(t.Context(), execx.NewSystem(), os.Getenv)
-	if engine.Unresolved != "" || engine.Host == "" {
-		t.Fatalf("Pin = %+v", engine)
-	}
+	engine := installed(t)
 
 	// The run's switch: a context on a socket with no engine, current in
 	// a docker configuration it wrote, and named in the environment.
@@ -115,4 +112,21 @@ func TestARealEngineCheckDoesNotFollowASwitchedContext(t *testing.T) {
 	if err := g.Clean(t.Context(), repo); err != nil {
 		t.Errorf("after the containers are gone: %v", err)
 	}
+}
+
+// installed is the engine kiln box install would pin on this machine, as
+// boot reads it from the unit.
+func installed(t *testing.T) Engine {
+	t.Helper()
+	host, err := Resolve(t.Context(), execx.NewSystem(), os.Getenv)
+	if err != nil || host == "" {
+		t.Fatalf("Resolve = %q, %v", host, err)
+	}
+	e := Pinned(func(k string) string {
+		return map[string]string{"DOCKER_HOST": host, RecordVar: host, tickVar: "5m"}[k]
+	})
+	if e.Unresolved != "" {
+		t.Fatalf("Pinned = %+v", e)
+	}
+	return e
 }

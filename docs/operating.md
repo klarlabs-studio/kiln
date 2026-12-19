@@ -435,7 +435,10 @@ Three things the installer handles that are easy to get wrong on your own:
   installer copies kiln's own settings from the installing shell —
   `KILN_COSIGN_KEY`, `KILN_COSIGN_SIGNING_CONFIG`/`_TRUSTED_ROOT`,
   `KILN_TRUSTED_KEYS`, the GitHub App id and key file, the limits, and
-  `DOCKER_HOST`/`DOCKER_CONTEXT` — and prints their names. Without them the box
+  `DOCKER_HOST` — and prints their names. The docker engine is resolved
+  once, here (`DOCKER_HOST`, else the current context's endpoint), and
+  written into the unit as `DOCKER_HOST` and `KILN_DOCKER_ENGINE`; the box
+  never reads a docker context when it starts (#262). Without them the box
   signs keyless, which on a machine with no OIDC identity is a browser prompt
   nobody answers. Tokens and a non-empty `COSIGN_PASSWORD` are never copied:
   the unit is plain text. Change a setting by exporting it and installing
@@ -713,9 +716,11 @@ What changes for the box:
 - **Docker**: not your Docker Desktop, which can mount your home into a
   container as you. Start an engine as the box user (colima, or Lima) and
   set `DOCKER_HOST`; install drops a `DOCKER_HOST` that points into your home
-  and says so. The box pins that engine when it starts, and trusted runs
-  wait while it cannot be reached or a container on it can write what they
-  read ([isolation](isolation.md), #262).
+  and says so. Install pins that engine in the unit (`DOCKER_HOST` and
+  `KILN_DOCKER_ENGINE`; without `DOCKER_HOST`, the default socket, or none
+  with `--without-docker`), and trusted runs wait while it cannot be
+  reached or a container on it can write what they read
+  ([isolation](isolation.md), #262).
 - **Tools**: `PATH` entries in your home (`~/go/bin`, `~/.cargo/bin`) are
   dropped. Install what is there system-wide. The kiln binary must be outside
   your home. `/opt/homebrew/bin` stays in its `PATH` and you can write it:

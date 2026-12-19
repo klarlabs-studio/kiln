@@ -17,9 +17,10 @@
 // colima and Lima reaches /Users through the VM. A stopped container the
 // engine restarts counts as running.
 //
-// The engine asked is the one pinned at boot (Pin), through a docker
-// configuration of kiln's own: the box user's config.json, which a run can
-// rewrite, never chooses it.
+// The engine asked is the one `kiln box install` pinned into the unit
+// (Resolve, then Pinned at boot), through a docker configuration of kiln's
+// own: the box user's config.json, which a run can rewrite, never chooses
+// it.
 package containerguard
 
 import (
@@ -50,7 +51,7 @@ type Guard struct {
 	// git configuration, the directories on PATH, kiln's records. Asked at
 	// every check: an include can name another file since.
 	Paths func() []string
-	// Engine is the engine pinned at boot (Pin).
+	// Engine is the engine the unit pins (Pinned).
 	Engine Engine
 	// Environ is the environment the docker CLI starts from, before the
 	// check replaces what selects an engine. Nil means os.Environ.

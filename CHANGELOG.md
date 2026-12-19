@@ -115,15 +115,19 @@ All notable changes to kiln are documented here. The format follows
   Lima the engine's VM mounts `/Users`. Read-only mounts and plain volumes
   do not count, and containers are never judged by when they started, so
   another box's trusted build on the same engine is not a reason to wait.
-  The engine is pinned when kiln starts (`DOCKER_HOST`, or the current
-  context's endpoint), and the check asks it alone, through a docker
-  configuration of kiln's own, so a run that switches the context in
-  `~/.docker` does not move it. An engine the box chose (`DOCKER_HOST`, or
-  a context other than `default`, such as Docker Desktop's or colima's)
-  that cannot be reached refuses, since a run can unlink its socket; only
-  the default endpoint being down, or no docker CLI, has nothing to wait
-  for. A context kiln cannot read when it starts, and any other answer it
-  cannot read, refuse. A container mounting your home directory writable
+  `kiln box install` pins the engine (`DOCKER_HOST`, or the installing
+  shell's current context's endpoint) into the unit as `DOCKER_HOST` and
+  `KILN_DOCKER_ENGINE`; boot takes only that and never reads a docker
+  context, so a run that switches the context in `~/.docker` and forces a
+  restart does not move the check, which asks that engine alone through a
+  docker configuration of kiln's own. A `DOCKER_HOST` that differs from the
+  record refuses. **Install every box again**: a unit without the record
+  refuses trusted runs. An engine the box chose (anything but the default
+  socket, such as Docker Desktop's or colima's) that cannot be reached
+  refuses, since a run can unlink its socket; only the default endpoint
+  being down, or a box installed without a docker CLI, has nothing to wait
+  for. A context `kiln box install` cannot read refuses the install, and
+  any other answer kiln cannot read refuses the run. A container mounting your home directory writable
   (a dev container) now holds a box running as you until it stops, and a
   box on Docker Desktop waits while Docker Desktop is not running.
 

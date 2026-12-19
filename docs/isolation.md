@@ -245,21 +245,30 @@ audit session. The uid is the boundary. **Residuals, decided:**
   or devices added, or with the engine's socket mounted, read-only too (on
   colima and Lima the engine's VM mounts `/Users`) (`containerguard`,
   #262): it names the container, and starts once it is gone. The engine is
-  pinned when kiln starts: `DOCKER_HOST`, or the current context's endpoint
-  then. The check asks that engine alone, with a docker configuration of
-  kiln's own, so a run that switches the current context in `~/.docker`
-  does not move it. An engine the box chose (`DOCKER_HOST`, or any context
-  but `default`) refuses while it cannot be reached, since a run can unlink
-  its socket and leave its containers running; only the default endpoint
-  being down, or no docker CLI, means no container. A context kiln cannot
-  read when it starts, and any other answer it cannot read, refuse. Not
-  covered: what such a container wrote before it exited, beyond a watched
-  git file or `PATH` (the guards' kept hashes); one that rewrote a watched
-  file and its record together; a volume of another driver; a context a
-  run switched before kiln restarted, which the next start pins; a run that
-  starts an engine of its own; and, on a shared uid, a process that
-  replaces the pinned engine's socket (a run's leftover is swept first on a
-  box with its own user, #237). Follow-up: #262.
+  pinned by `kiln box install`: `DOCKER_HOST`, or the installing shell's
+  current context's endpoint, written into the unit as `DOCKER_HOST` and
+  recorded as `KILN_DOCKER_ENGINE` (root's unit for a `--user` box). Boot
+  takes only the unit's and never reads a docker context: a run can switch
+  `currentContext` in `~/.docker` (or remove it) and force a restart, and
+  a re-pin would land on a default socket that, on a colima Mac, does not
+  exist and would read as no engine. A `DOCKER_HOST` other than the
+  recorded one refuses, and so does a box unit installed before the record
+  (install it again). The check asks that engine alone, with a docker
+  configuration of kiln's own. An engine the box chose (anything but the
+  default socket) refuses while it cannot be reached, since a run can
+  unlink its socket and leave its containers running; only the default
+  endpoint being down, or a box installed without a docker CLI, means no
+  container. Any other answer kiln cannot read refuses. Not covered: what
+  such a container wrote before it exited, beyond a watched git file or
+  `PATH` (the guards' kept hashes); one that rewrote a watched file and its
+  record together; volumes of a driver other than `local` or a volume
+  plugin (sshfs, for example), and containers of runtimes the docker CLI
+  does not list (containerd's own namespaces, nerdctl, k3s); a run that
+  starts an engine of its own; on a box running as the operator, a run that
+  rewrites the box's own unit, which the operator's uid can write (the
+  known same-uid gap); and, on a shared uid, a process that replaces the
+  pinned engine's socket (a run's leftover is swept first on a box with its
+  own user, #237). Follow-up: #262.
 - **One uid for several boxes.** Boxes of the same user (`_kiln`) share the
   uid, so a sweep after one box's untrusted run stops a detached helper
   another box's trusted run started meanwhile (a build daemon), and that
