@@ -293,6 +293,19 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **A trusted run no longer fails because another box was writing its git
+  guard record (#263).** Every box of a user reads every git guard record
+  before a trusted run, and an unreadable one refuses the run. The record
+  was rewritten in place when a run without secrets started, so a trusted
+  run on another box that read it mid-write failed with "unexpected end of
+  JSON input": about 3% of checks in a tight loop, more under load. Records
+  are now replaced whole (written beside, then renamed), and one deleted
+  between the listing and the read is skipped. `KILN_GITGUARD_DIR` moves
+  the records, as `KILN_TOOLGUARD_DIR` does the tool guard's. kilnd's tests
+  now keep theirs in their own directory: before, they wrote them into the
+  cache of the user running the suite, which every live box of that user
+  reads, and failed at random under load (`TestAWebhookBuildIsBoundedByItsBuildBudget`).
+
 - **A substituted object in the clone no longer reaches a build (#241).**
   git does not check an object's hash when it reads it, and an untrusted run
   on macOS can write the clone's objects: a planted loose file, or a pack

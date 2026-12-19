@@ -58,6 +58,10 @@ func newServerAt(t *testing.T, repo *gittest.Repo) *Server {
 	env.GoCache = ""
 	// The tool guard's records outlive a run (#167); never in the real cache.
 	env.ToolGuardDir = t.TempDir()
+	// Nor the git guard's (#263): its records outlive a run too, every box
+	// of the user reads them all before a trusted run, and the suite's
+	// untrusted runs wrote theirs where live boxes read them.
+	env.GitGuardDir = t.TempDir()
 	// Nor the machine's build line (#196): each server waits in its own.
 	env.SlotDir = t.TempDir()
 	// readyz reports 503 when the gate is missing, which is correct behaviour

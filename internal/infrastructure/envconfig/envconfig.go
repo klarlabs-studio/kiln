@@ -215,6 +215,11 @@ type Env struct {
 	// Every box of one user must see the same directory: a fork on one
 	// plants for all of them (#167).
 	ToolGuardDir string
+	// GitGuardDir is where the git guard keeps its records
+	// (KILN_GITGUARD_DIR). Empty selects <user cache dir>/kiln/gitguard.
+	// Every box of one user must see the same directory: they share the
+	// user's global git configuration (#141); a test sets its own (#263).
+	GitGuardDir string
 	// ToolGuardVendorTeams are the Developer ID team IDs whose signed
 	// self-updates the tool guard lets through on macOS
 	// (KILN_TOOLGUARD_VENDOR_TEAMS, separated by commas or spaces), as the
@@ -285,6 +290,7 @@ func Load() Env {
 		TickEvery:            duration(os.Getenv("KILN_TICK_EVERY"), 0),
 		SlotDir:              strings.TrimSpace(os.Getenv("KILN_SLOT_DIR")),
 		ToolGuardDir:         strings.TrimSpace(os.Getenv("KILN_TOOLGUARD_DIR")),
+		GitGuardDir:          strings.TrimSpace(os.Getenv("KILN_GITGUARD_DIR")),
 		ToolGuardVendorTeams: strings.TrimSpace(os.Getenv("KILN_TOOLGUARD_VENDOR_TEAMS")),
 		WardenSigner:         strings.TrimSpace(os.Getenv("KILN_WARDEN_SIGNER")),
 		WardenSSHKey:         strings.TrimSpace(os.Getenv("KILN_WARDEN_SSH_KEY")),
