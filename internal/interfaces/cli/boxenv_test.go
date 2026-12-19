@@ -124,3 +124,17 @@ func TestBoxNeverWritesAnAgeIdentityIntoTheUnit(t *testing.T) {
 		t.Errorf("withheldIdentity = %v, want both variables named", got)
 	}
 }
+
+// Install refuses a relative KILN_GITGUARD_DIR rather than write it into the
+// unit: the box would keep its records under its clone, or refuse to boot
+// (#266).
+func TestBoxRefusesARelativeGitGuardDir(t *testing.T) {
+	t.Setenv("KILN_GITGUARD_DIR", "gitguard")
+	if _, err := newAgent("/srv/app", 30*time.Minute, false); err == nil || !strings.Contains(err.Error(), "KILN_GITGUARD_DIR") {
+		t.Errorf("newAgent = %v, want KILN_GITGUARD_DIR refused", err)
+	}
+	t.Setenv("KILN_GITGUARD_DIR", "/var/kiln/gitguard")
+	if _, err := newAgent("/srv/app", 30*time.Minute, false); err != nil {
+		t.Errorf("newAgent with an absolute KILN_GITGUARD_DIR: %v", err)
+	}
+}

@@ -564,6 +564,12 @@ func (g *Guard) record(repoDir string) (string, error) {
 		}
 		dir = filepath.Join(base, "kiln", "gitguard")
 	}
+	// Relative, the records would follow the working directory: a clone an
+	// untrusted run writes, or a different directory for every command
+	// (#266). Refused, so no watch starts and no trusted run either.
+	if !filepath.IsAbs(dir) {
+		return "", fmt.Errorf("gitguard: the state directory %q is not absolute", dir)
+	}
 	abs, err := filepath.Abs(repoDir)
 	if err != nil {
 		return "", err

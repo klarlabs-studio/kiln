@@ -101,6 +101,21 @@ All notable changes to kiln are documented here. The format follows
 
 ### Security
 
+- **The git guard writes nothing through a planted link (#266).** A
+  restore of a watched git file, and the guard's own record, were built in a
+  temporary file that was closed, removed and written again by name, so a
+  link planted at that name (by an untrusted run, in the clone's `.git`) was
+  followed: the clone's config, which can hold a credential, went where the
+  link pointed. Both are now written through the handle of the exclusively
+  created temporary file, given their mode and synced to disk before the
+  rename, and a file swapped in under the temporary name is reported, not
+  taken for kiln's. `KILN_GITGUARD_DIR` must be an absolute path: boot, the
+  guard and `kiln box install` refuse a relative one, which would follow the
+  working directory. `kiln doctor` warns about a unit that sets one, and
+  about boxes of one user whose records are in different directories: those
+  boxes do not see what each other's untrusted runs plant in the user's
+  global git configuration.
+
 - **A lent proof is judged on the note object it lends (#239).** A
   tree-keyed reuse (`KILN_PROOF_KEY=tree`) or a merge-result loan
   (`equivalent`) rests on the proven commit's note object the box holds.
