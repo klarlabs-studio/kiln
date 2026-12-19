@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
+	"go.klarlabs.de/kiln/internal/infrastructure/gitobj"
 )
 
 // exitCommandNotFound is what a POSIX shell exits with when the command it was
@@ -98,9 +99,14 @@ func reportedMissing(stderr, path string) bool {
 
 // neverInHistory reports whether path, relative to dir inside the worktree
 // rooted at root, is absent from the checkout and from every commit before it.
+//
+// The history is read with every object checked against its id (gitobj,
+// #241): the clone is writable by untrusted runs, and a substituted tree
+// that drops the path from an old commit must not excuse its deletion.
 func (t *Runner) neverInHistory(ctx context.Context, root, dir, path string) bool {
 	full := filepath.Join(dir, path)
-	if rel, err := filepath.Rel(root, full); err != nil || !filepath.IsLocal(rel) {
+	rel, err := filepath.Rel(root, full)
+	if err != nil || !filepath.IsLocal(rel) {
 		return false
 	}
 	if _, err := os.Lstat(full); !errors.Is(err, os.ErrNotExist) {
@@ -121,9 +127,17 @@ func (t *Runner) neverInHistory(ctx context.Context, root, dir, path string) boo
 		return false
 	}
 
-	touched, err := t.git(ctx, dir, "log", "-1", "--format=%H", "HEAD", "--", path)
-	return err == nil && touched == ""
+	head, err := t.git(ctx, dir, "rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return false
+	}
+	had, err := gitobj.Store{Runner: t.Exec, Dir: dir}.EverHad(ctx, head, filepath.ToSlash(rel), maxHistory)
+	return err == nil && !had
 }
+
+// maxHistory bounds the commits neverInHistory reads: a longer history is
+// doubt, and leaves the ordinary failure in place.
+const maxHistory = 100000
 
 func (t *Runner) git(ctx context.Context, dir string, args ...string) (string, error) {
 	res, err := t.Exec.Run(ctx, execx.Cmd{Name: "git", Args: args, Dir: dir})

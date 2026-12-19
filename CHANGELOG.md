@@ -302,7 +302,22 @@ All notable changes to kiln are documented here. The format follows
   which computes every id from the bytes: a substituted object comes out
   under another id, and the checkout refuses. Every git kiln starts also has
   `core.commitGraph=false` and `core.multiPackIndex=false`, so a planted
-  commit-graph or multi-pack-index cannot name another tree or object.
+  commit-graph or multi-pack-index cannot name another tree or object, and
+  `GIT_NO_LAZY_FETCH=1`, so a promisor remote a run configured is never
+  contacted (and its `uploadpack` command never run) for an object a run
+  deleted.
+  kiln's own reads of the clone that a trusted decision rests on now hash
+  every object themselves (`gitobj`: `git cat-file --batch` supplies the
+  bytes, kiln checks each against its id, from the commit down to the
+  blob): the `.kiln.yaml` that governs a trusted push (ADR 0005/0009), the
+  `.warden.yaml` that decides a republish, the history that excuses a task
+  whose script a commit predates, the merge, parents and first-parent line
+  the equivalent key checks, and a new kiln-side tree check for the tree
+  key (warden compares trees as the clone shows them, so a substituted
+  commit object naming the proven commit's tree would have lent a proof to
+  files no gate judged). Before, an untrusted run could substitute
+  main's unchanged `.kiln.yaml` blob, and the next trusted push ran its
+  `run:` with the box's secrets.
 
 - **A pull request head that keeps failing waits behind fresh work (#203).**
   A head whose runs failed for the box's reasons (a timeout, an

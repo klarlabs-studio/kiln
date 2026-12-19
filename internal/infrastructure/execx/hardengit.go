@@ -44,16 +44,23 @@ var hardenedGitConfig = [][2]string{
 //     GIT_NO_REPLACE_OBJECTS turns it off: a planted graft would change a
 //     trusted run's history (its changelog, the base it diffs against,
 //     whether a commit is on the watched ref).
+//   - GIT_NO_LAZY_FETCH stops a git that misses an object from fetching it
+//     from a promisor remote (#241). A run can make the clone a partial
+//     clone whose remote runs a command of its choosing
+//     (remote.<name>.uploadpack), and delete an object a trusted run
+//     needs: that command would run with the trusted run's environment,
+//     and its objects would be taken unhashed.
 //
 // A caller's own values for these, and GIT_REPLACE_REF_BASE, are dropped.
 var hardenedGitEnv = [][2]string{
 	{"GIT_NO_REPLACE_OBJECTS", "1"},
 	{"GIT_GRAFT_FILE", os.DevNull},
+	{"GIT_NO_LAZY_FETCH", "1"},
 }
 
 // droppedGitEnv are variables HardenGit removes from the caller's
 // environment: hardenedGitEnv's own, and the replace-ref namespace.
-var droppedGitEnv = []string{"GIT_NO_REPLACE_OBJECTS", "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE"}
+var droppedGitEnv = []string{"GIT_NO_REPLACE_OBJECTS", "GIT_GRAFT_FILE", "GIT_NO_LAZY_FETCH", "GIT_REPLACE_REF_BASE"}
 
 // HardenGit returns env with hardenedGitConfig appended to any
 // GIT_CONFIG_COUNT entries it already carries, and hardenedGitEnv set.

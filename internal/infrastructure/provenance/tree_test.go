@@ -10,6 +10,7 @@ import (
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/domain/config"
 	"go.klarlabs.de/kiln/internal/domain/isolation"
+	"go.klarlabs.de/kiln/internal/gittest"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 	"go.klarlabs.de/kiln/internal/infrastructure/runnerid"
 )
@@ -237,5 +238,32 @@ func TestOnlyAFlagLineDefinesAFlag(t *testing.T) {
 		if got := hasFlag(c.usage, "exclude"); got != c.want {
 			t.Errorf("hasFlag(%q) = %v, want %v", c.usage, got, c.want)
 		}
+	}
+}
+
+// #241: kiln's own tree check reads verified commit objects. A commit whose
+// object was substituted with one naming the proven commit's tree is
+// refused, where warden, reading the clone, sees the trees equal.
+func TestSameTreeReadsVerifiedCommits(t *testing.T) {
+	repo := gittest.New(t)
+	proven := repo.Commit("proven", "app.txt", "proven\n")
+	same := repo.Git("commit-tree", repo.Git("rev-parse", proven+"^{tree}"), "-p", proven, "-m", "same tree")
+	other := repo.Commit("other", "app.txt", "other\n")
+	tree := treeWarden(execx.NewFake(), "KEY1")
+	tree.Runner = execx.NewSystem()
+
+	if why := tree.SameTree(t.Context(), repo.Dir, same, proven); why != "" {
+		t.Errorf("the same tree refused: %s", why)
+	}
+	if why := tree.SameTree(t.Context(), repo.Dir, other, proven); why == "" {
+		t.Error("another tree accepted")
+	}
+	lookalike := repo.Git("commit-tree", repo.Git("rev-parse", proven+"^{tree}"), "-p", proven, "-m", "lookalike of other")
+	repo.Substitute(other, lookalike)
+	if got := repo.Git("log", "-1", "--format=%T", other); got != repo.Git("rev-parse", proven+"^{tree}") {
+		t.Fatalf("the plant did not take: %s", got)
+	}
+	if why := tree.SameTree(t.Context(), repo.Dir, other, proven); why == "" {
+		t.Error("a substituted commit passed as the proven commit's tree")
 	}
 }

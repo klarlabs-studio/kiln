@@ -95,3 +95,20 @@ func TestHardenGitTurnsOffReplaceRefsAndGrafts(t *testing.T) {
 		t.Errorf("the rest of the environment was dropped: %v", env)
 	}
 }
+
+// #241: a run can make the clone a partial clone whose promisor remote runs
+// a command of its choosing, and delete an object a trusted run's git
+// needs. Lazy fetching is off for every git kiln starts, whatever the
+// caller's environment says.
+func TestHardenGitTurnsOffLazyFetch(t *testing.T) {
+	env := HardenGit([]string{"PATH=/bin", "GIT_NO_LAZY_FETCH=0"})
+	var got []string
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, "GIT_NO_LAZY_FETCH="); ok {
+			got = append(got, v)
+		}
+	}
+	if len(got) != 1 || got[0] != "1" {
+		t.Errorf("GIT_NO_LAZY_FETCH = %q, want exactly 1", got)
+	}
+}

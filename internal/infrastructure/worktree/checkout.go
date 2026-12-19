@@ -37,11 +37,19 @@ type Warner interface {
 // of them the untrusted runs can write, and a process one left behind can
 // write after the git guard finished (#237). Naming the drivers to switch off
 // cannot work, as any name can be written after it was read. So the files are
-// written by a git that reads none of that configuration: a git directory of
-// kiln's own, private to this checkout, with no global or system
+// written (read-tree) by a git that reads none of that configuration: a git
+// directory of kiln's own, private to this checkout, with no global or system
 // configuration. Only the commit's own .gitattributes apply, and only the
 // drivers kiln writes into that directory's configuration run: none, or the
 // pinned git-lfs.
+//
+// The two gits that read the clone's objects for that directory (rev-list
+// and pack-objects, in verifiedObjects) do read the clone's own
+// configuration: they run with --git-dir on it. Neither runs a filter, and
+// hooks, fsmonitor, replace refs, grafts and the caches are off for every
+// git kiln starts (execx). Lazy fetching is off too (GIT_NO_LAZY_FETCH): a
+// run can make the clone a partial clone whose promisor remote runs a
+// command of its choosing, and delete an object the checkout needs.
 //
 // Its objects are not the clone's either (#241). git does not check an
 // object's hash when it reads one, and an untrusted run can write the
@@ -135,7 +143,8 @@ func (f Filters) config() [][2]string {
 
 // checkoutEnv is the environment of the checkout's git: the parent's, with
 // no git location or configuration of its own, no global or system
-// configuration, no prompt, and the worktree's index.
+// configuration, no prompt, no lazy fetch of a missing object from a
+// promisor remote, and the worktree's index.
 func checkoutEnv(index string) []string {
 	var env []string
 	for _, kv := range os.Environ() {
@@ -151,6 +160,7 @@ func checkoutEnv(index string) []string {
 		"GIT_CONFIG_GLOBAL="+os.DevNull,
 		"GIT_ATTR_NOSYSTEM=1",
 		"GIT_TERMINAL_PROMPT=0",
+		"GIT_NO_LAZY_FETCH=1",
 	)
 }
 
