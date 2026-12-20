@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 // boxAccount is what the user database says of a box user: what the install
@@ -33,6 +35,9 @@ var adminGroups = map[string][]string{
 
 // noLoginShells are the shells of an account nobody logs in to.
 var noLoginShells = []string{"/usr/bin/false", "/bin/false", "/usr/sbin/nologin", "/sbin/nologin"}
+
+// boxAccountLookup is the user database's accounts; a test stands in its own.
+var boxAccountLookup = lookupBoxAccount
 
 // lookupBoxAccount reads name's account from this machine's user database,
 // with the same tools the install script uses.
@@ -92,11 +97,17 @@ func homeOwner(home string) int {
 	if home == "" {
 		return -1
 	}
-	uid, err := ownerUID(home)
-	if err != nil {
+	// Lstat: a home that is a symlink is not the user's own, whoever owns
+	// what it points to (review of #289).
+	info, err := os.Lstat(home)
+	if err != nil || info.Mode()&fs.ModeSymlink != 0 {
 		return -1
 	}
-	return uid
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return -1
+	}
+	return int(st.Uid)
 }
 
 // notDedicated says why the account of uid is not a box user of its own, or
@@ -126,25 +137,34 @@ func containsString(list []string, s string) bool {
 }
 
 // otherServices are the units in dirs, other than kiln's boxes, that run as
-// user: a box user that runs another service shares a uid with it.
-func otherServices(dirs []string, user string) []string {
+// user: a box user that runs another service shares a uid with it. A unit
+// directory or unit it cannot read is an error, never taken as none (review
+// of #289).
+func otherServices(dirs []string, user string) ([]string, error) {
 	var found []string
 	for _, dir := range dirs {
 		entries, err := os.ReadDir(dir)
-		if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
 			continue
+		}
+		if err != nil {
+			return nil, err
 		}
 		for _, e := range entries {
 			n := e.Name()
 			if strings.HasPrefix(n, boxLabelPrefix) || (!strings.HasSuffix(n, ".plist") && !strings.HasSuffix(n, ".service")) {
 				continue
 			}
-			if runAs, err := unitUser(filepath.Join(dir, n)); err == nil && runAs == user {
+			runAs, err := unitUser(filepath.Join(dir, n))
+			if err != nil {
+				return nil, err
+			}
+			if runAs == user {
 				found = append(found, strings.TrimSuffix(strings.TrimSuffix(n, ".plist"), ".service"))
 			}
 		}
 	}
-	return found
+	return found, nil
 }
 
 // unitUserIn reads the user a unit's raw content names; "" for root.

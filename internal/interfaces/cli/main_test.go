@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -60,6 +61,12 @@ func TestMain(m *testing.M) {
 	}
 	boxSystemUnitDirs = []string{filepath.Join(dir, "system-units")}
 	boxUsersDir = filepath.Join(dir, "users")
+	// Nor the machine's user database (review of #289): a test that needs
+	// users names its own.
+	boxUserUID = func(string) (int, error) { return 0, errors.New("no user database in tests") }
+	boxAccountLookup = func(string) func(string) (boxAccount, error) {
+		return func(string) (boxAccount, error) { return boxAccount{}, errors.New("no user database in tests") }
+	}
 	code := m.Run()
 	_ = os.RemoveAll(dir)
 	os.Exit(code)
