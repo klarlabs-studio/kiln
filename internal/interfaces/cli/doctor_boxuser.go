@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"errors"
+	"fmt"
 	"html"
 	"os"
 	"os/user"
@@ -233,13 +234,13 @@ func (r *doctorReport) checkBoxUsers(h boxHost) {
 		}
 		r.warn("box %s: runs as you (%s), so every run it starts, a fork's included, has your HOME "+
 			"and can read ~/.kube, ~/.aws, ~/.ssh and your keychain%s — move it to its own user: "+
-			"kiln box install --user _kiln --dir %s (ADR 0015)", boxUnitName(unit), h.user, leftovers, dir)
+			"%s --dir %s (ADR 0015, 0017)", boxUnitName(unit), h.user, leftovers, ownUserFix(boxUnitName(unit)), dir)
 	}
 	asBoxUser := false
 	for _, unit := range daemons {
 		name, runAs := boxUnitName(unit), unitUser(unit)
 		if runAs == "" || runAs == "root" {
-			r.warn("box %s: its system unit %s runs it as root — reinstall it with kiln box install --user _kiln", name, unit)
+			r.warn("box %s: its system unit %s runs it as root — reinstall it with %s", name, unit, ownUserFix(name))
 			continue
 		}
 		uid, err := h.lookupUID(runAs)
@@ -248,11 +249,11 @@ func (r *doctorReport) checkBoxUsers(h boxHost) {
 			r.note("box %s: runs as %s, which this machine's user database does not know (%v)", name, runAs, err)
 			continue
 		case uid == 0:
-			r.warn("box %s: runs as %s, which is uid 0 (root) — reinstall it with kiln box install --user _kiln", name, runAs)
+			r.warn("box %s: runs as %s, which is uid 0 (root) — reinstall it with %s", name, runAs, ownUserFix(name))
 			continue
 		case uid >= firstLoginUID(h.goos):
 			r.warn("box %s: runs as %s (uid %d), a login account, not a dedicated box user: its untrusted "+
-				"runs share that account's HOME and keychain — kiln box install --user _kiln", name, runAs, uid)
+				"runs share that account's HOME and keychain — %s", name, runAs, uid, ownUserFix(name))
 			continue
 		}
 		if runAs == h.user {
@@ -292,4 +293,10 @@ func (r *doctorReport) checkBoxTools(name, runAs string, uid int, unit string, o
 		}
 		r.note("box %s: %s, where %s runs tools from, is owned by uid %d, who can replace them", name, dir, runAs, owner)
 	}
+}
+
+// ownUserFix is the install that moves box name to its own user,
+// _kiln-<box> (ADR 0017): a user per box, never one shared with another.
+func ownUserFix(name string) string {
+	return fmt.Sprintf("kiln box install --user auto (its own user, %s)", ownBoxUser(boxLabelPrefix+name))
 }

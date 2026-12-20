@@ -897,6 +897,15 @@ func TestDoctorWarnsAboutBoxesThatRunAsTheOperator(t *testing.T) {
 	if !strings.Contains(out, "HOME") || !strings.Contains(out, "kiln box install --user") {
 		t.Errorf("doctor should say untrusted runs share the HOME, and name the fix:\n%s", out)
 	}
+	// The fix it names is the box's own user, never a shared one (ADR 0017).
+	for name, line := range map[string]string{
+		"agent": "box agent:", "implicitroot": "box implicitroot:", "namedroot": "box namedroot:", "mine": "box mine:",
+	} {
+		got := lineOf(out, line)
+		if !strings.Contains(got, "--user auto") || !strings.Contains(got, "_kiln-"+name) {
+			t.Errorf("box %s: doctor names %q, want its own user, _kiln-%s (--user auto)", name, got, name)
+		}
+	}
 	// #237: on macOS only a box user lets kiln stop what an untrusted run
 	// leaves outside its process group.
 	if !strings.Contains(out, "outside its process group") {

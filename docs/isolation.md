@@ -273,7 +273,8 @@ audit session. The uid is the boundary. **Residuals, decided:**
   uid, so a sweep after one box's untrusted run stops a detached helper
   another box's trusted run started meanwhile (a build daemon), and that
   build may fail. Integrity holds; availability does not. A user per box
-  removes it (#262).
+  removes it (#262, ADR 0017: `kiln box install --user auto` installs a box as
+  its own `_kiln-<name>`).
 - **Record deletion.** The sweep record is in the box user's cache, so a
   run can delete it, and a process it left behind then outlives every
   later sweep. Sweeping without a record would stop the other boxes of a
