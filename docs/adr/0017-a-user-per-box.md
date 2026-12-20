@@ -1,93 +1,150 @@
 # ADR 0017: A user per box (amends ADR 0015)
 
-- Status: **Proposed** (2026-12-20). A draft for the owner's decision. Nothing below is implemented or decided.
+- Status: **Proposed** (2026-12-20). A draft for the owner's decision. Nothing below is decided or applied to any box.
 - Deciders: owner
-- Issue: #262, part 2 ("one uid for several boxes"), with the residuals #258 (#237) left to it. It amends [ADR 0015](0015-boxes-run-as-their-own-user.md).
+- Issues: closes, once every box has moved: **#237** (escaped processes), **#262** (one uid for several boxes, and containers across boxes), and **#279's shared-uid part** (another box rewriting this box's run ledger). It amends [ADR 0015](0015-boxes-run-as-their-own-user.md), which proposed one shared `_kiln` user, and narrows ADR 0012 S3.
 
-## Context
+## Context: where the boxes are today
 
-ADR 0015 moves boxes off the operator's account, to one dedicated system user, `_kiln` by default, that every box of a machine shares. That closes the operator's home and keychain to every box. It leaves the boxes open to **each other**: every box's runs, trusted or not, have the same uid, and the kernel checks nothing between them.
+Read on this machine on 2026-12-20, read-only (`~/Library/LaunchAgents`, `launchctl list`, `docker context ls`). Only which settings are present was read, no values.
 
-What that shared uid allows today, found in the reviews of #258 and #262:
+- **16 kiln LaunchAgents are loaded, all in `gui/501`, the operator's account.** The owner counts 17; the seventeenth is not a loaded `de.klarlabs.kiln.*` agent and needs naming before migration. No box runs as its own user: ADR 0015 was never applied.
+  - armada, commerce-service, devatlas, dispatch, episteme-api, kraftsport-coach, lexora, netrun, nexa, nox-intelligence, pet-medical, rollops-studio, senat-os, skene, tokenops-team and vorhut.
+- **The #237 sweep is off on all of them.** procsweep sweeps only a uid below 500 (`procsweep.go` `firstLoginUID`), because sweeping a login account would kill the operator's own apps. So a process that leaves its group outlives every untrusted run on every box. It can rewrite the clone after the git guard finished, and the next trusted run starts as if clean (#237). #258's kept hashes catch writes to watched git files and `PATH`, nothing else.
+- **Every box uses the operator's Docker Desktop.** Each unit sets `DOCKER_HOST` empty, so docker takes the operator's current context, `desktop-linux`. Docker Desktop shares `/Users` into its VM as the operator, so a container any run starts can mount the operator's home (ADR 0015, threat model B2-E2). None of the units holds a `KILN_DOCKER_ENGINE` record, so all predate #268, and doctor flags them (#270).
+- **8 boxes sign with the cluster key** (`KILN_COSIGN_KEY=k8s://…`): armada, dispatch, kraftsport-coach, nox-intelligence, pet-medical, skene, tokenops-team and vorhut. That is the [signing migration](../signing-migration.md)'s inventory, still gated.
+- **No box has a GitHub App** (`KILN_GITHUB_APP_ID` unset). Git and the API go through the operator's token and credentials, which a daemon without a login keychain cannot use.
+- **pet-medical** runs `~/.local/bin/kiln-box`, a wrapper, not kiln itself.
 
-| # | What a run of box A can do to box B | Kind | Where it was recorded |
+Every box, every run, trusted or not, and the operator's own apps therefore share one uid. That is worse than the situation ADR 0015 set out to fix: ADR 0015 at least separated the operator from the boxes.
+
+## What a shared uid allows
+
+| # | What a run of one box can do | Kind | Recorded in |
 |---|---|---|---|
-| 1 | Rewrite B's clone (`.git/config`, hooks, refs, `.kiln/state.json`) **and** B's guard baselines under the shared `~/Library/Caches/kiln/{gitguard,toolguard}` together. B's next trusted run compares the rewritten file with the rewritten hash and sees nothing. | integrity | #262 comment (2026-12-19) |
-| 2 | Rewrite B's run ledger, which the tree key now reads as the last tip seen on a ref (#276). The first-parent bound keeps that a hint, but a sibling can still under-count B's multi-commit pushes (threat model B2-T7). | integrity (bounded) | #276 |
-| 3 | Read B's age identity file, and with it decrypt B's repository signing key (ADR 0012). S3 is "every build step shares the signer's uid": with one `_kiln`, every *box's* build step shares *every* box's signer. | confidentiality | ADR 0015 "ADR 0012 S3" |
-| 4 | Have its leftovers swept by B, or sweep B's: the #237 sweep stops every process of the uid that started during A's untrusted run, including B's build daemon or its kiln. | availability | #262 part 2 |
-| 5 | Delete or keep the sweep record, so a crashed A's record makes the next trusted start sweep all siblings once (a kiln killed without a reboot). | availability | #262 comment (2026-12-19) |
-| 6 | Start a container on the shared engine that bind-mounts B's clone or caches. | integrity | #262 part 1 |
-
-Rows 1, 3 and 6 are the ones that matter. Rows 4 and 5 cost builds, not trust.
+| 1 | Leave a process outside its group that rewrites the clone after the guard finished. No sweep runs at uid 501. | integrity | #237 |
+| 2 | Rewrite another box's clone (`.git/config`, hooks, refs) **and** its guard baselines under the shared `~/Library/Caches/kiln/{gitguard,toolguard}` together. The other box's next trusted run sees nothing. | integrity | #262 (2026-12-19) |
+| 3 | Rewrite a box's run ledger (`.kiln/state.json`), which the tree key reads as the last tip seen on a ref. That can lower a push base to the first parent and under-count a multi-commit push (threat model B2-T7). | integrity (bounded) | #279 |
+| 4 | Read the operator's home: `~/.kube` (whose default context is production), `~/.aws`, `~/.ssh`, `~/.config/gh`, the login keychain, and every box's signing material. | confidentiality | ADR 0015, #227 |
+| 5 | Mount any of that into a container on Docker Desktop, or another box's clone. | integrity, confidentiality | #262 part 1, B2-E2 |
+| 6 | Once a sweep exists: stop another box's processes, or keep a crashed box's sweep record so the next start sweeps the siblings. | availability | #262 part 2 |
 
 ## Options
 
-### A. Keep one `_kiln` per machine (ADR 0015 as written)
+### A. Stay on the operator's account
 
-- **Costs:** nothing more.
-- **Closes:** nothing above.
-- **Mitigations short of a uid:** per-box subdirectories for the guard records (rows 1 and 2) don't help, because the same uid writes all of them. A root-owned baseline store would need a privileged helper, which ADR 0015 rules out ("never kiln calling `sudo`").
+- **Costs:** nothing.
+- **Closes:** nothing. #237 stays live on every box.
 
-### B. A user per box, each with its own engine (proposed)
+### B. One shared `_kiln` user (ADR 0015 as written)
 
-`kiln box install --user _kiln-<box>` per box; it already takes any user name. Every box gets its own uid, home, cache directory, guard and sweep records, ledger, age identity file, warden key and, where the box uses docker, its own colima or Lima engine, started as that user.
+- **Closes:** rows 1 (the sweep turns on), 4, and 5 for the operator's home, provided `_kiln` has its own engine.
+- **Leaves:** rows 2, 3 and 6 between boxes. Every box's build steps share every box's signing identity.
+- **Costs:** one engine, one migration script per box, one user.
 
-- **Closes rows 1–6 between boxes.** Each box's files are `_kiln-<box>:_kiln-<box>` 0750 (0600 for keys), so another box's runs fail the kernel's ownership checks. That covers its clone, ledger, baselines, records and identity. The engine's VM reaches host files as the user who started it, so a container of A's engine can't mount B's home either. A sweep stops only its own uid's processes, so rows 4 and 5 go.
-- **Narrows ADR 0012 S3** from "every box's build steps share every box's signer" to "a box's build steps share its own signer". That's what ADR 0015 promised for the operator, now applied between boxes. S3 itself, a build step and the signer under one uid, stays as ADR 0015 records it.
-- **Costs:**
-  - **One VM per box that uses docker.** The dogfood inventory ([signing-migration](../signing-migration.md#inventory-read-from-the-units-and-pipelines-on-2026-12-13)) has about fifteen boxes. At least the six that publish images need an engine, plus any whose gate starts service containers. At colima's defaults (2 CPUs, 2 GiB, per `colima start`) that's 12 GiB or more of reserved memory before any build runs, and N VMs booting at login. Measure on the machine before deciding: a smaller VM per box may do.
-  - **Cold caches.** Each box has its own Go build cache and dependency caches (`os.UserCacheDir()` is per user). The machine already ran out of disk once at 5 GiB free (CLI test failures during #268). `KILN_GOCACHE_MAX_SIZE` (default 10 GiB) applies per box, so N boxes may hold N times that. Set a lower per-box cap, or share a read-only module cache owned by root.
-  - **Build slots across users.** The default slot directory is per user, so boxes would stop sharing the machine's slots. This needs one `KILN_SLOT_DIR` that every box user can write: a directory owned by a `_kiln` group that every box user joins, mode 2770. A box can then hold or starve slots, which is availability only, as today. Install has to set it for every box; doctor already warns about boxes taking slots from different directories.
-  - **Keys to pin.** One warden key per box user, so `KILN_TRUSTED_KEYS` lists N keys (or each box pins only its own). One age identity per box is already ADR 0012's model (`keychain:<box>`). As a file, it now sits in that box's home.
-  - **The operator joins N groups** (`_kiln-<box>`) to read logs without sudo. macOS resolves group membership dynamically, but tools that read a fixed list of 16 groups (NFS, some `id`/`getgroups` callers) won't see all of them. Group-read of every box is a convenience; `sudo -u _kiln-<box> kiln box log` works without it.
-  - **uid space:** hidden ids 400–499 leave room for 100 boxes, minus other services' users.
-  - **Migration**, once per box (below), each with its own root script run.
+### C. A user per box, each with its own engine (proposed)
 
-### C. A user per box, one shared engine
+`kiln box install --user _kiln-<box>`, which already accepts any user name, run once per box. Each box gets its own uid (400–499), home, caches, guard and sweep records, ledger, warden key and signing identity, and its own colima or Lima engine started as that user if it uses docker.
 
-As B, but one engine started by a dedicated `_kiln-engine` user whose socket the box users' group can write.
+- **Closes rows 1–6:**
+  - The sweep turns on (uid < 500) and stops only that box's processes, so it can't hit a sibling.
+  - Every box's files are owned by its own user, mode 0750 (0600 for keys), so another box's runs fail the kernel's checks on its clone, ledger, baselines, records and identity.
+  - An engine reaches host files as the user who started it, so a container of one box's engine can't mount another box's home or the operator's.
+- **Narrows ADR 0012 S3** from "every build step shares every box's signer" to "a box's build steps share its own signer". S3 itself remains (below).
+- **Costs:** see *Cost*.
 
-- **Costs:** one VM, not N.
-- **Reopens row 6, and more:** the engine reads and writes host files as `_kiln-engine`, which needs every box's clone to bind-mount builds. So a container any box starts can mount every box's clone, records and keys. That gives back rows 1, 3 and 6 through docker, for every box that can reach the socket. Docker socket access is root-equivalent on its VM, and group-writable access to it is shared by every box. **Not recommended.**
+### D. A user per box, one shared engine
 
-### D. B, and no docker socket for runs without secrets
+As C, but one engine run by a `_kiln-engine` user whose socket every box user's group can write.
 
-B plus #262 part 1 option (b): a run without secrets can't reach the engine's socket on macOS (a Seatbelt deny on the socket path, as Landlock confines paths on Linux).
+- **Costs:** one VM.
+- **Reopens rows 2, 4 and 5 through docker:** that engine must read every box's clone to bind-mount builds, so any box's container reaches every box. **Not recommended.**
 
-- **Closes, additionally:** a fork's container on the box's *own* engine (#262 part 1) — writes to the box's own caches, and a container still running during a trusted run.
-- **Costs:** as B, plus any gate that needs docker for a fork's run fails; those runs need secrets-free alternatives. Seatbelt is the deprecated `sandbox-exec` ADR 0015 rejected for *home* confinement; here it denies one path, a narrower use, but the same "undocumented, may change" caveat applies.
+### E. C, plus no docker socket for runs without secrets
+
+C plus #262 part 1 option (b): on macOS, a run without secrets can't reach its engine's socket.
+
+- **Closes, additionally:** a fork's container on its *own* box's engine.
+- **Costs:** fork runs that need docker fail. It uses Seatbelt for one path (the caveat ADR 0015 raised).
+- **Recommendation:** decide after C, once its cost is measured.
 
 ## Proposal
 
-**B now, D as a follow-up decision.** B is `kiln box install --user _kiln-<box>` run per box, with a few changes:
-- install creates a shared slot group and directory and sets `KILN_SLOT_DIR` for every box;
-- it suggests `_kiln-<box>` where it now suggests `_kiln`;
-- doctor warns about two boxes sharing one box user, naming this ADR;
-- `--without-docker` stays for boxes that use none, so they cost no VM.
+**C, box by box, in the waves below; E decided afterwards.** Kiln changes C needs, each its own PR once this is accepted:
 
-D is its own change to how untrusted runs reach docker, and should wait until B's cost is measured.
+1. **Install defaults:** suggest `_kiln-<box>` where `kiln box install --user` and doctor now suggest `_kiln`.
+2. **A shared slot directory:** a `_kiln` group every box user joins, a root-owned 2770 directory, and install sets `KILN_SLOT_DIR` for every box. Boxes on different users must still share the machine's build slots (ADR 0010). A box can hold or starve slots (availability only, as today).
+3. **Doctor:**
+   - warns about two boxes sharing one user;
+   - warns about a box still at uid ≥ 500, naming #237: "no sweep";
+   - reports, per box, whether its engine is its own.
+4. **#279:** the ledger's tip-seen record moves to a kiln-owned state directory. C makes it the box user's (row 3 between boxes). Within a box, its own untrusted runs share the uid, so #279's full fix still needs a directory a run can't write (below).
+
+## Cost
+
+| Cost | Size, on this machine | Mitigation |
+|---|---|---|
+| Engines | One VM per box that uses docker. All 16 units point at Docker Desktop today, but at least the six that publish images (signing-migration inventory) need one; the others' gates must be checked for service containers. At colima's defaults (2 CPUs, 2 GiB each, per `colima start`), six engines reserve 12 GiB; all sixteen, 32 GiB. | Measure the build's peak and size each VM to it. Boxes that use no docker get none (`--without-docker`). |
+| Disk | Per-user Go build and module caches, each capped at `KILN_GOCACHE_MAX_SIZE` (10 GiB default). The machine already ran short at 5 GiB free (December 2026). | A lower per-box cap, or a root-owned read-only module cache shared by all. |
+| GitHub App | Required: a daemon has no login keychain for `kiln login`'s token, and no box has an App today. | `kiln app create` once, installed on every box's repository; the key is copied 0600 to each box home (ADR 0015). |
+| Root | One reviewed script per box, run by the owner with `sudo` (ADR 0015 *Migration*). | The script is generated, reviewed and owner-run; kiln never calls `sudo`. |
+| Operator home | Closed to 0700 at the first migration, which ends guest access to `~/Public` and `~/Sites`. | — |
+| Keys to pin | One warden key per box user in `KILN_TRUSTED_KEYS`. Until a box's key is pinned, it re-proves (ADR 0008). | Pin each box's own key in its unit only, or all keys in all units (owner's choice). |
+| Groups | The operator joins 16 `_kiln-<box>` groups to read logs without sudo. macOS resolves membership dynamically, but tools that read a fixed list of 16 groups see only some of them. | `sudo -u _kiln-<box> kiln box log` needs no group. |
+| uid space | 16 of the 100 hidden ids (400–499). | — |
+| Docker Desktop | Stays for the operator; boxes stop using it. | — |
+
+## Migration of the 16 boxes
+
+### Once per machine, before any box moves
+1. A kiln release that carries ADR 0015's `box install --user` and this ADR's changes (1–3 above), installed from the cask. Releasing it is the owner's step.
+2. A GitHub App for the boxes (`kiln app create`), installed on the 16 repositories.
+3. The slot group and directory (change 2), created by the first box's root script.
+4. Engine sizing measured on one box (wave 1), before more VMs start.
+5. Name the seventeenth box.
+
+### Per box
+1. `kiln box install --user _kiln-<box> --dir <checkout>` writes the root script. The owner copies it where only root can write, reviews it, and runs it (ADR 0015 *Migration*, steps 1–9). It:
+   - creates the user and home;
+   - closes the operator's home;
+   - checks the boundary as the box user;
+   - copies the checkout (with its ledger), the App key and any key files;
+   - writes the LaunchDaemon;
+   - moves the LaunchAgent to `~/Library/kiln-migrated/`;
+   - cuts over while holding the box's lock.
+2. If the box uses docker: start its engine as `_kiln-<box>` (`sudo -u _kiln-<box> colima start …`), then reinstall to pin it (`KILN_DOCKER_ENGINE`, #268).
+3. Pin the box's new warden key (`KILN_TRUSTED_KEYS`).
+4. `sudo -H -u _kiln-<box> kiln doctor --dir <checkout>`:
+   - the boundary holds;
+   - the engine is the box's own and pinned;
+   - the push probe passes (#204);
+   - no `uid ≥ 500` warning.
+5. Watch one trusted run and one untrusted run through the box's log.
+
+Rollback per box is the script's own: the agent plist moves back, the daemon is booted out, and the home's mode is restored (ADR 0015).
+
+### Waves
+1. **The boxes that publish nothing and hold no key:** devatlas, episteme-api, lexora, netrun, nexa and rollops-studio. Start with one, measure, then the rest.
+2. **The boxes that hold the cluster key but publish nothing:** armada, dispatch, skene and tokenops-team. They move *without* their key: drop `KILN_COSIGN_KEY` and `KUBECONFIG` (signing-migration action **A**), which removes the production credential at the same time.
+3. **The boxes with no key yet:** commerce-service and senat-os (action **C**, a repository key before their first tag).
+4. **The signing boxes, last:** nox-intelligence, vorhut, kraftsport-coach and pet-medical (action **B**). They move together with their repository key (ADR 0012), whose post-quantum identity is made for `_kiln-<box>` (`kiln signing identity`) rather than the operator, so it is never held by a shared uid. pet-medical's wrapper needs its secrets moved into the box user's keychain or files first (signing-migration *pet-medical*).
+
+#237 closes for each box as it moves, and fully when the last one has. #262 part 2 closes once no two boxes share a user. #279's shared-uid part closes once each box's ledger is its own user's.
 
 ## What it does not close
 
-- **Within one box**, its untrusted and trusted runs still share a uid. A fork's run can rewrite that box's own clone and baselines together (row 1 within the box), read its own identity (S3), and start containers on its own engine (#262 part 1). #258's kept hashes and the sweep cover what they cover today. The structural fix is still S3's: untrusted runs in a VM, or the signer under a uid no build step runs as.
-- **Boxes still running as the operator** (ADR 0015 not applied) get none of this. Doctor already warns about them.
-- **Shared tools:** `/opt/homebrew/bin` and other operator-writable `PATH` directories (ADR 0015 "Shared tool paths").
-
-## Migration (if accepted)
-
-Per box, in any order once the slot directory exists:
-1. The owner runs the reviewed root script from `kiln box install --user _kiln-<box> --dir <checkout>`, which creates the user and home, copies the checkout and keys, and cuts over (ADR 0015 steps 1–9).
-2. Start that box's engine as `_kiln-<box>` (colima or Lima), then reinstall to pin it (`KILN_DOCKER_ENGINE`, #262/#270).
-3. Pin the box's new warden key in `KILN_TRUSTED_KEYS` (until then the box re-proves, ADR 0008).
-4. For a signing box, move its key to the box's new post-quantum identity (`kiln signing identity --box <box>`, then `kiln signing reencrypt`; [signing-key-rotation](../signing-key-rotation.md)). Re-encryption is enough only if no other box ran untrusted code while the shared `_kiln` held this box's identity. Otherwise row 3 means the key may have been read, and the key is rotated instead (the runbook's steps 1–7).
-
-5. Delete the box's files from the old `_kiln` home once it runs. This is owner-confirmed, since it deletes the old identity copy.
+- **Within one box**, its untrusted and trusted runs still share a uid. A fork's run can rewrite that box's own clone, ledger and baselines together, read its own signing identity (S3), and start containers on its own engine. The sweep and the kept hashes cover what they cover. The structural fixes are:
+  - S3's signer under a uid no build step runs as;
+  - #279's state directory owned by a uid no run has;
+  - untrusted runs in a VM.
+- **Shared tools:** `/opt/homebrew/bin` and kiln itself are the operator's, and every box runs them (ADR 0015 *Shared tool paths*). Once every box has moved, no box runs as the operator, so a box's run can't write them. Root-owned tool directories close it entirely.
+- **A box left on the operator's account** keeps all of rows 1–6 until it moves.
 
 ## Questions for the owner
 
-1. B's VM cost: is one engine per docker-using box acceptable, measured on the machine first?
-2. Per-box cache caps, or a shared read-only module cache?
-3. Pin every box's warden key everywhere, or each box only its own?
-4. Row 3's history (migration step 4): re-encrypt, or rotate?
-5. D: pursue as a follow-up, or accept fork runs reaching their own box's engine?
+1. C as proposed, or B (one `_kiln`) as a cheaper first step?
+2. Engines: one per docker-using box, sized after measuring wave 1?
+3. Caches: per-box caps, or a shared read-only module cache?
+4. Warden keys: each box pins its own, or all pin all?
+5. Which is the seventeenth box?
+6. E (no socket for fork runs): pursue after C?
