@@ -103,6 +103,17 @@ All notable changes to kiln are documented here. The format follows
 
 ### Security
 
+- **The tree key's push base comes from the forge, not the clone (#279).**
+  #276 took the last tip seen on a ref from kiln's run ledger, which lives in
+  the clone, where a run on the box's uid can rewrite it: one push of a risky
+  commit and a trivial one, with the ledger forged to name the risky one,
+  measured only the trivial change. kiln now asks GitHub's repository
+  activity for the push that brought the commit to its ref and measures from
+  that push's before, which nothing on the box can write. The ledger is no
+  longer read for it. Without an answer (no token, another forge, an error)
+  the push is measured from history alone, as before; B2-T7's residual then
+  remains for such boxes.
+
 - **The tree key measures the push, not an empty diff (#276).** warden
   resolves the effective policy from the push diff, and kiln pinned its push
   base to the commit's merge base with the watched branch's tip (#269). On a
