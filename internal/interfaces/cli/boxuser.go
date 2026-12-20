@@ -773,26 +773,62 @@ func (p *boxUserPlan) slotSteps(w func(string, ...any), t tools) {
 	w("%s root:%s \"$SLOT_DIR\"\n", t.chown, slotGroup)
 	// Sticky (review of #284): no box unlinks or renames another's entries.
 	w("%s 3770 \"$SLOT_DIR\"\n", t.chmod)
-	// The line's directory and the files every box rewrites are root's:
-	// none a box user owns, which it could rename away and replace. Root
-	// never acts on a path a box user can swap for a link: a queue
-	// directory that is not root's is renamed aside (a rename follows no
-	// link) and made afresh, and .seq and .turn are made under a name only
-	// root holds, then renamed over whatever stands there.
-	w("if [ -e \"$SLOT_DIR/queue\" ] || [ -L \"$SLOT_DIR/queue\" ]; then\n")
-	w("  if [ -L \"$SLOT_DIR/queue\" ] || [ ! -d \"$SLOT_DIR/queue\" ] || [ \"$(%s \"$SLOT_DIR/queue\")\" != 0 ]; then\n", t.statOwner)
-	w("    %s \"$SLOT_DIR/queue\" \"$SLOT_DIR/queue.not-root.$(%s +%%Y%%m%%d%%H%%M%%S)\"\n", t.mv, t.date)
-	w("  fi\n")
-	w("fi\n")
-	w("if [ ! -d \"$SLOT_DIR/queue\" ]; then %s -m 3770 \"$SLOT_DIR/queue\"; fi\n", t.mkdir)
-	w("%s -h root:%s \"$SLOT_DIR/queue\"\n", t.chown, slotGroup)
-	w("%s 3770 \"$SLOT_DIR/queue\"\n", t.chmod)
-	w("for f in .seq .turn; do\n")
-	w("  tmp=$(%s \"$SLOT_DIR/queue/.kiln-root.XXXXXX\")\n", t.mktemp)
+	// The line's directory and the files every box rewrites are root's.
+	// Every name in the slot directory is a box user's to plant first, as a
+	// link, a file or a directory, at any time (reviews of #284 and #290).
+	// So root never follows, chmods, chowns or moves onto such a name. What
+	// stands there is moved into a quarantine directory only root can
+	// reach, beside the slot directory, under a name that cannot be
+	// planted; what root makes there it makes as a temporary entry of its
+	// own (mktemp, which a sticky directory keeps a box from removing or
+	// renaming), gives owner and mode, and renames over the name without
+	// following a link there; and what then stands under the name is
+	// checked, or the script stops. The line is made afresh on every
+	// install: its reservations are swept once.
+	noFollow := "-fh"
+	if p.goos == "linux" {
+		noFollow = "-fT"
+	}
+	w("ASIDE=\"$(%s \"$SLOT_DIR\")/.kiln-aside\"\n", t.dirname)
+	w("[ ! -L \"$ASIDE\" ] || die \"$ASIDE is a symlink\"\n")
+	w("%s -p -m 700 \"$ASIDE\"\n", t.mkdir)
+	w("QUARANTINE=$(%s -d \"$ASIDE/XXXXXX\")\n", t.mktemp)
+	w("qtmp=$(%s -d \"$SLOT_DIR/.kiln-root.XXXXXX\")\n", t.mktemp)
+	w("%s -h root:%s \"$qtmp\"\n", t.chown, slotGroup)
+	w("%s 3770 \"$qtmp\"\n", t.chmod)
+	w("if [ -e \"$SLOT_DIR/queue\" ] || [ -L \"$SLOT_DIR/queue\" ]; then %s %s \"$SLOT_DIR/queue\" \"$QUARANTINE/queue\"; fi\n", t.mv, noFollow)
+	w("%s %s \"$qtmp\" \"$SLOT_DIR/queue\"\n", t.mv, noFollow)
+	w("if [ -L \"$SLOT_DIR/queue\" ] || [ ! -d \"$SLOT_DIR/queue\" ] || [ \"$(%s \"$SLOT_DIR/queue\")\" != 0 ]; then die \"$SLOT_DIR/queue is not root's directory: a box raced this script; run it again\"; fi\n", t.statOwner)
+	p.queueFileSteps(w, t)
+}
+
+// queueFileSteps makes .seq, .turn and the salt (#288) afresh on every
+// install: under a name only root holds, then renamed over the name without
+// following a link there (mv -h on macOS, -T on Linux). Nothing that stands
+// under the name is ever chmodded, chowned or written in place: a box user
+// can make any name in the directory first, a hard link to a file of
+// root's included (review of #290). A directory planted under the name is
+// renamed aside first, so the file never lands inside it. What stands under
+// the name after is checked: root's regular file, or the script stops. The
+// salt, which keys the line's place names, is new each install: places from
+// before it are swept as anyone's stale ones.
+func (p *boxUserPlan) queueFileSteps(w func(string, ...any), t tools) {
+	noFollow := "-fh"
+	if p.goos == "linux" {
+		noFollow = "-fT"
+	}
+	w("for e in \"$SLOT_DIR/queue/.seq:660\" \"$SLOT_DIR/queue/.turn:660\" \"$SLOT_DIR/.salt:640\"; do\n")
+	w("  p=${e%%:*}\n")
+	w("  mode=${e##*:}\n")
+	w("  if [ -e \"$p\" ] || [ -L \"$p\" ]; then %s %s \"$p\" \"$QUARANTINE/${p##*/}\"; fi\n", t.mv, noFollow)
+	w("  tmp=$(%s \"$(%s \"$p\")/.kiln-root.XXXXXX\")\n", t.mktemp, t.dirname)
+	w("  if [ \"$mode\" = 640 ]; then /bin/dd if=/dev/urandom bs=32 count=1 2>/dev/null > \"$tmp\"; fi\n")
 	w("  %s -h root:%s \"$tmp\"\n", t.chown, slotGroup)
-	w("  %s 660 \"$tmp\"\n", t.chmod)
-	w("  %s -f \"$tmp\" \"$SLOT_DIR/queue/$f\"\n", t.mv)
-	w("done\n\n")
+	w("  %s \"$mode\" \"$tmp\"\n", t.chmod)
+	w("  %s %s \"$tmp\" \"$p\"\n", t.mv, noFollow)
+	w("  if [ -L \"$p\" ] || [ ! -f \"$p\" ] || [ \"$(%s \"$p\")\" != 0 ]; then die \"$p is not root's regular file: a box raced this script; run it again\"; fi\n", t.statOwner)
+	w("done\n")
+	w("if [ -n \"$(%s -A \"$QUARANTINE\")\" ]; then echo \"kiln: what stood in the slot directory is in $QUARANTINE, only root's: look, then remove it\" >&2; fi\n\n", t.ls)
 }
 
 func (p *boxUserPlan) closeHomeSteps(w func(string, ...any), t tools) {

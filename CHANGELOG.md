@@ -8,6 +8,14 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **A launchd job that exits mid-check no longer fails the sweep (#291).**
+  The check for jobs the box user scheduled lists the user's launchd domain,
+  then prints each job; a transient agent (Spotlight's `mdworker`) that
+  exited in between printed as an error and failed the whole check, at
+  random, on a busy Mac. A job that fails to print is now looked for again:
+  one the domain no longer lists is skipped, and one still listed stays an
+  error.
+
 - **Doctor's box-user checks tell the truth (#287).** A unit doctor cannot
   read is said so, no longer reported as running as root. Boxes are grouped
   by the uid they run as, the operator's own agents included, so today's
@@ -467,6 +475,23 @@ All notable changes to kiln are documented here. The format follows
   key, and it never records a tree-scoped proof (warden ADR 0010 §6).
 
 ### Fixed
+
+- **Shared slots, hardened further (#288).** Place names in a shared line
+  hash the repository and ref with a per-machine salt (root's, `_kiln`
+  group, 0640, made afresh on every install) instead of plain SHA-256, so a
+  user outside the group can no longer confirm a guessed repository name
+  from them; every `_kiln` member reads the salt, so other boxes still can.
+  kiln refuses a shared line whose salt it cannot trust, a hard-linked one
+  included. The root script never follows, chmods, chowns or moves onto a
+  name in the shared directory: the `queue` directory, `.seq`, `.turn` and
+  `.salt` are each made as root's own temporary entry, given owner and mode
+  there, and renamed over the name (`mv -fh`, `-fT` on Linux); whatever stood
+  there is moved into a root-only quarantine beside the slot directory
+  (`.kiln-aside`), never to a name a box could plant; and what stands under
+  the name after each move is checked, or the script stops (reviews of #290).
+  The line is made afresh on every install, so its reservations are swept
+  once. The docs say what one box can still do to another
+  there: order and timing, never integrity.
 
 - **A trusted run no longer fails because another box was writing its git
   guard record (#263).** Every box of a user reads every git guard record
