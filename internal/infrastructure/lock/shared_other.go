@@ -31,3 +31,9 @@ type slotEntry struct {
 func openEntry(string, int, fs.FileMode) (*slotEntry, error) { return nil, errNoSlotsHere }
 func (e *slotEntry) replace([]byte) error                    { return errNoSlotsHere }
 func (e *slotEntry) touch(time.Time) error                   { return errNoSlotsHere }
+
+const saltFile = ".salt"
+
+var saltOwner = 0
+
+func sharedSalt(string) ([]byte, error) { return nil, errNoSlotsHere }

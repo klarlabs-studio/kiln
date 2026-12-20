@@ -22,6 +22,8 @@ func shared(t *testing.T) string {
 		t.Fatal(err)
 	}
 	_ = os.Chmod(dir, fs.ModeSticky|fs.ModeSetgid|0o770)
+	// The per-machine salt the install script makes, root's (#288).
+	plantSalt(t, dir, "0123456789abcdef0123456789abcdef", 0o640)
 	return dir
 }
 
