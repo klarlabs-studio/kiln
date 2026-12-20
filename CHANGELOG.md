@@ -8,6 +8,14 @@ All notable changes to kiln are documented here. The format follows
 
 ### Added
 
+- **Doctor checks boxes against ADR 0017 (change 3).** It names boxes that
+  share a user (each one's runs can write the others' clones, ledgers and
+  guard records), says a box running as a login account gets no sweep of
+  what its untrusted runs leave behind (#237), and reports, per box user,
+  whether its pinned docker engine is its own: an engine another account
+  runs is a warning, since every container the box starts reaches what that
+  account reaches.
+
 - **`kiln box install --user auto` installs a box as its own user,
   `_kiln-<box>` (ADR 0017, change 1).** A user per box, so no box's runs
   share a uid with another's. Doctor's advice for a box running as you, as
