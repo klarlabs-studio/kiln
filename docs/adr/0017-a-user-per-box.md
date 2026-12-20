@@ -1,6 +1,6 @@
 # ADR 0017: A user per box (amends ADR 0015)
 
-- Status: **Proposed** (2026-12-20). A draft for the owner's decision. Nothing below is decided or applied to any box.
+- Status: **Accepted** (2026-12-20): option C, with the owner's answers under *Decision*. Nothing is applied to any box yet: the migration runs step by step with the owner.
 - Deciders: owner
 - Issues: closes, once every box has moved: **#237** (escaped processes), **#262** (one uid for several boxes, and containers across boxes), and **#279's shared-uid part** (another box rewriting this box's run ledger). It amends [ADR 0015](0015-boxes-run-as-their-own-user.md), which proposed one shared `_kiln` user, and narrows ADR 0012 S3.
 
@@ -68,9 +68,18 @@ C plus #262 part 1 option (b): on macOS, a run without secrets can't reach its e
 - **Costs:** fork runs that need docker fail. It uses Seatbelt for one path (the caveat ADR 0015 raised).
 - **Recommendation:** decide after C, once its cost is measured.
 
-## Proposal
+## Decision
 
-**C, box by box, in the waves below; E decided afterwards.** Kiln changes C needs, each its own PR once this is accepted:
+**C, box by box, in the waves below; E decided after C is measured.** The owner's answers (2026-12-20, on #280):
+
+1. **C, not B.** A user per box, each with its own engine.
+2. **Engines:** one per box that uses docker, sized after measuring wave 1.
+3. **Caches:** a shared, root-owned, read-only module cache, and per-box build caches with a cap.
+4. **Warden keys:** each box pins only its own (`KILN_TRUSTED_KEYS` in its unit).
+5. **The seventeenth box** is still to be named. It is checked before any migration starts.
+6. **E** is decided after C is measured.
+
+The migration itself (a kiln release, the GitHub App, each box's root script) runs step by step with the owner. kiln changes C needs, each its own PR:
 
 1. **Install defaults:** suggest `_kiln-<box>` where `kiln box install --user` and doctor now suggest `_kiln`.
 2. **A shared slot directory:** a `_kiln` group every box user joins, a root-owned 2770 directory, and install sets `KILN_SLOT_DIR` for every box. Boxes on different users must still share the machine's build slots (ADR 0010). A box can hold or starve slots (availability only, as today).
@@ -85,11 +94,11 @@ C plus #262 part 1 option (b): on macOS, a run without secrets can't reach its e
 | Cost | Size, on this machine | Mitigation |
 |---|---|---|
 | Engines | One VM per box that uses docker. All 16 units point at Docker Desktop today, but at least the six that publish images (signing-migration inventory) need one; the others' gates must be checked for service containers. At colima's defaults (2 CPUs, 2 GiB each, per `colima start`), six engines reserve 12 GiB; all sixteen, 32 GiB. | Measure the build's peak and size each VM to it. Boxes that use no docker get none (`--without-docker`). |
-| Disk | Per-user Go build and module caches, each capped at `KILN_GOCACHE_MAX_SIZE` (10 GiB default). The machine already ran short at 5 GiB free (December 2026). | A lower per-box cap, or a root-owned read-only module cache shared by all. |
+| Disk | Per-user Go build caches, each capped at `KILN_GOCACHE_MAX_SIZE` (10 GiB default). The machine already ran short at 5 GiB free (December 2026). | **Decided:** a shared, root-owned, read-only module cache, and a per-box build-cache cap. |
 | GitHub App | Required: a daemon has no login keychain for `kiln login`'s token, and no box has an App today. | `kiln app create` once, installed on every box's repository; the key is copied 0600 to each box home (ADR 0015). |
 | Root | One reviewed script per box, run by the owner with `sudo` (ADR 0015 *Migration*). | The script is generated, reviewed and owner-run; kiln never calls `sudo`. |
 | Operator home | Closed to 0700 at the first migration, which ends guest access to `~/Public` and `~/Sites`. | — |
-| Keys to pin | One warden key per box user in `KILN_TRUSTED_KEYS`. Until a box's key is pinned, it re-proves (ADR 0008). | Pin each box's own key in its unit only, or all keys in all units (owner's choice). |
+| Keys to pin | One warden key per box user in `KILN_TRUSTED_KEYS`. Until a box's key is pinned, it re-proves (ADR 0008). | **Decided:** each box pins only its own key, in its unit. |
 | Groups | The operator joins 16 `_kiln-<box>` groups to read logs without sudo. macOS resolves membership dynamically, but tools that read a fixed list of 16 groups see only some of them. | `sudo -u _kiln-<box> kiln box log` needs no group. |
 | uid space | 16 of the 100 hidden ids (400–499). | — |
 | Docker Desktop | Stays for the operator; boxes stop using it. | — |
@@ -101,7 +110,8 @@ C plus #262 part 1 option (b): on macOS, a run without secrets can't reach its e
 2. A GitHub App for the boxes (`kiln app create`), installed on the 16 repositories.
 3. The slot group and directory (change 2), created by the first box's root script.
 4. Engine sizing measured on one box (wave 1), before more VMs start.
-5. Name the seventeenth box.
+5. The shared, root-owned, read-only module cache, and each box's build-cache cap.
+6. **Open:** name the seventeenth box, and check it before migrating.
 
 ### Per box
 1. `kiln box install --user _kiln-<box> --dir <checkout>` writes the root script. The owner copies it where only root can write, reviews it, and runs it (ADR 0015 *Migration*, steps 1–9). It:
@@ -113,7 +123,7 @@ C plus #262 part 1 option (b): on macOS, a run without secrets can't reach its e
    - moves the LaunchAgent to `~/Library/kiln-migrated/`;
    - cuts over while holding the box's lock.
 2. If the box uses docker: start its engine as `_kiln-<box>` (`sudo -u _kiln-<box> colima start …`), then reinstall to pin it (`KILN_DOCKER_ENGINE`, #268).
-3. Pin the box's new warden key (`KILN_TRUSTED_KEYS`).
+3. Pin the box's new warden key in its own unit only (`KILN_TRUSTED_KEYS`).
 4. `sudo -H -u _kiln-<box> kiln doctor --dir <checkout>`:
    - the boundary holds;
    - the engine is the box's own and pinned;
@@ -140,11 +150,7 @@ Rollback per box is the script's own: the agent plist moves back, the daemon is 
 - **Shared tools:** `/opt/homebrew/bin` and kiln itself are the operator's, and every box runs them (ADR 0015 *Shared tool paths*). Once every box has moved, no box runs as the operator, so a box's run can't write them. Root-owned tool directories close it entirely.
 - **A box left on the operator's account** keeps all of rows 1–6 until it moves.
 
-## Questions for the owner
+## Open
 
-1. C as proposed, or B (one `_kiln`) as a cheaper first step?
-2. Engines: one per docker-using box, sized after measuring wave 1?
-3. Caches: per-box caps, or a shared read-only module cache?
-4. Warden keys: each box pins its own, or all pin all?
-5. Which is the seventeenth box?
-6. E (no socket for fork runs): pursue after C?
+- **The seventeenth box:** the owner counts 17, and 16 kiln LaunchAgents are loaded. Name and check it before any box migrates.
+- **E:** decided after C is measured.
