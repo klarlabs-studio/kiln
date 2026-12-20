@@ -26,6 +26,16 @@ All notable changes to kiln are documented here. The format follows
 
 ### Added
 
+- **Boxes on their own users share the machine's build slots (ADR 0017,
+  change 2).** The `kiln box install --user` script makes a `_kiln` group,
+  adds the box user and you to it, and makes `/Library/Kiln/slots`
+  (`/var/lib/kiln/slots` on Linux) root's, group `_kiln`, 2770, under
+  ancestors only root can write; the box's unit names it as
+  `KILN_SLOT_DIR` unless it names one already. A `_kiln` user stops the
+  script. In a group-writable slot directory, slots, queue places and the
+  queue's counter are made group read-write whatever the umask, so every box
+  user can take them in turn.
+
 - **Doctor checks boxes against ADR 0017 (change 3).** It names boxes that
   share a user (each one's runs can write the others' clones, ledgers and
   guard records), says a box running as a login account gets no sweep of

@@ -257,6 +257,34 @@ So builds also take a **machine build slot**. `KILN_MAX_PARALLEL` (default
 repository lock it is released by the kernel when a build dies however it
 dies. A slot is held around the build only — fetching and discovery are free.
 
+Boxes that run as their own users ([ADR 0017](adr/0017-a-user-per-box.md))
+still take the machine's slots in turn, from one directory: the migration
+script makes `/Library/Kiln/slots` (`/var/lib/kiln/slots` on Linux), root's,
+group `_kiln`, mode 3770 (sticky), with a root-owned `queue` directory (3770)
+and root-owned `.seq` and `.turn` files in it, adds the box user and you to
+`_kiln`, and names it in the box's unit as `KILN_SLOT_DIR` (unless the unit
+already names one). Until your other boxes move too, reinstall each with
+`KILN_SLOT_DIR=/Library/Kiln/slots` exported, after logging in again so you
+are in `_kiln`; the script warns while they don't.
+
+Every member of `_kiln` can write that directory, so every name in it is
+treated as planted by someone else (review of #284). kiln opens each one
+without following a link, uses it only when it is a regular file with one
+link, and writes, truncates, dates or changes the mode of it only through
+that descriptor and only when it is its own uid's or root's. The directory
+is sticky, so no box can unlink or rename another's entries. A group-writable
+slot directory that is not sticky is refused. What one box can still do to
+another through it is hold slots or keep places it took itself, which delays
+the other's builds; it cannot change what another box's kiln writes or
+reads.
+
+What the group can read there: a slot's holder says `pid`, a start time
+and `a box of uid N`; a place in the line says the same and the commit id it
+waits for (the place's name holds hashes of the repository and ref, not
+their names). No repository path, command or pull request number is written
+in a shared slot directory. A box's own slot directory keeps the full
+holder record, which only that user can read.
+
 Builds waiting to start wait **in line**, across every repository and process
 of the user: one file per place in `<slot dir>/queue`, numbered by a counter
 kept there (not the clock, so a clock stepped back cannot let a newcomer in
