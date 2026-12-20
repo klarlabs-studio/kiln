@@ -6,6 +6,32 @@ All notable changes to kiln are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **A launchd job that exits mid-check no longer fails the sweep (#291).**
+  The check for jobs the box user scheduled lists the user's launchd domain,
+  then prints each job; a transient agent (Spotlight's `mdworker`) that
+  exited in between printed as an error and failed the whole check, at
+  random, on a busy Mac. A job that fails to print is now looked for again:
+  one the domain no longer lists is skipped, and one still listed stays an
+  error.
+
+- **Doctor's box-user checks tell the truth (#287).** A unit doctor cannot
+  read is said so, no longer reported as running as root. Boxes are grouped
+  by the uid they run as, the operator's own agents included, so today's
+  boxes on one login account are named together, and two names of one uid
+  are caught. A uid below the login range is no longer enough to clear a
+  box user: doctor re-checks what the install script does (not an
+  administrator, a no-login shell, a home it owns) and that the user runs
+  no other service. On Linux the login-account warning names Landlock, not
+  a missing sweep. An engine whose box user is unknown is a note, not an ok,
+  and the fix line quotes a directory the shell would split.
+- **No two boxes share a user, however it is named (review of #285).**
+  `kiln box install --user` refuses an explicit user another box's unit runs
+  as, not only `auto`; a unit it cannot read, or a unit directory it cannot
+  list, refuses instead of passing; and the root script checks the same
+  itself when it runs.
+
 ### Added
 
 - **Boxes on their own users share the machine's build slots (ADR 0017,

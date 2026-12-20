@@ -15,7 +15,8 @@ import (
 // named.
 func TestDoctorWarnsAboutBoxesThatShareAUser(t *testing.T) {
 	h := boxHost{home: operatorHome(t), user: "op", goos: "darwin", systemDirs: []string{t.TempDir()}, usersDir: t.TempDir(),
-		lookupUID: fakeUIDs(map[string]int{"_kiln": 401, "_kiln-c": 402, "op": 501})}
+		lookupUID:     fakeUIDs(map[string]int{"_kiln": 401, "_kiln-c": 402, "op": 501}),
+		lookupAccount: fakeAccounts(map[string]boxAccount{"_kiln": dedicated("/Users/_kiln", 401), "_kiln-c": dedicated("/Users/_kiln-c", 402)})}
 	for name, user := range map[string]string{"a": "_kiln", "b": "_kiln", "c": "_kiln-c"} {
 		writeUnit(t, filepath.Join(h.systemDirs[0], boxLabelPrefix+name+".plist"),
 			daemonPlist("/Users/"+user+"/boxes/"+name, user, "/usr/bin"))
@@ -23,12 +24,12 @@ func TestDoctorWarnsAboutBoxesThatShareAUser(t *testing.T) {
 	var r doctorReport
 	r.checkBoxUsers(h)
 	out := r.String()
-	shared := lineOf(out, "share the user _kiln")
+	shared := lineOf(out, "share uid 401 (_kiln)")
 	if !strings.HasPrefix(strings.TrimSpace(shared), "warn") || !strings.Contains(shared, "a, b") ||
 		!strings.Contains(shared, "--user auto") || !strings.Contains(shared, "ADR 0017") {
 		t.Errorf("doctor does not name boxes a and b sharing _kiln, and the fix:\n%s", out)
 	}
-	if strings.Contains(out, "share the user _kiln-c") {
+	if strings.Contains(out, "(_kiln-c)") {
 		t.Errorf("doctor names box c, alone on its user:\n%s", out)
 	}
 }
