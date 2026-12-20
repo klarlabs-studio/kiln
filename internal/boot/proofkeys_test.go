@@ -52,7 +52,7 @@ func TestTheProofKeysArePinnedToTheBootsRemote(t *testing.T) {
 	}
 
 	head := box.Head()
-	deps.Engine.TreeProofs.Verify(t.Context(), box.Dir, head, "kiln-runner-v1:sha256:x", nil, "", "origin", "main")
+	deps.Engine.TreeProofs.Verify(t.Context(), box.Dir, head, "kiln-runner-v1:sha256:x", nil, "", "origin", "main", "")
 	deps.Engine.EquivalentProofs.Verify(t.Context(), box.Dir, head, nil, "", "origin", "main")
 
 	raw, err := os.ReadFile(calls)

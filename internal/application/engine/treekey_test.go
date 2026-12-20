@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/domain/config"
@@ -28,6 +29,8 @@ type trees struct {
 	verifiedRunner string
 	// watched is the remote and branch of every verify (#269).
 	watched []string
+	// since is the last tip seen on the ref, as each verify was given it (#276).
+	since []string
 	// excluded is the exclusion list of every verify, in order.
 	excluded [][]string
 	// candidates, when set, are the tree-identical proofs warden considers,
@@ -76,8 +79,9 @@ func (f *trees) RunnerID(context.Context, config.Pipeline, isolation.Policy) (st
 	return runnerID, nil
 }
 
-func (f *trees) Verify(_ context.Context, _, _, runner string, exclude []string, note, remote, branch string) ports.ProvenanceResult {
+func (f *trees) Verify(_ context.Context, _, _, runner string, exclude []string, note, remote, branch, since string) ports.ProvenanceResult {
 	f.verifiedRunner = runner
+	f.since = append(f.since, since)
 	f.pins = append(f.pins, note)
 	f.watched = append(f.watched, remote+" "+branch)
 	v := f.verify(exclude)
@@ -763,6 +767,48 @@ func TestTheProofKeysVerifyAgainstTheWatchedBranch(t *testing.T) {
 			}
 			if len(eq.watched) == 0 || eq.watched[0] != c.want {
 				t.Errorf("the equivalent key verified against %q, want %q", eq.watched, c.want)
+			}
+		})
+	}
+}
+
+// The tree key measures the push from the tip kiln last saw on the ref
+// (#276): the newest run the ledger holds for that ref and another commit.
+// Runs of other refs, and of this commit, say nothing about this push.
+func TestTheTreeKeyIsGivenTheLastTipSeenOnTheRef(t *testing.T) {
+	const older, newer, elsewhere = "1111111111111111111111111111111111111111",
+		"2222222222222222222222222222222222222222", "3333333333333333333333333333333333333333"
+	at := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	for name, c := range map[string]struct {
+		runs []run.Run
+		want string
+	}{
+		"nothing seen yet": {nil, ""},
+		"the newest other commit on the ref": {[]run.Run{
+			{ID: "a", SHA: newer, Ref: "refs/heads/main", StartedAt: at.Add(2 * time.Hour)},
+			{ID: "b", SHA: older, Ref: "refs/heads/main", StartedAt: at},
+		}, newer},
+		"saved out of order": {[]run.Run{
+			{ID: "b", SHA: older, Ref: "refs/heads/main", StartedAt: at},
+			{ID: "a", SHA: newer, Ref: "refs/heads/main", StartedAt: at.Add(2 * time.Hour)},
+		}, newer},
+		"not this commit, not another ref": {[]run.Run{
+			{ID: "a", SHA: older, Ref: "refs/heads/main", StartedAt: at},
+			{ID: "b", SHA: sha, Ref: "refs/heads/main", StartedAt: at.Add(time.Hour)},
+			{ID: "c", SHA: elsewhere, Ref: "refs/heads/other", StartedAt: at.Add(2 * time.Hour)},
+		}, older},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tp := reusable()
+			h, _ := treeHarness(t, tp)
+			for i := range c.runs {
+				if err := h.store.Save(&c.runs[i]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, _ = h.engine.Execute(t.Context(), proveOnly(t, isolation.EventPush, false, "refs/heads/main"))
+			if len(tp.since) == 0 || tp.since[0] != c.want {
+				t.Errorf("the tree key was given %q as the last tip seen, want %.7q", tp.since, c.want)
 			}
 		})
 	}

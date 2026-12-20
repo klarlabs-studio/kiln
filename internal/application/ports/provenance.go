@@ -101,7 +101,12 @@ type TreeProofs interface {
 	// against, and the tree key's push base is measured from it (#269,
 	// warden#460), never the clone's refs. A warden that cannot be pinned
 	// to them answers with a reprove.
-	Verify(ctx context.Context, repoDir, sha, runner string, exclude []string, note, remote, branch string) ProvenanceResult
+	//
+	// since is the tip kiln last saw on the ref sha was pushed to, from its
+	// ledger, or "" (#276). The push base is measured from it when sha's
+	// verified first-parent line passes through it; it is a hint only and
+	// can never make the measured diff smaller than sha's own change.
+	Verify(ctx context.Context, repoDir, sha, runner string, exclude []string, note, remote, branch, since string) ProvenanceResult
 	// SameTree is kiln's own check, apart from warden's: sha and proven have
 	// the same tree, read from their verified commit objects (#241). warden
 	// reads the clone, where an untrusted run can substitute sha's commit
