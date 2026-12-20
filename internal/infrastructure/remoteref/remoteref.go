@@ -282,11 +282,11 @@ func (r Remote) Fetch(ctx context.Context, repoDir, name, ref string) error {
 	defer func() { _ = os.RemoveAll(scratch) }()
 	bare := filepath.Join(scratch, "fetch.git")
 	env := askEnv(os.Environ(), scheme(r.URL))
-	git := func(runner execx.Runner, args ...string) error {
-		_, err := runner.Run(ctx, execx.Cmd{Name: "git", Args: args, Dir: scratch, Env: env})
+	git := func(args ...string) error {
+		_, err := r.Runner.Run(ctx, execx.Cmd{Name: "git", Args: args, Dir: scratch, Env: env})
 		return err
 	}
-	if err := git(execx.NewSystem(), "init", "-q", "--bare", "--template=", bare); err != nil {
+	if err := git("init", "-q", "--bare", "--template=", bare); err != nil {
 		return fmt.Errorf("remoteref: fetch %s from %s: %w", ref, r.Name, err)
 	}
 	alternates := filepath.Join(bare, "objects", "info", "alternates")
@@ -296,7 +296,7 @@ func (r Remote) Fetch(ctx context.Context, repoDir, name, ref string) error {
 	if err := os.WriteFile(alternates, []byte(objects+"\n"), 0o600); err != nil {
 		return fmt.Errorf("remoteref: %w", err)
 	}
-	if err := git(r.Runner,
+	if err := git(
 		"--git-dir="+bare,
 		"-c", "protocol.allow=never",
 		"-c", "protocol."+scheme(r.URL)+".allow=always",
@@ -320,11 +320,11 @@ func (r Remote) Fetch(ctx context.Context, repoDir, name, ref string) error {
 	}
 	for i, pack := range packs {
 		name := filepath.Join(staging, fmt.Sprintf("pack-kiln-fetched-%d-%d", os.Getpid(), i))
-		if err := os.Rename(pack, name+".pack"); err != nil {
+		if err := rename(pack, name+".pack"); err != nil {
 			return fmt.Errorf("remoteref: %w", err)
 		}
 		// The index is computed from the pack's bytes, in kiln's repository.
-		if err := git(execx.NewSystem(), "--git-dir="+bare, "index-pack", "-o", name+".idx", name+".pack"); err != nil {
+		if err := git("--git-dir="+bare, "index-pack", "-o", name+".idx", name+".pack"); err != nil {
 			return fmt.Errorf("remoteref: index the fetched pack: %w", err)
 		}
 		dest := filepath.Join(objects, "pack", filepath.Base(name))
@@ -379,11 +379,14 @@ func cloneObjects(repoDir string) (string, error) {
 // moveFile renames from to to, copying across file systems (the scratch
 // directory may be on another volume than the clone).
 func moveFile(from, to string) error {
-	if err := os.Rename(from, to); err == nil {
+	if err := rename(from, to); err == nil {
 		return nil
 	}
 	return copyInto(from, to)
 }
+
+// rename is os.Rename; a test stands in a cross-device failure.
+var rename = os.Rename
 
 // copyInto copies from to to through a temporary file it creates itself,
 // exclusively (os.CreateTemp: O_EXCL, a random name) beside to, synced and
