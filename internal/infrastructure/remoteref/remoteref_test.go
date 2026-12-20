@@ -1,6 +1,7 @@
 package remoteref
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -252,5 +253,85 @@ func TestFetchIgnoresTheClonesConfiguration(t *testing.T) {
 	// What arrived is indexed from its bytes: git reads it whole.
 	if out, err := exec.Command("git", "-C", box.Dir, "fsck", "--no-dangling", "--connectivity-only").CombinedOutput(); err != nil {
 		t.Errorf("fsck after the fetch: %v\n%s", err, out)
+	}
+}
+
+// tracing runs git with GIT_TRACE into a file, so a test sees every git
+// process it spawns.
+type tracing struct {
+	execx.Runner
+	file string
+}
+
+func (t tracing) Run(ctx context.Context, c execx.Cmd) (execx.Result, error) {
+	if c.Env != nil {
+		c.Env = append(append([]string(nil), c.Env...), "GIT_TRACE="+t.file)
+	}
+	return t.Runner.Run(ctx, c)
+}
+
+// The clone is never asked for its refs either (review of #275): the
+// fetch borrows its objects through alternates, and git would otherwise
+// spawn `for-each-ref` in it to advertise them, under the clone's config.
+func TestFetchSpawnsNoGitUnderTheClone(t *testing.T) {
+	upstream := gittest.New(t)
+	upstream.Commit("first", "app.txt", "one\n")
+	box := upstream.Clone(t)
+	later := upstream.Commit("later", "app.txt", "two\n")
+	trace := filepath.Join(t.TempDir(), "trace")
+
+	r := Remote{Name: "origin", URL: upstream.Dir, Runner: tracing{execx.NewSystem(), trace}}
+	if err := r.Fetch(t.Context(), box.Dir, "origin", "refs/heads/main"); err != nil {
+		t.Fatal(err)
+	}
+	if typ := box.Git("cat-file", "-t", later); typ != "commit" {
+		t.Fatalf("the remote's tip is not in the clone: %q", typ)
+	}
+	raw, err := os.ReadFile(trace)
+	if err != nil {
+		t.Fatalf("no trace: %v", err)
+	}
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		if strings.Contains(line, "run_command") && strings.Contains(line, "for-each-ref") {
+			t.Errorf("git asked the clone for its refs: %s", line)
+		}
+	}
+}
+
+// The copy that stands in for a rename across file systems writes through
+// a temporary file it created itself, exclusively (review of #275, as #267
+// did for the git guard): a link planted at a predictable name beside the
+// destination is never written through.
+func TestCopyIntoNeverWritesThroughAPlantedLink(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(t.TempDir(), "victim")
+	if err := os.WriteFile(victim, []byte("untouched"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	to := filepath.Join(dir, "pack-x.pack")
+	if err := os.Symlink(victim, to+".tmp"); err != nil {
+		t.Fatal(err)
+	}
+	from := filepath.Join(t.TempDir(), "src")
+	if err := os.WriteFile(from, []byte("pack bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyInto(from, to); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(victim); string(b) != "untouched" {
+		t.Errorf("the planted link was written through: victim holds %q", b)
+	}
+	if b, _ := os.ReadFile(to); string(b) != "pack bytes" {
+		t.Errorf("destination holds %q", b)
+	}
+	if info, err := os.Stat(to); err != nil || info.Mode().Perm()&0o222 != 0 {
+		t.Errorf("destination mode: %v, %v; want read-only", info, err)
+	}
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if strings.Contains(e.Name(), ".tmp-") {
+			t.Errorf("a temporary file was left behind: %s", e.Name())
+		}
 	}
 }

@@ -23,6 +23,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -301,6 +302,9 @@ func (r Remote) Fetch(ctx context.Context, repoDir, name, ref string) error {
 		"-c", "protocol."+scheme(r.URL)+".allow=always",
 		// Keep what arrives as a pack, however small, to index it again.
 		"-c", "fetch.unpackLimit=1",
+		// Never ask the clone for its refs: git would spawn for-each-ref in
+		// it, under its configuration, to advertise the borrowed objects.
+		"-c", "core.alternateRefsCommand=true",
 		"fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
 		r.URL, "+"+ref+":refs/kiln/fetched",
 	); err != nil {
@@ -378,13 +382,48 @@ func moveFile(from, to string) error {
 	if err := os.Rename(from, to); err == nil {
 		return nil
 	}
-	b, err := os.ReadFile(from) //nolint:gosec // kiln's own scratch file
+	return copyInto(from, to)
+}
+
+// copyInto copies from to to through a temporary file it creates itself,
+// exclusively (os.CreateTemp: O_EXCL, a random name) beside to, synced and
+// made read-only before it is renamed over to: a link planted at a
+// predictable name is never written through (review of #275, as #267).
+func copyInto(from, to string) error {
+	src, err := os.Open(from) //nolint:gosec // kiln's own scratch file
 	if err != nil {
 		return err
 	}
-	tmp := to + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o444); err != nil {
+	defer func() { _ = src.Close() }()
+	tmp, err := os.CreateTemp(filepath.Dir(to), filepath.Base(to)+".tmp-*")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, to)
+	name := tmp.Name()
+	done := false
+	defer func() {
+		if !done {
+			_ = tmp.Close()
+			_ = os.Remove(name)
+		}
+	}()
+	if _, err := io.Copy(tmp, src); err != nil {
+		return err
+	}
+	if err := tmp.Chmod(0o444); err != nil {
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(name, to); err != nil {
+		_ = os.Remove(name)
+		done = true
+		return err
+	}
+	done = true
+	return nil
 }
