@@ -451,7 +451,7 @@ NoNewPrivileges=yes
   <dict><key>PATH</key><string>%s</string>%s</dict>
   <key>StartInterval</key><integer>%d</integer>
   <key>RunAtLoad</key><true/>
-  <key>ProcessType</key><string>Background</string>
+  <key>ProcessType</key><string>Standard</string>
 </dict>
 </plist>
 `, xmlText(d.label), u, u, xmlText(d.exe), d.command(), xmlText(d.repo), xmlText(p.path), d.plistEnv(),

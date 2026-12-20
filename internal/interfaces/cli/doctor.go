@@ -159,6 +159,8 @@ func (r *doctorReport) collect(ctx context.Context, deps *boot.Deps, sha, ref st
 			// Whether each box's docker engine is pinned, which trusted runs
 			// need since #268 (#270).
 			r.checkDockerPins(h)
+			// Whether a box's gates run throttled (#212).
+			r.checkBoxQoS(h)
 		}
 
 		// What this machine's boxes can reach of a cluster (#181).
