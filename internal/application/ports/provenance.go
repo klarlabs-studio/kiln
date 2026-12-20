@@ -102,10 +102,10 @@ type TreeProofs interface {
 	// warden#460), never the clone's refs. A warden that cannot be pinned
 	// to them answers with a reprove.
 	//
-	// since is the tip kiln last saw on the ref sha was pushed to, from its
-	// ledger, or "" (#276). The push base is measured from it when sha's
-	// verified first-parent line passes through it; it is a hint only and
-	// can never make the measured diff smaller than sha's own change.
+	// since is the before of the push that brought sha to its ref, as the
+	// forge recorded it (#279, PushHistory), or "" (#276). The push base is
+	// measured from it when sha's verified first-parent line passes through
+	// it; either way the measured diff holds at least sha's own change.
 	Verify(ctx context.Context, repoDir, sha, runner string, exclude []string, note, remote, branch, since string) ProvenanceResult
 	// SameTree is kiln's own check, apart from warden's: sha and proven have
 	// the same tree, read from their verified commit objects (#241). warden
@@ -225,3 +225,13 @@ var ErrSummarySigner = errors.New("the source summary is not signed by the box's
 // against. Not a publication failure — there was never anywhere for the note
 // to go — so the engine says so and lets the run stand.
 var ErrNoRemote = errors.New("no such remote")
+
+// PushHistory is the forge's own record of pushes (#279): what a ref named
+// before the push that made it name after. Nothing on the box can write it,
+// unlike the run ledger in the clone.
+type PushHistory interface {
+	// PushBefore returns the push's before; ok is false when the forge holds
+	// no such push or the push created the ref, and an error is the forge
+	// not answering.
+	PushBefore(ctx context.Context, ref, after string) (before string, ok bool, err error)
+}

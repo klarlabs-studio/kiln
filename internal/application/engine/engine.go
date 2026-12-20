@@ -153,7 +153,10 @@ type Engine struct {
 	// and stops there.
 	Proposer ports.PullProposer
 	Store    ports.Ledger
-	Log      ports.Logger
+	// Pushes is the forge's record of pushes: the tree key measures a push
+	// from its before (#279). Nil: from history alone.
+	Pushes ports.PushHistory
+	Log    ports.Logger
 	// ToolVersions pins the components whose behaviour affected the result,
 	// for the provenance predicate. Empty is acceptable — an unknown version
 	// is better recorded as absent than guessed.

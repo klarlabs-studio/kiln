@@ -36,8 +36,8 @@ type WatchedRemote interface {
 }
 
 // basisFunc computes the Basis of a verify of sha against branch on remote,
-// with a push base when pushBase is set. since is the tip kiln last saw on
-// the ref the commit was pushed to, or "" (#276): a hint, see pushBaseOf.
+// with a push base when pushBase is set. since is the push's before as the
+// forge recorded it, or "" (#276, #279): see pushBaseOf.
 type basisFunc func(ctx context.Context, repoDir, sha, remote, branch string, pushBase bool, since string) (Basis, error)
 
 // watchedBasis is the Basis from the pinned remote and the clone's verified
@@ -96,8 +96,8 @@ func (w watchedBasis) of(ctx context.Context, repoDir, sha, remote, branch strin
 // Every candidate must lie strictly below sha on sha's verified first-parent
 // line; the first that does is taken:
 //
-//  1. since, the tip kiln last saw on the ref: a push of one or several
-//     commits on top of it;
+//  1. since, the push's before as the forge recorded it (#279): a push of
+//     one or several commits on top of it;
 //  2. sha's merge base with since: a force-push, measured from where the
 //     histories part;
 //  3. sha's merge base with the watched tip: a branch measured from where
@@ -105,12 +105,15 @@ func (w watchedBasis) of(ctx context.Context, repoDir, sha, remote, branch strin
 //  4. sha's first parent, what a push of sha alone measures from. A root
 //     commit has none: "", the empty tree.
 //
-// since comes from kiln's ledger, which an untrusted run on the box's uid
-// can rewrite, so it is only a hint. The line is what bounds it: a hint that
-// is not a commit, lies above sha, or names a merge's other parent (which
-// would hide what the merge brought in) falls through, and whatever is
-// taken is the first parent or further down, so the diff always holds sha's
-// own change. A deeper base only measures more, and refuses more loans.
+// since is the forge's record, which no run on the box can write (#279;
+// until then it was kiln's ledger, in the clone). It is still bounded by the
+// line: a before that is not a commit, lies above sha, or names a merge's
+// other parent (which would hide what the merge brought in) falls through,
+// and whatever is taken is the first parent or further down, so the diff
+// always holds sha's own change. A deeper base only measures more, and
+// refuses more loans. Without it (no forge, no record, an error) a push of
+// several commits is measured from history: its fork point, or as near as
+// the first parent.
 func pushBaseOf(ctx context.Context, store gitobj.Store, sha, tip, since string) (string, error) {
 	line, err := store.FirstParents(ctx, sha, maxFirstParent)
 	if err != nil {
