@@ -282,11 +282,13 @@ func (r Remote) Fetch(ctx context.Context, repoDir, name, ref string) error {
 	defer func() { _ = os.RemoveAll(scratch) }()
 	bare := filepath.Join(scratch, "fetch.git")
 	env := askEnv(os.Environ(), scheme(r.URL))
-	git := func(args ...string) error {
-		_, err := r.Runner.Run(ctx, execx.Cmd{Name: "git", Args: args, Dir: scratch, Env: env})
+	// Only the fetch talks to the remote, on the Remote's runner (which may
+	// hold its token); init and index-pack are local and run on kiln's own.
+	git := func(runner execx.Runner, args ...string) error {
+		_, err := runner.Run(ctx, execx.Cmd{Name: "git", Args: args, Dir: scratch, Env: env})
 		return err
 	}
-	if err := git("init", "-q", "--bare", "--template=", bare); err != nil {
+	if err := git(local, "init", "-q", "--bare", "--template=", bare); err != nil {
 		return fmt.Errorf("remoteref: fetch %s from %s: %w", ref, r.Name, err)
 	}
 	alternates := filepath.Join(bare, "objects", "info", "alternates")
@@ -296,7 +298,7 @@ func (r Remote) Fetch(ctx context.Context, repoDir, name, ref string) error {
 	if err := os.WriteFile(alternates, []byte(objects+"\n"), 0o600); err != nil {
 		return fmt.Errorf("remoteref: %w", err)
 	}
-	if err := git(
+	if err := git(r.Runner,
 		"--git-dir="+bare,
 		"-c", "protocol.allow=never",
 		"-c", "protocol."+scheme(r.URL)+".allow=always",
@@ -305,6 +307,10 @@ func (r Remote) Fetch(ctx context.Context, repoDir, name, ref string) error {
 		// Never ask the clone for its refs: git would spawn for-each-ref in
 		// it, under its configuration, to advertise the borrowed objects.
 		"-c", "core.alternateRefsCommand=true",
+		// No housekeeping behind the fetch: git would start it detached,
+		// outliving the trusted run's process sweep.
+		"-c", "maintenance.auto=false",
+		"-c", "gc.auto=0",
 		"fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
 		r.URL, "+"+ref+":refs/kiln/fetched",
 	); err != nil {
@@ -324,7 +330,7 @@ func (r Remote) Fetch(ctx context.Context, repoDir, name, ref string) error {
 			return fmt.Errorf("remoteref: %w", err)
 		}
 		// The index is computed from the pack's bytes, in kiln's repository.
-		if err := git("--git-dir="+bare, "index-pack", "-o", name+".idx", name+".pack"); err != nil {
+		if err := git(local, "--git-dir="+bare, "index-pack", "-o", name+".idx", name+".pack"); err != nil {
 			return fmt.Errorf("remoteref: index the fetched pack: %w", err)
 		}
 		dest := filepath.Join(objects, "pack", filepath.Base(name))
@@ -384,6 +390,9 @@ func moveFile(from, to string) error {
 	}
 	return copyInto(from, to)
 }
+
+// local runs the fetch's local-only steps; a test makes one fail.
+var local execx.Runner = execx.NewSystem()
 
 // rename is os.Rename; a test stands in a cross-device failure.
 var rename = os.Rename

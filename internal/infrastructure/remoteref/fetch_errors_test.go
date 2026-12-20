@@ -46,6 +46,9 @@ func TestAFetchStepThatFailsFailsTheFetch(t *testing.T) {
 	for _, step := range []string{"init", "fetch", "index-pack"} {
 		t.Run(step, func(t *testing.T) {
 			upstream, box, later := behind(t)
+			was := local
+			t.Cleanup(func() { local = was })
+			local = failing{execx.NewSystem(), step}
 			r := Remote{Name: "origin", URL: upstream.Dir, Runner: failing{execx.NewSystem(), step}}
 			err := r.Fetch(t.Context(), box.Dir, "origin", "refs/heads/main")
 			if err == nil || !strings.Contains(err.Error(), step) {
@@ -252,5 +255,56 @@ func TestTheSmallReadersSayWhatTheyMean(t *testing.T) {
 	}
 	if _, _, err := (Remote{Name: "origin"}).Tip(t.Context(), "origin", "refs/heads/main"); err == nil {
 		t.Error("Tip with no pinned URL: no error")
+	}
+}
+
+// recording runs git and remembers each command's first verb.
+type recording struct {
+	execx.Runner
+	verbs *[]string
+}
+
+func (r recording) Run(ctx context.Context, c execx.Cmd) (execx.Result, error) {
+	for _, a := range c.Args {
+		if !strings.HasPrefix(a, "-") && !strings.Contains(a, "=") {
+			*r.verbs = append(*r.verbs, a)
+			break
+		}
+	}
+	return r.Runner.Run(ctx, c)
+}
+
+// Only the fetch itself goes through the remote's runner, which may hold its
+// token; init and index-pack touch nothing remote and run on kiln's own
+// (review of #275).
+func TestOnlyTheFetchRunsOnTheRemotesRunner(t *testing.T) {
+	upstream, box, _ := behind(t)
+	var verbs []string
+	r := Remote{Name: "origin", URL: upstream.Dir, Runner: recording{execx.NewSystem(), &verbs}}
+	if err := r.Fetch(t.Context(), box.Dir, "origin", "refs/heads/main"); err != nil {
+		t.Fatal(err)
+	}
+	if len(verbs) != 1 || verbs[0] != "fetch" {
+		t.Errorf("the remote's runner ran %q, want only the fetch", verbs)
+	}
+}
+
+// The fetch leaves no maintenance or gc behind it: either would run
+// detached, after the trusted run's process sweep (review of #275).
+func TestFetchStartsNoMaintenance(t *testing.T) {
+	upstream, box, _ := behind(t)
+	trace := filepath.Join(t.TempDir(), "trace")
+	r := Remote{Name: "origin", URL: upstream.Dir, Runner: tracing{execx.NewSystem(), trace}}
+	if err := r.Fetch(t.Context(), box.Dir, "origin", "refs/heads/main"); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(trace)
+	if err != nil {
+		t.Fatalf("no trace: %v", err)
+	}
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		if strings.Contains(line, "run_command") && (strings.Contains(line, " maintenance ") || strings.Contains(line, " gc ")) {
+			t.Errorf("the fetch started housekeeping: %s", line)
+		}
 	}
 }
