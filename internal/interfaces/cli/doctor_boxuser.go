@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"errors"
-	"fmt"
 	"html"
 	"os"
 	"os/user"
@@ -234,13 +233,13 @@ func (r *doctorReport) checkBoxUsers(h boxHost) {
 		}
 		r.warn("box %s: runs as you (%s), so every run it starts, a fork's included, has your HOME "+
 			"and can read ~/.kube, ~/.aws, ~/.ssh and your keychain%s — move it to its own user: "+
-			"%s --dir %s (ADR 0015, 0017)", boxUnitName(unit), h.user, leftovers, ownUserFix(boxUnitName(unit)), dir)
+			"%s (ADR 0015, 0017)", boxUnitName(unit), h.user, leftovers, ownUserFix(boxUnitName(unit), dir))
 	}
 	asBoxUser := false
 	for _, unit := range daemons {
 		name, runAs := boxUnitName(unit), unitUser(unit)
 		if runAs == "" || runAs == "root" {
-			r.warn("box %s: its system unit %s runs it as root — reinstall it with %s", name, unit, ownUserFix(name))
+			r.warn("box %s: its system unit %s runs it as root — reinstall it with %s", name, unit, ownUserFix(name, unitDir(unit)))
 			continue
 		}
 		uid, err := h.lookupUID(runAs)
@@ -249,11 +248,11 @@ func (r *doctorReport) checkBoxUsers(h boxHost) {
 			r.note("box %s: runs as %s, which this machine's user database does not know (%v)", name, runAs, err)
 			continue
 		case uid == 0:
-			r.warn("box %s: runs as %s, which is uid 0 (root) — reinstall it with %s", name, runAs, ownUserFix(name))
+			r.warn("box %s: runs as %s, which is uid 0 (root) — reinstall it with %s", name, runAs, ownUserFix(name, unitDir(unit)))
 			continue
 		case uid >= firstLoginUID(h.goos):
 			r.warn("box %s: runs as %s (uid %d), a login account, not a dedicated box user: its untrusted "+
-				"runs share that account's HOME and keychain — %s", name, runAs, uid, ownUserFix(name))
+				"runs share that account's HOME and keychain — %s", name, runAs, uid, ownUserFix(name, unitDir(unit)))
 			continue
 		}
 		if runAs == h.user {
@@ -297,6 +296,23 @@ func (r *doctorReport) checkBoxTools(name, runAs string, uid int, unit string, o
 
 // ownUserFix is the install that moves box name to its own user,
 // _kiln-<box> (ADR 0017): a user per box, never one shared with another.
-func ownUserFix(name string) string {
-	return fmt.Sprintf("kiln box install --user auto (its own user, %s)", ownBoxUser(boxLabelPrefix+name))
+func ownUserFix(name, dir string) string {
+	cmd := "kiln box install --user auto"
+	reason := "its own user, " + ownBoxUser(boxLabelPrefix+name)
+	if own := ownBoxUser(boxLabelPrefix + name); !boxUserName.MatchString(own) {
+		// auto would refuse this box: name a valid user by hand.
+		short := strings.TrimRight(own[:min(len(own), 31)], "-_")
+		cmd = "kiln box install --user " + short
+		reason = "its own user; the box's name is too long for the automatic one"
+	}
+	if dir != "" {
+		cmd += " --dir " + dir
+	}
+	return cmd + " (" + reason + ")"
+}
+
+// unitDir is the checkout a box unit works in, or "".
+func unitDir(unit string) string {
+	dir, _ := unitWorkdir(unit)
+	return dir
 }
