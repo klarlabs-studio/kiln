@@ -165,3 +165,31 @@ func TestTheSystemsOwnAgentsAreNotScheduledJobs(t *testing.T) {
 		}
 	}
 }
+
+// A job that exits between the listing and its print is no longer a
+// scheduled job: launchctl answers "Bad request." for it, as for one it
+// cannot read, so the domain is read again; a job no longer listed is
+// skipped, and one still listed stays an error (#291).
+func TestAJobThatExitedSinceTheListingIsNotAScheduledJob(t *testing.T) {
+	gone := strings.Replace(userDomain, "\t\t       0      - \tcom.example.planted\n", "", 1)
+	if gone == userDomain {
+		t.Fatal("the fixture's domain does not list com.example.planted")
+	}
+	lists := 0
+	fake := execx.NewFake().On("crontab -l", execx.Response{ExitCode: 1, Stderr: "crontab: no crontab for _kiln\n"}).On("atq", execx.Response{}).
+		On("launchctl print user/450", execx.Response{Fn: func(execx.Cmd) (execx.Result, error) {
+			lists++
+			if lists == 1 {
+				return execx.Result{Stdout: userDomain}, nil
+			}
+			return execx.Result{Stdout: gone}, nil
+		}}).
+		On("launchctl print user/450/com.apple.mdworker.sizing", execx.Response{Stdout: service("/System/Library/LaunchAgents/com.apple.mdworker.sizing.plist")}).
+		On("launchctl print user/450/com.apple.trustd.agent", execx.Response{Stdout: service("/System/Library/LaunchAgents/com.apple.trustd.agent.plist")}).
+		On("launchctl print user/450/com.example.planted", execx.Response{ExitCode: 113, Stderr: "Bad request.\n"})
+	system := []string{"/System/Library/LaunchAgents/com.apple.mdworker.sizing.plist", "/System/Library/LaunchAgents/com.apple.trustd.agent.plist"}
+	jobs, err := scheduler(fake, system...).jobs(t.Context())
+	if err != nil || len(jobs) != 0 {
+		t.Errorf("jobs = %v, err = %v; want none: com.example.planted exited", jobs, err)
+	}
+}
