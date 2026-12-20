@@ -642,7 +642,7 @@ func (p *boxUserPlan) boxHomeSteps(w func(string, ...any), t tools) {
 // 2770, under ancestors only root can write. A _kiln user stops the script:
 // the group would be that user's own, and every box user would join it.
 func (p *boxUserPlan) slotSteps(w func(string, ...any), t tools) {
-	w("# 2b. The shared build slots (ADR 0017): group %s, root's directory 2770, so every\n", slotGroup)
+	w("# 2b. The shared build slots (ADR 0017): group %s, root's directory 3770 (sticky), so every\n", slotGroup)
 	w("#     box user and you take the machine's slots in turn.\n")
 	if p.goos == "linux" {
 		w("if /usr/bin/getent passwd %s >/dev/null; then die \"%s is a user: the shared slots' group would be its own; resolve it by hand\"; fi\n", slotGroup, slotGroup)
@@ -676,9 +676,30 @@ func (p *boxUserPlan) slotSteps(w func(string, ...any), t tools) {
 	w("done\n")
 	w("[ ! -L \"$SLOT_DIR\" ] || die \"$SLOT_DIR is a symlink\"\n")
 	w("%s -p -m 755 \"$(%s \"$SLOT_DIR\")\"\n", t.mkdir, t.dirname)
-	w("if [ ! -d \"$SLOT_DIR\" ]; then %s -m 2770 \"$SLOT_DIR\"; fi\n", t.mkdir)
+	w("if [ ! -d \"$SLOT_DIR\" ]; then %s -m 3770 \"$SLOT_DIR\"; fi\n", t.mkdir)
 	w("%s root:%s \"$SLOT_DIR\"\n", t.chown, slotGroup)
-	w("%s 2770 \"$SLOT_DIR\"\n\n", t.chmod)
+	// Sticky (review of #284): no box unlinks or renames another's entries.
+	w("%s 3770 \"$SLOT_DIR\"\n", t.chmod)
+	// The line's directory and the files every box rewrites are root's:
+	// none a box user owns, which it could rename away and replace. Root
+	// never acts on a path a box user can swap for a link: a queue
+	// directory that is not root's is renamed aside (a rename follows no
+	// link) and made afresh, and .seq and .turn are made under a name only
+	// root holds, then renamed over whatever stands there.
+	w("if [ -e \"$SLOT_DIR/queue\" ] || [ -L \"$SLOT_DIR/queue\" ]; then\n")
+	w("  if [ -L \"$SLOT_DIR/queue\" ] || [ ! -d \"$SLOT_DIR/queue\" ] || [ \"$(%s \"$SLOT_DIR/queue\")\" != 0 ]; then\n", t.statOwner)
+	w("    %s \"$SLOT_DIR/queue\" \"$SLOT_DIR/queue.not-root.$(%s +%%Y%%m%%d%%H%%M%%S)\"\n", t.mv, t.date)
+	w("  fi\n")
+	w("fi\n")
+	w("if [ ! -d \"$SLOT_DIR/queue\" ]; then %s -m 3770 \"$SLOT_DIR/queue\"; fi\n", t.mkdir)
+	w("%s -h root:%s \"$SLOT_DIR/queue\"\n", t.chown, slotGroup)
+	w("%s 3770 \"$SLOT_DIR/queue\"\n", t.chmod)
+	w("for f in .seq .turn; do\n")
+	w("  tmp=$(%s \"$SLOT_DIR/queue/.kiln-root.XXXXXX\")\n", t.mktemp)
+	w("  %s -h root:%s \"$tmp\"\n", t.chown, slotGroup)
+	w("  %s 660 \"$tmp\"\n", t.chmod)
+	w("  %s -f \"$tmp\" \"$SLOT_DIR/queue/$f\"\n", t.mv)
+	w("done\n\n")
 }
 
 func (p *boxUserPlan) closeHomeSteps(w func(string, ...any), t tools) {

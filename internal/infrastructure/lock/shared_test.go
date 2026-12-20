@@ -11,16 +11,17 @@ import (
 )
 
 // shared makes dir a slot directory several box users share (ADR 0017):
-// the _kiln group's, group-writable. The script makes it 2770; setgid is
+// the _kiln group's, group-writable and sticky. The script makes it 3770; setgid is
 // what Linux needs to hand the group on, and macOS hands it on anyway (and
 // refuses it here, on a temporary directory of another group).
 func shared(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o770); err != nil {
+	// Sticky (review of #284): no box unlinks or renames another's entries.
+	if err := os.Chmod(dir, fs.ModeSticky|0o770); err != nil {
 		t.Fatal(err)
 	}
-	_ = os.Chmod(dir, 0o2770)
+	_ = os.Chmod(dir, fs.ModeSticky|fs.ModeSetgid|0o770)
 	return dir
 }
 
@@ -37,7 +38,7 @@ func perm(t *testing.T, path string) fs.FileMode {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return info.Mode() & (fs.ModePerm | fs.ModeSetgid)
+	return info.Mode() & (fs.ModePerm | fs.ModeSetgid | fs.ModeSticky)
 }
 
 // In a shared slot directory every box user takes the same slots (ADR 0017,

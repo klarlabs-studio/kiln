@@ -217,7 +217,7 @@ func parsePlace(name string) (place, bool) {
 // readPlace is the revision the place file at path is for, and when its box
 // says it asks again; empty and zero when the file says none.
 func readPlace(path string) (sha string, due time.Time) {
-	data, err := os.ReadFile(filepath.Clean(path))
+	data, err := readEntry(filepath.Clean(path))
 	if err != nil {
 		return "", time.Time{}
 	}
@@ -285,7 +285,7 @@ func hash12(s string) string {
 //     line is left as it was.
 func (q *Queue) Join(ctx context.Context, entry ports.QueueEntry) (ports.QueueTicket, error) {
 	var t *Ticket
-	err := q.locked(ctx, func(seq *os.File) error {
+	err := q.locked(ctx, func(seq *slotEntry) error {
 		places, err := q.sweep()
 		if err != nil {
 			return err
@@ -323,7 +323,7 @@ func (q *Queue) Join(ctx context.Context, entry ports.QueueEntry) (ports.QueueTi
 // counts the places it would stand behind.
 func (q *Queue) Reserve(ctx context.Context, entry ports.QueueEntry) (int, error) {
 	var n int
-	err := q.locked(ctx, func(seq *os.File) error {
+	err := q.locked(ctx, func(seq *slotEntry) error {
 		places, err := q.sweep()
 		if err != nil {
 			return err
@@ -360,9 +360,11 @@ func (q *Queue) Reserve(ctx context.Context, entry ports.QueueEntry) (int, error
 				return err
 			}
 			// When its box asks next, as this tick says.
-			_ = writeShared(path, []byte(q.body(entry)))
-			now := q.now()
-			_ = os.Chtimes(path, now, now)
+			if e, err := openEntry(path, os.O_RDWR, 0); err == nil {
+				_ = e.replace([]byte(q.body(entry)))
+				_ = e.touch(q.now())
+				_ = e.Close()
+			}
 			view, err := q.view(places, head)
 			n = view.Place
 			return err
@@ -510,11 +512,11 @@ func (q *Queue) create(p place, e ports.QueueEntry) (*Ticket, error) {
 	if err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(hidden, os.O_RDWR|os.O_CREATE|os.O_EXCL, fileMode(q.dir)) //nolint:gosec // a name validName accepted, in kiln's own queue directory
+	made, err := openEntry(hidden, os.O_RDWR|os.O_CREATE|os.O_EXCL, fileMode(q.dir))
 	if err != nil {
 		return nil, fmt.Errorf("queue: %w", err)
 	}
-	settle(f, q.dir)
+	f := made.File
 	if err := tryFlock(f); err != nil {
 		_ = f.Close()
 		_ = os.Remove(hidden)
@@ -536,8 +538,15 @@ func (q *Queue) create(p place, e ports.QueueEntry) (*Ticket, error) {
 // body is what a place's file says: who waits in it, for which revision, and
 // when its box asks again, if it knows.
 func (q *Queue) body(e ports.QueueEntry) string {
+	holder, repo, ref := e.Holder, e.Repo, e.Ref
+	if sharedDir(q.dir) {
+		// Every member of the group reads the line: the revision, which
+		// the place's own box compares, and nothing that names the
+		// repository, its path or its pull request (review of #284).
+		holder, repo, ref = sharedHolder(), "", ""
+	}
 	body := fmt.Sprintf("pid=%d\nsince=%s\ncommand=%s\nrepo=%s\nref=%s\nsha=%s\n",
-		os.Getpid(), q.now().UTC().Format(time.RFC3339), e.Holder, e.Repo, e.Ref, e.SHA)
+		os.Getpid(), q.now().UTC().Format(time.RFC3339), holder, repo, ref, e.SHA)
 	if !e.Due.IsZero() {
 		body += "due=" + e.Due.UTC().Format(time.RFC3339) + "\n"
 	}
@@ -655,7 +664,7 @@ func (q *Queue) turn() string {
 	if err != nil {
 		return ""
 	}
-	data, err := os.ReadFile(filepath.Clean(path))
+	data, err := readEntry(filepath.Clean(path))
 	if err != nil {
 		return ""
 	}
@@ -676,7 +685,7 @@ func (q *Queue) takeTurn(repo string) error {
 	if err != nil {
 		return err
 	}
-	if err := writeShared(path, []byte(repo+"\n")); err != nil {
+	if err := writeEntry(path, []byte(repo+"\n")); err != nil {
 		return fmt.Errorf("queue: record the turn: %w", err)
 	}
 	return nil
@@ -684,7 +693,7 @@ func (q *Queue) takeTurn(repo string) error {
 
 // next advances the counter in seq. Past every number and sequence in line
 // too, so a lost or reset counter never hands out one already taken.
-func (q *Queue) next(seq *os.File, places []place) (uint64, error) {
+func (q *Queue) next(seq *slotEntry, places []place) (uint64, error) {
 	if _, err := seq.Seek(0, io.SeekStart); err != nil {
 		return 0, fmt.Errorf("queue: read the counter: %w", err)
 	}
@@ -697,10 +706,7 @@ func (q *Queue) next(seq *os.File, places []place) (uint64, error) {
 		last = max(last, p.number, p.seq)
 	}
 	n := last + 1
-	if err := seq.Truncate(0); err != nil {
-		return 0, fmt.Errorf("queue: write the counter: %w", err)
-	}
-	if _, err := seq.WriteAt([]byte(strconv.FormatUint(n, 10)), 0); err != nil {
+	if err := seq.replace([]byte(strconv.FormatUint(n, 10))); err != nil {
 		return 0, fmt.Errorf("queue: write the counter: %w", err)
 	}
 	return n, nil
@@ -708,24 +714,23 @@ func (q *Queue) next(seq *os.File, places []place) (uint64, error) {
 
 // locked runs fn holding the queue's lock, trying for it until ctx ends or
 // the queue's bound runs out, whichever is first.
-func (q *Queue) locked(ctx context.Context, fn func(seq *os.File) error) error {
-	if err := mkdirShared(q.dir); err != nil {
+func (q *Queue) locked(ctx context.Context, fn func(seq *slotEntry) error) error {
+	if err := queueDir(q.dir); err != nil {
 		return fmt.Errorf("queue: %w", err)
 	}
 	seqPath, err := q.path(seqFile)
 	if err != nil {
 		return err
 	}
-	seq, err := os.OpenFile(seqPath, os.O_RDWR|os.O_CREATE, fileMode(q.dir)) //nolint:gosec // a name validName accepted, in kiln's own queue directory
+	seq, err := openEntry(seqPath, os.O_RDWR|os.O_CREATE, fileMode(q.dir))
 	if err != nil {
 		return fmt.Errorf("queue: %w", err)
 	}
-	settle(seq, q.dir)
 	defer func() { _ = seq.Close() }()
 	wait, cancel := context.WithTimeout(ctx, q.lockWait)
 	defer cancel()
 	for {
-		err := tryFlock(seq)
+		err := tryFlock(seq.File)
 		if err == nil {
 			break
 		}
@@ -742,7 +747,7 @@ func (q *Queue) locked(ctx context.Context, fn func(seq *os.File) error) error {
 		case <-time.After(queueLockPoll):
 		}
 	}
-	defer func() { _ = unflock(seq) }()
+	defer func() { _ = unflock(seq.File) }()
 	return fn(seq)
 }
 
@@ -799,6 +804,11 @@ func (q *Queue) removeIfFree(name string, drop func(os.FileInfo) bool) (bool, er
 		return false, err
 	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		// Another box user's, in a sticky directory: theirs to remove. It
+		// is out of the line all the same.
+		if errors.Is(err, fs.ErrPermission) {
+			return true, nil
+		}
 		return false, fmt.Errorf("queue: %w", err)
 	}
 	return true, nil
@@ -811,13 +821,19 @@ func (q *Queue) probe(name string) (bool, os.FileInfo, error) {
 	if err != nil {
 		return false, nil, err
 	}
-	f, err := os.OpenFile(path, os.O_RDWR, 0) //nolint:gosec // a name validName accepted, in kiln's own queue directory
+	e, err := openEntry(path, os.O_RDONLY, 0)
 	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil, nil
+	}
+	if errors.Is(err, ErrUnsafeEntry) {
+		// Not a place: a link or something else planted under its name.
+		// Out of the line, never followed.
 		return false, nil, nil
 	}
 	if err != nil {
 		return false, nil, fmt.Errorf("queue: open %s: %w", path, err)
 	}
+	f := e.File
 	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
 	if err != nil {
@@ -850,7 +866,7 @@ type Ticket struct {
 // Look reports the line as it stands.
 func (t *Ticket) Look(ctx context.Context) (ports.QueueView, error) {
 	var view ports.QueueView
-	err := t.q.locked(ctx, func(*os.File) error {
+	err := t.q.locked(ctx, func(*slotEntry) error {
 		places, err := t.q.sweep()
 		if err != nil {
 			return err
@@ -871,7 +887,7 @@ func (t *Ticket) Start(ctx context.Context) error {
 		return nil
 	}
 	defer t.release()
-	return t.q.locked(ctx, func(seq *os.File) error {
+	return t.q.locked(ctx, func(seq *slotEntry) error {
 		t.remove()
 		// The turn is advisory: one not recorded costs a yield, not the
 		// line's order, so the reservations still move.
@@ -906,7 +922,7 @@ func (t *Ticket) Start(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			if err := os.Rename(from, to); err != nil {
+			if err := os.Rename(from, to); err != nil && !errors.Is(err, fs.ErrPermission) {
 				return fmt.Errorf("queue: %w", err)
 			}
 		}
@@ -926,13 +942,15 @@ func (t *Ticket) Keep() error {
 		return t.Leave()
 	}
 	defer t.release()
-	return t.q.locked(context.Background(), func(*os.File) error {
+	return t.q.locked(context.Background(), func(*slotEntry) error {
 		path, err := t.q.path(t.me.String())
 		if err != nil {
 			return err
 		}
-		now := t.q.now()
-		_ = os.Chtimes(path, now, now)
+		if e, err := openEntry(path, os.O_RDWR, 0); err == nil {
+			_ = e.touch(t.q.now())
+			_ = e.Close()
+		}
 		return nil
 	})
 }
@@ -946,7 +964,7 @@ func (t *Ticket) Leave() error {
 		return nil
 	}
 	defer t.release()
-	return t.q.locked(context.Background(), func(*os.File) error {
+	return t.q.locked(context.Background(), func(*slotEntry) error {
 		t.remove()
 		return nil
 	})

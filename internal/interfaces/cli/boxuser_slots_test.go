@@ -22,7 +22,16 @@ func TestABoxUserTakesTheSharedSlots(t *testing.T) {
 			for _, step := range []string{
 				"SLOT_DIR='" + want + "'",
 				"chown root:_kiln \"$SLOT_DIR\"",
-				"chmod 2770 \"$SLOT_DIR\"",
+				"chmod 3770 \"$SLOT_DIR\"",
+				// The line and the files every box rewrites are root's.
+				"chown -h root:_kiln \"$SLOT_DIR/queue\"",
+				"chmod 3770 \"$SLOT_DIR/queue\"",
+				"for f in .seq .turn; do",
+				// Root never writes or chmods a name a box user could swap:
+				// made under its own name, then renamed over it.
+				"/queue/.kiln-root.XXXXXX",
+				"-f \"$tmp\" \"$SLOT_DIR/queue/$f\"",
+				"queue.not-root.",
 				"is a user: the shared slots' group would be its own",
 				"above the shared slots, is not owned by root",
 				"[ ! -L \"$SLOT_DIR\" ]",
@@ -66,7 +75,7 @@ func TestABoxUserKeepsTheSlotDirectoryItWasGiven(t *testing.T) {
 	if got := p.daemon.env["KILN_SLOT_DIR"]; got != "/srv/slots" {
 		t.Errorf("KILN_SLOT_DIR = %q, want the operator's /srv/slots", got)
 	}
-	if script := p.script(); strings.Contains(script, "chmod 2770 \"$SLOT_DIR\"") {
+	if script := p.script(); strings.Contains(script, "chmod 3770 \"$SLOT_DIR\"") {
 		t.Error("the script makes a directory the operator chose")
 	}
 }
