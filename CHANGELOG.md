@@ -101,6 +101,36 @@ All notable changes to kiln are documented here. The format follows
 
 ### Security
 
+- **A trusted run waits while a container can write what it reads (#262).**
+  A run without secrets can start a container detached on the box's docker
+  engine, where no process sweep stops it. Before a trusted run starts,
+  kiln lists the containers and refuses while one that runs, or that the
+  engine can restart (any restart policy but `no`), can write the clone (or
+  a directory above or inside it), the user's git configuration, a `PATH`
+  directory the box user can write, or kiln's records and cache, naming the
+  container: by a writable bind mount, or a local volume bound to such a
+  path (`o=bind`, `device=`). Any container that runs privileged, in the
+  host's pid namespace, with capabilities or devices added, or with the
+  engine's socket mounted (read-only too) refuses as well: on colima and
+  Lima the engine's VM mounts `/Users`. Read-only mounts and plain volumes
+  do not count, and containers are never judged by when they started, so
+  another box's trusted build on the same engine is not a reason to wait.
+  `kiln box install` pins the engine (`DOCKER_HOST`, or the installing
+  shell's current context's endpoint) into the unit as `DOCKER_HOST` and
+  `KILN_DOCKER_ENGINE`; boot takes only that and never reads a docker
+  context, so a run that switches the context in `~/.docker` and forces a
+  restart does not move the check, which asks that engine alone through a
+  docker configuration of kiln's own. A `DOCKER_HOST` that differs from the
+  record refuses. **Install every box again**: a unit without the record
+  refuses trusted runs. An engine the box chose (anything but the default
+  socket, such as Docker Desktop's or colima's) that cannot be reached
+  refuses, since a run can unlink its socket; only the default endpoint
+  being down, or a box installed without a docker CLI, has nothing to wait
+  for. A context `kiln box install` cannot read refuses the install, and
+  any other answer kiln cannot read refuses the run. A container mounting your home directory writable
+  (a dev container) now holds a box running as you until it stops, and a
+  box on Docker Desktop waits while Docker Desktop is not running.
+
 - **The git guard writes nothing through a planted link (#266).** A
   restore of a watched git file, and the guard's own record, were built in a
   temporary file that was closed, removed and written again by name, so a

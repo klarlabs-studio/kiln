@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"go.klarlabs.de/kiln/internal/gittest"
+	"go.klarlabs.de/kiln/internal/infrastructure/containerguard"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 )
 
@@ -709,8 +710,10 @@ func TestBoxUserUnitNeverReachesIntoTheOperatorsHome(t *testing.T) {
 			if !strings.Contains(unit, "/etc/kiln/trusted_root.json") || !strings.Contains(unit, "/opt/homebrew/bin") {
 				t.Errorf("settings outside the operator's home were not kept:\n%s", unit)
 			}
-			if strings.Contains(unit, "DOCKER_HOST") {
-				t.Errorf("the operator's Docker socket was carried:\n%s", unit)
+			// The operator's Docker socket is not carried: the box user's
+			// unit pins the default one, which the script checks it reaches.
+			if got := p.daemon.env["DOCKER_HOST"]; got != containerguard.DefaultHost {
+				t.Errorf("the box user's DOCKER_HOST = %q, want the default %s, never the operator's:\n%s", got, containerguard.DefaultHost, unit)
 			}
 			switch goos {
 			case "darwin":

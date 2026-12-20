@@ -121,6 +121,10 @@ func runBox(ctx context.Context, args []string, io IO) error {
 			})
 			return agent.installAsUser(ctx, io, o, *scriptPath)
 		}
+		// The engine is pinned for the box here, once (#262).
+		if err := agent.pinDocker(ctx); err != nil {
+			return wrapExit(ExitConfig, err)
+		}
 		return agent.install(ctx, io)
 	case "status":
 		return agent.status(io)

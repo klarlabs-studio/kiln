@@ -166,6 +166,7 @@ func newBoxUserPlan(a *agent, o boxUserOptions) (*boxUserPlan, error) {
 			"give the box a dedicated file outside these directories and reinstall it", strings.Join(p.refused, "; "))
 	}
 	daemon.env["KILN_BOX_LOG"] = boxLogPath(p.dest)
+	pinBoxUserDocker(daemon.env, o.WithoutDocker)
 	p.daemon = &daemon
 	p.path = p.boxPath(in.path)
 

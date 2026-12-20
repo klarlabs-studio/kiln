@@ -888,6 +888,16 @@ func entries(dir string) ([]string, error) {
 	return out, nil
 }
 
+// Paths are what the guard watches: the PATH directories the box user can
+// write, and the directory of the records (#262).
+func (g *Guard) Paths() []string {
+	paths := g.dirs()
+	if dir, err := g.stateDir(); err == nil {
+		paths = append(paths, dir)
+	}
+	return paths
+}
+
 // dirs are the absolute PATH directories the box user can write, or could
 // create. A relative entry is resolved against whatever directory a command
 // runs in, which kiln does not control, and is left out.

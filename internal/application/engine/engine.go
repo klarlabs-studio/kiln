@@ -125,6 +125,9 @@ type Engine struct {
 	// trusted run from starting while one could not be proved gone (#237).
 	// Nil skips it.
 	Sweeper ports.ProcessSweeper
+	// Containers keeps a trusted run from starting while a container can
+	// write what it reads (#262). Nil skips it.
+	Containers ports.ContainerGuard
 	// GitHub opens the pull requests tasks propose. Nil pushes the branch and
 	// stops there, which is the right behaviour on a box with no token: the
 	// work is not thrown away, it just needs a human to notice it.
@@ -344,16 +347,28 @@ func (e *Engine) beginSweep(ctx context.Context, req Request, log ports.Logger) 
 }
 
 // trustedMayStart refuses a run with secrets while an untrusted run's
-// leftovers would reach it: a process it left running (#237), a binary on
-// PATH (#167) or git configuration (#141).
+// leftovers would reach it: a process it left running (#237), a container
+// that can write what it reads (#262), a binary on PATH (#167) or git
+// configuration (#141).
 func (e *Engine) trustedMayStart(ctx context.Context, dir string) error {
 	if e.Sweeper != nil {
 		if err := e.Sweeper.Clean(ctx, dir); err != nil {
 			return err
 		}
 	}
+	// The tools first: the container guard runs docker, which must be the
+	// binary the tool guard verified.
 	if e.ToolGuard != nil {
 		if err := e.ToolGuard.Verify(ctx); err != nil {
+			return err
+		}
+	}
+	// A container can still write after the guards compared: it goes
+	// before the git guard, so that compares what it can no longer change
+	// (#262). One that can write PATH refuses here, so the tools the tool
+	// guard verified stay as verified.
+	if e.Containers != nil {
+		if err := e.Containers.Clean(ctx, dir); err != nil {
 			return err
 		}
 	}
