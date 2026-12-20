@@ -1,10 +1,9 @@
 package cli
 
 import (
-	"bufio"
-	"bytes"
 	"errors"
-	"html"
+	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"os/user"
@@ -28,6 +27,9 @@ type boxHost struct {
 	lookupUID func(name string) (int, error)
 	// lookupHome is the user database: a name's home directory.
 	lookupHome func(name string) (string, error)
+	// lookupAccount is the user database: what makes a name a box user of
+	// its own, or not (#287).
+	lookupAccount func(name string) (boxAccount, error)
 }
 
 func currentBoxHost() (boxHost, bool) {
@@ -55,6 +57,7 @@ func currentBoxHost() (boxHost, bool) {
 			}
 			return u.HomeDir, nil
 		},
+		lookupAccount: lookupBoxAccount(runtime.GOOS),
 	}, true
 }
 
@@ -84,37 +87,41 @@ func operatorUnits(home string) []string {
 // systemUnits are box units in a system domain: they run as the user they
 // name, or as root.
 func systemUnits(dirs []string) []string {
+	units, _ := listSystemUnits(dirs)
+	return units
+}
+
+// listSystemUnits is systemUnits, with the error of a directory that is
+// there but cannot be listed: a caller deciding who else runs as a user
+// refuses rather than take it as empty (review of #285).
+func listSystemUnits(dirs []string) ([]string, error) {
 	var units []string
 	for _, dir := range dirs {
+		if _, err := os.ReadDir(dir); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return units, err
+		}
 		for _, ext := range []string{".plist", ".service"} {
-			found, _ := filepath.Glob(filepath.Join(dir, boxLabelPrefix+"*"+ext))
+			found, err := filepath.Glob(filepath.Join(dir, boxLabelPrefix+"*"+ext))
+			if err != nil {
+				return units, err
+			}
 			units = append(units, found...)
 		}
 	}
-	return units
+	return units, nil
 }
 
 var plistUserName = regexp.MustCompile(`<key>UserName</key>\s*<string>([^<]*)</string>`)
 
-// unitUser is the user a system unit runs as, or "" for root.
-func unitUser(unit string) string {
+// unitUser is the user a system unit runs as, "" for root, or an error
+// when the unit cannot be read: then which user it runs as is unknown, and
+// never taken for root or for nobody (#287).
+func unitUser(unit string) (string, error) {
 	raw, err := os.ReadFile(unit) //nolint:gosec // a unit file kiln installed, found by its label
 	if err != nil {
-		return ""
+		return "", err
 	}
-	if strings.HasSuffix(unit, ".plist") {
-		if m := plistUserName.FindSubmatch(raw); m != nil {
-			return html.UnescapeString(strings.TrimSpace(string(m[1])))
-		}
-		return ""
-	}
-	sc := bufio.NewScanner(bytes.NewReader(raw))
-	for sc.Scan() {
-		if v, ok := strings.CutPrefix(strings.TrimSpace(sc.Text()), "User="); ok {
-			return strings.TrimSpace(v)
-		}
-	}
-	return ""
+	return unitUserIn(unit, raw), nil
 }
 
 // unitTools are the directories a system unit runs tools from: its PATH
@@ -227,22 +234,35 @@ func (r *doctorReport) checkBoxUsers(h boxHost) {
 		return
 	}
 	r.section("box users")
-	for _, unit := range agents {
-		dir, _ := unitWorkdir(unit)
-		leftovers := ""
-		if h.goos == "darwin" {
-			leftovers = ", and a process its run leaves outside its process group is not stopped (#237)"
+	// Boxes by the uid they run as, whatever the name (#287): the
+	// operator's own agents, a daemon as the operator, and two names of
+	// one uid all share it.
+	shared := sharedUIDs{}
+	defer func() { r.checkSharedUsers(shared) }()
+	opUID := -1
+	if h.lookupUID != nil {
+		if id, err := h.lookupUID(h.user); err == nil {
+			opUID = id
 		}
+	}
+	for _, unit := range agents {
+		name := boxUnitName(unit)
+		dir, _ := unitWorkdir(unit)
+		shared.add(opUID, h.user, name)
 		r.warn("box %s: runs as you (%s), so every run it starts, a fork's included, has your HOME "+
 			"and can read ~/.kube, ~/.aws, ~/.ssh and your keychain%s — move it to its own user: "+
-			"%s (ADR 0015, 0017)", boxUnitName(unit), h.user, leftovers, ownUserFix(boxUnitName(unit), dir))
+			"%s (ADR 0015, 0017)", name, h.user, leftBehind(h.goos, ", and"), ownUserFix(name, dir))
 	}
 	asBoxUser := false
-	users := map[string][]string{}
-	defer func() { r.checkSharedUsers(users) }()
 	for _, unit := range daemons {
-		name, runAs := boxUnitName(unit), unitUser(unit)
+		name := boxUnitName(unit)
+		runAs, err := unitUser(unit)
+		if err != nil {
+			r.note("box %s: cannot read its system unit %s, so which user it runs as is unknown (%v)", name, unit, err)
+			continue
+		}
 		if runAs == "" || runAs == "root" {
+			shared.add(0, "root", name)
 			r.warn("box %s: its system unit %s runs it as root — reinstall it with %s", name, unit, ownUserFix(name, unitDir(unit)))
 			continue
 		}
@@ -252,15 +272,21 @@ func (r *doctorReport) checkBoxUsers(h boxHost) {
 			r.note("box %s: runs as %s, which this machine's user database does not know (%v)", name, runAs, err)
 			continue
 		case uid == 0:
+			shared.add(0, runAs, name)
 			r.warn("box %s: runs as %s, which is uid 0 (root) — reinstall it with %s", name, runAs, ownUserFix(name, unitDir(unit)))
 			continue
 		case uid >= firstLoginUID(h.goos):
+			shared.add(uid, runAs, name)
 			r.warn("box %s: runs as %s (uid %d), a login account, not a dedicated box user: its untrusted "+
-				"runs share that account's HOME and keychain, and there is no sweep of what they leave "+
-				"outside their process group (#237) — %s", name, runAs, uid, ownUserFix(name, unitDir(unit)))
+				"runs share that account's HOME and keychain%s — %s", name, runAs, uid, leftBehind(h.goos, ", and"), ownUserFix(name, unitDir(unit)))
 			continue
 		}
-		users[runAs] = append(users[runAs], name)
+		shared.add(uid, runAs, name)
+		if why := r.dedicated(h, runAs, uid); why != "" {
+			r.warn("box %s: runs as %s (uid %d), which is not a box user of its own: %s — %s",
+				name, runAs, uid, why, ownUserFix(name, unitDir(unit)))
+			continue
+		}
 		if runAs == h.user {
 			asBoxUser = true
 		}
@@ -278,6 +304,34 @@ func (r *doctorReport) checkBoxUsers(h boxHost) {
 	if len(reach) == 0 {
 		r.ok("%s reaches no other home's credentials under %s", h.user, h.usersDir)
 	}
+}
+
+// dedicated says why runAs is not a box user of its own, or "": what the
+// install script checks, re-checked now (#287). An account that cannot be
+// read is said so, never cleared.
+func (r *doctorReport) dedicated(h boxHost, runAs string, uid int) string {
+	if h.lookupAccount == nil {
+		return ""
+	}
+	a, err := h.lookupAccount(runAs)
+	if err != nil {
+		return fmt.Sprintf("its account cannot be read (%v)", err)
+	}
+	return notDedicated(a, uid, otherServices(h.systemDirs, runAs))
+}
+
+// leftBehind is what happens to what a run leaves outside its process group
+// on a box that is not swept, after sep; "" where that is not the case. On
+// macOS nothing stops it (#237); on Linux Landlock confines the run itself,
+// so there is no sweep to miss.
+func leftBehind(goos, sep string) string {
+	switch goos {
+	case "darwin":
+		return sep + " there is no sweep of what a run leaves outside its process group (#237)"
+	case "linux":
+		return sep + " Landlock, not a separate user, is all that confines them"
+	}
+	return ""
 }
 
 // checkBoxTools reports the directories a box user runs tools from that
@@ -312,10 +366,21 @@ func ownUserFix(name, dir string) string {
 		reason = "its own user; the box's name is too long for the automatic one"
 	}
 	if dir != "" {
-		cmd += " --dir " + dir
+		cmd += " --dir " + shellWord(dir)
 	}
 	return cmd + " (" + reason + ")"
 }
+
+// shellWord is s as one word to paste into a shell: bare when it holds only
+// characters no shell treats specially, single-quoted otherwise.
+func shellWord(s string) string {
+	if plainShellWord.MatchString(s) {
+		return s
+	}
+	return sq(s)
+}
+
+var plainShellWord = regexp.MustCompile(`^[A-Za-z0-9_./:@%+=,-]+$`)
 
 // unitDir is the checkout a box unit works in, or "".
 func unitDir(unit string) string {
@@ -323,18 +388,42 @@ func unitDir(unit string) string {
 	return dir
 }
 
-// checkSharedUsers names the box users that run more than one box: each
-// box's runs, a fork's included, can write the others' clones, ledgers and
-// guard records, and a sweep after one stops the others' work (ADR 0017).
-func (r *doctorReport) checkSharedUsers(users map[string][]string) {
-	for _, user := range slices.Sorted(maps.Keys(users)) {
-		boxes := users[user]
-		if len(boxes) < 2 {
+// sharedUIDs are the boxes on each uid, and the names that uid goes by.
+type sharedUIDs map[int]*uidBoxes
+
+type uidBoxes struct {
+	names []string
+	boxes []string
+}
+
+func (s sharedUIDs) add(uid int, user, box string) {
+	if uid < 0 {
+		return
+	}
+	b := s[uid]
+	if b == nil {
+		b = &uidBoxes{}
+		s[uid] = b
+	}
+	if !slices.Contains(b.names, user) {
+		b.names = append(b.names, user)
+	}
+	b.boxes = append(b.boxes, box)
+}
+
+// checkSharedUsers names the uids that run more than one box: each box's
+// runs, a fork's included, can write the others' clones, ledgers and guard
+// records, and a sweep after one stops the others' work (ADR 0017).
+func (r *doctorReport) checkSharedUsers(users sharedUIDs) {
+	for _, uid := range slices.Sorted(maps.Keys(users)) {
+		b := users[uid]
+		if len(b.boxes) < 2 {
 			continue
 		}
-		slices.Sort(boxes)
-		r.warn("boxes %s share the user %s: each one's runs can write the others' clones, ledgers and guard "+
+		slices.Sort(b.boxes)
+		slices.Sort(b.names)
+		r.warn("boxes %s share uid %d (%s): each one's runs can write the others' clones, ledgers and guard "+
 			"records (ADR 0017) — reinstall each on its own user: kiln box install --user auto",
-			strings.Join(boxes, ", "), user)
+			strings.Join(b.boxes, ", "), uid, strings.Join(b.names, ", "))
 	}
 }

@@ -41,7 +41,10 @@ func (r *doctorReport) checkGitGuardDirs(h boxHost) {
 		add(unit, h.user, h.home)
 	}
 	for _, unit := range systemUnits(h.systemDirs) {
-		runAs := unitUser(unit)
+		runAs, err := unitUser(unit)
+		if err != nil {
+			continue // checkBoxUsers says it cannot be read
+		}
 		if runAs == "" {
 			runAs = "root"
 		}

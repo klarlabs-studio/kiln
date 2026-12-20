@@ -104,18 +104,28 @@ func ownBoxUser(label string) string {
 }
 
 // boxRunningAs names another installed box whose system unit runs as user,
-// or "": the box labelled label itself, reinstalled, is not another.
-func boxRunningAs(user, label string) string {
-	for _, unit := range systemUnits(boxSystemUnitDirs) {
+// or "": the box labelled label itself, reinstalled, is not another. A unit
+// it cannot read, or a directory it cannot list, is an error: which user
+// that box runs as is unknown, and never taken for another (review of #285).
+func boxRunningAs(user, label string) (string, error) {
+	units, err := listSystemUnits(boxSystemUnitDirs)
+	if err != nil {
+		return "", fmt.Errorf("cannot read the installed boxes' units: %w", err)
+	}
+	for _, unit := range units {
 		name := boxUnitName(unit)
 		if boxLabelPrefix+name == label {
 			continue
 		}
-		if unitUser(unit) == user {
-			return name
+		runAs, err := unitUser(unit)
+		if err != nil {
+			return "", fmt.Errorf("cannot read box %s's unit, so whether it runs as %s is unknown: %w", name, user, err)
+		}
+		if runAs == user {
+			return name, nil
 		}
 	}
-	return ""
+	return "", nil
 }
 
 // printable refuses a value a script or a unit could be made to misread: a
@@ -136,11 +146,15 @@ func newBoxUserPlan(a *agent, o boxUserOptions) (*boxUserPlan, error) {
 			return nil, fmt.Errorf("--user auto: the box's name makes %q, which is not a valid user name "+
 				"(at most 31 characters: lower case, digits, _ or -); name its user with --user", own)
 		}
-		if other := boxRunningAs(own, a.label); other != "" {
-			return nil, fmt.Errorf("--user auto: %s already runs the box %s, and no two boxes share a user (ADR 0017); "+
-				"name this box's user with --user", own, other)
-		}
 		o.User = own
+	}
+	// No two boxes share a user (ADR 0017), however it is named.
+	switch other, err := boxRunningAs(o.User, a.label); {
+	case err != nil:
+		return nil, fmt.Errorf("--user %s: %w", o.User, err)
+	case other != "":
+		return nil, fmt.Errorf("--user %s: %s already runs the box %s, and no two boxes share a user (ADR 0017); "+
+			"name this box's own user with --user, or --user auto for %s", o.User, o.User, other, own)
 	}
 	if !boxUserName.MatchString(o.User) || o.User == "root" || o.User == o.Operator {
 		return nil, fmt.Errorf("--user %q: name a new, dedicated user (lower case, digits, _ or -; "+
@@ -507,6 +521,7 @@ func (p *boxUserPlan) script() string {
 	w("[ \"$(%s -u)\" = 0 ] || die \"run this as root, after reviewing it: sudo /bin/sh <this file>\"\n", t.id)
 	w("KILN_TMP=$(%s -d /tmp/kiln-migrate.XXXXXX)\n\n", t.mktemp)
 
+	p.uniqueUserStep(w, t)
 	if p.goos == "linux" {
 		p.linuxUser(w, t)
 	} else {
@@ -564,6 +579,25 @@ func (p *boxUserPlan) rollback(w func(string, ...any), t tools) {
 	w("  if [ -n \"$KILN_TMP\" ]; then %s -f \"$KILN_TMP\"/*; %s \"$KILN_TMP\" || true; fi\n", t.rm, t.rmdir)
 	w("  exit \"$rc\"\n")
 	w("}\n")
+}
+
+// uniqueUserStep refuses a box user another box's unit already runs as, as
+// root sees the units when the script runs (ADR 0017, review of #285): kiln
+// checked when it wrote the script, which is not when it runs.
+func (p *boxUserPlan) uniqueUserStep(w func(string, ...any), t tools) {
+	w("# 0. No two boxes share a user (ADR 0017): another box whose unit runs as\n")
+	w("#    $BOX_USER refuses this script.\n")
+	w("for f in \"$(%s \"$DAEMON_UNIT\")\"/%s*; do\n", t.dirname, boxLabelPrefix)
+	w("  [ -f \"$f\" ] || continue\n")
+	w("  [ \"$f\" != \"$DAEMON_UNIT\" ] || continue\n")
+	if p.goos == "linux" {
+		w("  if %s -n 's/^[[:space:]]*User=[[:space:]]*//p' \"$f\" | %s -qxF \"$BOX_USER\"; then\n", t.sed, t.grep)
+	} else {
+		w("  if [ \"$(/usr/bin/plutil -extract UserName raw -o - \"$f\" 2>/dev/null)\" = \"$BOX_USER\" ]; then\n")
+	}
+	w("    die \"$f already runs as $BOX_USER: no two boxes share a user (ADR 0017); name this box's own user\"\n")
+	w("  fi\n")
+	w("done\n\n")
 }
 
 func (p *boxUserPlan) darwinUser(w func(string, ...any), _ tools) {
