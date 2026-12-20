@@ -103,6 +103,21 @@ func ownBoxUser(label string) string {
 	return "_kiln-" + strings.ToLower(strings.TrimPrefix(label, boxLabelPrefix))
 }
 
+// boxRunningAs names another installed box whose system unit runs as user,
+// or "": the box labelled label itself, reinstalled, is not another.
+func boxRunningAs(user, label string) string {
+	for _, unit := range systemUnits(boxSystemUnitDirs) {
+		name := boxUnitName(unit)
+		if boxLabelPrefix+name == label {
+			continue
+		}
+		if unitUser(unit) == user {
+			return name
+		}
+	}
+	return ""
+}
+
 // printable refuses a value a script or a unit could be made to misread: a
 // newline ends a heredoc or adds a systemd directive.
 func printable(what, s string) error {
@@ -120,6 +135,10 @@ func newBoxUserPlan(a *agent, o boxUserOptions) (*boxUserPlan, error) {
 		if !boxUserName.MatchString(own) {
 			return nil, fmt.Errorf("--user auto: the box's name makes %q, which is not a valid user name "+
 				"(at most 31 characters: lower case, digits, _ or -); name its user with --user", own)
+		}
+		if other := boxRunningAs(own, a.label); other != "" {
+			return nil, fmt.Errorf("--user auto: %s already runs the box %s, and no two boxes share a user (ADR 0017); "+
+				"name this box's user with --user", own, other)
 		}
 		o.User = own
 	}
