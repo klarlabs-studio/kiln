@@ -24,12 +24,15 @@ func TestABoxUserTakesTheSharedSlots(t *testing.T) {
 				"chown root:_kiln \"$SLOT_DIR\"",
 				"chmod 3770 \"$SLOT_DIR\"",
 				// The line and the files every box rewrites are root's.
-				"chown -h root:_kiln \"$SLOT_DIR/queue\"",
-				"chmod 3770 \"$SLOT_DIR/queue\"",
+				// The line's directory is root's own temporary one, given
+				// owner and mode, then renamed over queue (review of #290).
+				"qtmp=$(",
+				"chown -h root:_kiln \"$qtmp\"",
+				"chmod 3770 \"$qtmp\"",
 				// Root never writes or chmods a name a box user could swap:
 				// made under its own name, then renamed over it.
 				"/.kiln-root.XXXXXX",
-				"queue.not-root.",
+				"\"$QUARANTINE/queue\"",
 				"is a user: the shared slots' group would be its own",
 				"above the shared slots, is not owned by root",
 				"[ ! -L \"$SLOT_DIR\" ]",
