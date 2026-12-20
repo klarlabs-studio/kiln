@@ -178,3 +178,31 @@ func TestTipPeelsAnAnnotatedTag(t *testing.T) {
 		t.Fatalf("Tip(v1.0.0) = %q, %v, %v; want the commit %s", got, ok, err, tip)
 	}
 }
+
+// Fetch brings a ref's objects from the pinned URL into the clone (#269),
+// writing no ref: the clone's own remote, which an untrusted run can point
+// anywhere, is never what is asked.
+func TestFetchBringsTheObjectsFromThePinnedURL(t *testing.T) {
+	upstream := gittest.New(t)
+	upstream.Commit("first", "app.txt", "one\n")
+	box := upstream.Clone(t)
+	later := upstream.Commit("later", "app.txt", "two\n")
+	box.Git("remote", "set-url", "origin", t.TempDir())
+	refsBefore := box.Git("for-each-ref")
+
+	r := Remote{Name: "origin", URL: upstream.Dir, Runner: execx.NewSystem()}
+	if err := r.Fetch(t.Context(), box.Dir, "origin", "refs/heads/main"); err != nil {
+		t.Fatal(err)
+	}
+	if typ := box.Git("cat-file", "-t", later); typ != "commit" {
+		t.Errorf("the remote's tip is not in the clone: %q", typ)
+	}
+	if after := box.Git("for-each-ref"); after != refsBefore {
+		t.Errorf("Fetch wrote refs:\n%s\nwant\n%s", after, refsBefore)
+	}
+	for _, bad := range []struct{ name, ref string }{{"other", "refs/heads/main"}, {"origin", ""}, {"origin", "refs/heads/*"}, {"origin", "--upload-pack=x"}} {
+		if err := r.Fetch(t.Context(), box.Dir, bad.name, bad.ref); err == nil {
+			t.Errorf("Fetch(%q, %q): no error", bad.name, bad.ref)
+		}
+	}
+}

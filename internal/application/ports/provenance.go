@@ -95,7 +95,13 @@ type TreeProofs interface {
 	// from (#239): warden judges that object, not whatever refs/notes/warden
 	// names while it runs, and a skip names it as ProvenNote. A warden that
 	// cannot pin answers a pinned verify with a reprove, never by ignoring it.
-	Verify(ctx context.Context, repoDir, sha, runner string, exclude []string, note string) ProvenanceResult
+	//
+	// remote and branch are the watched branch on the pinned remote: its tip,
+	// as the remote names it now, is the trusted anchor warden judges reuse
+	// against, and the tree key's push base is measured from it (#269,
+	// warden#460), never the clone's refs. A warden that cannot be pinned
+	// to them answers with a reprove.
+	Verify(ctx context.Context, repoDir, sha, runner string, exclude []string, note, remote, branch string) ProvenanceResult
 	// SameTree is kiln's own check, apart from warden's: sha and proven have
 	// the same tree, read from their verified commit objects (#241). warden
 	// reads the clone, where an untrusted run can substitute sha's commit
@@ -122,7 +128,10 @@ type EquivalentProofs interface {
 	//
 	// exclude names candidates the caller has ruled out (#216), and note
 	// pins the note object warden may lend from (#239), as for TreeProofs.
-	Verify(ctx context.Context, repoDir, sha string, exclude []string, note string) ProvenanceResult
+	//
+	// remote and branch are the watched branch on the pinned remote, whose
+	// tip is the trusted anchor (#269), as for TreeProofs.
+	Verify(ctx context.Context, repoDir, sha string, exclude []string, note, remote, branch string) ProvenanceResult
 	// SameMerge is kiln's own check, apart from warden's: sha and proven
 	// have the same tree and the same two parents in order, read from git
 	// with replace refs off, and the base parent is on the first-parent

@@ -240,3 +240,37 @@ func isObjectID(s string) bool {
 	}
 	return true
 }
+
+// Fetch brings ref's objects from the pinned URL into the clone at repoDir,
+// writing no ref (#269): a commit the remote named (Tip) that the clone
+// does not hold yet. The clone's own remote, which an untrusted run can
+// point anywhere, is never asked. What arrives is only objects, read
+// hash-verified by whoever uses them (gitobj, warden#456).
+func (r Remote) Fetch(ctx context.Context, repoDir, name, ref string) error {
+	if err := r.usable(name); err != nil {
+		return err
+	}
+	if !strings.HasPrefix(ref, "refs/") || strings.ContainsAny(ref, "*:^~ \t") {
+		return fmt.Errorf("remoteref: %q is not one ref", ref)
+	}
+	timeout := r.Timeout
+	if timeout <= 0 {
+		timeout = DefaultTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	_, err := r.Runner.Run(ctx, execx.Cmd{
+		Name: "git",
+		Args: []string{
+			"-c", "protocol.allow=never",
+			"-c", "protocol." + scheme(r.URL) + ".allow=always",
+			"fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
+			r.URL, ref,
+		},
+		Dir: repoDir, Env: askEnv(os.Environ(), scheme(r.URL)),
+	})
+	if err != nil {
+		return fmt.Errorf("remoteref: fetch %s from %s: %w", ref, r.Name, err)
+	}
+	return nil
+}

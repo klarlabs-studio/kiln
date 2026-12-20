@@ -11,6 +11,7 @@ import (
 	"go.klarlabs.de/kiln/internal/gittest"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 	"go.klarlabs.de/kiln/internal/infrastructure/prove"
+	"go.klarlabs.de/kiln/internal/infrastructure/remoteref"
 	"go.klarlabs.de/kiln/internal/infrastructure/runnerid"
 )
 
@@ -66,25 +67,45 @@ func TestTreeProofsWithARealWarden(t *testing.T) {
 		t.Fatal("fixture: the merge does not have the head's tree")
 	}
 
-	tree := NewTree(sys, bin, []string{key}, noIdentity)
+	// The watched branch on the pinned remote: origin's main (#269).
+	watchedRemote := remoteref.Remote{Name: "origin", URL: origin.Dir, Runner: sys}
+	tree := NewTree(sys, bin, []string{key}, noIdentity, watchedRemote)
 	if err := tree.supported(t.Context()); err != nil {
 		t.Fatalf("this warden has no tree proofs: %v", err)
 	}
-	got := tree.Verify(t.Context(), box.Dir, merged, runner, nil, "")
+	// A warden that cannot be pinned to the watched branch (before
+	// warden#465) lends nothing (#269).
+	if why := pinsHelp(tree.usage(t.Context()), "tree", bin, true); why != "" {
+		if got := tree.Verify(t.Context(), box.Dir, merged, runner, nil, "", "origin", "main"); got.Skip() || !strings.Contains(got.Reason, "warden#465") {
+			t.Fatalf("a warden that cannot be pinned: %+v; want nothing lent, naming warden#465", got)
+		}
+		t.Logf("%s cannot be pinned: nothing lent, as it should; the rest needs warden#465", bin)
+		return
+	}
+	got := tree.Verify(t.Context(), box.Dir, merged, runner, nil, "", "origin", "main")
 	if !got.Skip() || got.ProvenCommit != head {
 		t.Fatalf("the merge of a proven head was not covered: %+v", got)
 	}
+	// warden#460: the clone's refs moved by an untrusted run (origin/main
+	// back to the base) change nothing: the verify is pinned to origin's
+	// own tip and the merge base with it, and warden says it judged those.
+	realMain := box.Git("rev-parse", "refs/remotes/origin/main")
+	box.Git("update-ref", "refs/remotes/origin/main", box.Git("rev-parse", merged+"^1"))
+	if moved := tree.Verify(t.Context(), box.Dir, merged, runner, nil, "", "origin", "main"); !moved.Skip() || moved.ProvenCommit != head {
+		t.Errorf("with the clone's origin/main moved: %+v; want the same loan, pinned to the remote's tip", moved)
+	}
+	box.Git("update-ref", "refs/remotes/origin/main", realMain)
 	help, err := tree.verifyHelp(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertPinned(t, box.Git("notes", "--ref", "warden", "list", head), head, help, "tree",
 		func(note string) ports.ProvenanceResult {
-			return tree.Verify(t.Context(), box.Dir, merged, runner, nil, note)
+			return tree.Verify(t.Context(), box.Dir, merged, runner, nil, note, "origin", "main")
 		})
 	// The caller ruled the head's proof out (kiln#216): nothing else has the
 	// tree yet, so nothing stands.
-	if excluded := tree.Verify(t.Context(), box.Dir, merged, runner, []string{head}, ""); excluded.Skip() {
+	if excluded := tree.Verify(t.Context(), box.Dir, merged, runner, []string{head}, "", "origin", "main"); excluded.Skip() {
 		t.Errorf("an excluded proof was lent: %+v", excluded)
 	}
 	// A second commit with the tree, proven too: with either excluded, the
@@ -99,24 +120,24 @@ func TestTreeProofsWithARealWarden(t *testing.T) {
 		gate(again, isolation.For(isolation.EventPush, false))
 		box.Git("checkout", "-q", "main")
 		for ex, want := range map[string]string{head: again, again: head} {
-			if got := tree.Verify(t.Context(), box.Dir, merged, runner, []string{ex}, ""); !got.Skip() || got.ProvenCommit != want {
+			if got := tree.Verify(t.Context(), box.Dir, merged, runner, []string{ex}, "", "origin", "main"); !got.Skip() || got.ProvenCommit != want {
 				t.Errorf("excluding %s: %+v; want the proof of %s", ex[:7], got, want[:7])
 			}
 		}
-		if both := tree.Verify(t.Context(), box.Dir, merged, runner, []string{head, again}, ""); both.Skip() {
+		if both := tree.Verify(t.Context(), box.Dir, merged, runner, []string{head, again}, "", "origin", "main"); both.Skip() {
 			t.Errorf("both candidates excluded, still lent: %+v", both)
 		}
 	} else {
 		t.Logf("%s verify has no --exclude for the tree key: checking that kiln does not send it", bin)
-		if ex := tree.Verify(t.Context(), box.Dir, merged, runner, []string{head}, ""); ex.Skip() ||
+		if ex := tree.Verify(t.Context(), box.Dir, merged, runner, []string{head}, "", "origin", "main"); ex.Skip() ||
 			!strings.Contains(ex.Reason, "no --exclude for the tree key") {
 			t.Errorf("excluding with a warden that cannot: %+v; want kiln's own refusal, the flag never sent", ex)
 		}
 	}
-	if other := tree.Verify(t.Context(), box.Dir, merged, runner+"-changed", nil, ""); other.Skip() {
+	if other := tree.Verify(t.Context(), box.Dir, merged, runner+"-changed", nil, "", "origin", "main"); other.Skip() {
 		t.Errorf("a changed runner identity still reused the proof: %+v", other)
 	}
-	if unpinned := NewTree(sys, bin, []string{"0000000000000000"}, noIdentity).Verify(t.Context(), box.Dir, merged, runner, nil, ""); unpinned.Skip() {
+	if unpinned := NewTree(sys, bin, []string{"0000000000000000"}, noIdentity, watchedRemote).Verify(t.Context(), box.Dir, merged, runner, nil, "", "origin", "main"); unpinned.Skip() {
 		t.Errorf("a proof signed by an unpinned key was reused: %+v", unpinned)
 	}
 
@@ -125,7 +146,7 @@ func TestTreeProofsWithARealWarden(t *testing.T) {
 	box.Git("checkout", "-q", "-b", "fork", "main")
 	forkHead := box.Commit("a fork's change", "fork.txt", "fork\n")
 	gate(forkHead, isolation.For(isolation.EventPullRequest, true))
-	if fork := tree.Verify(t.Context(), box.Dir, merge("fork"), runner, nil, ""); fork.Skip() {
+	if fork := tree.Verify(t.Context(), box.Dir, merge("fork"), runner, nil, "", "origin", "main"); fork.Skip() {
 		t.Errorf("a fork's proof stood for its merge: %+v", fork)
 	}
 
@@ -146,7 +167,7 @@ func TestTreeProofsWithARealWarden(t *testing.T) {
 	if box.Git("cat-file", "blob", pinned) != box.Git("cat-file", "blob", planted) {
 		t.Fatal("fixture: git does not read the planted note under the pinned id")
 	}
-	swapped := tree.Verify(t.Context(), box.Dir, merged, runner, nil, pinned)
+	swapped := tree.Verify(t.Context(), box.Dir, merged, runner, nil, pinned, "origin", "main")
 	if swapped.Skip() {
 		t.Errorf("lent from another note planted under the pinned id %s: %+v", pinned[:7], swapped)
 	}
