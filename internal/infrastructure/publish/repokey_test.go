@@ -45,7 +45,7 @@ func fixtureKey() (string, string, string) {
 
 // heldIdentity is the box's identity in memory, standing in for the keychain.
 type heldIdentity struct {
-	id      *age.X25519Identity
+	id      *age.HybridIdentity
 	err     error
 	onRead  func()
 	present error
@@ -76,7 +76,7 @@ func encryptTo(t *testing.T, plain, recipient string) []byte {
 // keyedRepo commits an image source and the encrypted repository key.
 func keyedRepo(t *testing.T) (*gittest.Repo, string, *heldIdentity) {
 	t.Helper()
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +264,7 @@ func TestRepositoryKeyFailuresFailClosed(t *testing.T) {
 		// `docker push`, leaving an unsigned image and a moved tag behind.
 		_, _, box := keyedRepo(t)
 		recipient := box.id.Recipient().String()
-		otherBox, err := age.GenerateX25519Identity()
+		otherBox, err := age.GenerateHybridIdentity()
 		if err != nil {
 			t.Fatal(err)
 		}

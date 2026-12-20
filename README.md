@@ -383,9 +383,15 @@ export KILN_SIGNING_KEY_FINGERPRINT=sha256:…   # as `kiln signing init` printe
 Set up once per box, in the repository it publishes:
 
 ```sh
-kiln signing identity --box armada   # age identity into the keychain; prints the recipient
+kiln signing identity --box armada   # post-quantum age identity into the keychain; prints the age1pq1… recipient
 kiln signing init --box armada     # writes .kiln/signing/cosign.key.sops.json and cosign.pub
+kiln signing reencrypt --box armada  # the same key, encrypted again to post-quantum recipients only
 ```
+
+kiln encrypts only to post-quantum recipients (age 1.4 deprecates X25519;
+sops 3.11 and later read them). A key encrypted to a classic recipient still
+opens, with a warning at each publish and in `kiln doctor`; rotate it as
+[docs/signing-key-rotation.md](docs/signing-key-rotation.md) describes (#272).
 
 Neither command prints, logs or writes key material: the identity goes from
 memory to the keychain on stdin, and the cosign key from memory into the SOPS

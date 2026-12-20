@@ -287,6 +287,10 @@ type Source struct {
 	// (KILN_SIGNING_KEY_FINGERPRINT). A decrypted key whose public half is
 	// not among them is refused; none pinned refuses every key.
 	Fingerprints []string
+	// Warn, when set, is told about a file that opened but is encrypted to a
+	// classic X25519 recipient (#272): it still signs, while it is moved, but
+	// whoever copied the committed file can decrypt it once X25519 falls.
+	Warn func(format string, args ...any)
 }
 
 // Check reports whether Open succeeds, by opening the key and zeroing it at
@@ -322,6 +326,7 @@ func (s *Source) Open(ctx context.Context, repoDir, sha string) (*Key, error) {
 		}
 		return nil, fmt.Errorf("%s at %s: %w", s.Path, short(sha), err)
 	}
+	s.warnClassic(doc, sha)
 	if !isPrivateKeyPEM(plain) {
 		sopsage.Zero(plain)
 		return nil, fmt.Errorf("%w: %s at %s", ErrNotAKey, s.Path, short(sha))
@@ -331,6 +336,19 @@ func (s *Source) Open(ctx context.Context, repoDir, sha string) (*Key, error) {
 		return nil, fmt.Errorf("%s at %s: %w", s.Path, short(sha), err)
 	}
 	return &Key{pem: plain}, nil
+}
+
+// warnClassic tells Warn when doc is encrypted to any classic recipient.
+func (s *Source) warnClassic(doc []byte, sha string) {
+	if s.Warn == nil {
+		return
+	}
+	if classic, err := sopsage.ClassicRecipients(doc); err == nil && len(classic) > 0 {
+		s.Warn("%s at %s is encrypted to classic X25519 recipients (%s), which are not post-quantum: a copy of the "+
+			"committed file can be decrypted once X25519 falls. Re-encrypt it to post-quantum recipients with "+
+			"kiln signing reencrypt, then rotate the key (docs/signing-key-rotation.md, #272)",
+			s.Path, short(sha), strings.Join(classic, ", "))
+	}
 }
 
 // pinned derives the public key from the decrypted private key and checks

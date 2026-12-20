@@ -156,7 +156,7 @@ func TestSigningIdentityStoresAndPrintsOnlyTheRecipient(t *testing.T) {
 func TestSigningInitWritesAKeyOnlyTheBoxOpens(t *testing.T) {
 	repo := repoWith(t, "")
 	kc := withStubKeychain(t)
-	if _, e, code := capture(t, "signing", "identity", "--box", "armada", "--classic"); code != ExitOK {
+	if _, e, code := capture(t, "signing", "identity", "--box", "armada"); code != ExitOK {
 		t.Fatal(e)
 	}
 
@@ -192,7 +192,7 @@ func TestSigningInitWritesAKeyOnlyTheBoxOpens(t *testing.T) {
 	}
 
 	// Another box's identity does not open it.
-	stranger, _ := age.GenerateX25519Identity()
+	stranger, _ := age.GenerateHybridIdentity()
 	if _, err := sopsage.Decrypt(doc, stranger); err == nil {
 		t.Fatal("an unrelated identity opened the key")
 	}

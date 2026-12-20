@@ -62,7 +62,7 @@ func TestDecryptsWhatSopsEncrypted(t *testing.T) {
 }
 
 func TestAnotherIdentityDoesNotDecrypt(t *testing.T) {
-	stranger, err := age.GenerateX25519Identity()
+	stranger, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,9 +147,11 @@ func TestOnlyBinaryModeDocumentsAreAccepted(t *testing.T) {
 	}
 }
 
-func TestEncryptRoundTripsForBothRecipientKinds(t *testing.T) {
+// kiln writes only post-quantum files (#272); a classic recipient is
+// refused (TestEncryptRefusesAClassicRecipient), and only read.
+func TestEncryptRoundTripsForAPostQuantumRecipient(t *testing.T) {
 	plain := fixture(t, "plain.txt")
-	for _, kind := range []string{"x25519", "pq"} {
+	for _, kind := range []string{"pq"} {
 		t.Run(kind, func(t *testing.T) {
 			ids := identities(t, "test-only-identity-"+kind+".txt")
 			doc, err := Encrypt(plain, []string{recipientOf(t, ids[0])}, time.Date(2026, 12, 13, 22, 0, 0, 0, time.UTC))
@@ -172,13 +174,16 @@ func TestEncryptRoundTripsForBothRecipientKinds(t *testing.T) {
 
 func TestEncryptToSeveralRecipientsDecryptsWithEach(t *testing.T) {
 	plain := fixture(t, "plain.txt")
-	x := identities(t, "test-only-identity-x25519.txt")
 	pq := identities(t, "test-only-identity-pq.txt")
-	doc, err := Encrypt(plain, []string{recipientOf(t, x[0]), recipientOf(t, pq[0])}, time.Now())
+	other, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, ids := range [][]age.Identity{x, pq} {
+	doc, err := Encrypt(plain, []string{recipientOf(t, pq[0]), other.Recipient().String()}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ids := range [][]age.Identity{pq, {other}} {
 		if _, err := Decrypt(doc, ids...); err != nil {
 			t.Fatalf("Decrypt: %v", err)
 		}
@@ -186,8 +191,7 @@ func TestEncryptToSeveralRecipientsDecryptsWithEach(t *testing.T) {
 }
 
 func TestEncryptRefusesBadInput(t *testing.T) {
-	x := identities(t, "test-only-identity-x25519.txt")
-	r := recipientOf(t, x[0])
+	r := recipientOf(t, identities(t, "test-only-identity-pq.txt")[0])
 	if _, err := Encrypt([]byte("k"), nil, time.Now()); err == nil {
 		t.Error("encrypted to nobody")
 	}
@@ -232,11 +236,11 @@ func TestRecipientsOfIdentities(t *testing.T) {
 // characters would let a commit rewrite a terminal or forge a log line, so
 // they are replaced (review nit on sopsage.go:166).
 func TestRecipientTextInErrorsCarriesNoControlCharacters(t *testing.T) {
-	owner, err := age.GenerateX25519Identity()
+	owner, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, err := age.GenerateX25519Identity()
+	other, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}
