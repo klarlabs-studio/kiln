@@ -95,7 +95,7 @@ func openEntry(path string, flag int, perm fs.FileMode) (*slotEntry, error) {
 		_ = f.Close()
 		return nil, fmt.Errorf("%s: %w", path, ErrUnsafeEntry)
 	}
-	uid := uint32(os.Getuid()) //nolint:gosec // a uid fits
+	uid := uint32(myUID()) //nolint:gosec // a uid fits
 	e := &slotEntry{File: f, mine: st.Uid == uid || st.Uid == 0}
 	if st.Uid == uid && sharedDir(filepath.Dir(path)) {
 		// The group's, whatever the umask: through the descriptor only.
@@ -175,7 +175,7 @@ func queueDir(dir string) error {
 		return err
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
-	uid := uint32(os.Getuid()) //nolint:gosec // a uid fits
+	uid := uint32(myUID()) //nolint:gosec // a uid fits
 	switch {
 	case info.Mode()&fs.ModeSymlink != 0 || !info.IsDir() || !ok:
 		return fmt.Errorf("%s is not a directory of its own", dir)
@@ -187,9 +187,12 @@ func queueDir(dir string) error {
 	return nil
 }
 
+// myUID is this process's uid; a test stands in another box user.
+var myUID = os.Getuid
+
 // sharedHolder is what a holder record says in a shared directory: who, by
 // uid, and nothing of the repository, its path or its pull requests, which
 // every member of the group can read (review of #284).
 func sharedHolder() string {
-	return fmt.Sprintf("a box of uid %d", os.Getuid())
+	return fmt.Sprintf("a box of uid %d", myUID())
 }

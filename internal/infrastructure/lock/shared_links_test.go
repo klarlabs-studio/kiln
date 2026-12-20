@@ -3,9 +3,11 @@
 package lock
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -164,5 +166,110 @@ func TestASharedSlotsHolderNamesNoRepository(t *testing.T) {
 	}
 	if strings.Contains(string(raw), "secret-repo") || strings.Contains(string(raw), "pr#42") {
 		t.Errorf("the shared holder record names the repository: %q", raw)
+	}
+}
+
+// asAnotherBoxUser makes this process look like another box user to the
+// lock package, so what it made reads as someone else's.
+func asAnotherBoxUser(t *testing.T) {
+	t.Helper()
+	was := myUID
+	myUID = func() int { return was() + 1 }
+	t.Cleanup(func() { myUID = was })
+}
+
+// A slot another box user made is used, never written: its holder record,
+// its content and its mode stay that user's (review of #284).
+func TestAnotherBoxUsersSlotIsNeverWritten(t *testing.T) {
+	dir := shared(t)
+	path := filepath.Join(dir, "0")
+	if err := os.WriteFile(path, []byte("theirs\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	asAnotherBoxUser(t)
+	if l, err := NewSlots(dir, 1).TryAcquire("kiln watch /boxes/b"); err == nil {
+		_ = l.Release()
+	}
+	info, _ := os.Stat(path)
+	if data, _ := os.ReadFile(path); string(data) != "theirs\n" || info.Mode().Perm() != 0o640 {
+		t.Errorf("another box user's slot was written: %q, mode %o", data, info.Mode().Perm())
+	}
+}
+
+// A queue directory another box user owns, that user could rename away and
+// replace with a link: refused.
+func TestAQueueDirectoryAnotherBoxUserOwnsIsRefused(t *testing.T) {
+	slots := shared(t)
+	q := NewQueue(QueueDirFor(slots))
+	tk, err := q.Join(t.Context(), unkeyedEntry("kiln watch /boxes/a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = tk.Leave()
+	asAnotherBoxUser(t)
+	if _, err := q.Join(t.Context(), unkeyedEntry("kiln watch /boxes/b")); err == nil || !strings.Contains(err.Error(), "belongs to uid") {
+		t.Errorf("Join = %v, want a refusal of a queue directory another box user owns", err)
+	}
+}
+
+// Only a regular file is a slot: a FIFO planted under a slot's name is
+// refused, never opened for writing or waited on (review of #284).
+func TestAFIFOUnderASlotsNameIsRefused(t *testing.T) {
+	dir := shared(t)
+	if err := syscall.Mkfifo(filepath.Join(dir, "0"), 0o660); err != nil {
+		t.Skipf("cannot make a FIFO here: %v", err)
+	}
+	l, err := NewSlots(dir, 1).TryAcquire("kiln watch /boxes/b")
+	if err == nil {
+		_ = l.Release()
+		t.Fatal("took a slot that is a FIFO")
+	}
+	if !errors.Is(err, ErrUnsafeEntry) {
+		t.Errorf("err = %v, want ErrUnsafeEntry", err)
+	}
+}
+
+// The turn another box user recorded is theirs: this box's start does not
+// rewrite it.
+func TestAnotherBoxUsersTurnIsNotRewritten(t *testing.T) {
+	slots := shared(t)
+	q := NewQueue(QueueDirFor(slots))
+	if err := q.locked(t.Context(), func(*slotEntry) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	turn := filepath.Join(q.dir, turnFile)
+	if err := os.WriteFile(turn, []byte("aaaaaaaaaaaa\n"), 0o660); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeEntry(turn, []byte("bbbbbbbbbbbb\n")); err != nil {
+		t.Fatalf("this uid's own turn: %v", err)
+	}
+	asAnotherBoxUser(t)
+	if err := writeEntry(turn, []byte("cccccccccccc\n")); err == nil {
+		t.Error("rewrote another box user's turn")
+	}
+	if data, _ := os.ReadFile(turn); string(data) != "bbbbbbbbbbbb\n" {
+		t.Errorf("turn = %q", data)
+	}
+}
+
+// A place in the shared line names no repository, ref or command: every
+// member of the group can read it (review of #284).
+func TestASharedPlaceNamesNoRepository(t *testing.T) {
+	q := NewQueue(QueueDirFor(shared(t)))
+	tk, err := q.Join(t.Context(), pull("secret-repo", 42, "bbbb"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tk.Leave() }()
+	places, _ := filepath.Glob(filepath.Join(q.dir, placePrefix+"*"))
+	if len(places) != 1 {
+		t.Fatalf("places = %v", places)
+	}
+	raw, _ := os.ReadFile(places[0])
+	for _, leak := range []string{"secret-repo", "pull/42", "pr#42", "/boxes/"} {
+		if strings.Contains(string(raw), leak) {
+			t.Errorf("the shared place names %q: %q", leak, raw)
+		}
 	}
 }
