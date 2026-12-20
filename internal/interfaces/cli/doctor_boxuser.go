@@ -4,13 +4,14 @@ import (
 	"bufio"
 	"bytes"
 	"errors"
-	"fmt"
 	"html"
+	"maps"
 	"os"
 	"os/user"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -234,13 +235,15 @@ func (r *doctorReport) checkBoxUsers(h boxHost) {
 		}
 		r.warn("box %s: runs as you (%s), so every run it starts, a fork's included, has your HOME "+
 			"and can read ~/.kube, ~/.aws, ~/.ssh and your keychain%s — move it to its own user: "+
-			"%s --dir %s (ADR 0015, 0017)", boxUnitName(unit), h.user, leftovers, ownUserFix(boxUnitName(unit)), dir)
+			"%s (ADR 0015, 0017)", boxUnitName(unit), h.user, leftovers, ownUserFix(boxUnitName(unit), dir))
 	}
 	asBoxUser := false
+	users := map[string][]string{}
+	defer func() { r.checkSharedUsers(users) }()
 	for _, unit := range daemons {
 		name, runAs := boxUnitName(unit), unitUser(unit)
 		if runAs == "" || runAs == "root" {
-			r.warn("box %s: its system unit %s runs it as root — reinstall it with %s", name, unit, ownUserFix(name))
+			r.warn("box %s: its system unit %s runs it as root — reinstall it with %s", name, unit, ownUserFix(name, unitDir(unit)))
 			continue
 		}
 		uid, err := h.lookupUID(runAs)
@@ -249,13 +252,15 @@ func (r *doctorReport) checkBoxUsers(h boxHost) {
 			r.note("box %s: runs as %s, which this machine's user database does not know (%v)", name, runAs, err)
 			continue
 		case uid == 0:
-			r.warn("box %s: runs as %s, which is uid 0 (root) — reinstall it with %s", name, runAs, ownUserFix(name))
+			r.warn("box %s: runs as %s, which is uid 0 (root) — reinstall it with %s", name, runAs, ownUserFix(name, unitDir(unit)))
 			continue
 		case uid >= firstLoginUID(h.goos):
 			r.warn("box %s: runs as %s (uid %d), a login account, not a dedicated box user: its untrusted "+
-				"runs share that account's HOME and keychain — %s", name, runAs, uid, ownUserFix(name))
+				"runs share that account's HOME and keychain, and there is no sweep of what they leave "+
+				"outside their process group (#237) — %s", name, runAs, uid, ownUserFix(name, unitDir(unit)))
 			continue
 		}
+		users[runAs] = append(users[runAs], name)
 		if runAs == h.user {
 			asBoxUser = true
 		}
@@ -297,6 +302,39 @@ func (r *doctorReport) checkBoxTools(name, runAs string, uid int, unit string, o
 
 // ownUserFix is the install that moves box name to its own user,
 // _kiln-<box> (ADR 0017): a user per box, never one shared with another.
-func ownUserFix(name string) string {
-	return fmt.Sprintf("kiln box install --user auto (its own user, %s)", ownBoxUser(boxLabelPrefix+name))
+func ownUserFix(name, dir string) string {
+	cmd := "kiln box install --user auto"
+	reason := "its own user, " + ownBoxUser(boxLabelPrefix+name)
+	if own := ownBoxUser(boxLabelPrefix + name); !boxUserName.MatchString(own) {
+		// auto would refuse this box: name a valid user by hand.
+		short := strings.TrimRight(own[:min(len(own), 31)], "-_")
+		cmd = "kiln box install --user " + short
+		reason = "its own user; the box's name is too long for the automatic one"
+	}
+	if dir != "" {
+		cmd += " --dir " + dir
+	}
+	return cmd + " (" + reason + ")"
+}
+
+// unitDir is the checkout a box unit works in, or "".
+func unitDir(unit string) string {
+	dir, _ := unitWorkdir(unit)
+	return dir
+}
+
+// checkSharedUsers names the box users that run more than one box: each
+// box's runs, a fork's included, can write the others' clones, ledgers and
+// guard records, and a sweep after one stops the others' work (ADR 0017).
+func (r *doctorReport) checkSharedUsers(users map[string][]string) {
+	for _, user := range slices.Sorted(maps.Keys(users)) {
+		boxes := users[user]
+		if len(boxes) < 2 {
+			continue
+		}
+		slices.Sort(boxes)
+		r.warn("boxes %s share the user %s: each one's runs can write the others' clones, ledgers and guard "+
+			"records (ADR 0017) — reinstall each on its own user: kiln box install --user auto",
+			strings.Join(boxes, ", "), user)
+	}
 }
