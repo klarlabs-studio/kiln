@@ -82,7 +82,7 @@ C plus #262 part 1 option (b): on macOS, a run without secrets can't reach its e
 The migration itself (a kiln release, the GitHub App, each box's root script) runs step by step with the owner. kiln changes C needs, each its own PR:
 
 1. **Install defaults:** suggest `_kiln-<box>` where `kiln box install --user` and doctor now suggest `_kiln`.
-2. **A shared slot directory:** a `_kiln` group every box user joins, a root-owned 2770 directory, and install sets `KILN_SLOT_DIR` for every box. Boxes on different users must still share the machine's build slots (ADR 0010). A box can hold or starve slots (availability only, as today).
+2. **A shared slot directory:** a `_kiln` group every box user joins, a root-owned, sticky 3770 directory with a root-owned `queue` (3770) and root-owned `.seq` and `.turn`, and install sets `KILN_SLOT_DIR` for every box. Boxes on different users must still share the machine's build slots (ADR 0010). Every member of the group can write there, so kiln treats every name in it as planted by another box: it opens names without following links, uses only regular files with one link, and writes, truncates, dates or changes the mode of a file only through that descriptor and only when its own uid or root owns it (review of #284, which found the first version writing through planted links). What a box can still do to another through it is hold slots or keep its own places, which delays the other's builds. Shared holder records say only a pid, a time, a uid and, for a place in line, the commit id it waits for.
 3. **Doctor:**
    - warns about two boxes sharing one user;
    - warns about a box still at uid ≥ 500, naming #237: "no sweep";

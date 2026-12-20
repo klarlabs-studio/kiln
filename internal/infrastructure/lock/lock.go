@@ -32,6 +32,8 @@ var ErrBusy = errors.New("another kiln process holds this repository")
 type Lock struct {
 	path string
 	file *os.File
+	// mine: kiln may write and blank the holder record (openEntry).
+	mine bool
 }
 
 // Holder describes whoever is holding a lock, read from its contents. It is
@@ -70,10 +72,14 @@ func TryAcquire(path, command string) (*Lock, error) {
 
 	// O_CREATE, never O_TRUNC: truncating would blank the holder record of a
 	// lock somebody else is holding right now.
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600) //nolint:gosec // operator-controlled repository path
+	if err := checkShared(filepath.Dir(path)); err != nil {
+		return nil, fmt.Errorf("lock: %w", err)
+	}
+	e, err := openEntry(path, os.O_RDWR|os.O_CREATE, fileMode(filepath.Dir(path)))
 	if err != nil {
 		return nil, fmt.Errorf("lock: open %s: %w", path, err)
 	}
+	f := e.File
 
 	if err := tryFlock(f); err != nil {
 		_ = f.Close()
@@ -83,7 +89,10 @@ func TryAcquire(path, command string) (*Lock, error) {
 		return nil, fmt.Errorf("lock: %s: %w", path, err)
 	}
 
-	l := &Lock{path: path, file: f}
+	l := &Lock{path: path, file: f, mine: e.mine}
+	if sharedDir(filepath.Dir(path)) {
+		command = sharedHolder()
+	}
 	l.writeHolder(command)
 	return l, nil
 }
@@ -92,6 +101,9 @@ func TryAcquire(path, command string) (*Lock, error) {
 // worth failing the lock over: the lock is held either way, and the contents
 // only improve somebody else's error message.
 func (l *Lock) writeHolder(command string) {
+	if !l.mine {
+		return
+	}
 	body := fmt.Sprintf("pid=%d\nsince=%s\ncommand=%s\n",
 		os.Getpid(), time.Now().UTC().Format(time.RFC3339), command)
 
@@ -116,7 +128,9 @@ func (l *Lock) Release() error {
 	// Blank the holder record before unlocking, so a reader that arrives after
 	// the lock is free does not report a stale owner. Best-effort: the
 	// unlocking is what matters.
-	_ = f.Truncate(0)
+	if l.mine {
+		_ = f.Truncate(0)
+	}
 	unlockErr := unflock(f)
 	closeErr := f.Close()
 
@@ -141,7 +155,7 @@ func (l *Lock) Path() string {
 // zero Holder, which renders as "another process" — the lock state is what is
 // authoritative, not this.
 func ReadHolder(path string) Holder {
-	data, err := os.ReadFile(filepath.Clean(path))
+	data, err := readEntry(filepath.Clean(path))
 	if err != nil {
 		return Holder{}
 	}

@@ -91,13 +91,14 @@ func (s *Slots) Probe() error {
 // probe reports whether the lock at path is free. A slot never taken has no
 // file yet, and is free.
 func probe(path string) (bool, error) {
-	f, err := os.OpenFile(path, os.O_RDWR, 0) //nolint:gosec // a slot path kiln names itself
+	e, err := openEntry(path, os.O_RDONLY, 0)
 	if errors.Is(err, fs.ErrNotExist) {
 		return true, nil
 	}
 	if err != nil {
 		return false, fmt.Errorf("slots: open %s: %w", path, err)
 	}
+	f := e.File
 	defer func() { _ = f.Close() }()
 	switch err := tryFlock(f); {
 	case errors.Is(err, errWouldBlock):
