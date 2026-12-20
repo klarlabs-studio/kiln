@@ -26,11 +26,9 @@ func TestABoxUserTakesTheSharedSlots(t *testing.T) {
 				// The line and the files every box rewrites are root's.
 				"chown -h root:_kiln \"$SLOT_DIR/queue\"",
 				"chmod 3770 \"$SLOT_DIR/queue\"",
-				"for f in .seq .turn; do",
 				// Root never writes or chmods a name a box user could swap:
 				// made under its own name, then renamed over it.
-				"/queue/.kiln-root.XXXXXX",
-				"-f \"$tmp\" \"$SLOT_DIR/queue/$f\"",
+				"/.kiln-root.XXXXXX",
 				"queue.not-root.",
 				"is a user: the shared slots' group would be its own",
 				"above the shared slots, is not owned by root",
@@ -77,5 +75,27 @@ func TestABoxUserKeepsTheSlotDirectoryItWasGiven(t *testing.T) {
 	}
 	if script := p.script(); strings.Contains(script, "chmod 3770 \"$SLOT_DIR\"") {
 		t.Error("the script makes a directory the operator chose")
+	}
+}
+
+// Root's script replaces .seq, .turn and the salt by a rename that never
+// lands inside a directory or follows a link planted at the name, and
+// checks what it made after (#288).
+func TestTheRootScriptRenamesOverQueueFilesWithoutFollowing(t *testing.T) {
+	for goos, flag := range map[string]string{"darwin": "-fh", "linux": "-fT"} {
+		script := testPlan(t, goos, operatorHome(t)).script()
+		for _, want := range []string{
+			"/bin/mv " + flag + " \"$tmp\" \"$p\"",
+			"for p in \"$SLOT_DIR/queue/.seq\" \"$SLOT_DIR/queue/.turn\" \"$SLOT_DIR/.salt\"; do",
+			"is not root's regular file",
+			"/bin/dd if=/dev/urandom bs=32 count=1",
+		} {
+			if !strings.Contains(script, want) {
+				t.Errorf("%s: the root script lacks %q", goos, want)
+			}
+		}
+		if strings.Contains(script, "-f \"$tmp\" \"$SLOT_DIR/queue/$f\"") {
+			t.Errorf("%s: the root script still moves with plain mv -f", goos)
+		}
 	}
 }

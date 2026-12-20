@@ -196,3 +196,47 @@ var myUID = os.Getuid
 func sharedHolder() string {
 	return fmt.Sprintf("a box of uid %d", myUID())
 }
+
+// saltFile is the per-machine secret in a shared slot directory that salts
+// the hashes in the line's place names (#288): root's, readable by the
+// _kiln group only, made by the install script. Without it anyone who can
+// list the line could confirm a repository name they guess from its hash.
+const saltFile = ".salt"
+
+// saltOwner is the uid whose salt kiln trusts: root's. A box user could
+// make the file before the install script does, and would know the salt.
+var saltOwner = 0
+
+// sharedSalt reads the salt of the shared slot directory slots, refusing
+// one it cannot trust: missing, not root's, a link or not a regular file
+// with one link, readable by others than root and the group, or short.
+func sharedSalt(slots string) ([]byte, error) {
+	path := filepath.Join(slots, saltFile)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0) //nolint:gosec // the salt's fixed name in the slot directory, opened without following links
+	if err != nil {
+		return nil, fmt.Errorf("the shared slots' salt %s: %w (kiln box install --user makes it)", path, err)
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	switch {
+	case !ok || !info.Mode().IsRegular() || st.Nlink != 1:
+		return nil, fmt.Errorf("the shared slots' salt %s: %w", path, ErrUnsafeEntry)
+	case int(st.Uid) != saltOwner:
+		return nil, fmt.Errorf("the shared slots' salt %s belongs to uid %d, not root: a box could know it — "+
+			"kiln box install --user makes it afresh", path, st.Uid)
+	case info.Mode().Perm()&0o007 != 0:
+		return nil, fmt.Errorf("the shared slots' salt %s can be read by every user (mode %o)", path, info.Mode().Perm())
+	}
+	salt, err := io.ReadAll(io.LimitReader(f, 4096))
+	if err != nil {
+		return nil, err
+	}
+	if len(salt) < 16 {
+		return nil, fmt.Errorf("the shared slots' salt %s is too short (%d bytes)", path, len(salt))
+	}
+	return salt, nil
+}

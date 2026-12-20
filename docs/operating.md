@@ -273,15 +273,29 @@ without following a link, uses it only when it is a regular file with one
 link, and writes, truncates, dates or changes the mode of it only through
 that descriptor and only when it is its own uid's or root's. The directory
 is sticky, so no box can unlink or rename another's entries. A group-writable
-slot directory that is not sticky is refused. What one box can still do to
-another through it is hold slots or keep places it took itself, which delays
-the other's builds; it cannot change what another box's kiln writes or
-reads.
+slot directory that is not sticky is refused.
+
+What one box can still do to another through it changes **order and timing,
+never integrity**: no box can make another's kiln write, truncate or change
+the mode of any file but its own entries, or read anything but what those
+entries say. A box can:
+
+- hold slots or keep places it took itself, which delays the others' builds;
+- plant its own files under names the others read: a place with a hash it
+  computed (it knows the salt, as every member does) or a `due` date it
+  chose, which moves it in line, or take a slot's name first;
+- squat a name another box would use next, a slot or a place, as a link, a
+  FIFO or a directory: kiln refuses that entry and the other box waits for
+  another slot or is refused its place, which costs availability only.
 
 What the group can read there: a slot's holder says `pid`, a start time
 and `a box of uid N`; a place in the line says the same and the commit id it
-waits for (the place's name holds hashes of the repository and ref, not
-their names). No repository path, command or pull request number is written
+waits for. The place's name holds hashes of the repository and ref, keyed
+with a per-machine salt (`.salt`, root's, mode 0640, group `_kiln`) the
+install script makes from `/dev/urandom` and keeps across installs, so
+someone outside the group cannot confirm a repository name they guess. kiln
+refuses a shared line whose salt is missing, not root's, readable by every
+user, a link, or short. No repository path, command or pull request number is written
 in a shared slot directory. A box's own slot directory keeps the full
 holder record, which only that user can read.
 

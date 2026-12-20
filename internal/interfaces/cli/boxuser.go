@@ -730,11 +730,30 @@ func (p *boxUserPlan) slotSteps(w func(string, ...any), t tools) {
 	w("if [ ! -d \"$SLOT_DIR/queue\" ]; then %s -m 3770 \"$SLOT_DIR/queue\"; fi\n", t.mkdir)
 	w("%s -h root:%s \"$SLOT_DIR/queue\"\n", t.chown, slotGroup)
 	w("%s 3770 \"$SLOT_DIR/queue\"\n", t.chmod)
-	w("for f in .seq .turn; do\n")
-	w("  tmp=$(%s \"$SLOT_DIR/queue/.kiln-root.XXXXXX\")\n", t.mktemp)
+	// .seq, .turn and the salt (#288) are made under a name only root
+	// holds and renamed over the name without following a link there (mv
+	// -h on macOS, -T on Linux); a directory a box planted under the name is
+	// renamed aside first, so the file never lands inside it. What stands
+	// under the name after is checked: root's regular file, or the script
+	// stops. The salt, which keys the line's place names, is kept across
+	// installs once it is root's, and made from /dev/urandom otherwise.
+	noFollow := "-fh"
+	if p.goos == "linux" {
+		noFollow = "-fT"
+	}
+	w("for p in \"$SLOT_DIR/queue/.seq\" \"$SLOT_DIR/queue/.turn\" \"$SLOT_DIR/.salt\"; do\n")
+	w("  mode=660\n")
+	w("  if [ \"$p\" = \"$SLOT_DIR/.salt\" ]; then\n")
+	w("    mode=640\n")
+	w("    if [ -f \"$p\" ] && [ ! -L \"$p\" ] && [ \"$(%s \"$p\")\" = 0 ]; then %s 640 \"$p\"; %s -h root:%s \"$p\"; continue; fi\n", t.statOwner, t.chmod, t.chown, slotGroup)
+	w("  fi\n")
+	w("  if [ -d \"$p\" ] && [ ! -L \"$p\" ]; then %s \"$p\" \"$p.not-root.$(%s +%%Y%%m%%d%%H%%M%%S)\"; fi\n", t.mv, t.date)
+	w("  tmp=$(%s \"$(%s \"$p\")/.kiln-root.XXXXXX\")\n", t.mktemp, t.dirname)
+	w("  if [ \"$mode\" = 640 ]; then /bin/dd if=/dev/urandom bs=32 count=1 2>/dev/null > \"$tmp\"; fi\n")
 	w("  %s -h root:%s \"$tmp\"\n", t.chown, slotGroup)
-	w("  %s 660 \"$tmp\"\n", t.chmod)
-	w("  %s -f \"$tmp\" \"$SLOT_DIR/queue/$f\"\n", t.mv)
+	w("  %s \"$mode\" \"$tmp\"\n", t.chmod)
+	w("  %s %s \"$tmp\" \"$p\"\n", t.mv, noFollow)
+	w("  if [ -L \"$p\" ] || [ ! -f \"$p\" ] || [ \"$(%s \"$p\")\" != 0 ]; then die \"$p is not root's regular file: a box raced this script; run it again\"; fi\n", t.statOwner)
 	w("done\n\n")
 }
 

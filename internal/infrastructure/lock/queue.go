@@ -2,6 +2,7 @@ package lock
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
@@ -98,6 +100,11 @@ type Queue struct {
 	slack    time.Duration
 	lockWait time.Duration
 	now      func() time.Time
+
+	// salt keys the hashes in place names when the line is shared (#288);
+	// nil in a box's own line. Read each time the queue's lock is taken.
+	mu   sync.Mutex
+	salt []byte
 }
 
 // NewQueue returns the queue kept in dir. Every process that should share the
@@ -270,6 +277,20 @@ func hash12(s string) string {
 	return hex.EncodeToString(sum[:6])
 }
 
+// hash is hash12 keyed with the shared line's salt (HMAC-SHA256), or
+// hash12 in a box's own line.
+func (q *Queue) hash(s string) string {
+	q.mu.Lock()
+	salt := q.salt
+	q.mu.Unlock()
+	if salt == nil {
+		return hash12(s)
+	}
+	m := hmac.New(sha256.New, salt)
+	_, _ = m.Write([]byte(s))
+	return hex.EncodeToString(m.Sum(nil)[:6])
+}
+
 // Join takes entry's place in line, to wait in it.
 //
 // A keyed entry whose ref already has a place takes that place's number, so
@@ -399,7 +420,7 @@ func (q *Queue) Reserve(ctx context.Context, entry ports.QueueEntry) (int, error
 func (q *Queue) placeFor(entry ports.QueueEntry) place {
 	me := place{priority: int(entry.Priority), repo: unkeyed, ref: unkeyed, sha: entry.SHA}
 	if entry.Keyed() {
-		me.repo, me.ref = hash12(entry.Repo), hash12(entry.Repo+"\x00"+entry.Ref)
+		me.repo, me.ref = q.hash(entry.Repo), q.hash(entry.Repo+"\x00"+entry.Ref)
 	}
 	return me
 }
@@ -718,6 +739,17 @@ func (q *Queue) locked(ctx context.Context, fn func(seq *slotEntry) error) error
 	if err := queueDir(q.dir); err != nil {
 		return fmt.Errorf("queue: %w", err)
 	}
+	var salt []byte
+	if slots := filepath.Dir(q.dir); sharedDir(slots) {
+		s, err := sharedSalt(slots)
+		if err != nil {
+			return fmt.Errorf("queue: %w", err)
+		}
+		salt = s
+	}
+	q.mu.Lock()
+	q.salt = salt
+	q.mu.Unlock()
 	seqPath, err := q.path(seqFile)
 	if err != nil {
 		return err
