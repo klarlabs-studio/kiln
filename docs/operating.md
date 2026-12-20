@@ -261,7 +261,9 @@ Boxes that run as their own users ([ADR 0017](adr/0017-a-user-per-box.md))
 still take the machine's slots in turn, from one directory: the migration
 script makes `/Library/Kiln/slots` (`/var/lib/kiln/slots` on Linux), root's,
 group `_kiln`, mode 3770 (sticky), with a root-owned `queue` directory (3770)
-and root-owned `.seq` and `.turn` files in it, adds the box user and you to
+and root-owned `.seq` and `.turn` files in it, made afresh on every install
+(anything a box left under those names goes to a root-only `.kiln-aside`
+directory beside it, and the script says so), adds the box user and you to
 `_kiln`, and names it in the box's unit as `KILN_SLOT_DIR` (unless the unit
 already names one). Until your other boxes move too, reinstall each with
 `KILN_SLOT_DIR=/Library/Kiln/slots` exported, after logging in again so you
