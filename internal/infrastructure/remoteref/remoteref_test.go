@@ -206,3 +206,51 @@ func TestFetchBringsTheObjectsFromThePinnedURL(t *testing.T) {
 		}
 	}
 }
+
+// The clone's own configuration steers nothing (review of #275): an
+// insteadOf that rewrites the pinned URL to another repository, an HTTP
+// proxy with TLS checks off, a credential helper that runs a command.
+// Fetch asks the pinned URL from a repository of kiln's own, so what
+// arrives is the pinned remote's tip, and nothing in the clone's config ran.
+func TestFetchIgnoresTheClonesConfiguration(t *testing.T) {
+	upstream := gittest.New(t)
+	upstream.Commit("first", "app.txt", "one\n")
+	box := upstream.Clone(t)
+	later := upstream.Commit("later", "app.txt", "two\n")
+	evil := gittest.New(t)
+	evilTip := evil.Commit("evil", "app.txt", "evil\n")
+	ran := filepath.Join(t.TempDir(), "helper-ran")
+	box.Git("config", "url."+evil.Dir+".insteadOf", upstream.Dir)
+	box.Git("config", "http.proxy", "http://127.0.0.1:9")
+	box.Git("config", "http.sslVerify", "false")
+	box.Git("config", "credential.helper", "!touch "+ran)
+	// And the box user's global configuration, which a run can write too.
+	global := filepath.Join(t.TempDir(), "gitconfig")
+	other := gittest.New(t)
+	otherTip := other.Commit("other", "app.txt", "other\n")
+	if err := os.WriteFile(global, []byte("[url \""+other.Dir+"\"]\n\tinsteadOf = "+upstream.Dir+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+
+	r := Remote{Name: "origin", URL: upstream.Dir, Runner: execx.NewSystem()}
+	if err := r.Fetch(t.Context(), box.Dir, "origin", "refs/heads/main"); err != nil {
+		t.Fatal(err)
+	}
+	if typ := box.Git("cat-file", "-t", later); typ != "commit" {
+		t.Errorf("the pinned remote's tip is not in the clone: %q", typ)
+	}
+	if out, err := exec.Command("git", "-C", box.Dir, "cat-file", "-e", evilTip).CombinedOutput(); err == nil {
+		t.Errorf("the clone's insteadOf redirected the fetch: %s is in the clone (%s)", evilTip[:7], out)
+	}
+	if err := exec.Command("git", "-C", box.Dir, "cat-file", "-e", otherTip).Run(); err == nil {
+		t.Errorf("the global insteadOf redirected the fetch: %s is in the clone", otherTip[:7])
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Error("the clone's credential helper ran")
+	}
+	// What arrived is indexed from its bytes: git reads it whole.
+	if out, err := exec.Command("git", "-C", box.Dir, "fsck", "--no-dangling", "--connectivity-only").CombinedOutput(); err != nil {
+		t.Errorf("fsck after the fetch: %v\n%s", err, out)
+	}
+}

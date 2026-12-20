@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -243,9 +244,19 @@ func isObjectID(s string) bool {
 
 // Fetch brings ref's objects from the pinned URL into the clone at repoDir,
 // writing no ref (#269): a commit the remote named (Tip) that the clone
-// does not hold yet. The clone's own remote, which an untrusted run can
-// point anywhere, is never asked. What arrives is only objects, read
-// hash-verified by whoever uses them (gitobj, warden#456).
+// does not hold yet.
+//
+// No git that talks to the remote reads the clone's configuration, which an
+// untrusted run can write (review of #275): an insteadOf would redirect the
+// fetch, an http.proxy with sslVerify off would see the token, a
+// credential.helper would run. The fetch runs in a bare repository of
+// kiln's own, outside the clone, with no system or global configuration and
+// no templates; it borrows the clone's objects (alternates) so only what is
+// missing travels. Each pack it received is indexed again from its bytes
+// there (index-pack), and the pack and its index are then moved into the
+// clone's object store as files: no git reads the clone's configuration on
+// the way in either. Whoever uses the objects reads them hash-verified
+// (gitobj, warden#456).
 func (r Remote) Fetch(ctx context.Context, repoDir, name, ref string) error {
 	if err := r.usable(name); err != nil {
 		return err
@@ -259,18 +270,121 @@ func (r Remote) Fetch(ctx context.Context, repoDir, name, ref string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	_, err := r.Runner.Run(ctx, execx.Cmd{
-		Name: "git",
-		Args: []string{
-			"-c", "protocol.allow=never",
-			"-c", "protocol." + scheme(r.URL) + ".allow=always",
-			"fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
-			r.URL, ref,
-		},
-		Dir: repoDir, Env: askEnv(os.Environ(), scheme(r.URL)),
-	})
+	objects, err := cloneObjects(repoDir)
 	if err != nil {
 		return fmt.Errorf("remoteref: fetch %s from %s: %w", ref, r.Name, err)
 	}
+	scratch, err := os.MkdirTemp("", "kiln-fetch-")
+	if err != nil {
+		return fmt.Errorf("remoteref: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(scratch) }()
+	bare := filepath.Join(scratch, "fetch.git")
+	env := askEnv(os.Environ(), scheme(r.URL))
+	git := func(runner execx.Runner, args ...string) error {
+		_, err := runner.Run(ctx, execx.Cmd{Name: "git", Args: args, Dir: scratch, Env: env})
+		return err
+	}
+	if err := git(execx.NewSystem(), "init", "-q", "--bare", "--template=", bare); err != nil {
+		return fmt.Errorf("remoteref: fetch %s from %s: %w", ref, r.Name, err)
+	}
+	alternates := filepath.Join(bare, "objects", "info", "alternates")
+	if err := os.MkdirAll(filepath.Dir(alternates), 0o700); err != nil {
+		return fmt.Errorf("remoteref: %w", err)
+	}
+	if err := os.WriteFile(alternates, []byte(objects+"\n"), 0o600); err != nil {
+		return fmt.Errorf("remoteref: %w", err)
+	}
+	if err := git(r.Runner,
+		"--git-dir="+bare,
+		"-c", "protocol.allow=never",
+		"-c", "protocol."+scheme(r.URL)+".allow=always",
+		// Keep what arrives as a pack, however small, to index it again.
+		"-c", "fetch.unpackLimit=1",
+		"fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
+		r.URL, "+"+ref+":refs/kiln/fetched",
+	); err != nil {
+		return fmt.Errorf("remoteref: fetch %s from %s: %w", ref, r.Name, err)
+	}
+	packs, err := filepath.Glob(filepath.Join(bare, "objects", "pack", "*.pack"))
+	if err != nil {
+		return fmt.Errorf("remoteref: %w", err)
+	}
+	staging := filepath.Join(scratch, "verified")
+	if err := os.MkdirAll(staging, 0o700); err != nil {
+		return fmt.Errorf("remoteref: %w", err)
+	}
+	for i, pack := range packs {
+		name := filepath.Join(staging, fmt.Sprintf("pack-kiln-fetched-%d-%d", os.Getpid(), i))
+		if err := os.Rename(pack, name+".pack"); err != nil {
+			return fmt.Errorf("remoteref: %w", err)
+		}
+		// The index is computed from the pack's bytes, in kiln's repository.
+		if err := git(execx.NewSystem(), "--git-dir="+bare, "index-pack", "-o", name+".idx", name+".pack"); err != nil {
+			return fmt.Errorf("remoteref: index the fetched pack: %w", err)
+		}
+		dest := filepath.Join(objects, "pack", filepath.Base(name))
+		// The pack first, its index last: git uses a pack once its index is there.
+		if err := moveFile(name+".pack", dest+".pack"); err != nil {
+			return fmt.Errorf("remoteref: %w", err)
+		}
+		if err := moveFile(name+".idx", dest+".idx"); err != nil {
+			return fmt.Errorf("remoteref: %w", err)
+		}
+	}
 	return nil
+}
+
+// cloneObjects is the object directory of the clone at repoDir, found from
+// its files, not by asking git in it: .git, or the directory a .git file
+// names, and that directory's commondir for a worktree.
+func cloneObjects(repoDir string) (string, error) {
+	gitDir := filepath.Join(repoDir, ".git")
+	info, err := os.Stat(gitDir)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		b, err := os.ReadFile(gitDir) //nolint:gosec // the clone's own .git file
+		if err != nil {
+			return "", err
+		}
+		target, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "gitdir: ")
+		if !ok {
+			return "", fmt.Errorf("%s is not a gitdir file", gitDir)
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(repoDir, target)
+		}
+		gitDir = target
+		if b, err := os.ReadFile(filepath.Join(gitDir, "commondir")); err == nil { //nolint:gosec // the clone's own
+			common := strings.TrimSpace(string(b))
+			if !filepath.IsAbs(common) {
+				common = filepath.Join(gitDir, common)
+			}
+			gitDir = common
+		}
+	}
+	objects := filepath.Join(gitDir, "objects")
+	if info, err := os.Stat(objects); err != nil || !info.IsDir() {
+		return "", fmt.Errorf("%s has no object directory", repoDir)
+	}
+	return filepath.Clean(objects), nil
+}
+
+// moveFile renames from to to, copying across file systems (the scratch
+// directory may be on another volume than the clone).
+func moveFile(from, to string) error {
+	if err := os.Rename(from, to); err == nil {
+		return nil
+	}
+	b, err := os.ReadFile(from) //nolint:gosec // kiln's own scratch file
+	if err != nil {
+		return err
+	}
+	tmp := to + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o444); err != nil {
+		return err
+	}
+	return os.Rename(tmp, to)
 }
