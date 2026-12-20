@@ -156,6 +156,9 @@ func (r *doctorReport) collect(ctx context.Context, deps *boot.Deps, sha, ref st
 			// Whether a box's untrusted run is seen by the others' trusted
 			// runs (#266).
 			r.checkGitGuardDirs(h)
+			// Whether each box's docker engine is pinned, which trusted runs
+			// need since #268 (#270).
+			r.checkDockerPins(h)
 		}
 
 		// What this machine's boxes can reach of a cluster (#181).

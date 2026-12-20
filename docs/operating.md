@@ -435,13 +435,17 @@ Three things the installer handles that are easy to get wrong on your own:
   installer copies kiln's own settings from the installing shell —
   `KILN_COSIGN_KEY`, `KILN_COSIGN_SIGNING_CONFIG`/`_TRUSTED_ROOT`,
   `KILN_TRUSTED_KEYS`, the GitHub App id and key file, the limits, and
-  `DOCKER_HOST` — and prints their names. The docker engine is resolved
-  once, here (`DOCKER_HOST`, else the current context's endpoint), and
-  written into the unit as `DOCKER_HOST` and `KILN_DOCKER_ENGINE`; the box
-  never reads a docker context when it starts (#262). Without them the box
+  `DOCKER_HOST` — and prints their names. Without them the box
   signs keyless, which on a machine with no OIDC identity is a browser prompt
   nobody answers. Tokens and a non-empty `COSIGN_PASSWORD` are never copied:
-  the unit is plain text. Change a setting by exporting it and installing
+  the unit is plain text. The docker engine is resolved once, here
+  (`DOCKER_HOST`, else the current context's endpoint), and written into the
+  unit as `DOCKER_HOST` and `KILN_DOCKER_ENGINE`; the box never reads a
+  docker context when it starts (#262). A box installed before that record
+  refuses trusted runs until it is installed again: before upgrading kiln on
+  a machine with boxes, run `kiln doctor`, which names each box whose unit
+  has no pin or a `DOCKER_HOST` other than the pinned one, and the reinstall
+  it needs (#270). Change a setting by exporting it and installing
   again.
 - **Cluster access.** A kube client with no `KUBECONFIG` reads
   `~/.kube/config` and uses its current context, which on an operator's
@@ -720,7 +724,11 @@ What changes for the box:
   `KILN_DOCKER_ENGINE`; without `DOCKER_HOST`, the default socket, or none
   with `--without-docker`), and trusted runs wait while it cannot be
   reached or a container on it can write what they read
-  ([isolation](isolation.md), #262).
+  ([isolation](isolation.md), #262). Keep `/var/run/docker.sock`
+  root-controlled, never a link into a box user's home: a box pinned to
+  that default socket takes it being down for no engine, so a box user who
+  could replace or remove it could hide an engine that still runs a
+  container (#270).
 - **Tools**: `PATH` entries in your home (`~/go/bin`, `~/.cargo/bin`) are
   dropped. Install what is there system-wide. The kiln binary must be outside
   your home. `/opt/homebrew/bin` stays in its `PATH` and you can write it:

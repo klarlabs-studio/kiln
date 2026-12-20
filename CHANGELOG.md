@@ -101,6 +101,13 @@ All notable changes to kiln are documented here. The format follows
 
 ### Security
 
+- **`kiln doctor` names a box whose docker engine is not pinned (#270).**
+  Since #262 a box unit without `KILN_DOCKER_ENGINE`, which every box
+  installed before it lacks, or whose `DOCKER_HOST` is not the recorded
+  engine, refuses trusted runs. Doctor warns about each such box, with the
+  reinstall it needs (`kiln box install`, with `--user` for a box with its
+  own user), and reports each pinned engine. Run it before upgrading.
+
 - **A trusted run waits while a container can write what it reads (#262).**
   A run without secrets can start a container detached on the box's docker
   engine, where no process sweep stops it. Before a trusted run starts,
