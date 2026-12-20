@@ -26,11 +26,15 @@ All notable changes to kiln are documented here. The format follows
   no other service. On Linux the login-account warning names Landlock, not
   a missing sweep. An engine whose box user is unknown is a note, not an ok,
   and the fix line quotes a directory the shell would split.
-- **No two boxes share a user, however it is named (review of #285).**
-  `kiln box install --user` refuses an explicit user another box's unit runs
-  as, not only `auto`; a unit it cannot read, or a unit directory it cannot
-  list, refuses instead of passing; and the root script checks the same
-  itself when it runs.
+- **No two boxes share a uid (reviews of #285 and #289).** `kiln box install
+  --user` refuses a user another box's unit runs as, whether named with
+  `--user` or `auto`, and compares uids, not names: a second name for the
+  uid (another RecordName, a duplicate UniqueID) is refused too. A unit it
+  cannot read, or a unit directory it cannot list, refuses instead of
+  passing. The root script checks the same by uid (`id -u`) when it runs,
+  and stops on a unit it cannot read or, on macOS, parse. Doctor does not
+  clear a box user whose other services it cannot read, and a symlinked home
+  is not the box user's own.
 
 ### Added
 
