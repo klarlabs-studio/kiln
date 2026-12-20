@@ -494,6 +494,8 @@ func (r *doctorReport) checkRepositoryKey(ctx context.Context, deps *boot.Deps) 
 		Runner: deps.Runner, Path: path,
 		Identity:     &signingkey.Keychain{Runner: deps.Runner, Account: account, Security: securityBinary},
 		Fingerprints: fps,
+		// A file encrypted to a classic recipient opens, and is named (#272).
+		Warn: r.warn,
 	}
 	at, where := keyCommit(ctx, deps)
 	if err := src.Check(ctx, deps.Dir, at); err != nil {

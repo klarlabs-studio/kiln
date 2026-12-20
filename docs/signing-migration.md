@@ -61,8 +61,10 @@ On the box's Mac, as the box user. Every command prints public values only.
    ```
 
    This creates the keychain item `de.klarlabs.kiln.signing/<box>` and prints
-   the recipient. Use `--classic` only if someone will open the file with
-   sops older than 3.11.
+   the recipient: a hybrid post-quantum one (`age1pq1…`), which sops 3.11 and
+   later read. kiln makes no classic X25519 identity and encrypts to none
+   (#272); a key that was ever classic is rotated as
+   [signing-key-rotation](signing-key-rotation.md) describes.
 
 2. **Key**, in a development clone on a branch (never in
    `~/Developer/klarlabs/boxes/<box>`, which is the box's live checkout):
@@ -161,7 +163,7 @@ ADR 0012 describes all three. Moving a key to a new identity:
 
 ```sh
 kiln signing identity --box <box>-2027
-kiln signing init --box <box> --reencrypt --recipient "$(kiln signing recipient --box <box>-2027)"
+kiln signing reencrypt --box <box> --recipient "$(kiln signing recipient --box <box>-2027)"
 # PR, merge, set KILN_SIGNING_IDENTITY=keychain:<box>-2027, reinstall, then
 /usr/bin/security delete-generic-password -s de.klarlabs.kiln.signing -a <box>
 ```

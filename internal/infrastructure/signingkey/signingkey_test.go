@@ -86,7 +86,7 @@ func TestParseIdentityRef(t *testing.T) {
 }
 
 func TestKeychainReadsTheNamedItemPrivately(t *testing.T) {
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +171,7 @@ func (m *memIdentity) Present(context.Context) error { return m.err }
 
 func newIdentity(t *testing.T) (*memIdentity, string) {
 	t.Helper()
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -306,7 +306,12 @@ func TestAWrongIdentityIsNamedByItsPublicRecipient(t *testing.T) {
 	repo := gittest.New(t)
 	sha := repo.Commit("key", keyPath, encrypted(t, testPEM, recipient))
 	_, err := (&Source{Runner: execx.NewSystem(), Path: keyPath, Identity: other, Fingerprints: []string{testFP}}).Open(t.Context(), repo.Dir, sha)
-	if err == nil || !strings.Contains(err.Error(), otherRecipient) || !strings.Contains(err.Error(), recipient) {
+	// A post-quantum recipient is long; the error abbreviates it, keeping
+	// its head and tail, which is how an operator matches it.
+	names := func(r string) bool {
+		return strings.Contains(err.Error(), r[:40]) && strings.Contains(err.Error(), r[len(r)-12:])
+	}
+	if err == nil || !names(otherRecipient) || !names(recipient) {
 		t.Fatalf("error should name both recipients: %v", err)
 	}
 }
@@ -427,7 +432,7 @@ func TestAnIdentityIsNeverAcceptedOrEchoedAsAReference(t *testing.T) {
 // whatever `security` comes first on PATH: a planted one would be handed the
 // identity on its stdout or stdin (review S-6).
 func TestTheKeychainIsReachedOnlyThroughUsrBinSecurity(t *testing.T) {
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -103,6 +103,18 @@ All notable changes to kiln are documented here. The format follows
 
 ### Security
 
+- **Signing keys are encrypted to post-quantum recipients only (#272).**
+  age 1.4 deprecates X25519: a key encrypted to a classic recipient falls
+  with it, and the ciphertext is committed, so every clone keeps it.
+  `kiln signing identity` makes hybrid post-quantum identities
+  (`age1pq1…`, read by sops 3.11 and later), `kiln signing init` refuses a
+  classic `--recipient`, and `--classic` is gone. A classic file still opens,
+  so boxes keep signing, but every publish logs a warning and `kiln doctor`
+  names it. `kiln signing reencrypt` moves a key to post-quantum recipients;
+  a key that was ever classic is rotated instead, as the new runbook
+  [docs/signing-key-rotation.md](docs/signing-key-rotation.md) describes,
+  verifiers included. filippo.io/age 1.4.0, with no deprecated call left.
+
 - **`kiln doctor` names a box whose docker engine is not pinned (#270).**
   Since #262 a box unit without `KILN_DOCKER_ENGINE`, which every box
   installed before it lacks, or whose `DOCKER_HOST` is not the recorded

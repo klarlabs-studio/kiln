@@ -23,7 +23,7 @@ go 1.26.0
 toolchain go1.27.5
 
 require (
-	filippo.io/age v1.3.1
+	filippo.io/age v1.4.0
 	go.klarlabs.de/bolt v1.7.0
 	go.klarlabs.de/fortify v1.10.0
 	go.klarlabs.de/mcp v1.31.0

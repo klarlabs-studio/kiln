@@ -321,10 +321,18 @@ func Encrypt(plain []byte, recipients []string, now time.Time) ([]byte, error) {
 }
 
 // wrap age-encrypts the data key to one recipient, armored, as sops stores it.
+// Only a post-quantum recipient: a classic X25519 one would let whoever
+// copies the committed file decrypt it once X25519 falls (#272).
 func wrap(key []byte, recipient string) (ageStanza, error) {
-	rs, err := age.ParseRecipients(strings.NewReader(recipient))
+	rs, err := age.ParsePostQuantumRecipients(strings.NewReader(recipient))
 	if err != nil || len(rs) != 1 {
-		return ageStanza{}, fmt.Errorf("sopsage: %q is not one age recipient", abbreviate(recipient))
+		if strings.HasPrefix(strings.TrimSpace(recipient), "age1") && !strings.HasPrefix(strings.TrimSpace(recipient), "age1pq1") {
+			return ageStanza{}, fmt.Errorf("sopsage: %q is a classic X25519 recipient, not post-quantum: what is encrypted to it "+
+				"can be decrypted once X25519 falls; give a post-quantum one (age1pq1…), which kiln signing identity creates",
+				abbreviate(recipient))
+		}
+		return ageStanza{}, fmt.Errorf("sopsage: %q is not one post-quantum age recipient (age1pq1…, which kiln signing identity creates)",
+			abbreviate(recipient))
 	}
 	var buf bytes.Buffer
 	aw := armor.NewWriter(&buf)
@@ -382,4 +390,31 @@ func zero(b []byte) {
 	for i := range b {
 		b[i] = 0
 	}
+}
+
+// PostQuantum reports whether recipient is an age recipient that is
+// post-quantum: a hybrid ML-KEM-768 + X25519 one (age1pq1…), or a plugin's
+// post-quantum one. A classic X25519 recipient is not: what is encrypted to
+// it now can be decrypted once X25519 falls (#272).
+func PostQuantum(recipient string) bool {
+	rs, err := age.ParsePostQuantumRecipients(strings.NewReader(recipient))
+	return err == nil && len(rs) == 1
+}
+
+// ClassicRecipients returns the recipients of doc's age stanzas that are not
+// post-quantum. Any one of them is enough to harvest the data key, and with
+// it the value: a file encrypted to a post-quantum recipient and a classic
+// one is as exposed as a classic-only file. Recipients are public.
+func ClassicRecipients(doc []byte) ([]string, error) {
+	d, err := parse(doc)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, s := range d.Sops.Age {
+		if !PostQuantum(s.Recipient) {
+			out = append(out, abbreviate(s.Recipient))
+		}
+	}
+	return out, nil
 }

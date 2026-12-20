@@ -19,9 +19,9 @@ import (
 )
 
 const signingUsage = `usage:
-  kiln signing identity --box B [--replace] [--classic]
-      create the box's age identity in the keychain item de.klarlabs.kiln.signing/B
-      and print its public recipient
+  kiln signing identity --box B [--replace]
+      create the box's post-quantum age identity in the keychain item
+      de.klarlabs.kiln.signing/B and print its public recipient
   kiln signing recipient --box B
       print the public recipient of the box's identity
   kiln signing init --box B [--dir D] [--recipient R]... [--rotate | --reencrypt]
@@ -29,6 +29,11 @@ const signingUsage = `usage:
       box and to every --recipient) and D/.kiln/signing/cosign.pub, for a PR.
       --reencrypt keeps the key; with --recipient it encrypts to those recipients
       only, which is how a key moves to a new identity
+  kiln signing reencrypt --box B [--dir D] [--recipient R]...
+      keep the committed key and encrypt it again, under a fresh data key, to the
+      box's own recipients or only to the --recipient ones
+Every recipient must be post-quantum (age1pq1…): a key encrypted to a classic
+X25519 one can be decrypted once X25519 falls (#272, docs/signing-key-rotation.md).
 `
 
 // pubPath is where init writes the public key, beside the encrypted one.
@@ -52,6 +57,8 @@ func runSigning(ctx context.Context, args []string, io IO) error {
 		return runSigningRecipient(ctx, args[1:], io)
 	case "init":
 		return runSigningInit(ctx, args[1:], io)
+	case "reencrypt":
+		return runSigningInit(ctx, append([]string{"--reencrypt"}, args[1:]...), io)
 	default:
 		io.errf("%s", signingUsage)
 		return failWith(ExitUsage, "kiln signing: unknown subcommand %q", args[0])
@@ -75,30 +82,25 @@ func runSigningIdentity(ctx context.Context, args []string, io IO) error {
 	fs := newFlagSet("signing identity", io)
 	box := fs.String("box", "", "the box (keychain account) the identity is for")
 	replace := fs.Bool("replace", false, "discard an existing identity; every key encrypted to it becomes unreadable")
-	classic := fs.Bool("classic", false, "an X25519 identity instead of age's default post-quantum hybrid, for sops older than 3.11")
+	classic := fs.Bool("classic", false, "removed: kiln makes post-quantum identities only (#272)")
 	if err := fs.Parse(args); err != nil {
 		return wrapExit(ExitUsage, err)
+	}
+	if *classic {
+		return failWith(ExitUsage, "kiln signing identity: --classic is gone: an X25519 identity is not post-quantum, "+
+			"and a key encrypted to it can be decrypted once X25519 falls (#272); kiln makes hybrid post-quantum "+
+			"identities only, which sops 3.11 and later read")
 	}
 	kc, err := keychainFor(*box)
 	if err != nil {
 		return err
 	}
 
-	var secret []byte
-	var recipient string
-	if *classic {
-		id, err := age.GenerateX25519Identity()
-		if err != nil {
-			return err
-		}
-		secret, recipient = []byte(id.String()), id.Recipient().String()
-	} else {
-		id, err := age.GenerateHybridIdentity()
-		if err != nil {
-			return err
-		}
-		secret, recipient = []byte(id.String()), id.Recipient().String()
+	id, err := age.GenerateHybridIdentity()
+	if err != nil {
+		return err
 	}
+	secret, recipient := []byte(id.String()), id.Recipient().String()
 	defer sopsage.Zero(secret)
 
 	if err := kc.Store(ctx, secret, *replace); err != nil {

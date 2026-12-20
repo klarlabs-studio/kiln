@@ -179,8 +179,14 @@ step would inherit, or has sops's default key file on disk.
   removes the old public key, and the box's pin drops it.
 - **Rotating the age identity** (a box rebuilt, or routine). Create the new
   item, then re-encrypt the repository's file to the new recipient (`sops
-  updatekeys`, or `kiln signing init --reencrypt`), merge, delete the old
+  updatekeys`, or `kiln signing reencrypt`), merge, delete the old
   item. The cosign key doesn't change, and verifiers see nothing.
+- **Classic recipients (#272).** A key that was ever encrypted to a classic
+  X25519 recipient is rotated, not only re-encrypted: its classic ciphertext
+  stays in git history and falls with X25519. kiln encrypts to post-quantum
+  recipients only, opens a classic file but warns at every publish and in
+  `kiln doctor`, and [signing-key-rotation](../signing-key-rotation.md) is
+  the runbook.
 - **Identity compromised.** Every key ever encrypted to that identity is
   compromised. That includes earlier versions, which stay in git history.
   Re-encrypting is not enough: rotate the cosign key as above and revoke the
@@ -247,8 +253,10 @@ finding is fixed or explicitly accepted.
 
 - Box units drop `KUBECONFIG`, and `KILN_COSIGN_KEY` changes to `sops://`. Each
   repository gets a PR with its encrypted key and public key.
-- kiln gains a dependency on `filippo.io/age`, which covers X25519 and the
-  post-quantum hybrid recipients age 1.4 generates by default.
+- kiln gains a dependency on `filippo.io/age`. Since #272 it makes and
+  encrypts to post-quantum hybrid recipients only (age 1.4 deprecates
+  X25519); it still opens a classic file, with a warning, so a box keeps
+  signing until its key is rotated.
 - **No release, tag, cask or box rollout until S3 is fixed or accepted by the
   owner.** The kiln PRs implementing this ADR can merge. They change nothing
   on a box until its unit is switched.

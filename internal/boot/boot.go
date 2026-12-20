@@ -478,6 +478,9 @@ func buildPublisher(
 	d.Filters = filters
 	d.SigningKey = env.CosignKey
 	if keys := repositoryKey(env, runner); keys != nil {
+		// A key encrypted to a classic recipient still signs, and every
+		// publish says so (#272).
+		keys.Warn = func(format string, args ...any) { log.Warn(fmt.Sprintf(format, args...)) }
 		d.SigningKey, d.Keys = "", keys
 	}
 	d.SigningConfig = env.CosignSigningConfig
