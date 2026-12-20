@@ -128,6 +128,13 @@ func boxRunningAs(user, label string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("cannot read the installed boxes' units: %w", err)
 	}
+	// The uid user goes by, when it exists: another name of that uid (a
+	// second RecordName, a duplicate UniqueID) is the same user (review of
+	// #289). A user not made yet gets a fresh uid from the script.
+	uid, known := -1, false
+	if id, err := boxUserUID(user); err == nil {
+		uid, known = id, true
+	}
 	for _, unit := range units {
 		name := boxUnitName(unit)
 		if boxLabelPrefix+name == label {
@@ -137,8 +144,17 @@ func boxRunningAs(user, label string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("cannot read box %s's unit, so whether it runs as %s is unknown: %w", name, user, err)
 		}
+		if runAs == "" {
+			runAs = "root"
+		}
 		if runAs == user {
 			return name, nil
+		}
+		if !known {
+			continue
+		}
+		if other, err := boxUserUID(runAs); err == nil && other == uid {
+			return fmt.Sprintf("%s (as %s, uid %d)", name, runAs, uid), nil
 		}
 	}
 	return "", nil
@@ -608,17 +624,24 @@ func (p *boxUserPlan) rollback(w func(string, ...any), t tools) {
 // root sees the units when the script runs (ADR 0017, review of #285): kiln
 // checked when it wrote the script, which is not when it runs.
 func (p *boxUserPlan) uniqueUserStep(w func(string, ...any), t tools) {
-	w("# 0. No two boxes share a user (ADR 0017): another box whose unit runs as\n")
-	w("#    $BOX_USER refuses this script.\n")
+	w("# 0. No two boxes share a uid (ADR 0017): another box whose unit runs as\n")
+	w("#    $BOX_USER, or as another name of its uid, refuses this script; so does\n")
+	w("#    a unit that cannot be read or parsed.\n")
+	w("BOX_UID=$(%s -u \"$BOX_USER\" 2>/dev/null || true)\n", t.id)
 	w("for f in \"$(%s \"$DAEMON_UNIT\")\"/%s*; do\n", t.dirname, boxLabelPrefix)
-	w("  [ -f \"$f\" ] || continue\n")
+	w("  [ -e \"$f\" ] || [ -L \"$f\" ] || continue\n")
 	w("  [ \"$f\" != \"$DAEMON_UNIT\" ] || continue\n")
 	if p.goos == "linux" {
-		w("  if %s -n 's/^[[:space:]]*User=[[:space:]]*//p' \"$f\" | %s -qxF \"$BOX_USER\"; then\n", t.sed, t.grep)
+		w("  [ -f \"$f\" ] && [ -r \"$f\" ] || die \"cannot read $f: whether it runs as $BOX_USER is unknown\"\n")
+		w("  u=$(%s -n 's/^[[:space:]]*User=[[:space:]]*//p' \"$f\" | %s -n '$p')\n", t.sed, t.sed)
 	} else {
-		w("  if [ \"$(/usr/bin/plutil -extract UserName raw -o - \"$f\" 2>/dev/null)\" = \"$BOX_USER\" ]; then\n")
+		w("  /usr/bin/plutil -lint -s \"$f\" >/dev/null 2>&1 || die \"cannot parse $f: whether it runs as $BOX_USER is unknown\"\n")
+		w("  u=$(/usr/bin/plutil -extract UserName raw -o - \"$f\" 2>/dev/null || true)\n")
 	}
-	w("    die \"$f already runs as $BOX_USER: no two boxes share a user (ADR 0017); name this box's own user\"\n")
+	w("  [ -n \"$u\" ] || u=root\n")
+	w("  if [ \"$u\" = \"$BOX_USER\" ]; then die \"$f already runs as $BOX_USER: no two boxes share a user (ADR 0017); name this box's own user\"; fi\n")
+	w("  if [ -n \"$BOX_UID\" ] && [ \"$(%s -u \"$u\" 2>/dev/null || true)\" = \"$BOX_UID\" ]; then\n", t.id)
+	w("    die \"$f runs as $u, uid $BOX_UID, which is $BOX_USER's: no two boxes share a uid (ADR 0017)\"\n")
 	w("  fi\n")
 	w("done\n\n")
 }
@@ -1239,4 +1262,13 @@ func (a *agent) uninstallDaemon(io IO, unit string) {
 		io.print("  sudo /bin/systemctl daemon-reload\n")
 	}
 	io.print("The box user, its home and its checkout are left as they are.\n")
+}
+
+// boxUserUID is the user database: a name's uid. A test stands in its own.
+var boxUserUID = func(name string) (int, error) {
+	u, err := user.Lookup(name)
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(u.Uid)
 }

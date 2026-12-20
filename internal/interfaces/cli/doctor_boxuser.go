@@ -11,7 +11,6 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 )
@@ -43,13 +42,7 @@ func currentBoxHost() (boxHost, bool) {
 	}
 	return boxHost{
 		home: home, user: name, goos: runtime.GOOS, systemDirs: boxSystemUnitDirs, usersDir: boxUsersDir,
-		lookupUID: func(n string) (int, error) {
-			u, err := user.Lookup(n)
-			if err != nil {
-				return 0, err
-			}
-			return strconv.Atoi(u.Uid)
-		},
+		lookupUID: boxUserUID,
 		lookupHome: func(n string) (string, error) {
 			u, err := user.Lookup(n)
 			if err != nil {
@@ -57,7 +50,7 @@ func currentBoxHost() (boxHost, bool) {
 			}
 			return u.HomeDir, nil
 		},
-		lookupAccount: lookupBoxAccount(runtime.GOOS),
+		lookupAccount: boxAccountLookup(runtime.GOOS),
 	}, true
 }
 
@@ -317,7 +310,11 @@ func (r *doctorReport) dedicated(h boxHost, runAs string, uid int) string {
 	if err != nil {
 		return fmt.Sprintf("its account cannot be read (%v)", err)
 	}
-	return notDedicated(a, uid, otherServices(h.systemDirs, runAs))
+	services, err := otherServices(h.systemDirs, runAs)
+	if err != nil {
+		return fmt.Sprintf("whether it runs another service cannot be told: cannot read %v", err)
+	}
+	return notDedicated(a, uid, services)
 }
 
 // leftBehind is what happens to what a run leaves outside its process group
