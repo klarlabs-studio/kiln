@@ -22,6 +22,10 @@ All notable changes to kiln are documented here. The format follows
   directory, mode 0700, and not a link; the install script stops otherwise.
   The last rename onto `queue` is pinned to `mv -fh` (`-fT` on Linux) by a
   test that plants a symlink to a directory there.
+- **The root script's uniqueness step reads names and units strictly (#293
+  review).** `id -u --` before every user name, so one with a leading dash
+  is never an option, and a launchd unit must be a dictionary with a
+  `Label`: `plutil -lint` alone accepts a bare-text string.
 
 - **Doctor's box-user checks tell the truth (#287).** A unit doctor cannot
   read is said so, no longer reported as running as root. Boxes are grouped

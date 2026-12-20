@@ -39,8 +39,8 @@ func TestBoxUserRefusesAUIDAnotherBoxRunsAsUnderAnotherName(t *testing.T) {
 // rather than taking it for one without a user (review of #289).
 func TestTheRootScriptComparesUIDsAndStopsOnAnUnparsableUnit(t *testing.T) {
 	for goos, wants := range map[string][]string{
-		"darwin": {"/usr/bin/plutil -lint -s \"$f\"", "cannot parse", "/usr/bin/id -u \"$u\"", "/usr/bin/id -u \"$BOX_USER\""},
-		"linux":  {"cannot read", "/usr/bin/id -u \"$u\"", "/usr/bin/id -u \"$BOX_USER\""},
+		"darwin": {"/usr/bin/plutil -lint -s \"$f\"", "cannot parse", "/usr/bin/id -u -- \"$u\"", "/usr/bin/id -u -- \"$BOX_USER\""},
+		"linux":  {"cannot read", "/usr/bin/id -u -- \"$u\"", "/usr/bin/id -u -- \"$BOX_USER\""},
 	} {
 		script := testPlan(t, goos, operatorHome(t)).script()
 		for _, want := range wants {
@@ -77,7 +77,7 @@ func TestDoctorDoesNotClearABoxUserWhoseServicesItCannotRead(t *testing.T) {
 
 // A home that is a symlink is not the box user's own, whoever owns what it
 // points to (review of #289).
-func TestASymlinkedHomeIsNotOwned(t *testing.T) {
+func TestDoctorDoesNotTakeASymlinkedHomeAsTheBoxUsers(t *testing.T) {
 	real := t.TempDir()
 	link := filepath.Join(t.TempDir(), "home")
 	if err := os.Symlink(real, link); err != nil {
@@ -125,7 +125,8 @@ func runUniqueStep(t *testing.T, goos, dir, boxUser string, ids map[string]int) 
 		cases += sq(name) + ") echo " + strconv.Itoa(uid) + " ;; "
 	}
 	prog := "set -eu\ndie() { echo \"$*\"; exit 1; }\n" +
-		"idstub() { case \"$2\" in " + cases + "*) return 1 ;; esac; }\n" +
+		// A name is never read as an option: id gets -- before it (#293 review).
+		"idstub() { [ \"$2\" = -- ] || { echo \"id without --: $*\"; exit 2; }; case \"$3\" in " + cases + "*) return 1 ;; esac; }\n" +
 		"BOX_USER=" + sq(boxUser) + "\nDAEMON_UNIT=" + sq(filepath.Join(dir, boxLabelPrefix+"me.unit")) + "\n" + step
 	out, err := exec.Command("/bin/sh", "-c", prog).CombinedOutput()
 	return string(out), err
@@ -152,6 +153,11 @@ func TestTheRootScriptsUniquenessStepRuns(t *testing.T) {
 	}
 	if out, err := runUniqueStep(t, "darwin", units(t, "other.plist", "<plist><dict><key>UserName"), "_kiln-bar", ids); err == nil || !strings.Contains(out, "cannot parse") {
 		t.Errorf("darwin: an unparsable unit passed: %v %s", err, out)
+	}
+	// plutil -lint accepts a bare-text (OpenStep) string; a unit must be a
+	// dictionary with a Label (#293 review).
+	if out, err := runUniqueStep(t, "darwin", units(t, "other.plist", "hello\n"), "_kiln-bar", ids); err == nil || !strings.Contains(out, "not a launchd") {
+		t.Errorf("darwin: a bare-text unit passed: %v %s", err, out)
 	}
 	service := "[Service]\nUser=_kiln-alias\nExecStart=/usr/bin/kiln watch\n"
 	if out, err := runUniqueStep(t, "linux", units(t, "other.service", service), "_kiln-foo", ids); err == nil || !strings.Contains(out, "uid 410") {
