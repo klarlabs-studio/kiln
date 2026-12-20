@@ -94,6 +94,15 @@ var credentialFileVars = map[string]bool{
 	execx.KubeconfigOptIn: true,
 }
 
+// autoBoxUser is `--user auto`: the box's own user (ADR 0017).
+const autoBoxUser = "auto"
+
+// ownBoxUser is the user a box runs as by itself, _kiln-<box> (ADR 0017): a
+// user per box, so no box shares a uid with another.
+func ownBoxUser(label string) string {
+	return "_kiln-" + strings.ToLower(strings.TrimPrefix(label, boxLabelPrefix))
+}
+
 // printable refuses a value a script or a unit could be made to misread: a
 // newline ends a heredoc or adds a systemd directive.
 func printable(what, s string) error {
@@ -106,9 +115,17 @@ func printable(what, s string) error {
 }
 
 func newBoxUserPlan(a *agent, o boxUserOptions) (*boxUserPlan, error) {
+	own := ownBoxUser(a.label)
+	if o.User == autoBoxUser {
+		if !boxUserName.MatchString(own) {
+			return nil, fmt.Errorf("--user auto: the box's name makes %q, which is not a valid user name "+
+				"(at most 31 characters: lower case, digits, _ or -); name its user with --user", own)
+		}
+		o.User = own
+	}
 	if !boxUserName.MatchString(o.User) || o.User == "root" || o.User == o.Operator {
 		return nil, fmt.Errorf("--user %q: name a new, dedicated user (lower case, digits, _ or -; "+
-			"not root and not you), such as _kiln", o.User)
+			"not root and not you), the box's own: %s (--user auto, ADR 0017)", o.User, own)
 	}
 	if !operatorName.MatchString(o.Operator) {
 		return nil, fmt.Errorf("cannot write a script for the user name %q", o.Operator)

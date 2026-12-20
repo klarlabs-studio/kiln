@@ -8,6 +8,13 @@ All notable changes to kiln are documented here. The format follows
 
 ### Added
 
+- **`kiln box install --user auto` installs a box as its own user,
+  `_kiln-<box>` (ADR 0017, change 1).** A user per box, so no box's runs
+  share a uid with another's. Doctor's advice for a box running as you, as
+  root or as a login account names that user rather than a shared `_kiln`,
+  and a refused `--user` suggests it. `auto` is no longer a user name a box
+  could be installed as by mistake.
+
 - **Merge-result proofs, opt-in per box (#208, ADR 0016).** A pull request
   whose head was gated locally no longer pays a full gate on the box after
   `gh pr update-branch`. With `equivalent` in `KILN_PROOF_KEY`
