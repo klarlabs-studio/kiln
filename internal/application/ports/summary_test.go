@@ -116,3 +116,21 @@ func TestTaskSummaryStillCallsAFailureAFailure(t *testing.T) {
 		t.Errorf("conclusion = %v, want failure", conclusion)
 	}
 }
+
+// A gate the host failed under is red, as every commit that has not passed
+// is, but it says the host failed, not the commit (#298).
+func TestProveSummarySaysTheHostFailedNotTheCommit(t *testing.T) {
+	err := fmt.Errorf("%w (read-only file system): %w", ErrHostFailed, ErrGateFailed)
+
+	conclusion, title, summary := ProveSummary(false, "", err)
+
+	if conclusion != ConclusionFailure {
+		t.Errorf("conclusion = %q, want failure: an ungated commit must not read green", conclusion)
+	}
+	if title != "gate inconclusive: the build host failed" {
+		t.Errorf("title = %q", title)
+	}
+	if !strings.Contains(summary, "read-only file system") || !strings.Contains(summary, "retries") {
+		t.Errorf("summary does not name the cause and the retry:\n%s", summary)
+	}
+}

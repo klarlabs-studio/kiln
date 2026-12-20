@@ -8,6 +8,14 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **A gate the build host failed under is inconclusive, not the commit's
+  failure (#298).** When the gate's output shows the disk full, the
+  container runtime's disk read-only, or the docker daemon unreachable, the
+  run is recorded as the machine's failure: `Kiln / Prove` stays red but
+  says "gate inconclusive: the build host failed", and the commit is retried
+  on the box's backoff (15 minutes, doubling to hourly) rather than after
+  24 hours. A read-only path a test hits on its own stays the commit's.
+
 - **A launchd job that exits mid-check no longer fails the sweep (#291).**
   The check for jobs the box user scheduled lists the user's launchd domain,
   then prints each job; a transient agent (Spotlight's `mdworker`) that

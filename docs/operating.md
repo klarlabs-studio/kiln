@@ -1329,6 +1329,33 @@ lower its parallelism. Raising `KILN_OVERSUBSCRIBED_LOAD` hides the problem
 without fixing it, and `0` turns the check off. If that something is the gate
 itself, see the next section.
 
+## Inconclusive: the build host failed
+
+**`Kiln / Prove` fails with "gate inconclusive: the build host failed"**: the
+gate ran and failed because the machine under it did (#298). Kiln reads the
+end of the gate's output for three causes a commit's own code does not make:
+
+- `no space left on device`: the disk is full;
+- `read-only file system` reported by the container runtime (a line naming
+  the docker daemon, containerd or docker): Docker Desktop's VM disk went
+  read-only, usually after the host disk filled;
+- `Cannot connect to the Docker daemon`: Docker is not running.
+
+A read-only path a test hit on its own, in its sandbox or a fixture, is not
+one of these, and stays the commit's failure.
+
+The check stays red: the commit has not passed a gate. But the run counts as
+the machine's failure, so the commit is retried on the box's usual backoff
+(15 minutes, doubling to hourly) instead of waiting a day as a commit that
+failed on its merits. Fix the machine (free disk, restart Docker) and the
+next retry goes green. A tick already refuses to start on a box with less
+than `KILN_MIN_FREE_GB` free (*Disk*); this covers what fills or breaks
+during a gate, and Docker's own disk, which the host's free space does not
+show.
+
+A commit could print one of these lines itself. It gains only the shorter
+backoff: the check stays red until its gate passes.
+
 ## Inconclusive: the gate oversubscribes the machine by itself
 
 **`Kiln / Prove` fails with "gate inconclusive: the gate oversubscribes the

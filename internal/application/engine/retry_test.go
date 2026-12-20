@@ -22,6 +22,7 @@ func TestAFailureIsAttributedToItsCause(t *testing.T) {
 		{"a task exited non-zero", fmt.Errorf("%w: build", ports.ErrTaskFailed), run.CauseCommit},
 		{"the toolchain is missing", ports.ErrToolMissing, run.CauseEnvironment},
 		{"another process held the lock", ports.ErrGateUnavailable, run.CauseEnvironment},
+		{"the host failed under the gate (#298)", fmt.Errorf("%w: %w", ports.ErrHostFailed, ports.ErrGateFailed), run.CauseEnvironment},
 		{"the gate failed on an oversubscribed machine", fmt.Errorf("%w: %w", ports.ErrOversubscribed, ports.ErrGateFailed), run.CauseEnvironment},
 		// A timeout wraps whatever the phase was doing when it ran out. A
 		// hanging gate is about the machine, not the change.
@@ -245,5 +246,20 @@ func TestASupersededRunIsNoFailureToBackOffFrom(t *testing.T) {
 	saveFailure(t, s, ref, run.CauseSuperseded, "inputs-a", at)
 	if verdict, _ := Decide(s, sha, ref, at.Add(time.Minute), "inputs-a"); verdict != Build {
 		t.Errorf("verdict = %v, want Build", verdict)
+	}
+}
+
+// A gate the host failed under is retried on the box's backoff, not parked
+// for a day as a commit that failed on its merits (#298): netrun #230 sat
+// red for 24 hours behind a read-only Docker disk.
+func TestAGateTheHostFailedIsRetriedSoon(t *testing.T) {
+	const ref = "refs/heads/main"
+	s := store.NewMemory()
+	failedAt := time.Date(2026, 12, 20, 18, 34, 0, 0, time.UTC)
+	cause := causeOf(fmt.Errorf("%w: %w", ports.ErrHostFailed, ports.ErrGateFailed))
+	saveFailure(t, s, ref, cause, "inputs-b", failedAt)
+
+	if verdict, _ := Decide(s, sha, ref, failedAt.Add(RetryBase+time.Minute), "inputs-b"); verdict != Build {
+		t.Errorf("verdict %v %s after the failure, want Build: a host failure waits the box's backoff", verdict, RetryBase+time.Minute)
 	}
 }

@@ -318,6 +318,7 @@ func causeOf(err error) run.Cause {
 		return run.CauseProvenance
 	case errors.Is(err, ErrPhaseTimeout),
 		errors.Is(err, ports.ErrOversubscribed),
+		errors.Is(err, ports.ErrHostFailed),
 		errors.Is(err, ports.ErrToolMissing),
 		errors.Is(err, ports.ErrGateUnavailable):
 		return run.CauseEnvironment
