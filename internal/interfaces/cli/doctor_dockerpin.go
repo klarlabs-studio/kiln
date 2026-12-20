@@ -35,21 +35,30 @@ func (r *doctorReport) checkDockerPins(h boxHost) {
 			r.warn("box %s: %s, so it refuses trusted runs — reinstall it: %s", name, e.Unresolved, reinstall)
 		case rec == containerguard.NoEngine:
 			r.ok("box %s: installed without a docker engine", name)
-		case boxUID < 0:
+		case boxUID == operatorUID:
 			r.ok("box %s: docker engine pinned at %s", name, e.Host)
+		case boxUID == unknownUID:
+			// Whose engine it is cannot be told without the box user's uid
+			// (#287).
+			r.note("box %s: docker engine pinned at %s; whether it is its own cannot be told: "+
+				"%s is not in this machine's user database", name, e.Host, runAs)
 		default:
 			r.checkOwnEngine(name, runAs, boxUID, e.Host)
 		}
 	}
 	for _, unit := range operatorUnits(h.home) {
-		check(unit, "", -1)
+		check(unit, "", operatorUID)
 	}
 	for _, unit := range systemUnits(h.systemDirs) {
-		runAs := unitUser(unit)
+		runAs, err := unitUser(unit)
+		if err != nil {
+			r.note("box %s: cannot read its unit %s: %v", boxUnitName(unit), unit, err)
+			continue
+		}
 		if runAs == "" {
 			runAs = "root"
 		}
-		uid := -1
+		uid := unknownUID
 		if h.lookupUID != nil {
 			if id, err := h.lookupUID(runAs); err == nil {
 				uid = id
@@ -58,6 +67,14 @@ func (r *doctorReport) checkDockerPins(h boxHost) {
 		check(unit, runAs, uid)
 	}
 }
+
+// A box's uid in checkDockerPins when it has none to compare: a box in the
+// operator's own domain (doctor's box-user check warns about it), or a box
+// user the user database does not know.
+const (
+	operatorUID = -1
+	unknownUID  = -2
+)
 
 // checkOwnEngine says whether a box user's engine is its own (ADR 0017): the
 // box user owns its socket. An engine another account runs reaches, through

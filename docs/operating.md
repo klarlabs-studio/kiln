@@ -778,8 +778,13 @@ What changes for the box:
 `kiln box list` shows who each box runs as, and `kiln doctor` warns about a
 box that still runs as you, as root or as any login account, and about a tool
 directory of the box user's that another account owns while boxes still run
-as you. Run as the box user, it also probes the other homes, `/Users/Shared`
-included, for anything it can reach.
+as you. It names boxes that share a uid, whatever the user is called, the
+ones still running as you included. A system account is cleared as a box's
+own user only when it is what the install script makes: not in `admin` or
+`wheel` (`sudo`, `docker`, `lxd` or `disk` on Linux), a no-login shell, a
+home it owns, and no other service running as it. A unit doctor cannot read
+is reported as such. Run as the box user, it also probes the other homes,
+`/Users/Shared` included, for anything it can reach.
 
 Once every box has moved, this keeps a box away from **your** credentials in
 your closed home and keychain, provided no box uses your Docker Desktop.

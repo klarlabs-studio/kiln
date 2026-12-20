@@ -70,8 +70,11 @@ func discoverBoxes() ([]boxInfo, error) {
 	// Boxes that run as their own user (ADR 0015). Their units are
 	// world-readable, and kiln reads only the directory and the user.
 	for _, unit := range systemUnits(boxSystemUnitDirs) {
-		runAs := unitUser(unit)
-		if runAs == "" {
+		runAs, err := unitUser(unit)
+		switch {
+		case err != nil:
+			runAs = "unknown (unit unreadable)"
+		case runAs == "":
 			runAs = "root"
 		}
 		add(unit, runAs)
