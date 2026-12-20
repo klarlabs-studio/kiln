@@ -63,7 +63,7 @@ func (e *Engine) treeKey(
 		return exact, ""
 	}
 	remote, branch := watched(req.Pipeline)
-	since := e.lastSeen(req)
+	since := e.pushBefore(ctx, req, log)
 	lent, why := e.borrow(ctx, req, policy, lender{
 		verify: func(exclude []string, note string) ports.ProvenanceResult {
 			return e.TreeProofs.Verify(ctx, req.Dir, req.SHA, runner, exclude, note, remote, branch, since)
@@ -257,32 +257,24 @@ func cut(s string, limit int) string {
 	return s[:end] + ellipsis
 }
 
-// lastSeen is the tip kiln last saw on req's ref: the commit of the newest
-// run the ledger holds for that ref and another commit, or "" when it holds
-// none (#276). The tree key measures the push from it, as the forge's
-// "before". The ledger lives in the clone, where an untrusted run on the
-// box's uid can rewrite it, so this is a hint only: the push base is checked
-// against the commit's verified first-parent line, and can only ever be
-// moved further down it (provenance.pushBaseOf).
-func (e *Engine) lastSeen(req Request) string {
-	if e.Store == nil || req.Ref == "" {
+// pushBefore is what the forge recorded the push of req.SHA to req.Ref
+// measured from: its before (#279). The tree key measures the push diff from
+// it, and so resolves the effective policy from it. It is the forge's own
+// record, which no run on the box can write; the run ledger, in the clone,
+// is not read for it. "" when the forge cannot be asked, holds no such push,
+// or does not answer: the push base then comes from history alone
+// (provenance.pushBaseOf), and is bounded the same way either way.
+func (e *Engine) pushBefore(ctx context.Context, req Request, log ports.Logger) string {
+	if e.Pushes == nil || req.Ref == "" {
 		return ""
 	}
-	runs, err := e.Store.List()
+	before, ok, err := e.Pushes.PushBefore(ctx, req.Ref, req.SHA)
 	if err != nil {
+		log.Debug("the forge did not say what the push measured from; measuring from history", "err", err)
 		return ""
 	}
-	var last *run.Run
-	for _, r := range runs {
-		if r == nil || r.Ref != req.Ref || r.SHA == req.SHA || r.SHA == "" {
-			continue
-		}
-		if last == nil || r.StartedAt.After(last.StartedAt) {
-			last = r
-		}
-	}
-	if last == nil {
+	if !ok {
 		return ""
 	}
-	return last.SHA
+	return before
 }

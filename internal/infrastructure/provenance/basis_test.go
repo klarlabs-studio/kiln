@@ -143,12 +143,12 @@ func TestABasisKilnCannotEstablishRefuses(t *testing.T) {
 	}
 }
 
-// The push base is the last tip kiln saw on the ref (#276), the forge's
-// "before", when the commit's verified first-parent line passes through it.
-// That hint comes from kiln's ledger, which an untrusted run on the same uid
-// can rewrite, so it only ever moves the base further down that line: the
-// measured diff always holds at least the commit's own change.
-func TestThePushBaseIsTheLastTipSeenWhenItIsBelowTheCommit(t *testing.T) {
+// The push base is the push's before (#276), as the forge recorded it
+// (#279), when the commit's verified first-parent line passes through it.
+// The line bounds it either way, so the measured diff always holds at least
+// the commit's own change: a before above the commit, off the line (a
+// force-push, a merge's other parent) or no commit at all falls through.
+func TestThePushBaseIsThePushsBeforeWhenItIsBelowTheCommit(t *testing.T) {
 	origin := gittest.New(t)
 	first := origin.Commit("first", "a.txt", "a\n")
 	second := origin.Commit("second", "b.txt", "b\n")
