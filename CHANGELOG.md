@@ -13,8 +13,10 @@ All notable changes to kiln are documented here. The format follows
   then prints each job; a transient agent (Spotlight's `mdworker`) that
   exited in between printed as an error and failed the whole check, at
   random, on a busy Mac. A job that fails to print is now looked for again:
-  one the domain no longer lists is skipped, and one still listed stays an
-  error.
+  one the domain no longer lists is skipped, and one still listed, or one
+  whose domain cannot be read again, stays an error. The run's end and a
+  trusted start now sweep, check scheduled jobs, then sweep again, so what a
+  job started while the check ran does not survive it (#292 review).
 
 - **Doctor's box-user checks tell the truth (#287).** A unit doctor cannot
   read is said so, no longer reported as running as root. Boxes are grouped

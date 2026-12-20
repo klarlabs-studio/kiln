@@ -193,3 +193,27 @@ func TestAJobThatExitedSinceTheListingIsNotAScheduledJob(t *testing.T) {
 		t.Errorf("jobs = %v, err = %v; want none: com.example.planted exited", jobs, err)
 	}
 }
+
+// When a job fails to print and the domain then cannot be read again,
+// whether the job is gone cannot be told: kiln refuses (#292 review).
+func TestAJobThatFailsToPrintIsAnErrorWhenTheDomainCannotBeReadAgain(t *testing.T) {
+	lists := 0
+	fake := execx.NewFake().On("crontab -l", execx.Response{ExitCode: 1, Stderr: "crontab: no crontab for _kiln\n"}).On("atq", execx.Response{}).
+		On("launchctl print user/450", execx.Response{Fn: func(execx.Cmd) (execx.Result, error) {
+			lists++
+			if lists == 1 {
+				return execx.Result{Stdout: userDomain}, nil
+			}
+			return execx.Result{ExitCode: 5, Stderr: "Bad request.\n"}, &execx.ExitError{Cmd: "launchctl print user/450", Code: 5, Stderr: "Bad request.\n"}
+		}}).
+		On("launchctl print user/450/com.apple.mdworker.sizing", execx.Response{Stdout: service("/System/Library/LaunchAgents/com.apple.mdworker.sizing.plist")}).
+		On("launchctl print user/450/com.apple.trustd.agent", execx.Response{Stdout: service("/System/Library/LaunchAgents/com.apple.trustd.agent.plist")}).
+		On("launchctl print user/450/com.example.planted", execx.Response{ExitCode: 113, Stderr: "Bad request.\n"})
+	system := []string{"/System/Library/LaunchAgents/com.apple.mdworker.sizing.plist", "/System/Library/LaunchAgents/com.apple.trustd.agent.plist"}
+	if jobs, err := scheduler(fake, system...).jobs(t.Context()); err == nil {
+		t.Errorf("jobs = %v, want an error: whether com.example.planted is gone cannot be told", jobs)
+	}
+	if lists != 2 {
+		t.Errorf("the domain was read %d times, want 2", lists)
+	}
+}

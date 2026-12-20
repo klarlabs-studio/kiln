@@ -215,8 +215,13 @@ How a sweep decides, and what it cannot reach:
 - **Scheduled work.** A sweep stops what runs, not what fires later. Trusted
   runs refuse while the box user has a crontab entry, a queued `at` job, or
   a job in its launchd domain (`user/<uid>`) loaded from anything but a
-  root-owned plist; so does the end of the untrusted run. A stock Mac's
-  `/usr/lib/cron/cron.deny` names only Guest: add the box user to it.
+  root-owned plist; so does the end of the untrusted run. The run's end and
+  a trusted start sweep, check, then sweep again, so what a job started
+  while the check ran does not survive it (#292 review). A launchd job that
+  exits while the check reads it is looked for again: gone, it is skipped;
+  still listed, or when the domain cannot be read again, the check refuses
+  (#291). A stock Mac's `/usr/lib/cron/cron.deny` names only Guest: add the
+  box user to it.
 - **Deferred writes.** The git guard keeps the hashes it took when an
   untrusted run started, and every trusted run compares against them, as
   the tool guard does for `PATH`. Whatever wrote after the run (a job that
