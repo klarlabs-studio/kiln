@@ -261,7 +261,9 @@ Boxes that run as their own users ([ADR 0017](adr/0017-a-user-per-box.md))
 still take the machine's slots in turn, from one directory: the migration
 script makes `/Library/Kiln/slots` (`/var/lib/kiln/slots` on Linux), root's,
 group `_kiln`, mode 3770 (sticky), with a root-owned `queue` directory (3770)
-and root-owned `.seq` and `.turn` files in it, adds the box user and you to
+and root-owned `.seq` and `.turn` files in it, made afresh on every install
+(anything a box left under those names goes to a root-only `.kiln-aside`
+directory beside it, and the script says so), adds the box user and you to
 `_kiln`, and names it in the box's unit as `KILN_SLOT_DIR` (unless the unit
 already names one). Until your other boxes move too, reinstall each with
 `KILN_SLOT_DIR=/Library/Kiln/slots` exported, after logging in again so you
@@ -273,15 +275,32 @@ without following a link, uses it only when it is a regular file with one
 link, and writes, truncates, dates or changes the mode of it only through
 that descriptor and only when it is its own uid's or root's. The directory
 is sticky, so no box can unlink or rename another's entries. A group-writable
-slot directory that is not sticky is refused. What one box can still do to
-another through it is hold slots or keep places it took itself, which delays
-the other's builds; it cannot change what another box's kiln writes or
-reads.
+slot directory that is not sticky is refused.
+
+What one box can still do to another through it changes **order and timing,
+never integrity**: no box can make another's kiln write, truncate or change
+the mode of any file but its own entries, or read anything but what those
+entries say. A box can:
+
+- hold slots or keep places it took itself, which delays the others' builds;
+- plant its own files under names the others read: a place with a hash it
+  computed (it knows the salt, as every member does) or a `due` date it
+  chose, which moves it in line, or take a slot's name first;
+- squat a name another box would use next, a slot or a place, as a link, a
+  FIFO or a directory: kiln refuses that entry and the other box waits for
+  another slot or is refused its place, which costs availability only.
 
 What the group can read there: a slot's holder says `pid`, a start time
 and `a box of uid N`; a place in the line says the same and the commit id it
-waits for (the place's name holds hashes of the repository and ref, not
-their names). No repository path, command or pull request number is written
+waits for. The place's name holds hashes of the repository and ref, keyed
+with a per-machine salt (`.salt`, root's, mode 0640, group `_kiln`) the
+install script makes afresh from `/dev/urandom` on every install, so a user
+outside the group cannot confirm a repository name they guess. Every member
+of `_kiln` reads the salt, so **the salt hides names from non-members only**:
+another box can still confirm a repository it guesses (#288). kiln refuses a
+shared line whose salt is missing, not root's, readable by every user, a
+link, hard-linked elsewhere, or short. A new salt renames every place, so
+reinstalling a box sweeps the line's reservations once. No repository path, command or pull request number is written
 in a shared slot directory. A box's own slot directory keeps the full
 holder record, which only that user can read.
 

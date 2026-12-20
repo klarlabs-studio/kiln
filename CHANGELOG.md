@@ -474,6 +474,23 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **Shared slots, hardened further (#288).** Place names in a shared line
+  hash the repository and ref with a per-machine salt (root's, `_kiln`
+  group, 0640, made afresh on every install) instead of plain SHA-256, so a
+  user outside the group can no longer confirm a guessed repository name
+  from them; every `_kiln` member reads the salt, so other boxes still can.
+  kiln refuses a shared line whose salt it cannot trust, a hard-linked one
+  included. The root script never follows, chmods, chowns or moves onto a
+  name in the shared directory: the `queue` directory, `.seq`, `.turn` and
+  `.salt` are each made as root's own temporary entry, given owner and mode
+  there, and renamed over the name (`mv -fh`, `-fT` on Linux); whatever stood
+  there is moved into a root-only quarantine beside the slot directory
+  (`.kiln-aside`), never to a name a box could plant; and what stands under
+  the name after each move is checked, or the script stops (reviews of #290).
+  The line is made afresh on every install, so its reservations are swept
+  once. The docs say what one box can still do to another
+  there: order and timing, never integrity.
+
 - **A trusted run no longer fails because another box was writing its git
   guard record (#263).** Every box of a user reads every git guard record
   before a trusted run, and an unreadable one refuses the run. The record
