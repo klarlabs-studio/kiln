@@ -684,16 +684,20 @@ A box that runs as you gives every run you or a pull request starts your
 `~/.kube`, `~/.aws`, `~/.config/gcloud`, `~/.azure`, `~/.ssh`, `gh` token and
 login keychain. On macOS nothing confines a fork's gate
 ([#227](https://github.com/klarlabs-studio/kiln/issues/227)). The fix is a
-dedicated system user per machine, `_kiln`, whose home is its own and which
-cannot enter yours ([ADR 0015](adr/0015-boxes-run-as-their-own-user.md)).
+dedicated system user per box, `_kiln-<name>`, whose home is its own and which
+cannot enter yours or another box's ([ADR 0015](adr/0015-boxes-run-as-their-own-user.md),
+[ADR 0017](adr/0017-a-user-per-box.md)). `--user auto` names it for you.
 
 ```bash
-kiln box install --user _kiln --script migrate.sh   # writes the steps, changes nothing
+kiln box install --user auto --script migrate.sh   # the box's own user, _kiln-<name>; writes the steps, changes nothing
 sudo /usr/bin/install -m 600 -o root -g wheel migrate.sh /var/root/kiln-migrate-<name>.sh
 sudo /usr/bin/less /var/root/kiln-migrate-<name>.sh   # review every line of root's copy
 sudo /bin/sh /var/root/kiln-migrate-<name>.sh         # you run the privileged part
-sudo -H -u _kiln kiln doctor --dir /Users/_kiln/boxes/<name>
+sudo -H -u _kiln-<name> kiln doctor --dir /Users/_kiln-<name>/boxes/<name>
 ```
+
+A shared user (`--user _kiln` for several boxes) still works, but lets one
+box's runs write another's clone and records (ADR 0017).
 
 kiln never runs `sudo` and changes nothing itself, not even your clone.
 Review and run root's copy of the script, not the one kiln wrote: that one is
@@ -709,7 +713,7 @@ the new unit. Inside the box home everything is done as the box user, inside
 your home as you. In order, the script:
 
 1. creates the user if missing (a hidden id below 500, no shell, no
-   password, its own group). An existing `_kiln` must already be exactly
+   password, its own group). An existing box user must already be exactly
    that, and in neither `admin` nor `wheel`, or it stops;
 2. creates its home, after checking every directory above it up to `/`, and
    adds you to its group so you can read its logs;
@@ -718,11 +722,11 @@ your home as you. In order, the script:
 4. **checks as the box user that none of your credential directories is
    reachable**;
 5. copies the credential files the box refers to from your home (read as
-   you, never through a symlink) into `/Users/_kiln/.config/kiln/<box>/`.
+   you, never through a symlink) into `/Users/<box user>/.config/kiln/<box>/`.
    It refuses one in `~/.kube`, `~/.aws`, `~/.config/gcloud`, `~/.azure`,
    `~/.ssh`, `~/.config/gh` or your keychains, or a copy of
    `~/.kube/config`: give the box a dedicated file instead;
-6. copies the checkout to `/Users/_kiln/boxes/<name>` (your clone stays).
+6. copies the checkout to `/Users/<box user>/boxes/<name>` (your clone stays).
    setuid bits are dropped, a symlink under `.kiln` is refused, and the
    remote moves to HTTPS;
 7. writes the LaunchDaemon without starting it;
@@ -738,7 +742,7 @@ Any failure puts back what changed: the old unit, and your home's recorded
 mode. A set-aside unit is never left in `LaunchAgents` or `LaunchDaemons`. The
 script prints the commands to roll back by hand afterwards. On Linux it is
 `useradd --system`, a system unit with `User=` and `ProtectHome=yes`, and
-the home is `/var/lib/_kiln`. `kiln box uninstall` on a migrated box prints
+the home is `/var/lib/<box user>`. `kiln box uninstall` on a migrated box prints
 the root commands that remove it.
 
 What changes for the box:

@@ -772,43 +772,62 @@ func TestTheProofKeysVerifyAgainstTheWatchedBranch(t *testing.T) {
 	}
 }
 
-// The tree key measures the push from the tip kiln last saw on the ref
-// (#276): the newest run the ledger holds for that ref and another commit.
-// Runs of other refs, and of this commit, say nothing about this push.
-func TestTheTreeKeyIsGivenTheLastTipSeenOnTheRef(t *testing.T) {
-	const older, newer, elsewhere = "1111111111111111111111111111111111111111",
-		"2222222222222222222222222222222222222222", "3333333333333333333333333333333333333333"
-	at := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+// pushes is the forge's record of pushes: after -> before, or an error.
+type pushes struct {
+	before map[string]string
+	// stray is returned with ok false, for an adapter that leaves a value.
+	stray string
+	err   error
+	asked []string
+}
+
+func (p *pushes) PushBefore(_ context.Context, ref, after string) (string, bool, error) {
+	p.asked = append(p.asked, ref+" "+after)
+	if p.err != nil {
+		return "", false, p.err
+	}
+	b, ok := p.before[after]
+	if !ok {
+		return p.stray, false, nil
+	}
+	return b, ok, nil
+}
+
+// The tree key measures the push from what the forge recorded the push
+// measured from (#279): its before, which no run on the box can write. The
+// run ledger in the clone is not read for it. Without the forge's answer the
+// push base comes from history alone (provenance.pushBaseOf).
+func TestTheTreeKeyIsGivenTheForgesBeforeOfThePush(t *testing.T) {
+	const before = "1111111111111111111111111111111111111111"
 	for name, c := range map[string]struct {
-		runs []run.Run
-		want string
+		pushes *pushes
+		want   string
 	}{
-		"nothing seen yet": {nil, ""},
-		"the newest other commit on the ref": {[]run.Run{
-			{ID: "a", SHA: newer, Ref: "refs/heads/main", StartedAt: at.Add(2 * time.Hour)},
-			{ID: "b", SHA: older, Ref: "refs/heads/main", StartedAt: at},
-		}, newer},
-		"saved out of order": {[]run.Run{
-			{ID: "b", SHA: older, Ref: "refs/heads/main", StartedAt: at},
-			{ID: "a", SHA: newer, Ref: "refs/heads/main", StartedAt: at.Add(2 * time.Hour)},
-		}, newer},
-		"not this commit, not another ref": {[]run.Run{
-			{ID: "a", SHA: older, Ref: "refs/heads/main", StartedAt: at},
-			{ID: "b", SHA: sha, Ref: "refs/heads/main", StartedAt: at.Add(time.Hour)},
-			{ID: "c", SHA: elsewhere, Ref: "refs/heads/other", StartedAt: at.Add(2 * time.Hour)},
-		}, older},
+		"the forge's before": {&pushes{before: map[string]string{sha: before}}, before},
+		"no record of it":    {&pushes{before: map[string]string{}}, ""},
+		// ok is the answer, whatever else came back.
+		"a value without ok": {&pushes{before: map[string]string{}, stray: before}, ""},
+		"the forge errs":     {&pushes{err: errors.New("503")}, ""},
+		"no forge to ask":    {nil, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tp := reusable()
 			h, _ := treeHarness(t, tp)
-			for i := range c.runs {
-				if err := h.store.Save(&c.runs[i]); err != nil {
-					t.Fatal(err)
-				}
+			if c.pushes != nil {
+				h.engine.Pushes = c.pushes
+			}
+			// A ledger naming another tip on the ref is not a source (#279).
+			ledgered := &run.Run{ID: "x", SHA: "2222222222222222222222222222222222222222", Ref: "refs/heads/main",
+				StartedAt: time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)}
+			if err := h.store.Save(ledgered); err != nil {
+				t.Fatal(err)
 			}
 			_, _ = h.engine.Execute(t.Context(), proveOnly(t, isolation.EventPush, false, "refs/heads/main"))
 			if len(tp.since) == 0 || tp.since[0] != c.want {
-				t.Errorf("the tree key was given %q as the last tip seen, want %.7q", tp.since, c.want)
+				t.Errorf("the tree key was given %q as the push's before, want %.7q", tp.since, c.want)
+			}
+			if c.pushes != nil && (len(c.pushes.asked) == 0 || c.pushes.asked[0] != "refs/heads/main "+sha) {
+				t.Errorf("the forge was asked %q, want this ref and commit", c.pushes.asked)
 			}
 		})
 	}

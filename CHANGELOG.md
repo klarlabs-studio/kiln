@@ -18,6 +18,13 @@ All notable changes to kiln are documented here. The format follows
   queue's counter are made group read-write whatever the umask, so every box
   user can take them in turn.
 
+- **`kiln box install --user auto` installs a box as its own user,
+  `_kiln-<box>` (ADR 0017, change 1).** A user per box, so no box's runs
+  share a uid with another's. Doctor's advice for a box running as you, as
+  root or as a login account names that user rather than a shared `_kiln`,
+  and a refused `--user` suggests it. `auto` is no longer a user name a box
+  could be installed as by mistake.
+
 - **Merge-result proofs, opt-in per box (#208, ADR 0016).** A pull request
   whose head was gated locally no longer pays a full gate on the box after
   `gh pr update-branch`. With `equivalent` in `KILN_PROOF_KEY`
@@ -112,6 +119,17 @@ All notable changes to kiln are documented here. The format follows
   and the ledger records it as `proven_by`. Default behaviour is unchanged.
 
 ### Security
+
+- **The tree key's push base comes from the forge, not the clone (#279).**
+  #276 took the last tip seen on a ref from kiln's run ledger, which lives in
+  the clone, where a run on the box's uid can rewrite it: one push of a risky
+  commit and a trivial one, with the ledger forged to name the risky one,
+  measured only the trivial change. kiln now asks GitHub's repository
+  activity for the push that brought the commit to its ref and measures from
+  that push's before, which nothing on the box can write. The ledger is no
+  longer read for it. Without an answer (no token, another forge, an error)
+  the push is measured from history alone, as before; B2-T7's residual then
+  remains for such boxes.
 
 - **The tree key measures the push, not an empty diff (#276).** warden
   resolves the effective policy from the push diff, and kiln pinned its push

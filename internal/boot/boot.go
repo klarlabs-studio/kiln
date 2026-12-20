@@ -293,6 +293,9 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 			return watchedOutsideTheClone(gitGuard, tools)
 		}},
 		Proposer: github.NewProposer(deps.GitHub),
+		// The tree key measures a push from the forge's record of it, not
+		// from the ledger in the clone (#279).
+		Pushes:   pushHistory(deps.GitHub),
 		KeepRoot: filepath.Dir(deps.Store.Path()),
 		Services: service.New(runner, log),
 		Checks:   deps.Checks,
@@ -433,6 +436,15 @@ func buildClient(env envconfig.Env, repo github.Repo, app *github.AppTokens, log
 		c.Tokens = app
 	}
 	return c
+}
+
+// pushHistory is the forge's record of pushes, or nil when there is no
+// forge to ask: never a typed nil the engine would call.
+func pushHistory(gh *github.Client) ports.PushHistory {
+	if gh == nil || !gh.Enabled() {
+		return nil
+	}
+	return gh
 }
 
 // githubApp builds the GitHub App token source, or nil when none is

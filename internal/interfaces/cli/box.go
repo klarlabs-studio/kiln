@@ -45,8 +45,9 @@ func runBox(ctx context.Context, args []string, io IO) error {
 	all := fs.Bool("all", false, "ack-tools: acknowledge for every box")
 	lines := fs.Int("lines", 200, "log: how many of the last lines to print")
 	runAs := fs.String("user", "",
-		"install: run the box as this dedicated user (ADR 0015); writes the privileged steps as a "+
-			"script to review and run with sudo, and changes nothing itself")
+		"install: run the box as this dedicated user (ADR 0015), or auto for the box's own, "+
+			"_kiln-<box> (ADR 0017); writes the privileged steps as a script to review and run with "+
+			"sudo, and changes nothing itself")
 	boxHome := fs.String("box-home", "", "install --user: the box user's home (default /Users/<user>, /var/lib/<user> on Linux)")
 	scriptPath := fs.String("script", "", "install --user: write the script here instead of printing it")
 	withoutDocker := fs.Bool("without-docker", false,
