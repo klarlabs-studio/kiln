@@ -22,6 +22,8 @@ type equivalents struct {
 	verdict  ports.ProvenanceResult
 	verifies int
 	excluded [][]string
+	// watched is the remote and branch of every verify (#269).
+	watched []string
 	// candidates, when set, are the same-merge proofs warden considers, in
 	// notes order, lent as warden verify --exclude does; verdict is unused.
 	candidates []candidate
@@ -35,8 +37,9 @@ type equivalents struct {
 	judged map[string]ports.ProvenanceResult
 }
 
-func (f *equivalents) Verify(_ context.Context, _, _ string, exclude []string, note string) ports.ProvenanceResult {
+func (f *equivalents) Verify(_ context.Context, _, _ string, exclude []string, note, remote, branch string) ports.ProvenanceResult {
 	f.pins = append(f.pins, note)
+	f.watched = append(f.watched, remote+" "+branch)
 	v := f.verify(exclude)
 	if note == "" || !v.Skip() {
 		return v
@@ -280,8 +283,8 @@ type changingDuring struct {
 	change func()
 }
 
-func (c *changingDuring) Verify(ctx context.Context, dir, sha string, exclude []string, note string) ports.ProvenanceResult {
-	v := c.equivalents.Verify(ctx, dir, sha, exclude, note)
+func (c *changingDuring) Verify(ctx context.Context, dir, sha string, exclude []string, note, remote, branch string) ports.ProvenanceResult {
+	v := c.equivalents.Verify(ctx, dir, sha, exclude, note, remote, branch)
 	if c.verifies == 2 {
 		c.change()
 	}

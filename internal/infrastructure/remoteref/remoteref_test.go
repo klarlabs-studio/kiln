@@ -1,6 +1,7 @@
 package remoteref
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -176,5 +177,161 @@ func TestTipPeelsAnAnnotatedTag(t *testing.T) {
 	got, ok, err := pinned(upstream).Tip(t.Context(), "origin", "refs/tags/v1.0.0")
 	if err != nil || !ok || got != tip {
 		t.Fatalf("Tip(v1.0.0) = %q, %v, %v; want the commit %s", got, ok, err, tip)
+	}
+}
+
+// Fetch brings a ref's objects from the pinned URL into the clone (#269),
+// writing no ref: the clone's own remote, which an untrusted run can point
+// anywhere, is never what is asked.
+func TestFetchBringsTheObjectsFromThePinnedURL(t *testing.T) {
+	upstream := gittest.New(t)
+	upstream.Commit("first", "app.txt", "one\n")
+	box := upstream.Clone(t)
+	later := upstream.Commit("later", "app.txt", "two\n")
+	box.Git("remote", "set-url", "origin", t.TempDir())
+	refsBefore := box.Git("for-each-ref")
+
+	r := Remote{Name: "origin", URL: upstream.Dir, Runner: execx.NewSystem()}
+	if err := r.Fetch(t.Context(), box.Dir, "origin", "refs/heads/main"); err != nil {
+		t.Fatal(err)
+	}
+	if typ := box.Git("cat-file", "-t", later); typ != "commit" {
+		t.Errorf("the remote's tip is not in the clone: %q", typ)
+	}
+	if after := box.Git("for-each-ref"); after != refsBefore {
+		t.Errorf("Fetch wrote refs:\n%s\nwant\n%s", after, refsBefore)
+	}
+	for _, bad := range []struct{ name, ref string }{{"other", "refs/heads/main"}, {"origin", ""}, {"origin", "refs/heads/*"}, {"origin", "--upload-pack=x"}} {
+		if err := r.Fetch(t.Context(), box.Dir, bad.name, bad.ref); err == nil {
+			t.Errorf("Fetch(%q, %q): no error", bad.name, bad.ref)
+		}
+	}
+}
+
+// The clone's own configuration steers nothing (review of #275): an
+// insteadOf that rewrites the pinned URL to another repository, an HTTP
+// proxy with TLS checks off, a credential helper that runs a command.
+// Fetch asks the pinned URL from a repository of kiln's own, so what
+// arrives is the pinned remote's tip, and nothing in the clone's config ran.
+func TestFetchIgnoresTheClonesConfiguration(t *testing.T) {
+	upstream := gittest.New(t)
+	upstream.Commit("first", "app.txt", "one\n")
+	box := upstream.Clone(t)
+	later := upstream.Commit("later", "app.txt", "two\n")
+	evil := gittest.New(t)
+	evilTip := evil.Commit("evil", "app.txt", "evil\n")
+	ran := filepath.Join(t.TempDir(), "helper-ran")
+	box.Git("config", "url."+evil.Dir+".insteadOf", upstream.Dir)
+	box.Git("config", "http.proxy", "http://127.0.0.1:9")
+	box.Git("config", "http.sslVerify", "false")
+	box.Git("config", "credential.helper", "!touch "+ran)
+	// And the box user's global configuration, which a run can write too.
+	global := filepath.Join(t.TempDir(), "gitconfig")
+	other := gittest.New(t)
+	otherTip := other.Commit("other", "app.txt", "other\n")
+	if err := os.WriteFile(global, []byte("[url \""+other.Dir+"\"]\n\tinsteadOf = "+upstream.Dir+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+
+	r := Remote{Name: "origin", URL: upstream.Dir, Runner: execx.NewSystem()}
+	if err := r.Fetch(t.Context(), box.Dir, "origin", "refs/heads/main"); err != nil {
+		t.Fatal(err)
+	}
+	if typ := box.Git("cat-file", "-t", later); typ != "commit" {
+		t.Errorf("the pinned remote's tip is not in the clone: %q", typ)
+	}
+	if out, err := exec.Command("git", "-C", box.Dir, "cat-file", "-e", evilTip).CombinedOutput(); err == nil {
+		t.Errorf("the clone's insteadOf redirected the fetch: %s is in the clone (%s)", evilTip[:7], out)
+	}
+	if err := exec.Command("git", "-C", box.Dir, "cat-file", "-e", otherTip).Run(); err == nil {
+		t.Errorf("the global insteadOf redirected the fetch: %s is in the clone", otherTip[:7])
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Error("the clone's credential helper ran")
+	}
+	// What arrived is indexed from its bytes: git reads it whole.
+	if out, err := exec.Command("git", "-C", box.Dir, "fsck", "--no-dangling", "--connectivity-only").CombinedOutput(); err != nil {
+		t.Errorf("fsck after the fetch: %v\n%s", err, out)
+	}
+}
+
+// tracing runs git with GIT_TRACE into a file, so a test sees every git
+// process it spawns.
+type tracing struct {
+	execx.Runner
+	file string
+}
+
+func (t tracing) Run(ctx context.Context, c execx.Cmd) (execx.Result, error) {
+	if c.Env != nil {
+		c.Env = append(append([]string(nil), c.Env...), "GIT_TRACE="+t.file)
+	}
+	return t.Runner.Run(ctx, c)
+}
+
+// The clone is never asked for its refs either (review of #275): the
+// fetch borrows its objects through alternates, and git would otherwise
+// spawn `for-each-ref` in it to advertise them, under the clone's config.
+func TestFetchSpawnsNoGitUnderTheClone(t *testing.T) {
+	upstream := gittest.New(t)
+	upstream.Commit("first", "app.txt", "one\n")
+	box := upstream.Clone(t)
+	later := upstream.Commit("later", "app.txt", "two\n")
+	trace := filepath.Join(t.TempDir(), "trace")
+
+	r := Remote{Name: "origin", URL: upstream.Dir, Runner: tracing{execx.NewSystem(), trace}}
+	if err := r.Fetch(t.Context(), box.Dir, "origin", "refs/heads/main"); err != nil {
+		t.Fatal(err)
+	}
+	if typ := box.Git("cat-file", "-t", later); typ != "commit" {
+		t.Fatalf("the remote's tip is not in the clone: %q", typ)
+	}
+	raw, err := os.ReadFile(trace)
+	if err != nil {
+		t.Fatalf("no trace: %v", err)
+	}
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		if strings.Contains(line, "run_command") && strings.Contains(line, "for-each-ref") {
+			t.Errorf("git asked the clone for its refs: %s", line)
+		}
+	}
+}
+
+// The copy that stands in for a rename across file systems writes through
+// a temporary file it created itself, exclusively (review of #275, as #267
+// did for the git guard): a link planted at a predictable name beside the
+// destination is never written through.
+func TestCopyIntoNeverWritesThroughAPlantedLink(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(t.TempDir(), "victim")
+	if err := os.WriteFile(victim, []byte("untouched"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	to := filepath.Join(dir, "pack-x.pack")
+	if err := os.Symlink(victim, to+".tmp"); err != nil {
+		t.Fatal(err)
+	}
+	from := filepath.Join(t.TempDir(), "src")
+	if err := os.WriteFile(from, []byte("pack bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyInto(from, to); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(victim); string(b) != "untouched" {
+		t.Errorf("the planted link was written through: victim holds %q", b)
+	}
+	if b, _ := os.ReadFile(to); string(b) != "pack bytes" {
+		t.Errorf("destination holds %q", b)
+	}
+	if info, err := os.Stat(to); err != nil || info.Mode().Perm()&0o222 != 0 {
+		t.Errorf("destination mode: %v, %v; want read-only", info, err)
+	}
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if strings.Contains(e.Name(), ".tmp-") {
+			t.Errorf("a temporary file was left behind: %s", e.Name())
+		}
 	}
 }

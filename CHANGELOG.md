@@ -115,6 +115,19 @@ All notable changes to kiln are documented here. The format follows
   [docs/signing-key-rotation.md](docs/signing-key-rotation.md) describes,
   verifiers included. filippo.io/age 1.4.0, with no deprecated call left.
 
+- **Tree and merge-result reuse no longer trust the clone's refs (#269).**
+  warden judged a lent proof against the clone's `origin/HEAD` (the trusted
+  anchor reuse declarations are read from) and measured the tree key's push
+  diff from the clone's remote-tracking refs, which an untrusted run can
+  move (warden#460). kiln now pins both: `--trusted-anchor` is the watched
+  branch's tip as the pinned remote names it (fetched into the clone when
+  missing, from the pinned URL), and `--push-base` is the commit's merge
+  base with it, computed from hash-verified commits (no common history: no
+  push base, and warden must measure from the empty tree; several merge
+  bases: refused). warden must report both back as the caller's, or nothing
+  is lent. Needs a warden with warden#465; with an older one the tree and
+  equivalent keys lend nothing and the gate runs.
+
 - **`kiln doctor` names a box whose docker engine is not pinned (#270).**
   Since #262 a box unit without `KILN_DOCKER_ENGINE`, which every box
   installed before it lacks, or whose `DOCKER_HOST` is not the recorded

@@ -301,7 +301,9 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 	})
 	if env.TreeProofs() {
 		// Opt-in, per box, never per pipeline (#191, warden ADR 0010).
-		deps.Engine.TreeProofs = buildTreeProofs(env, runner, prover)
+		// Each verify is pinned to the watched branch as the pinned remote
+		// names it, never the clone's refs (#269).
+		deps.Engine.TreeProofs = buildTreeProofs(env, runner, prover, deps.Remote)
 		log.Info("KILN_PROOF_KEY=tree: a trusted proof of an identical tree, policy, toolchain and runner "+
 			"stands in for the gate", "trusted_keys", len(env.TrustedKeys))
 	}
@@ -525,7 +527,7 @@ func buildProver(env envconfig.Env, runner execx.Runner) *prove.Warden {
 // buildTreeProofs binds the tree key to the box: its warden, its pinned
 // keys, and a runner identity over the environment the prover gives a gate,
 // so the identity describes exactly what the gate runs with.
-func buildTreeProofs(env envconfig.Env, runner execx.Runner, prover *prove.Warden) *provenance.Tree {
+func buildTreeProofs(env envconfig.Env, runner execx.Runner, prover *prove.Warden, remote remoteref.Remote) *provenance.Tree {
 	return provenance.NewTree(runner, env.Warden, env.TrustedKeys, runnerid.Identity{
 		KilnVersion: version.Version,
 		Platform:    runtime.GOOS + "/" + runtime.GOARCH,
@@ -534,7 +536,7 @@ func buildTreeProofs(env envconfig.Env, runner execx.Runner, prover *prove.Warde
 		Tools:       runnerid.DefaultTools,
 		Environ:     prover.RunnerEnviron,
 		LookPath:    runner.LookPath,
-	})
+	}, remote)
 }
 
 func buildTasks(env envconfig.Env, runner execx.Runner) *task.Runner {

@@ -153,38 +153,13 @@ func (s Store) FirstParents(ctx context.Context, tip string, limit int) ([]strin
 // git cut short (a shallow clone) or lied about is an error. More than limit
 // commits is an error too: the caller decides on doubt.
 func (s Store) EverHad(ctx context.Context, head, path string, limit int) (bool, error) {
-	if err := checkID(head); err != nil {
-		return false, err
-	}
-	res, err := s.Runner.Run(ctx, execx.Cmd{
-		Name: "git", Args: []string{"rev-list", "--end-of-options", head}, Dir: s.Dir,
-	})
+	history, err := s.history(ctx, head, limit)
 	if err != nil {
 		return false, err
 	}
-	ids := strings.Fields(res.Stdout)
-	if len(ids) > limit {
-		return false, fmt.Errorf("%d commits in %s's history, more than the %d kiln reads", len(ids), head, limit)
-	}
-	commits, err := s.read(ctx, ids, "commit")
-	if err != nil {
-		return false, err
-	}
-	if _, ok := commits[head]; !ok {
-		return false, fmt.Errorf("rev-list did not name %s itself", head)
-	}
-	trees := make([]string, 0, len(commits))
-	for id, c := range commits {
-		tree, parents, err := parseCommit(c.body)
-		if err != nil {
-			return false, fmt.Errorf("commit %s: %w", id, err)
-		}
-		for _, p := range parents {
-			if _, ok := commits[p]; !ok {
-				return false, fmt.Errorf("commit %s's parent %s is not in the history git listed", id, p)
-			}
-		}
-		trees = append(trees, tree)
+	trees := make([]string, 0, len(history))
+	for _, c := range history {
+		trees = append(trees, c.tree)
 	}
 	parts := strings.Split(path, "/")
 	for i, name := range parts {
@@ -357,4 +332,65 @@ func dedupe(ids []string) []string {
 		}
 	}
 	return out
+}
+
+// Ancestors returns head and every commit in its history, each with its
+// parents in order, read from its own verified bytes (#269). The commits are
+// the ones `rev-list` names, closed under their verified parents: a history
+// git cut short (a shallow clone) or lied about is an error, and so is one
+// of more than limit commits.
+func (s Store) Ancestors(ctx context.Context, head string, limit int) (map[string][]string, error) {
+	history, err := s.history(ctx, head, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string][]string, len(history))
+	for id, c := range history {
+		out[id] = c.parents
+	}
+	return out, nil
+}
+
+// commitOf is one verified commit of a history: its tree and parents.
+type commitOf struct {
+	tree    string
+	parents []string
+}
+
+// history reads head and its history verified, as Ancestors says.
+func (s Store) history(ctx context.Context, head string, limit int) (map[string]commitOf, error) {
+	if err := checkID(head); err != nil {
+		return nil, err
+	}
+	res, err := s.Runner.Run(ctx, execx.Cmd{
+		Name: "git", Args: []string{"rev-list", "--end-of-options", head}, Dir: s.Dir,
+	})
+	if err != nil {
+		return nil, err
+	}
+	ids := strings.Fields(res.Stdout)
+	if len(ids) > limit {
+		return nil, fmt.Errorf("%d commits in %s's history, more than the %d kiln reads", len(ids), head, limit)
+	}
+	commits, err := s.read(ctx, ids, "commit")
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := commits[head]; !ok {
+		return nil, fmt.Errorf("rev-list did not name %s itself", head)
+	}
+	out := make(map[string]commitOf, len(commits))
+	for id, c := range commits {
+		tree, parents, err := parseCommit(c.body)
+		if err != nil {
+			return nil, fmt.Errorf("commit %s: %w", id, err)
+		}
+		for _, p := range parents {
+			if _, ok := commits[p]; !ok {
+				return nil, fmt.Errorf("commit %s's parent %s is not in the history git listed", id, p)
+			}
+		}
+		out[id] = commitOf{tree: tree, parents: parents}
+	}
+	return out, nil
 }

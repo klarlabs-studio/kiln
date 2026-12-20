@@ -15,18 +15,28 @@ import (
 const (
 	// equivalentHelp is the -proof-key line of `warden verify -h` from a
 	// warden with merge-result proofs (warden ADR 0012, warden#448).
-	equivalentHelp = "  -exclude string\n    \twith --proof-key equivalent: comma-separated commits ...\n" +
+	bareEquivalentHelp = "  -exclude string\n    \twith --proof-key equivalent: comma-separated commits ...\n" +
 		"  -proof-key string\n    \tcommit: accept only the commit's own note; tree: also accept a trusted proof ...; " +
 		"equivalent: also accept a trusted proof of a commit with the same tree and the same parents, such as a " +
 		"--merge-result proof of the merge a forge's update-branch made (needs --key) (default \"commit\")\n"
-	mergeResult = "f00d0000f00d0000f00d0000f00d0000f00d0000"
+	// equivalentHelp adds warden#465's pins, which kiln needs (#269).
+	equivalentHelp = bareEquivalentHelp + pinHelp
+	mergeResult    = "f00d0000f00d0000f00d0000f00d0000f00d0000"
 )
 
+// equivalentWarden is the equivalent key over fake, pinned to a fixed basis.
 func equivalentWarden(fake *execx.Fake, keys ...string) *Equivalent {
-	return NewEquivalent(fake, "warden", keys, nil)
+	e := NewEquivalent(fake, "warden", keys, nil)
+	e.basis = (&fixedBasis{b: Basis{Anchor: anchorSHA}}).of
+	return e
 }
 
+// lent is warden lending proven's proof, resting on equivalentWarden's pin.
 func lent(proven string) string {
+	return lentPinned(proven, echoed(anchorSHA, "caller", "", ""))
+}
+
+func lentBare(proven string) string {
 	return `{"commit":"` + mergeSHA + `","validated":true,"trusted":true,"external":false,"scope":"full",` +
 		`"validated_workspaces":[],"proof_key":"equivalent","proven_commit":"` + proven + `"}`
 }
@@ -36,7 +46,7 @@ func TestAnEquivalentMergeResultIsLent(t *testing.T) {
 		On("warden verify -h", execx.Response{ExitCode: 2, Stderr: equivalentHelp}).
 		On("warden verify --commit", execx.Response{Stdout: lent(mergeResult)})
 
-	got := equivalentWarden(fake, "KEY1", "KEY2").Verify(t.Context(), "/repo", mergeSHA, nil, "")
+	got := equivalentWarden(fake, "KEY1", "KEY2").Verify(t.Context(), "/repo", mergeSHA, nil, "", "origin", "main")
 
 	if !got.Skip() || got.ProvenCommit != mergeResult {
 		t.Fatalf("verdict = %+v, want the merge result's proof lent", got)
@@ -60,14 +70,14 @@ func TestExcludedMergeResultsAreNamedToWarden(t *testing.T) {
 		On("warden verify -h", execx.Response{ExitCode: 2, Stderr: equivalentHelp}).
 		On("warden verify --commit", execx.Response{Stdout: lent(headSHA)})
 
-	got := equivalentWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, []string{mergeResult}, "")
+	got := equivalentWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, []string{mergeResult}, "", "origin", "main")
 	if !got.Skip() {
 		t.Fatalf("verdict = %+v", got)
 	}
 	if line := fake.Find("warden verify --commit").String(); !strings.Contains(line, "--exclude "+mergeResult) {
 		t.Errorf("verify did not exclude the ruled-out candidate: %s", line)
 	}
-	if bad := equivalentWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, []string{"main"}, ""); bad.Skip() {
+	if bad := equivalentWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, []string{"main"}, "", "origin", "main"); bad.Skip() {
 		t.Errorf("a non-commit exclusion was passed on: %+v", bad)
 	}
 }
@@ -91,7 +101,7 @@ func TestAWardenTooOldForMergeResultProofsProves(t *testing.T) {
 				On("warden verify -h", execx.Response{ExitCode: 2, Stderr: help}).
 				On("warden verify --commit", execx.Response{Stdout: lent(mergeResult)})
 
-			got := equivalentWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, nil, "")
+			got := equivalentWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, nil, "", "origin", "main")
 
 			if got.Skip() || !strings.Contains(got.Reason, "upgrade warden") {
 				t.Errorf("verdict = %+v, want a reprove that says to upgrade warden", got)
@@ -135,7 +145,7 @@ func TestEveryRefusalProvesAndIsNamed(t *testing.T) {
 				On("warden verify -h", execx.Response{ExitCode: 2, Stderr: equivalentHelp}).
 				On("warden verify --commit", resp)
 
-			got := equivalentWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, nil, "")
+			got := equivalentWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, nil, "", "origin", "main")
 
 			if got.Skip() {
 				t.Fatalf("lent despite %s: %+v", name, got)
@@ -162,7 +172,7 @@ func TestAnythingButAClearLoanProves(t *testing.T) {
 		"external":          {Stdout: verdict(func(s string) string { return strings.Replace(s, `"external":false`, `"external":true`, 1) })},
 		"affected scope":    {Stdout: verdict(func(s string) string { return strings.Replace(s, `"scope":"full"`, `"scope":"affected"`, 1) })},
 		"not re-checked": {Stdout: verdict(func(s string) string {
-			return strings.Replace(s, `}`, `,"not_rechecked":["version"]}`, 1)
+			return strings.Replace(s, `"proven_commit"`, `"not_rechecked":["version"],"proven_commit"`, 1)
 		})},
 		"a failed exit": {ExitCode: 1, Stdout: lent(mergeResult)},
 		"no json":       {Stdout: "verified"},
@@ -172,7 +182,7 @@ func TestAnythingButAClearLoanProves(t *testing.T) {
 			fake := execx.NewFake().
 				On("warden verify -h", execx.Response{ExitCode: 2, Stderr: equivalentHelp}).
 				On("warden verify --commit", resp)
-			if got := equivalentWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, nil, ""); got.Skip() {
+			if got := equivalentWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, nil, "", "origin", "main"); got.Skip() {
 				t.Errorf("lent: %+v", got)
 			}
 		})
@@ -183,7 +193,7 @@ func TestNoPinnedKeyNoLoan(t *testing.T) {
 	fake := execx.NewFake().
 		On("warden verify -h", execx.Response{ExitCode: 2, Stderr: equivalentHelp}).
 		On("warden verify --commit", execx.Response{Stdout: lent(mergeResult)})
-	if got := equivalentWarden(fake).Verify(t.Context(), "/repo", mergeSHA, nil, ""); got.Skip() || fake.Find("warden verify --commit") != nil {
+	if got := equivalentWarden(fake).Verify(t.Context(), "/repo", mergeSHA, nil, "", "origin", "main"); got.Skip() || fake.Find("warden verify --commit") != nil {
 		t.Errorf("lent without a pinned key: %+v", got)
 	}
 }

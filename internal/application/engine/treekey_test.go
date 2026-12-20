@@ -26,6 +26,8 @@ type trees struct {
 	verdict        ports.ProvenanceResult
 	ids, verifies  int
 	verifiedRunner string
+	// watched is the remote and branch of every verify (#269).
+	watched []string
 	// excluded is the exclusion list of every verify, in order.
 	excluded [][]string
 	// candidates, when set, are the tree-identical proofs warden considers,
@@ -74,9 +76,10 @@ func (f *trees) RunnerID(context.Context, config.Pipeline, isolation.Policy) (st
 	return runnerID, nil
 }
 
-func (f *trees) Verify(_ context.Context, _, _, runner string, exclude []string, note string) ports.ProvenanceResult {
+func (f *trees) Verify(_ context.Context, _, _, runner string, exclude []string, note, remote, branch string) ports.ProvenanceResult {
 	f.verifiedRunner = runner
 	f.pins = append(f.pins, note)
+	f.watched = append(f.watched, remote+" "+branch)
 	v := f.verify(exclude)
 	if note == "" || !v.Skip() {
 		return v
@@ -730,5 +733,37 @@ func TestATreeReuseNeedsKilnsOwnTreeCheck(t *testing.T) {
 	h.assertGated(t, r, err)
 	if !slices.Contains(tp.sameTrees, sha+" "+provenSHA) {
 		t.Errorf("kiln's tree check asked %q, want this commit against the proven one", tp.sameTrees)
+	}
+}
+
+// Both keys verify against the watched branch on the pinned remote, as the
+// pipeline names it (origin and main by default): its tip there is the
+// trusted anchor warden judges reuse against (#269, warden#460), never the
+// clone's refs.
+func TestTheProofKeysVerifyAgainstTheWatchedBranch(t *testing.T) {
+	for name, c := range map[string]struct {
+		remote, ref, want string
+	}{
+		"default":  {"", "", "origin main"},
+		"declared": {"upstream", "trunk", "upstream trunk"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tp := reusable()
+			h, _ := treeHarness(t, tp)
+			eq := lendable()
+			h.engine.EquivalentProofs = eq
+			tp.verdict = ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: "no tree proof"}
+			r := proveOnly(t, isolation.EventPush, false, "refs/heads/main")
+			r.Pipeline.Watch.Remote, r.Pipeline.Watch.Ref = c.remote, c.ref
+			// Whether a proof is lent here does not matter: what each key was
+			// asked to verify against does.
+			_, _ = h.engine.Execute(t.Context(), r)
+			if len(tp.watched) == 0 || tp.watched[0] != c.want {
+				t.Errorf("the tree key verified against %q, want %q", tp.watched, c.want)
+			}
+			if len(eq.watched) == 0 || eq.watched[0] != c.want {
+				t.Errorf("the equivalent key verified against %q, want %q", eq.watched, c.want)
+			}
+		})
 	}
 }
