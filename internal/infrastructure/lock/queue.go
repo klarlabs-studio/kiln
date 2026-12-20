@@ -360,7 +360,7 @@ func (q *Queue) Reserve(ctx context.Context, entry ports.QueueEntry) (int, error
 				return err
 			}
 			// When its box asks next, as this tick says.
-			_ = os.WriteFile(path, []byte(q.body(entry)), 0o600)
+			_ = writeShared(path, []byte(q.body(entry)))
 			now := q.now()
 			_ = os.Chtimes(path, now, now)
 			view, err := q.view(places, head)
@@ -510,10 +510,11 @@ func (q *Queue) create(p place, e ports.QueueEntry) (*Ticket, error) {
 	if err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(hidden, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // a name validName accepted, in kiln's own queue directory
+	f, err := os.OpenFile(hidden, os.O_RDWR|os.O_CREATE|os.O_EXCL, fileMode(q.dir)) //nolint:gosec // a name validName accepted, in kiln's own queue directory
 	if err != nil {
 		return nil, fmt.Errorf("queue: %w", err)
 	}
+	settle(f, q.dir)
 	if err := tryFlock(f); err != nil {
 		_ = f.Close()
 		_ = os.Remove(hidden)
@@ -675,7 +676,7 @@ func (q *Queue) takeTurn(repo string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(path, []byte(repo+"\n"), 0o600); err != nil {
+	if err := writeShared(path, []byte(repo+"\n")); err != nil {
 		return fmt.Errorf("queue: record the turn: %w", err)
 	}
 	return nil
@@ -708,17 +709,18 @@ func (q *Queue) next(seq *os.File, places []place) (uint64, error) {
 // locked runs fn holding the queue's lock, trying for it until ctx ends or
 // the queue's bound runs out, whichever is first.
 func (q *Queue) locked(ctx context.Context, fn func(seq *os.File) error) error {
-	if err := os.MkdirAll(q.dir, 0o750); err != nil {
+	if err := mkdirShared(q.dir); err != nil {
 		return fmt.Errorf("queue: %w", err)
 	}
 	seqPath, err := q.path(seqFile)
 	if err != nil {
 		return err
 	}
-	seq, err := os.OpenFile(seqPath, os.O_RDWR|os.O_CREATE, 0o600) //nolint:gosec // a name validName accepted, in kiln's own queue directory
+	seq, err := os.OpenFile(seqPath, os.O_RDWR|os.O_CREATE, fileMode(q.dir)) //nolint:gosec // a name validName accepted, in kiln's own queue directory
 	if err != nil {
 		return fmt.Errorf("queue: %w", err)
 	}
+	settle(seq, q.dir)
 	defer func() { _ = seq.Close() }()
 	wait, cancel := context.WithTimeout(ctx, q.lockWait)
 	defer cancel()

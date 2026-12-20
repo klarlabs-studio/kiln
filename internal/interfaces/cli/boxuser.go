@@ -74,6 +74,22 @@ type boxUserPlan struct {
 	// refused are settings naming a file in the operator's credential
 	// directories, which stop the plan.
 	refused []string
+	// sharedSlots says the box takes kiln's shared build slots, which the
+	// script makes: the unit named no KILN_SLOT_DIR of its own.
+	sharedSlots bool
+}
+
+// slotGroup is the group every box user, and the operator, take the
+// machine's build slots as (ADR 0017, change 2).
+const slotGroup = "_kiln"
+
+// sharedSlotDir is where boxes of different users take the machine's build
+// slots in turn (ADR 0010, ADR 0017): root's, the _kiln group's, 2770.
+func sharedSlotDir(goos string) string {
+	if goos == "linux" {
+		return "/var/lib/kiln/slots"
+	}
+	return "/Library/Kiln/slots"
 }
 
 var (
@@ -167,6 +183,10 @@ func newBoxUserPlan(a *agent, o boxUserOptions) (*boxUserPlan, error) {
 	}
 	daemon.env["KILN_BOX_LOG"] = boxLogPath(p.dest)
 	pinBoxUserDocker(daemon.env, o.WithoutDocker)
+	if daemon.env["KILN_SLOT_DIR"] == "" {
+		daemon.env["KILN_SLOT_DIR"] = sharedSlotDir(p.goos)
+		p.sharedSlots = true
+	}
 	p.daemon = &daemon
 	p.path = p.boxPath(in.path)
 
@@ -477,6 +497,9 @@ func (p *boxUserPlan) script() string {
 		p.darwinUser(w, t)
 	}
 	p.boxHomeSteps(w, t)
+	if p.sharedSlots {
+		p.slotSteps(w, t)
+	}
 	p.closeHomeSteps(w, t)
 	p.boundarySteps(w, t)
 	p.credentialSteps(w, t)
@@ -613,6 +636,51 @@ func (p *boxUserPlan) boxHomeSteps(w func(string, ...any), t tools) {
 	}
 }
 
+// slotSteps make the shared build slots (ADR 0017, change 2): the _kiln
+// group, with the box user and the operator in it (boxes still running as
+// the operator take the same slots), and root's directory for the group,
+// 2770, under ancestors only root can write. A _kiln user stops the script:
+// the group would be that user's own, and every box user would join it.
+func (p *boxUserPlan) slotSteps(w func(string, ...any), t tools) {
+	w("# 2b. The shared build slots (ADR 0017): group %s, root's directory 2770, so every\n", slotGroup)
+	w("#     box user and you take the machine's slots in turn.\n")
+	if p.goos == "linux" {
+		w("if /usr/bin/getent passwd %s >/dev/null; then die \"%s is a user: the shared slots' group would be its own; resolve it by hand\"; fi\n", slotGroup, slotGroup)
+		w("/usr/bin/getent group %s >/dev/null || /usr/sbin/groupadd --system %s\n", slotGroup, slotGroup)
+		w("/usr/sbin/usermod -a -G %s \"$BOX_USER\"\n", slotGroup)
+		w("/usr/sbin/usermod -a -G %s \"$OPERATOR\"\n", slotGroup)
+	} else {
+		w("if /usr/bin/dscl . -read /Users/%s >/dev/null 2>&1; then die \"%s is a user: the shared slots' group would be its own; resolve it by hand\"; fi\n", slotGroup, slotGroup)
+		w("if ! /usr/bin/dscl . -read /Groups/%s >/dev/null 2>&1; then\n", slotGroup)
+		w("  gid=400\n")
+		w("  while /usr/bin/dscl . -search /Groups PrimaryGroupID \"$gid\" | /usr/bin/grep -q . || /usr/bin/dscl . -search /Users UniqueID \"$gid\" | /usr/bin/grep -q .; do\n")
+		w("    gid=$(/bin/expr \"$gid\" + 1)\n")
+		w("    [ \"$gid\" -lt 500 ] || die \"no free id below 500 for the group %s\"\n", slotGroup)
+		w("  done\n")
+		w("  /usr/bin/dscl . -create /Groups/%s\n", slotGroup)
+		w("  /usr/bin/dscl . -create /Groups/%s PrimaryGroupID \"$gid\"\n", slotGroup)
+		w("  /usr/bin/dscl . -create /Groups/%s RealName \"Kiln build slots\"\n", slotGroup)
+		w("fi\n")
+		w("/usr/sbin/dseditgroup -o edit -a \"$BOX_USER\" -t user %s\n", slotGroup)
+		w("/usr/sbin/dseditgroup -o edit -a \"$OPERATOR\" -t user %s\n", slotGroup)
+	}
+	w("d=$(%s \"$SLOT_DIR\")\n", t.dirname)
+	w("while :; do\n")
+	w("  [ ! -L \"$d\" ] || die \"$d, above the shared slots, is a symlink\"\n")
+	w("  if [ -d \"$d\" ]; then\n")
+	w("    [ \"$(%s \"$d\")\" = 0 ] || die \"$d, above the shared slots, is not owned by root\"\n", t.statOwner)
+	w("    if [ -n \"$(%s \"$d\" -maxdepth 0 -perm %s)\" ]; then die \"$d, above the shared slots, is writable by others\"; fi\n", t.find, t.permAny)
+	w("  fi\n")
+	w("  [ \"$d\" = / ] && break\n")
+	w("  d=$(%s \"$d\")\n", t.dirname)
+	w("done\n")
+	w("[ ! -L \"$SLOT_DIR\" ] || die \"$SLOT_DIR is a symlink\"\n")
+	w("%s -p -m 755 \"$(%s \"$SLOT_DIR\")\"\n", t.mkdir, t.dirname)
+	w("if [ ! -d \"$SLOT_DIR\" ]; then %s -m 2770 \"$SLOT_DIR\"; fi\n", t.mkdir)
+	w("%s root:%s \"$SLOT_DIR\"\n", t.chown, slotGroup)
+	w("%s 2770 \"$SLOT_DIR\"\n\n", t.chmod)
+}
+
 func (p *boxUserPlan) closeHomeSteps(w func(string, ...any), t tools) {
 	w("# 3. Close your home to every other user, after checking it is the home of your\n")
 	w("#    account and owned by it. Its exact mode is recorded first and put back on\n")
@@ -744,7 +812,7 @@ func (p *boxUserPlan) preflightSteps(w func(string, ...any), t tools) {
 	} else {
 		w("others=$(as_operator %s \"$OPERATOR_HOME/Library/LaunchAgents\" 2>/dev/null | %s -c '^de[.]klarlabs[.]kiln[.].*[.]plist$' || true)\n", t.ls, t.grep)
 	}
-	w("if [ \"${others:-0}\" -gt 1 ] && [ -z \"$SLOT_DIR\" ]; then warn \"other boxes still run as $OPERATOR and take their build slots from another directory: migrate them too, or set a KILN_SLOT_DIR both users can write\"; fi\n")
+	w("if [ \"${others:-0}\" -gt 1 ]; then warn \"other boxes still run as $OPERATOR and take their build slots from their own cache, not $SLOT_DIR: migrate them too (kiln box install --user auto), or until then reinstall each with KILN_SLOT_DIR=$SLOT_DIR exported, after logging in again so $OPERATOR is in the %s group\"; fi\n", slotGroup)
 	var dirs []string
 	for d := range strings.SplitSeq(p.path, string(os.PathListSeparator)) {
 		if d != "" && !slices.Contains(dirs, d) {

@@ -257,6 +257,18 @@ So builds also take a **machine build slot**. `KILN_MAX_PARALLEL` (default
 repository lock it is released by the kernel when a build dies however it
 dies. A slot is held around the build only — fetching and discovery are free.
 
+Boxes that run as their own users ([ADR 0017](adr/0017-a-user-per-box.md))
+still take the machine's slots in turn, from one directory: the migration
+script makes `/Library/Kiln/slots` (`/var/lib/kiln/slots` on Linux), root's,
+group `_kiln`, mode 2770, adds the box user and you to `_kiln`, and names it
+in the box's unit as `KILN_SLOT_DIR` (unless the unit already names one). In
+a group-writable slot directory kiln makes every slot, queue place and
+counter group read-write, whatever the umask. Until your other boxes move
+too, reinstall each with `KILN_SLOT_DIR=/Library/Kiln/slots` exported, after
+logging in again so you are in `_kiln`; the script warns while they don't.
+A box in the group can hold or remove another's place: that costs turns,
+not trust.
+
 Builds waiting to start wait **in line**, across every repository and process
 of the user: one file per place in `<slot dir>/queue`, numbered by a counter
 kept there (not the clock, so a clock stepped back cannot let a newcomer in

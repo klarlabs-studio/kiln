@@ -70,10 +70,11 @@ func TryAcquire(path, command string) (*Lock, error) {
 
 	// O_CREATE, never O_TRUNC: truncating would blank the holder record of a
 	// lock somebody else is holding right now.
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600) //nolint:gosec // operator-controlled repository path
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, fileMode(filepath.Dir(path))) //nolint:gosec // operator-controlled repository path
 	if err != nil {
 		return nil, fmt.Errorf("lock: open %s: %w", path, err)
 	}
+	settle(f, filepath.Dir(path))
 
 	if err := tryFlock(f); err != nil {
 		_ = f.Close()
