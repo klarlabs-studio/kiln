@@ -627,7 +627,9 @@ func (p *boxUserPlan) uniqueUserStep(w func(string, ...any), t tools) {
 	w("# 0. No two boxes share a uid (ADR 0017): another box whose unit runs as\n")
 	w("#    $BOX_USER, or as another name of its uid, refuses this script; so does\n")
 	w("#    a unit that cannot be read or parsed.\n")
-	w("BOX_UID=$(%s -u \"$BOX_USER\" 2>/dev/null || true)\n", t.id)
+	// -- before every name: one with a leading dash is never an option
+	// (#293 review).
+	w("BOX_UID=$(%s -u -- \"$BOX_USER\" 2>/dev/null || true)\n", t.id)
 	w("for f in \"$(%s \"$DAEMON_UNIT\")\"/%s*; do\n", t.dirname, boxLabelPrefix)
 	w("  [ -e \"$f\" ] || [ -L \"$f\" ] || continue\n")
 	w("  [ \"$f\" != \"$DAEMON_UNIT\" ] || continue\n")
@@ -636,11 +638,14 @@ func (p *boxUserPlan) uniqueUserStep(w func(string, ...any), t tools) {
 		w("  u=$(%s -n 's/^[[:space:]]*User=[[:space:]]*//p' \"$f\" | %s -n '$p')\n", t.sed, t.sed)
 	} else {
 		w("  /usr/bin/plutil -lint -s \"$f\" >/dev/null 2>&1 || die \"cannot parse $f: whether it runs as $BOX_USER is unknown\"\n")
+		// lint accepts a bare-text (OpenStep) string: a launchd unit is a
+		// dictionary with a Label (#293 review).
+		w("  /usr/bin/plutil -extract Label raw -o - \"$f\" >/dev/null 2>&1 || die \"$f is not a launchd plist (no Label): whether it runs as $BOX_USER is unknown\"\n")
 		w("  u=$(/usr/bin/plutil -extract UserName raw -o - \"$f\" 2>/dev/null || true)\n")
 	}
 	w("  [ -n \"$u\" ] || u=root\n")
 	w("  if [ \"$u\" = \"$BOX_USER\" ]; then die \"$f already runs as $BOX_USER: no two boxes share a user (ADR 0017); name this box's own user\"; fi\n")
-	w("  if [ -n \"$BOX_UID\" ] && [ \"$(%s -u \"$u\" 2>/dev/null || true)\" = \"$BOX_UID\" ]; then\n", t.id)
+	w("  if [ -n \"$BOX_UID\" ] && [ \"$(%s -u -- \"$u\" 2>/dev/null || true)\" = \"$BOX_UID\" ]; then\n", t.id)
 	w("    die \"$f runs as $u, uid $BOX_UID, which is $BOX_USER's: no two boxes share a uid (ADR 0017)\"\n")
 	w("  fi\n")
 	w("done\n\n")
@@ -792,6 +797,11 @@ func (p *boxUserPlan) slotSteps(w func(string, ...any), t tools) {
 	w("ASIDE=\"$(%s \"$SLOT_DIR\")/.kiln-aside\"\n", t.dirname)
 	w("[ ! -L \"$ASIDE\" ] || die \"$ASIDE is a symlink\"\n")
 	w("%s -p -m 700 \"$ASIDE\"\n", t.mkdir)
+	// One there already is used only as root's own, 0700, never a link:
+	// what root sets aside goes nowhere a box reaches (#290 re-review).
+	w("if [ -L \"$ASIDE\" ] || [ ! -d \"$ASIDE\" ] || [ \"$(%s \"$ASIDE\")\" != 0 ]; then die \"$ASIDE is not root's own directory\"; fi\n", t.statOwner)
+	w("amode=$(%s \"$ASIDE\")\n", t.statMode)
+	w("[ \"$amode\" = 700 ] || [ \"$amode\" = 0700 ] || die \"$ASIDE is mode $amode, not 0700: only root may reach what is set aside\"\n")
 	w("QUARANTINE=$(%s -d \"$ASIDE/XXXXXX\")\n", t.mktemp)
 	w("qtmp=$(%s -d \"$SLOT_DIR/.kiln-root.XXXXXX\")\n", t.mktemp)
 	w("%s -h root:%s \"$qtmp\"\n", t.chown, slotGroup)

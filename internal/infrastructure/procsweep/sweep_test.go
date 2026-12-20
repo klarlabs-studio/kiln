@@ -339,3 +339,48 @@ func TestARecordFromBeforeTheBootSweepsNothing(t *testing.T) {
 		}
 	})
 }
+
+// A job that fires between the sweep and the scheduled-jobs check can start
+// a process neither saw. Finish and Clean sweep again after the check
+// (sweep, check, sweep), so nothing started in between survives (#292
+// review).
+func TestWhatStartsDuringTheScheduledCheckIsSwept(t *testing.T) {
+	late := Proc{PID: 500, PPID: 1, UID: 450, Name: "fired"}
+	fire := func(tb *table) func(context.Context) ([]string, error) {
+		return func(context.Context) ([]string, error) {
+			p := late
+			p.Start = time.Now().Add(time.Second)
+			tb.procs = append(tb.procs, p)
+			return nil, nil
+		}
+	}
+	t.Run("Finish", func(t *testing.T) {
+		tb := &table{}
+		s := testSweeper(t, tb)
+		s.scheduled = fire(tb)
+		sweep, err := s.Begin(t.Context(), "/box/repo")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := sweep.Finish(t.Context()); err != nil {
+			t.Fatalf("Finish: %v", err)
+		}
+		if !slices.Contains(tb.killed, 500) {
+			t.Errorf("killed %v: what started during the check survived", tb.killed)
+		}
+	})
+	t.Run("Clean", func(t *testing.T) {
+		tb := &table{}
+		s := testSweeper(t, tb)
+		if _, err := s.Begin(t.Context(), "/box/repo"); err != nil {
+			t.Fatal(err)
+		}
+		s.scheduled = fire(tb)
+		if err := s.Clean(t.Context(), "/box/repo"); err != nil {
+			t.Fatalf("Clean: %v", err)
+		}
+		if !slices.Contains(tb.killed, 500) {
+			t.Errorf("killed %v: what started during the check survived", tb.killed)
+		}
+	})
+}

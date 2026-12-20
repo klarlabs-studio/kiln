@@ -172,9 +172,19 @@ func (s *Sweeper) Clean(ctx context.Context, repoDir string) error {
 			return fmt.Errorf("%w: procsweep: %w", ports.ErrRunLeftovers, err)
 		}
 	default:
-		if err := (&runSweep{s: s, path: path, start: rec.Start}).sweep(ctx); err != nil {
+		run := &runSweep{s: s, path: path, start: rec.Start}
+		if err := run.sweep(ctx); err != nil {
 			return fmt.Errorf("%w: %w; stop them, and the next trusted run sweeps again", ports.ErrRunLeftovers, err)
 		}
+		if err := s.noneScheduled(ctx); err != nil {
+			return fmt.Errorf("%w: %w", ports.ErrRunLeftovers, err)
+		}
+		// Again: a job that fired during the check started what neither
+		// saw (#292 review).
+		if err := run.sweep(ctx); err != nil {
+			return fmt.Errorf("%w: %w; stop them, and the next trusted run sweeps again", ports.ErrRunLeftovers, err)
+		}
+		return nil
 	}
 	if err := s.noneScheduled(ctx); err != nil {
 		return fmt.Errorf("%w: %w", ports.ErrRunLeftovers, err)
@@ -200,12 +210,16 @@ type runSweep struct {
 }
 
 // Finish implements ports.RunSweep: the sweep, then the box user's
-// scheduled jobs, which no sweep stops.
+// scheduled jobs, which no sweep stops, then the sweep again: a job that
+// fired between the two started what neither saw (#292 review).
 func (r *runSweep) Finish(ctx context.Context) error {
 	if err := r.sweep(ctx); err != nil {
 		return err
 	}
-	return r.s.noneScheduled(ctx)
+	if err := r.s.noneScheduled(ctx); err != nil {
+		return err
+	}
+	return r.sweep(ctx)
 }
 
 // sweep stops every leftover, and lists again, until a listing shows none. Each round stops them all first (SIGSTOP), so none
