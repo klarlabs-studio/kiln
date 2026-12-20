@@ -191,3 +191,69 @@ func TestTheRootScriptStopsWhenABoxWinsTheLastMove(t *testing.T) {
 		t.Errorf("the script went on with a box's directory at queue: %v\n%s", err, out)
 	}
 }
+
+// The last rename never follows a link at queue (#290 re-review): with a
+// plain mv -f, a symlink to a directory planted just before it would make
+// root move its 3770 root:_kiln directory into the link's target.
+func TestTheRootScriptsLastRenameNeverFollowsALinkAtQueue(t *testing.T) {
+	for goos, flag := range map[string]string{"darwin": "-fh", "linux": "-fT"} {
+		script := testPlan(t, goos, operatorHome(t)).script()
+		tl := darwinTools
+		if goos == "linux" {
+			tl = linuxTools
+		}
+		if want := tl.mv + " " + flag + " \"$qtmp\" \"$SLOT_DIR/queue\""; !strings.Contains(script, want) {
+			t.Errorf("%s: the root script lacks %q", goos, want)
+		}
+	}
+	slots, victim := slotsIn(t), victimDir(t)
+	hook := "case \"$2\" in *.kiln-root.*) case \"$3\" in */queue) /bin/rm -f \"$SLOT_DIR/queue\"; /bin/ln -s " + sq(victim) + " \"$SLOT_DIR/queue\" ;; esac ;; esac;"
+	_, _ = runQueueSectionMv(t, slots, "", hook)
+	untouchedDir(t, victim)
+}
+
+// A quarantine directory that is there already is used only when it is
+// root's own, mode 0700, and not a link: what root sets aside goes nowhere
+// a box can reach (#290 re-review).
+func TestTheRootScriptRefusesAnAsideDirectoryThatIsNotRootsAlone(t *testing.T) {
+	for name, plant := range map[string]func(t *testing.T, aside string){
+		"open to others": func(t *testing.T, aside string) {
+			if err := os.Mkdir(aside, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a box's": func(t *testing.T, aside string) {
+			if err := os.Mkdir(aside, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(aside, ".box"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a link": func(t *testing.T, aside string) {
+			// To a 0700 directory "root" owns, so only the link gives it away.
+			target := victimDir(t)
+			if err := os.Chmod(target, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, aside); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			slots := slotsIn(t)
+			plant(t, filepath.Join(filepath.Dir(slots), ".kiln-aside"))
+			if out, err := runQueueSection(t, slots, ""); err == nil || !strings.Contains(out, ".kiln-aside") {
+				t.Errorf("the script used it: %v\n%s", err, out)
+			}
+		})
+	}
+	slots := slotsIn(t)
+	if err := os.Mkdir(filepath.Join(filepath.Dir(slots), ".kiln-aside"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runQueueSection(t, slots, ""); err != nil {
+		t.Errorf("root's own 0700 quarantine was refused: %v\n%s", err, out)
+	}
+}

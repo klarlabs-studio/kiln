@@ -17,6 +17,11 @@ All notable changes to kiln are documented here. The format follows
   whose domain cannot be read again, stays an error. The run's end and a
   trusted start now sweep, check scheduled jobs, then sweep again, so what a
   job started while the check ran does not survive it (#292 review).
+- **The shared slots' quarantine is root's alone (#290 re-review).** A
+  `.kiln-aside` that is already there is used only when it is root's own
+  directory, mode 0700, and not a link; the install script stops otherwise.
+  The last rename onto `queue` is pinned to `mv -fh` (`-fT` on Linux) by a
+  test that plants a symlink to a directory there.
 
 - **Doctor's box-user checks tell the truth (#287).** A unit doctor cannot
   read is said so, no longer reported as running as root. Boxes are grouped

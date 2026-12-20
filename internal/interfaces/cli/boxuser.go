@@ -769,6 +769,11 @@ func (p *boxUserPlan) slotSteps(w func(string, ...any), t tools) {
 	w("ASIDE=\"$(%s \"$SLOT_DIR\")/.kiln-aside\"\n", t.dirname)
 	w("[ ! -L \"$ASIDE\" ] || die \"$ASIDE is a symlink\"\n")
 	w("%s -p -m 700 \"$ASIDE\"\n", t.mkdir)
+	// One there already is used only as root's own, 0700, never a link:
+	// what root sets aside goes nowhere a box reaches (#290 re-review).
+	w("if [ -L \"$ASIDE\" ] || [ ! -d \"$ASIDE\" ] || [ \"$(%s \"$ASIDE\")\" != 0 ]; then die \"$ASIDE is not root's own directory\"; fi\n", t.statOwner)
+	w("amode=$(%s \"$ASIDE\")\n", t.statMode)
+	w("[ \"$amode\" = 700 ] || [ \"$amode\" = 0700 ] || die \"$ASIDE is mode $amode, not 0700: only root may reach what is set aside\"\n")
 	w("QUARANTINE=$(%s -d \"$ASIDE/XXXXXX\")\n", t.mktemp)
 	w("qtmp=$(%s -d \"$SLOT_DIR/.kiln-root.XXXXXX\")\n", t.mktemp)
 	w("%s -h root:%s \"$qtmp\"\n", t.chown, slotGroup)
