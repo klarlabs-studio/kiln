@@ -30,10 +30,13 @@ type fixedBasis struct {
 	asked []string
 }
 
-func (f *fixedBasis) of(_ context.Context, _, sha, remote, branch string, pushBase bool) (Basis, error) {
+func (f *fixedBasis) of(_ context.Context, _, sha, remote, branch string, pushBase bool, since string) (Basis, error) {
 	ask := sha + " " + remote + " " + branch
 	if pushBase {
 		ask += " push-base"
+	}
+	if since != "" {
+		ask += " since " + since
 	}
 	f.asked = append(f.asked, ask)
 	return f.b, f.err
@@ -70,7 +73,9 @@ func TestATreeVerifyIsPinnedToTheWatchedTip(t *testing.T) {
 	tree := treeWarden(fake, "KEY1")
 	tree.basis = b.of
 
-	got := tree.Verify(t.Context(), "/repo", mergeSHA, runnerKey, nil, "", "upstream", "trunk")
+	// The last tip kiln saw on the ref goes to the basis, which bounds it
+	// (#276).
+	got := tree.Verify(t.Context(), "/repo", mergeSHA, runnerKey, nil, "", "upstream", "trunk", pushBaseSHA)
 	if !got.Skip() || got.ProvenCommit != headSHA {
 		t.Fatalf("verdict = %+v, want the proof lent", got)
 	}
@@ -80,8 +85,8 @@ func TestATreeVerifyIsPinnedToTheWatchedTip(t *testing.T) {
 			t.Errorf("verify missing %q: %s", want, line)
 		}
 	}
-	if len(b.asked) != 1 || b.asked[0] != mergeSHA+" upstream trunk push-base" {
-		t.Errorf("basis asked %q, want the commit's against upstream/trunk with a push base", b.asked)
+	if len(b.asked) != 1 || b.asked[0] != mergeSHA+" upstream trunk push-base since "+pushBaseSHA {
+		t.Errorf("basis asked %q, want the commit's against upstream/trunk with a push base, since the last tip seen", b.asked)
 	}
 }
 
@@ -102,7 +107,7 @@ func TestATreeVerifyWithNoCommonHistoryMeasuresFromTheEmptyTree(t *testing.T) {
 				On("warden verify --commit", execx.Response{Stdout: reusedPinned(headSHA, c.echo)})
 			tree := treeWarden(fake, "KEY1")
 			tree.basis = (&fixedBasis{b: Basis{Anchor: anchorSHA}}).of
-			got := tree.Verify(t.Context(), "/repo", mergeSHA, runnerKey, nil, "", "origin", "main")
+			got := tree.Verify(t.Context(), "/repo", mergeSHA, runnerKey, nil, "", "origin", "main", "")
 			if got.Skip() != c.lend {
 				t.Errorf("verdict = %+v, want lent: %v", got, c.lend)
 			}
@@ -130,7 +135,7 @@ func TestATreeVerdictNotRestingOnThePinsIsRefused(t *testing.T) {
 				On("warden verify --commit", execx.Response{Stdout: reusedPinned(headSHA, echo)})
 			tree := treeWarden(fake, "KEY1")
 			tree.basis = (&fixedBasis{b: Basis{Anchor: anchorSHA, PushBase: pushBaseSHA}}).of
-			got := tree.Verify(t.Context(), "/repo", mergeSHA, runnerKey, nil, "", "origin", "main")
+			got := tree.Verify(t.Context(), "/repo", mergeSHA, runnerKey, nil, "", "origin", "main", "")
 			if got.Skip() {
 				t.Fatalf("lent on a verdict not resting on kiln's pins: %+v", got)
 			}
@@ -157,7 +162,7 @@ func TestAWardenThatCannotBePinnedLendsNothing(t *testing.T) {
 				On("warden verify --commit", execx.Response{Stdout: reusedPinned(headSHA, echoed(anchorSHA, "caller", pushBaseSHA, "caller"))})
 			tree := treeWarden(fake, "KEY1")
 			tree.basis = (&fixedBasis{b: Basis{Anchor: anchorSHA, PushBase: pushBaseSHA}}).of
-			got := tree.Verify(t.Context(), "/repo", mergeSHA, runnerKey, nil, "", "origin", "main")
+			got := tree.Verify(t.Context(), "/repo", mergeSHA, runnerKey, nil, "", "origin", "main", "")
 			if got.Skip() {
 				t.Fatalf("lent by a warden that cannot be pinned: %+v", got)
 			}
@@ -179,7 +184,7 @@ func TestATreeVerifyWithoutABasisLendsNothing(t *testing.T) {
 		On("warden verify --commit", execx.Response{Stdout: reusedPinned(headSHA, echoed(anchorSHA, "caller", pushBaseSHA, "caller"))})
 	tree := treeWarden(fake, "KEY1")
 	tree.basis = (&fixedBasis{err: errors.New("cannot ask origin for refs/heads/main")}).of
-	got := tree.Verify(t.Context(), "/repo", mergeSHA, runnerKey, nil, "", "origin", "main")
+	got := tree.Verify(t.Context(), "/repo", mergeSHA, runnerKey, nil, "", "origin", "main", "")
 	if got.Skip() || !strings.Contains(got.Reason, "cannot ask origin") {
 		t.Fatalf("verdict = %+v, want a reprove naming the basis", got)
 	}

@@ -103,6 +103,23 @@ All notable changes to kiln are documented here. The format follows
 
 ### Security
 
+- **The tree key measures the push, not an empty diff (#276).** warden
+  resolves the effective policy from the push diff, and kiln pinned its push
+  base to the commit's merge base with the watched branch's tip (#269). On a
+  polling box the tip is the commit, so the diff was empty, resolved the
+  lowest-risk policy, and a push whose own change touched a high-risk path
+  could borrow a same-tree proof made without the high-risk steps
+  (reproduced with a real warden). The push base is now the tip kiln last saw
+  on the ref (from its ledger), else where the commit's history parts from
+  that tip or from the watched branch, else the commit's first parent; a
+  root commit measures from the empty tree. Whatever is chosen lies below the
+  commit on its verified first-parent line, so the ledger, which an
+  untrusted run can rewrite, can only make the measured diff larger: a
+  forged hint, or one naming a merge's other parent, falls through. A larger
+  diff than the operator's gate measured refuses the loan, and the gate runs.
+  Residual (threat model B2-T7): a rewritten ledger, or no record of the ref,
+  measures a push of several commits from as near as the first parent.
+
 - **Signing keys are encrypted to post-quantum recipients only (#272).**
   age 1.4 deprecates X25519: a key encrypted to a classic recipient falls
   with it, and the ciphertext is committed, so every clone keeps it.

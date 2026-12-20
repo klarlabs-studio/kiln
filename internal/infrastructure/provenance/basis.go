@@ -18,11 +18,12 @@ type Basis struct {
 	// the reviewed commit warden judges reuse declarations against
 	// (--trusted-anchor).
 	Anchor string
-	// PushBase is the commit's merge base with Anchor, read from verified
-	// objects (--push-base, tree key only): what warden measures the push
-	// diff from with kiln's --branch HEAD and honest refs. Empty when the
-	// commit shares no history with the branch: warden then measures from
-	// the empty tree, as the gate does.
+	// PushBase is what warden measures the push diff from (--push-base,
+	// tree key only), and so what the effective policy is resolved from
+	// (#276). It is always a commit below the pushed one on its verified
+	// first-parent line, so the diff holds at least the commit's own change:
+	// see pushBaseOf. Empty for a root commit: warden then measures from the
+	// empty tree, as the gate does.
 	PushBase string
 }
 
@@ -35,8 +36,9 @@ type WatchedRemote interface {
 }
 
 // basisFunc computes the Basis of a verify of sha against branch on remote,
-// with a push base when pushBase is set.
-type basisFunc func(ctx context.Context, repoDir, sha, remote, branch string, pushBase bool) (Basis, error)
+// with a push base when pushBase is set. since is the tip kiln last saw on
+// the ref the commit was pushed to, or "" (#276): a hint, see pushBaseOf.
+type basisFunc func(ctx context.Context, repoDir, sha, remote, branch string, pushBase bool, since string) (Basis, error)
 
 // watchedBasis is the Basis from the pinned remote and the clone's verified
 // objects (gitobj, #241).
@@ -49,7 +51,7 @@ type watchedBasis struct {
 // refuses: the gate runs.
 const maxAncestry = 50000
 
-func (w watchedBasis) of(ctx context.Context, repoDir, sha, remote, branch string, pushBase bool) (Basis, error) {
+func (w watchedBasis) of(ctx context.Context, repoDir, sha, remote, branch string, pushBase bool, since string) (Basis, error) {
 	if w.Remote == nil {
 		return Basis{}, errors.New("no remote is pinned to name the watched branch's tip")
 	}
@@ -81,10 +83,63 @@ func (w watchedBasis) of(ctx context.Context, repoDir, sha, remote, branch strin
 	if !pushBase {
 		return b, nil
 	}
-	if b.PushBase, err = mergeBase(ctx, store, sha, tip); err != nil {
+	if b.PushBase, err = pushBaseOf(ctx, store, sha, tip, since); err != nil {
 		return Basis{}, fmt.Errorf("the push base of %s against %s/%s (%s): %w", shortSHA(sha), remote, branch, shortSHA(tip), err)
 	}
 	return b, nil
+}
+
+// pushBaseOf is what the push of sha is measured from (#276): the forge's
+// "before" as nearly as kiln can know it, and never sha itself, whose diff
+// would be empty and resolve the lowest-risk policy.
+//
+// Every candidate must lie strictly below sha on sha's verified first-parent
+// line; the first that does is taken:
+//
+//  1. since, the tip kiln last saw on the ref: a push of one or several
+//     commits on top of it;
+//  2. sha's merge base with since: a force-push, measured from where the
+//     histories part;
+//  3. sha's merge base with the watched tip: a branch measured from where
+//     it forked, as the forge measures a pull request;
+//  4. sha's first parent, what a push of sha alone measures from. A root
+//     commit has none: "", the empty tree.
+//
+// since comes from kiln's ledger, which an untrusted run on the box's uid
+// can rewrite, so it is only a hint. The line is what bounds it: a hint that
+// is not a commit, lies above sha, or names a merge's other parent (which
+// would hide what the merge brought in) falls through, and whatever is
+// taken is the first parent or further down, so the diff always holds sha's
+// own change. A deeper base only measures more, and refuses more loans.
+func pushBaseOf(ctx context.Context, store gitobj.Store, sha, tip, since string) (string, error) {
+	line, err := store.FirstParents(ctx, sha, maxFirstParent)
+	if err != nil {
+		return "", err
+	}
+	if len(line) < 2 {
+		return "", nil
+	}
+	below := make(map[string]bool, len(line)-1)
+	for _, id := range line[1:] {
+		below[id] = true
+	}
+	if isFullSHA(since) {
+		if below[since] {
+			return since, nil
+		}
+		// A hint that cannot be read, or shares nothing, says nothing.
+		if mb, err := mergeBase(ctx, store, sha, since); err == nil && below[mb] {
+			return mb, nil
+		}
+	}
+	mb, err := mergeBase(ctx, store, sha, tip)
+	if err != nil {
+		return "", err
+	}
+	if below[mb] {
+		return mb, nil
+	}
+	return line[1], nil
 }
 
 // mergeBase is the one best common ancestor of sha and tip, from verified

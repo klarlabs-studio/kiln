@@ -122,7 +122,7 @@ func (e *Equivalent) Verify(ctx context.Context, repoDir, sha string, exclude []
 	if e.basis == nil {
 		return reprove("no remote is pinned to name the trusted anchor a merge-result proof is judged against")
 	}
-	b, err := e.basis(ctx, repoDir, sha, remote, branch, false)
+	b, err := e.basis(ctx, repoDir, sha, remote, branch, false, "")
 	if err != nil {
 		return reprove("cannot pin the verify to the watched branch: " + err.Error())
 	}
