@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -95,6 +96,13 @@ func (l jobLister) launchdJobs(ctx context.Context) ([]string, error) {
 	for _, label := range services(res.Stdout) {
 		svc, err := l.Runner.Run(ctx, execx.Cmd{Name: "launchctl", Args: []string{"print", domain + "/" + label}})
 		if err != nil {
+			// A job that exited since the listing (a transient agent such
+			// as Spotlight's mdworker) prints as "Bad request.", the same
+			// as one launchctl cannot read. Only a job the domain no longer
+			// lists is gone and skipped; any other stays an error (#291).
+			if gone, gerr := l.goneSince(ctx, domain, label); gerr == nil && gone {
+				continue
+			}
 			return nil, fmt.Errorf("cannot read launchd job %s/%s: %w", domain, label, err)
 		}
 		path := plistPath(svc.Stdout)
@@ -106,6 +114,15 @@ func (l jobLister) launchdJobs(ctx context.Context) ([]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// goneSince reports whether domain no longer lists label.
+func (l jobLister) goneSince(ctx context.Context, domain, label string) (bool, error) {
+	res, err := l.Runner.Run(ctx, execx.Cmd{Name: "launchctl", Args: []string{"print", domain}})
+	if err != nil {
+		return false, err
+	}
+	return !slices.Contains(services(res.Stdout), label), nil
 }
 
 // services are the labels of a `launchctl print <domain>` services block.
