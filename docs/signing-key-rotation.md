@@ -20,11 +20,14 @@ Every place that holds the repository's **public** key, or its fingerprint, and 
 | Verifier | Where | Holds | Owner of the change |
 |---|---|---|---|
 | RollOps per-watch admission key ([RollOps ADR-0013](https://github.com/klarlabs-studio/rollops/blob/main/docs/adr/0013-a-watch-can-trust-its-own-signing-key.md)) | `watch.json` `admissionKeyFile`, a file under `/etc/rollops/watch-keys` (mounted in `deploy/kubernetes/rollopsd-deployment.yaml`) | one public key per watch | RollOps PR, applied by RollOps |
-| RollOps default verification key | ConfigMap `rollopsd-cosign`, key `cosign.pub`, read as `ROLLOPS_COSIGN_KEY` | one public key | RollOps PR, applied by RollOps |
+| RollOps default verification key | ConfigMap `rollopsd-cosign`, key `cosign.pub`, read as `ROLLOPS_COSIGN_KEY` (`klarlabs-studio/rollops` `deploy/kubernetes/rollopsd-deployment.yaml`) | one public key | RollOps PR, applied by RollOps |
+| vorhut's copy of the RollOps verification key | `klarlabs-studio/vorhut` `deploy/manifests/rollopsd-deployment.yaml`: its own ConfigMap `rollopsd-cosign` (namespace `rollops-system`, key `cosign.pub`, mounted for `ROLLOPS_COSIGN_KEY=/etc/rollops/cosign/cosign.pub`) | one public key | vorhut PR, in step with the RollOps one. Re-applying this manifest with the old key puts the stale key back on the cluster |
 | The signer box's pin | `KILN_SIGNING_KEY_FINGERPRINT` in the box's unit (comma-separated list) | fingerprints kiln will sign with | `kiln box install` on the box |
 | The repository's own public key | `.kiln/signing/cosign.pub`, used by `kiln verify <image>@<digest> --key …` | one public key | the rotation PR |
 | kraftsport-coach (if its releases move to the kiln key; see [signing-migration](signing-migration.md#kraftsport-coach)) | `deploy/cosign-release.pub`, `scripts/verify-release.sh`, `scripts/verify-deployed.sh`, `.rollops/README.md` | its own release key | kraftsport-coach PR |
 | Docs that name a key | `docs/signing-migration.md`, `README.md` (`kiln verify --key`) | examples only, no real key | kiln |
+
+These hits were checked and are **not** verifiers of a kiln key: the `cosign verify-blob` and `--certificate-identity` uses in `klarlabs-studio/.github` (`scripts/nox-pin.sh`), bolt, briefkasten, coverctl, mnemos, vitra and warden are keyless, bound to a GitHub Actions workflow identity. rollops' `cosign.pub` and `ROLLOPS_COSIGN_KEY` hits outside the two manifests above are tests with fixture keys, docs and examples. nomi's `dev-keys/nomi-dev.key.pub` is a minisign key. Searches for `COSIGN_PUBLIC_KEY` and `cosign verify --key` found nothing.
 
 kiln's own tests pin **test-only** fixtures (`internal/infrastructure/sopsage/testdata`, fingerprints built in tests), never a real key, so nothing changes there. As of 2026-12-20, an org-wide code search found no committed `.kiln/signing/cosign.key.sops.json` or `cosign.pub` outside kiln's docs and tests, because the ADR 0012 migration is still gated. Re-run the search before each rotation:
 
@@ -32,6 +35,13 @@ kiln's own tests pin **test-only** fixtures (`internal/infrastructure/sopsage/te
 gh search code --owner klarlabs-studio --filename cosign.pub
 gh search code --owner klarlabs-studio --filename cosign.key.sops.json
 gh search code --owner klarlabs-studio admissionKeyFile
+gh search code --owner klarlabs-studio rollopsd-cosign
+gh search code --owner klarlabs-studio ROLLOPS_COSIGN_KEY
+gh search code --owner klarlabs-studio '"cosign.pub"'
+gh search code --owner klarlabs-studio COSIGN_PUBLIC_KEY
+gh search code --owner klarlabs-studio -- '--certificate-identity'
+gh search code --owner klarlabs-studio 'cosign verify'
+gh search code --owner klarlabs-studio --extension pub
 ```
 
 ## 1. A post-quantum identity per signer box
@@ -71,12 +81,15 @@ A verifier must accept the new key **before** anything is signed with it, and ke
 
 - [ ] **RollOps**: add the new public key next to the old one for this repository's watch, and in `rollopsd-cosign` if that is the verifier for these images. Until a watch can hold two keys (RollOps' R2 in the [signing-migration handoff](signing-migration.md#handoff-to-rollops)), it holds one: then the switch is one coordinated step (merge in step 4, swap the watch key, the box's next tick), and nothing tags in between.
 - [ ] **kraftsport-coach**, if its releases use this key: its verify scripts and `.rollops/README.md` name the new key, and `deploy/cosign-release.pub` keeps the old one for already-released versions.
-- [ ] **The box pin**, ahead of the switch: `KILN_SIGNING_KEY_FINGERPRINT=<new>,<old>`. kiln signs only with a pinned key, so listing both lets the box sign with whichever file it reads.
+- [ ] **vorhut's manifest**: its `rollopsd-cosign` ConfigMap carries the same key as RollOps', so it changes in the same step. Otherwise the next `kubectl apply` of vorhut's manifest puts the old key back.
+- The box pin changes at the switch (step 5), not here.
 
 ## 4. Merge the rotation PR
 
 - [ ] The repository's CI passes, including the required `nox` check (the shared workflow at `klarlabs-studio/.github` 042a430 or later recognises SOPS ciphertext).
 - [ ] Merged. The box's next tick fetches it.
+
+**Do step 5 straight after step 4, and push no tag in between.** The merged file is encrypted only to the new post-quantum identity, so a box still on its old identity can't open it: a tag before the switch fails to sign.
 
 ## 5. Switch each signer box to its post-quantum identity
 
@@ -84,10 +97,12 @@ A verifier must accept the new key **before** anything is signed with it, and ke
 cd ~/Developer/klarlabs/boxes/<box>
 env KILN_COSIGN_KEY=sops://.kiln/signing/cosign.key.sops.json \
   KILN_SIGNING_IDENTITY=keychain:<box>-pq \
-  KILN_SIGNING_KEY_FINGERPRINT=sha256:<new>,sha256:<old> \
+  KILN_SIGNING_KEY_FINGERPRINT=sha256:<new> \
   kiln box install            # plus the box's other carried settings, and --user for a box with its own user
 kiln doctor                   # the key at <watched branch> opens and is pinned; no X25519 warning
 ```
+
+The pin can name the new key alone: from here on the box can open only the new file, so it can sign with nothing else. The old key's overlap lives with the verifiers (step 3), not on the box.
 
 - [ ] `kiln doctor` shows no `encrypted to classic X25519 recipients` warning and confirms the new fingerprint.
 
@@ -100,8 +115,7 @@ kiln doctor                   # the key at <watched branch> opens and is pinned;
 
 When no artifact signed with the old key is still deployed or due to be (the owner sets the window):
 
-- [ ] RollOps drops the old public key from the watch and from `rollopsd-cosign`.
-- [ ] The box pin becomes the new fingerprint alone (`kiln box install` as in step 5).
+- [ ] RollOps drops the old public key from the watch and from `rollopsd-cosign`, and vorhut's manifest drops it from its copy of `rollopsd-cosign`.
 - [ ] kraftsport-coach (if affected) drops the old key from its verify scripts.
 - [ ] The old keychain identity is deleted on each box. This is owner-confirmed, because it deletes a credential:
       `/usr/bin/security delete-generic-password -s de.klarlabs.kiln.signing -a <box>`

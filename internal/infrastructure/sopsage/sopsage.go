@@ -392,17 +392,18 @@ func zero(b []byte) {
 	}
 }
 
-// PostQuantum reports whether recipient is an age recipient that is
-// post-quantum: a hybrid ML-KEM-768 + X25519 one (age1pq1…), or a plugin's
-// post-quantum one. A classic X25519 recipient is not: what is encrypted to
-// it now can be decrypted once X25519 falls (#272).
+// PostQuantum reports whether recipient is a hybrid ML-KEM-768 + X25519 age
+// recipient (age1pq1…), the only kind age 1.4's ParsePostQuantumRecipients
+// accepts. Every other recipient is not: a classic X25519 one, whose
+// ciphertext can be decrypted once X25519 falls (#272), and any plugin
+// recipient (age1<name>1…), which age refuses there whatever the plugin does.
 func PostQuantum(recipient string) bool {
 	rs, err := age.ParsePostQuantumRecipients(strings.NewReader(recipient))
 	return err == nil && len(rs) == 1
 }
 
 // ClassicRecipients returns the recipients of doc's age stanzas that are not
-// post-quantum. Any one of them is enough to harvest the data key, and with
+// post-quantum, as PostQuantum decides: a plugin recipient is among them. Any one of them is enough to harvest the data key, and with
 // it the value: a file encrypted to a post-quantum recipient and a classic
 // one is as exposed as a classic-only file. Recipients are public.
 func ClassicRecipients(doc []byte) ([]string, error) {
