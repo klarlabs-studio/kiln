@@ -47,14 +47,14 @@ func pinningKeys() map[string]pinning {
 			help:    excludeHelp,
 			verdict: reused,
 			verify: func(t *testing.T, fake *execx.Fake, note string) ports.ProvenanceResult {
-				return treeWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, runnerKey, nil, note)
+				return treeWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, runnerKey, nil, note, "origin", "main")
 			},
 		},
 		"equivalent": {
 			help:    equivalentHelp,
 			verdict: lent,
 			verify: func(t *testing.T, fake *execx.Fake, note string) ports.ProvenanceResult {
-				return equivalentWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, nil, note)
+				return equivalentWarden(fake, "KEY1").Verify(t.Context(), "/repo", mergeSHA, nil, note, "origin", "main")
 			},
 		},
 	}

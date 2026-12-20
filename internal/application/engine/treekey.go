@@ -62,9 +62,10 @@ func (e *Engine) treeKey(
 		log.Warn("tree-keyed proofs unavailable for this run; proving under the commit key", "err", err)
 		return exact, ""
 	}
+	remote, branch := watched(req.Pipeline)
 	lent, why := e.borrow(ctx, req, policy, lender{
 		verify: func(exclude []string, note string) ports.ProvenanceResult {
-			return e.TreeProofs.Verify(ctx, req.Dir, req.SHA, runner, exclude, note)
+			return e.TreeProofs.Verify(ctx, req.Dir, req.SHA, runner, exclude, note, remote, branch)
 		},
 		// warden compares the trees as the clone shows them; kiln compares
 		// them as the verified commit objects name them (#241).

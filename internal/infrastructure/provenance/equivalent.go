@@ -31,6 +31,10 @@ type Equivalent struct {
 	// Remote answers which commit the watched branch names now. Nil
 	// refuses every loan: the base parent cannot be placed.
 	Remote RemoteTip
+
+	// basis pins each verify to the watched branch's tip (#269):
+	// watchedBasis of Remote, when it can fetch.
+	basis basisFunc
 }
 
 // NewEquivalent builds the equivalence verifier.
@@ -38,7 +42,11 @@ func NewEquivalent(r execx.Runner, binary string, trustedKeys []string, remote R
 	if binary == "" {
 		binary = "warden"
 	}
-	return &Equivalent{Runner: r, Binary: binary, TrustedKeys: trustedKeys, Remote: remote}
+	e := &Equivalent{Runner: r, Binary: binary, TrustedKeys: trustedKeys, Remote: remote}
+	if w, ok := remote.(WatchedRemote); ok {
+		e.basis = watchedBasis{Runner: r, Remote: w}.of
+	}
+	return e
 }
 
 // errEquivalentUnsupported reports a warden older than warden#448, which
@@ -91,7 +99,7 @@ func flagUsage(usage, name string) string {
 //
 // note, when set, pins the note object the proof may be lent from, as for
 // the tree key (kiln#239).
-func (e *Equivalent) Verify(ctx context.Context, repoDir, sha string, exclude []string, note string) ports.ProvenanceResult {
+func (e *Equivalent) Verify(ctx context.Context, repoDir, sha string, exclude []string, note, remote, branch string) ports.ProvenanceResult {
 	switch {
 	case len(e.TrustedKeys) == 0:
 		return reprove("no KILN_TRUSTED_KEYS pinned: a merge-result proof is lent only when a pinned key signed it")
@@ -107,11 +115,22 @@ func (e *Equivalent) Verify(ctx context.Context, repoDir, sha string, exclude []
 	if err != nil {
 		return reprove(err.Error())
 	}
+	// Pinned to the watched branch's tip, never the clone's refs (#269).
+	if why := pinsHelp(help, "equivalent", e.Binary, false); why != "" {
+		return reprove(why)
+	}
+	if e.basis == nil {
+		return reprove("no remote is pinned to name the trusted anchor a merge-result proof is judged against")
+	}
+	b, err := e.basis(ctx, repoDir, sha, remote, branch, false)
+	if err != nil {
+		return reprove("cannot pin the verify to the watched branch: " + err.Error())
+	}
 	args := []string{
 		"verify", "--commit", sha,
 		"--proof-key", "equivalent",
 		"--key", strings.Join(e.TrustedKeys, ","),
-		"--json",
+		"--json", "--trusted-anchor", b.Anchor,
 	}
 	if len(exclude) > 0 {
 		args = append(args, "--exclude", strings.Join(exclude, ","))
@@ -134,7 +153,11 @@ func (e *Equivalent) Verify(ctx context.Context, repoDir, sha string, exclude []
 		}
 		return reprove("warden verify --proof-key equivalent gave no verdict kiln can read")
 	}
-	if why := v.equivalentRefusal(sha, note); why != "" || err != nil {
+	why := v.equivalentRefusal(sha, note)
+	if why == "" && err == nil {
+		why = v.basisMismatch(b, false)
+	}
+	if why != "" || err != nil {
 		if why == "" {
 			why = fmt.Sprintf("warden verify exited with %v", err)
 		}

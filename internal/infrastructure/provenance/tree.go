@@ -44,14 +44,22 @@ type Tree struct {
 	// warden's flags without asking again.
 	mu   sync.Mutex
 	help string
+
+	// basis pins each verify to the watched branch (#269): watchedBasis of
+	// the remote NewTree was given.
+	basis basisFunc
 }
 
 // NewTree builds the tree-keyed verifier.
-func NewTree(r execx.Runner, binary string, trustedKeys []string, id runnerid.Identity) *Tree {
+func NewTree(r execx.Runner, binary string, trustedKeys []string, id runnerid.Identity, remote WatchedRemote) *Tree {
 	if binary == "" {
 		binary = "warden"
 	}
-	return &Tree{Runner: r, Binary: binary, TrustedKeys: trustedKeys, Identity: id}
+	t := &Tree{Runner: r, Binary: binary, TrustedKeys: trustedKeys, Identity: id}
+	if remote != nil {
+		t.basis = watchedBasis{Runner: r, Remote: remote}.of
+	}
+	return t
 }
 
 // RunnerID is the runner identity of a gate under pipeline and policy, once
@@ -157,7 +165,11 @@ type treeVerdict struct {
 	ProvenNoteHashVerified bool     `json:"proven_note_hash_verified"`
 	Failures               []string `json:"failures"`
 	NotRechecked           []string `json:"not_rechecked"`
-	TreeRefusals           []struct {
+	// TrustedAnchor and PushBase are what warden judged reuse against and
+	// measured the push from, with their source (warden#465).
+	TrustedAnchor *refInput `json:"trusted_anchor"`
+	PushBase      *refInput `json:"push_base"`
+	TreeRefusals  []struct {
 		Commit  string   `json:"commit"`
 		Reasons []string `json:"reasons"`
 	} `json:"tree_refusals"`
@@ -178,7 +190,7 @@ type treeVerdict struct {
 // warden judges that object alone, read from the object store, and must name
 // it back as proven_note. It must be a full object id, and warden must take
 // --note-object; otherwise nothing is lent, and the gate runs in full.
-func (t *Tree) Verify(ctx context.Context, repoDir, sha, runner string, exclude []string, note string) ports.ProvenanceResult {
+func (t *Tree) Verify(ctx context.Context, repoDir, sha, runner string, exclude []string, note, remote, branch string) ports.ProvenanceResult {
 	switch {
 	case len(t.TrustedKeys) == 0:
 		return reprove("no KILN_TRUSTED_KEYS pinned: a tree-scoped proof is reused only when a pinned key signed it")
@@ -187,11 +199,26 @@ func (t *Tree) Verify(ctx context.Context, repoDir, sha, runner string, exclude 
 	case strings.TrimSpace(sha) == "":
 		return reprove("no commit to verify")
 	}
+	// Pinned to the watched branch, never the clone's refs (#269): a warden
+	// that cannot be is not asked.
+	if why := pinsHelp(t.usage(ctx), "tree", t.Binary, true); why != "" {
+		return reprove(why)
+	}
+	if t.basis == nil {
+		return reprove("no remote is pinned to name the trusted anchor a tree-scoped proof is judged against")
+	}
+	b, err := t.basis(ctx, repoDir, sha, remote, branch, true)
+	if err != nil {
+		return reprove("cannot pin the verify to the watched branch: " + err.Error())
+	}
 	args := []string{
 		"verify", "--commit", sha,
 		"--proof-key", "tree", "--branch", gateBranch, "--runner", runner,
 		"--key", strings.Join(t.TrustedKeys, ","),
-		"--json",
+		"--json", "--trusted-anchor", b.Anchor,
+	}
+	if b.PushBase != "" {
+		args = append(args, "--push-base", b.PushBase)
 	}
 	if len(exclude) > 0 {
 		for _, c := range exclude {
@@ -222,7 +249,11 @@ func (t *Tree) Verify(ctx context.Context, repoDir, sha, runner string, exclude 
 		}
 		return reprove("warden verify --proof-key tree gave no verdict kiln can read")
 	}
-	if why := v.refusal(sha, note); why != "" || err != nil {
+	why := v.refusal(sha, note)
+	if why == "" && err == nil {
+		why = v.basisMismatch(b, true)
+	}
+	if why != "" || err != nil {
 		if why == "" {
 			why = fmt.Sprintf("warden verify exited with %v", err)
 		}
