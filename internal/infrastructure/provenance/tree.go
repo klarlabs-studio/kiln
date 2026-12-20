@@ -190,7 +190,7 @@ type treeVerdict struct {
 // warden judges that object alone, read from the object store, and must name
 // it back as proven_note. It must be a full object id, and warden must take
 // --note-object; otherwise nothing is lent, and the gate runs in full.
-func (t *Tree) Verify(ctx context.Context, repoDir, sha, runner string, exclude []string, note, remote, branch string) ports.ProvenanceResult {
+func (t *Tree) Verify(ctx context.Context, repoDir, sha, runner string, exclude []string, note, remote, branch, since string) ports.ProvenanceResult {
 	switch {
 	case len(t.TrustedKeys) == 0:
 		return reprove("no KILN_TRUSTED_KEYS pinned: a tree-scoped proof is reused only when a pinned key signed it")
@@ -207,7 +207,7 @@ func (t *Tree) Verify(ctx context.Context, repoDir, sha, runner string, exclude 
 	if t.basis == nil {
 		return reprove("no remote is pinned to name the trusted anchor a tree-scoped proof is judged against")
 	}
-	b, err := t.basis(ctx, repoDir, sha, remote, branch, true)
+	b, err := t.basis(ctx, repoDir, sha, remote, branch, true, since)
 	if err != nil {
 		return reprove("cannot pin the verify to the watched branch: " + err.Error())
 	}
