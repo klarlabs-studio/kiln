@@ -86,7 +86,7 @@ func TestTheRootScriptRenamesOverQueueFilesWithoutFollowing(t *testing.T) {
 		script := testPlan(t, goos, operatorHome(t)).script()
 		for _, want := range []string{
 			"/bin/mv " + flag + " \"$tmp\" \"$p\"",
-			"for p in \"$SLOT_DIR/queue/.seq\" \"$SLOT_DIR/queue/.turn\" \"$SLOT_DIR/.salt\"; do",
+			"for e in \"$SLOT_DIR/queue/.seq:660\" \"$SLOT_DIR/queue/.turn:660\" \"$SLOT_DIR/.salt:640\"; do",
 			"is not root's regular file",
 			"/bin/dd if=/dev/urandom bs=32 count=1",
 		} {

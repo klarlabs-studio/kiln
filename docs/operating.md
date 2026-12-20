@@ -292,10 +292,13 @@ What the group can read there: a slot's holder says `pid`, a start time
 and `a box of uid N`; a place in the line says the same and the commit id it
 waits for. The place's name holds hashes of the repository and ref, keyed
 with a per-machine salt (`.salt`, root's, mode 0640, group `_kiln`) the
-install script makes from `/dev/urandom` and keeps across installs, so
-someone outside the group cannot confirm a repository name they guess. kiln
-refuses a shared line whose salt is missing, not root's, readable by every
-user, a link, or short. No repository path, command or pull request number is written
+install script makes afresh from `/dev/urandom` on every install, so a user
+outside the group cannot confirm a repository name they guess. Every member
+of `_kiln` reads the salt, so **the salt hides names from non-members only**:
+another box can still confirm a repository it guesses (#288). kiln refuses a
+shared line whose salt is missing, not root's, readable by every user, a
+link, hard-linked elsewhere, or short. A new salt renames every place, so
+reinstalling a box sweeps the line's reservations once. No repository path, command or pull request number is written
 in a shared slot directory. A box's own slot directory keeps the full
 holder record, which only that user can read.
 

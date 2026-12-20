@@ -448,11 +448,14 @@ All notable changes to kiln are documented here. The format follows
 
 - **Shared slots, hardened further (#288).** Place names in a shared line
   hash the repository and ref with a per-machine salt (root's, `_kiln`
-  group, 0640) instead of plain SHA-256, so a guessed repository name can no
-  longer be confirmed from them; kiln refuses a shared line whose salt it
-  cannot trust. The root script renames `.seq`, `.turn` and the salt into
-  place without following a link or landing inside a planted directory, and
-  checks what it made. The docs say what one box can still do to another
+  group, 0640, made afresh on every install) instead of plain SHA-256, so a
+  user outside the group can no longer confirm a guessed repository name
+  from them; every `_kiln` member reads the salt, so other boxes still can.
+  kiln refuses a shared line whose salt it cannot trust, a hard-linked one
+  included. The root script never changes what stands under `.seq`, `.turn`
+  or `.salt`: it makes each under a name only root holds and renames it over
+  the name without following a link or landing inside a planted directory,
+  then checks what it made. The docs say what one box can still do to another
   there: order and timing, never integrity.
 
 - **A trusted run no longer fails because another box was writing its git

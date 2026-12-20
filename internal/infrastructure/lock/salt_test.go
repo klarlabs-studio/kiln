@@ -124,3 +124,16 @@ func TestAPrivateLineNeedsNoSalt(t *testing.T) {
 		t.Errorf("Reserve in a private line: %v", err)
 	}
 }
+
+// A salt with a second link is refused, even root's: it may be a file of
+// root's a box hard-linked there, not the salt (review of #290).
+func TestASharedLineRefusesAHardLinkedSalt(t *testing.T) {
+	slots := shared(t)
+	if err := os.Link(filepath.Join(slots, saltFile), filepath.Join(t.TempDir(), "other")); err != nil {
+		t.Skipf("cannot hard-link here: %v", err)
+	}
+	q := NewQueue(QueueDirFor(slots))
+	if _, err := q.Reserve(t.Context(), pull("a", 1, "aaaa")); err == nil || !strings.Contains(err.Error(), "salt") {
+		t.Errorf("Reserve = %v, want a hard-linked salt refused", err)
+	}
+}
