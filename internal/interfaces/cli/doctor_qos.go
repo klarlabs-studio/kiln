@@ -1,12 +1,51 @@
 package cli
 
 import (
+	"bytes"
+	"encoding/xml"
 	"os"
-	"regexp"
+	"strings"
 )
 
-// plistProcessType is a launchd unit's ProcessType.
-var plistProcessType = regexp.MustCompile(`<key>ProcessType</key>\s*<string>([^<]*)</string>`)
+// plistTopString is the string value of key in a plist's top-level dict,
+// and whether it is there. Only the top level: a key of the same name in a
+// nested dict, such as an environment variable called ProcessType in
+// EnvironmentVariables, is not the unit's own (#299 review).
+func plistTopString(raw []byte, key string) (string, bool) {
+	dec := xml.NewDecoder(bytes.NewReader(raw))
+	depth := 0 // nesting of dict and array; the top-level dict is 1
+	wantValue := false
+	for {
+		tok, err := dec.Token()
+		if err != nil { // io.EOF included: the key is not there
+			return "", false
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			switch name := t.Name.Local; {
+			case wantValue:
+				// The element after the key is its value, whatever it is.
+				var v string
+				if name != "string" || dec.DecodeElement(&v, &t) != nil {
+					return "", false
+				}
+				return strings.TrimSpace(v), true
+			case name == "dict" || name == "array":
+				depth++
+			case depth == 1 && name == "key":
+				var k string
+				if dec.DecodeElement(&k, &t) != nil {
+					return "", false
+				}
+				wantValue = strings.TrimSpace(k) == key
+			}
+		case xml.EndElement:
+			if n := t.Name.Local; n == "dict" || n == "array" {
+				depth--
+			}
+		}
+	}
+}
 
 // checkBoxQoS names each macOS box whose unit runs its gates at Background
 // QoS (#212). launchd confines a Background job, and everything it starts,
@@ -32,8 +71,8 @@ func (r *doctorReport) checkBoxQoS(h boxHost) {
 			continue
 		}
 		kind := "Standard"
-		if m := plistProcessType.FindSubmatch(raw); m != nil {
-			kind = string(m[1])
+		if v, ok := plistTopString(raw, "ProcessType"); ok {
+			kind = v
 		}
 		if kind == "Background" {
 			r.warn("box %s: its unit runs gates at Background QoS, on efficiency cores with throttled I/O, so "+
