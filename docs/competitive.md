@@ -1,7 +1,10 @@
 # Competitive landscape
 
-*Verified 2026-08-18 against each project's own documentation and the GitHub
-API. Star counts move; the structural claims are what this document is for.*
+*A point-in-time snapshot, verified 2026-08-18 against each project's own
+documentation and the GitHub API, and not re-checked since: kiln and the
+projects compared here have all moved (#125). Read each row as what was true
+then; check a project's current documentation before relying on a row.
+Star counts move; the structural claims are what this document is for.*
 
 Kiln's README says what it is not — not an Actions clone, not a `runs-on`
 worker, not CD. This document says what it is up against, and where an honest
