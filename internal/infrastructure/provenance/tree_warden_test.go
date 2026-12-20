@@ -1,8 +1,10 @@
 package provenance
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -113,7 +115,16 @@ func TestTreeProofsWithARealWarden(t *testing.T) {
 	// (warden#443) can be asked; with any other, kiln does not send the
 	// flag and says so itself, and the search ends at the first candidate
 	// (kiln#260).
-	if tree.canExclude(t.Context()) {
+	//
+	// Which branch runs is warden's answer, not kiln's reading of its help:
+	// warden is asked directly whether it takes --exclude with the tree key
+	// (kiln#256). A kiln that misread a warden that can as one that cannot
+	// would otherwise pass here, its tree search silently gone.
+	takes := wardenTakesTreeExclude(t, bin, box.Dir, merged, head, runner, key)
+	if got := tree.canExclude(t.Context()); got != takes {
+		t.Fatalf("kiln reads %s as taking --exclude with the tree key: %v; warden itself: %v", bin, got, takes)
+	}
+	if takes {
 		box.Git("checkout", "-q", "feature")
 		box.Git("commit", "-q", "--allow-empty", "--no-verify", "-m", "same tree again")
 		again := box.Head()
@@ -230,3 +241,27 @@ func fingerprint(t *testing.T, bin string) string {
 
 // noIdentity is for calls that never derive one.
 var noIdentity = runnerid.Identity{}
+
+// wardenTakesTreeExclude asks warden itself, not its help, whether a
+// tree-keyed verify takes --exclude: a warden that does not refuses the
+// flag as a usage error (exit 2), naming it; one that does answers with a
+// verdict. Anything else fails the test.
+func wardenTakesTreeExclude(t *testing.T, bin, dir, commit, exclude, runner, key string) bool {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), bin, "verify", "--commit", commit, "--proof-key", "tree",
+		"--branch", gateBranch, "--runner", runner, "--key", key, "--json", "--exclude", exclude)
+	cmd.Dir = dir
+	var stdout, stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 2 && strings.Contains(stderr.String(), "exclude") {
+		t.Logf("%s refuses --exclude with the tree key: %s", bin, strings.TrimSpace(stderr.String()))
+		return false
+	}
+	var verdict map[string]any
+	if jerr := json.Unmarshal([]byte(stdout.String()), &verdict); jerr != nil {
+		t.Fatalf("%s verify --exclude: neither a usage refusal nor a verdict: %v\n%s\n%s", bin, err, stdout.String(), stderr.String())
+	}
+	return true
+}

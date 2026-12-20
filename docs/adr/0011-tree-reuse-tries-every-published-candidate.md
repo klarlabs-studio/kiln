@@ -48,9 +48,12 @@ is one verify that names one commit, and Kiln binds that one note as before.
    served by one gate run).
 
 4. **Support is detected, and the fallback is today's behaviour.** Kiln
-   passes `--exclude` only to a warden whose `verify -h` lists it, and only
-   full commit ids. A warden without it answers the second ask with a
-   refusal, so the first candidate decides and the gate runs, as before.
+   passes `--exclude` only to a warden whose `verify -h` scopes it to the
+   tree key ("with --proof-key tree…:", warden#443, kiln#260, kiln#256), and
+   only full commit ids. warden#448's `-exclude` serves the equivalent key
+   alone and refuses the tree key; kiln does not send it there. Without it,
+   kiln refuses the second ask itself, so the first candidate decides and the
+   gate runs, as before.
 
 ## Consequences
 

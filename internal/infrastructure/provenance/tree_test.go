@@ -295,6 +295,15 @@ func TestExcludeSupportIsReadPerProofKey(t *testing.T) {
 		{"  -exclude string\n    \twith --proof-key tree: commits not to lend", true, false},
 		{"  -exclude string\n    \twith --proof-key equivalent: commits not to lend", false, true},
 		{"  -exclude string\n    \twith --proof-key tree or equivalent: commits not to lend", true, true},
+		// warden's own words, verbatim: warden#443 (199eda8) scopes it to both
+		// keys, warden#448 (96d1276, before #443) to the equivalent key alone
+		// (kiln#256).
+		{"  -exclude string\n    \twith --proof-key tree or equivalent: comma-separated commits whose proofs not to lend, " +
+			"ruled out by the caller (kiln#216); the next candidate is tried. Each is resolved like --commit, read " +
+			"hash-verified, and must name a commit, or the verify fails. With --note-object the only candidate is the " +
+			"commit the pinned note attests: excluding it lends nothing, it never falls through to another note", true, true},
+		{"  -exclude string\n    \twith --proof-key equivalent: comma-separated commits whose proofs not to lend, " +
+			"ruled out by the caller; the next candidate is tried", false, true},
 		{"  -exclude string\n    \twith --proof-key equivalent or tree: commits not to lend", true, true},
 		{"  -exclude string\n    \twith --proof-key tree, equivalent: commits not to lend", true, true},
 		// A key named only in the description, not the scope, is not one.
