@@ -70,12 +70,18 @@ func runSigning(ctx context.Context, args []string, io IO) error {
 // the identity (review S-6). Tests point it at a stand-in.
 var securityBinary = signingkey.SecurityPath
 
+// keychainDeadline bounds each keychain lookup the signing commands and
+// doctor make; nil is the real clock at signingkey's timeout. Tests that
+// stand a script in for `security` set one that only the test can end: the
+// script's speed is the machine's, not a keychain's (#296).
+var keychainDeadline func(context.Context, time.Duration) (context.Context, context.CancelFunc)
+
 func keychainFor(box string) (*signingkey.Keychain, error) {
 	if _, err := signingkey.ParseIdentityRef("keychain:" + box); err != nil {
 		// Not the value: it may be the identity itself (review S-4).
 		return nil, wrapExit(ExitUsage, fmt.Errorf("kiln signing: --box: %w", err))
 	}
-	return &signingkey.Keychain{Runner: execx.NewSystem(), Account: box, Security: securityBinary}, nil
+	return &signingkey.Keychain{Runner: execx.NewSystem(), Account: box, Security: securityBinary, Deadline: keychainDeadline}, nil
 }
 
 func runSigningIdentity(ctx context.Context, args []string, io IO) error {

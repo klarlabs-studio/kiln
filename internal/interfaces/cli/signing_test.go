@@ -2,11 +2,13 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"filippo.io/age"
 
@@ -50,6 +52,14 @@ func withStubKeychain(t *testing.T) string {
 		t.Fatal(err)
 	}
 	setSecurityBinary(t, stub)
+	// A script is not a keychain behind a dialog: how long it takes to fork
+	// is the machine's load, which the production deadline must not judge.
+	// signingkey's own tests prove that deadline against a hung lookup.
+	old := keychainDeadline
+	keychainDeadline = func(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+		return context.WithCancel(ctx)
+	}
+	t.Cleanup(func() { keychainDeadline = old })
 	return dir
 }
 
@@ -82,6 +92,20 @@ func TestSigningNeverRunsASecurityFromPath(t *testing.T) {
 	}
 	if got := (&signingkey.Keychain{}).Security; got != "" {
 		t.Fatalf("a Keychain's default is %q; it should fall back to %s", got, signingkey.SecurityPath)
+	}
+}
+
+// The signing commands build their Keychain with keychainDeadline, so the
+// stand-in's deadline reaches them (#296). Without it, a slow fork of the
+// stand-in under load reads as a keychain blocked on a dialog.
+func TestTheStandInKeychainIsNotJudgedByTheProductionDeadline(t *testing.T) {
+	withStubKeychain(t)
+	k, err := keychainFor("armada")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k.Deadline == nil {
+		t.Fatal("the stand-in keychain runs under the real 5 s deadline, which a loaded machine can miss")
 	}
 }
 

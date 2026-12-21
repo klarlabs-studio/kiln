@@ -169,6 +169,10 @@ type Keychain struct {
 	Security string
 	// Timeout overrides keychainTimeout, for tests.
 	Timeout time.Duration
+	// Deadline bounds each lookup at the timeout; nil is context.WithTimeout.
+	// Tests pass one they expire by hand, so what they prove does not depend
+	// on how fast the machine is (#296).
+	Deadline func(context.Context, time.Duration) (context.Context, context.CancelFunc)
 }
 
 func (k *Keychain) security() string {
@@ -251,7 +255,11 @@ func (k *Keychain) run(ctx context.Context, out *bytes.Buffer, extra ...string) 
 	if timeout == 0 {
 		timeout = keychainTimeout
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	bound := k.Deadline
+	if bound == nil {
+		bound = context.WithTimeout
+	}
+	ctx, cancel := bound(ctx, timeout)
 	defer cancel()
 
 	args := append([]string{"find-generic-password", "-s", KeychainService, "-a", k.Account}, extra...)
