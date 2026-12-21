@@ -59,3 +59,15 @@ func TestAGateRejectionNamingNoHostFailureStaysTheCommits(t *testing.T) {
 		})
 	}
 }
+
+// wardenSaysInParts is wardenSays writing its output in separate writes.
+func wardenSaysInParts(parts ...string) *execx.Fake {
+	return fakeRepo().On("warden run pre-push", execx.Response{Fn: func(c execx.Cmd) (execx.Result, error) {
+		for _, p := range parts {
+			if c.Stderr != nil {
+				_, _ = io.WriteString(c.Stderr, p)
+			}
+		}
+		return execx.Result{ExitCode: 1}, &execx.ExitError{Cmd: c.String(), Code: 1}
+	}})
+}

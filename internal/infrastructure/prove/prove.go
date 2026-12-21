@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -105,6 +106,7 @@ func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, dir string
 	}
 
 	gateOut, gateTail := teeTail(req.Output)
+	gateStdout, gateStderr := &symptoms{}, &symptoms{}
 	if _, err := w.Runner.Run(ctx, execx.Cmd{
 		Name: w.WardenBin,
 		// --attest-only is not optional, and it is not a tuning knob.
@@ -125,8 +127,8 @@ func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, dir string
 		Args:    gateArgs(req),
 		Dir:     dir,
 		Env:     env,
-		Stdout:  gateOut,
-		Stderr:  gateOut,
+		Stdout:  io.MultiWriter(gateOut, gateStdout),
+		Stderr:  io.MultiWriter(gateOut, gateStderr),
 		Confine: confine,
 	}); err != nil {
 		if code, isExit := execx.ExitCode(err); isExit {
@@ -137,7 +139,7 @@ func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, dir string
 			}
 			verdict := wardenVerdict(code)
 			if errors.Is(verdict, ports.ErrGateFailed) {
-				return blameHost(fmt.Errorf("%w: %w", verdict, err), gateTail)
+				return markNoTimeout(blameHost(fmt.Errorf("%w: %w", verdict, err), gateTail), gateStdout, gateStderr)
 			}
 			return fmt.Errorf("%w: %w", verdict, err)
 		}
@@ -151,17 +153,20 @@ func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, dir string
 	// The scanner runs after the gate, not instead of it. Nox is a scanner
 	// Kiln may invoke, not a second CI system: if `.warden.yaml` already runs
 	// it as a step, this is redundant and `prove.nox: false` is the answer.
+	// Its output is read like the gate's (#304): a finding is the commit's
+	// under load, a scan whose advisory fetch timed out is not.
+	noxStdout, noxStderr := &symptoms{}, &symptoms{}
 	if _, err := w.Runner.Run(ctx, execx.Cmd{
 		Name:    w.NoxBin,
 		Args:    []string{"scan", "."},
 		Dir:     dir,
 		Env:     env,
-		Stdout:  req.Output,
-		Stderr:  req.Output,
+		Stdout:  io.MultiWriter(orDiscard(req.Output), noxStdout),
+		Stderr:  io.MultiWriter(orDiscard(req.Output), noxStderr),
 		Confine: w.confinement(req, dir),
 	}); err != nil {
 		if _, isExit := execx.ExitCode(err); isExit {
-			return fmt.Errorf("%w: nox scan reported findings: %w", ports.ErrGateFailed, err)
+			return markNoTimeout(fmt.Errorf("%w: nox scan reported findings: %w", ports.ErrGateFailed, err), noxStdout, noxStderr)
 		}
 		return fmt.Errorf("prove: nox scan: %w", err)
 	}

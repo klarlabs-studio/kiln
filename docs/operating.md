@@ -1332,6 +1332,21 @@ Only a gate *rejection* changes. A pass under load is still a pass: load makes
 a sound change miss a deadline, not an unsound one pass. A gate that could not
 run, or timed out, keeps its own cause.
 
+And only a rejection the load could have caused (#304). Kiln reads the gate's
+whole output as it runs, and nox's when `prove.nox` is on, each of stdout and
+stderr line by line. If no line shows a wall-clock symptom (a timeout or
+deadline, a process killed or signalled, a worker that stopped answering,
+memory or file handles run out, a connection refused or reset, or Node's
+`ETIMEDOUT`, `ECONNRESET`, `ECONNREFUSED`, `ESOCKETTIMEDOUT`, `EAI_AGAIN` or
+"socket hang up"), the failure is the commit's even under load: a lint
+finding, a dependency conflict or a nox finding fails the same way on a quiet
+machine. Its `Kiln / Prove` check is an ordinary failure
+that names the load it ran under. Before this, vorhut #410 failed npm's
+`ERESOLVE` 61 times over 3.6 days, each run thrown away as inconclusive. A test
+that fails an assertion only because it ran slowly, without printing a timeout,
+is reported red too: re-prove it with `kiln run --ref <ref>` once the machine
+is quieter.
+
 Kiln also records the load when the gate started and the gate's own share of
 the CPU, and `kiln status` shows them. Load from other work, whether there at
 the start or arriving later, is retried however often it happens.

@@ -160,6 +160,15 @@ func (e *Engine) attributeLoad(err error, l loadReading) (*run.Load, error) {
 	if !errors.Is(err, ports.ErrGateFailed) || errors.Is(err, ErrPhaseTimeout) {
 		return nil, err
 	}
+	// The prover read the gate's whole output and found no timeout, kill or
+	// lost worker in it (#304): a lint finding, a dependency conflict. Load
+	// does not cause that, so the failure stays the commit's, and says the
+	// load it ran under.
+	if errors.Is(err, ports.ErrNoTimeoutSeen) {
+		return nil, fmt.Errorf("%w (it failed with the load at %.1f per core, at or above %.1f, "+
+			"but its output shows no timeout, kill or lost worker, so the load did not decide it)",
+			err, l.peak, e.OversubscribedAt)
+	}
 	reading := &run.Load{
 		Start: l.start, Peak: l.peak,
 		GateDriven: l.startSeen && l.start < e.OversubscribedAt && l.shareSeen && l.share >= SelfLoadShare,
