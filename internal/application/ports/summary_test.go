@@ -138,7 +138,10 @@ func TestProveSummarySaysTheHostFailedNotTheCommit(t *testing.T) {
 	if title != "gate inconclusive: the build host failed" {
 		t.Errorf("title = %q", title)
 	}
-	if !strings.Contains(summary, "the container runtime's disk was read-only") || !strings.Contains(summary, "retries") {
+	// The cause in the error block, not only in the recovery text, which
+	// lists every cause a host failure can have.
+	if !strings.Contains(summary, "```\n"+ErrHostFailed.Error()+": the container runtime's disk was read-only\n```") ||
+		!strings.Contains(summary, "retries") {
 		t.Errorf("summary does not name the cause and the retry:\n%s", summary)
 	}
 	if strings.Contains(summary, "SECRET") {
