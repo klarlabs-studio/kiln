@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -105,6 +106,8 @@ func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, dir string
 	}
 
 	gateOut, gateTail := teeTail(req.Output)
+	gateSymptoms := &symptoms{}
+	gateOut = io.MultiWriter(gateOut, gateSymptoms)
 	if _, err := w.Runner.Run(ctx, execx.Cmd{
 		Name: w.WardenBin,
 		// --attest-only is not optional, and it is not a tuning knob.
@@ -137,7 +140,7 @@ func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, dir string
 			}
 			verdict := wardenVerdict(code)
 			if errors.Is(verdict, ports.ErrGateFailed) {
-				return blameHost(fmt.Errorf("%w: %w", verdict, err), gateTail)
+				return markNoTimeout(blameHost(fmt.Errorf("%w: %w", verdict, err), gateTail), gateSymptoms)
 			}
 			return fmt.Errorf("%w: %w", verdict, err)
 		}

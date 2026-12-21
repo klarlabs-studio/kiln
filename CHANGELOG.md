@@ -8,6 +8,16 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **A gate failure under load with no timeout in its output is the commit's,
+  not inconclusive (#304).** Kiln marked every gate rejection on an
+  oversubscribed machine inconclusive and retried it, so a commit with a real
+  lint finding or dependency conflict was re-proved for days and never turned
+  conclusively red. 61% of the inconclusive runs on one busy machine showed no
+  wall-clock symptom at all. Kiln now reads the gate's whole output: a rejection
+  under load stays inconclusive only when a line shows a timeout, deadline,
+  kill, signal, lost worker, memory or file-handle exhaustion, or a refused
+  connection.
+
 - **A gate the build host failed under is inconclusive, not the commit's
   failure (#298).** When the gate's output shows the disk full, the
   container runtime's disk read-only, or the docker daemon unreachable, the

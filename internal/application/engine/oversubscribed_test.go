@@ -338,3 +338,50 @@ func TestANewCommitStartsTheCountAgain(t *testing.T) {
 		t.Errorf("Decide for the new commit = %v, want Build", verdict)
 	}
 }
+
+// noTimeout is a gate rejection the prover read and found no wall-clock
+// symptom in.
+type noTimeout struct{ err error }
+
+func (n noTimeout) Error() string   { return n.err.Error() }
+func (n noTimeout) Unwrap() []error { return []error{ports.ErrNoTimeoutSeen, n.err} }
+
+// vorhut #410 failed npm's ERESOLVE at load 5.9 per core, 61 times, each
+// thrown away as inconclusive (#304). A rejection whose output shows no
+// timeout is the commit's even under load: the run says the load it saw and
+// settles against the commit.
+func TestARejectionUnderLoadWithNoTimeoutIsTheCommits(t *testing.T) {
+	load := &fakeLoad{perCore: 5.9}
+	h := loadHarness(t, load)
+	h.proveErr = noTimeout{fmt.Errorf("%w: warden run pre-push --attest-only: exit 1", ports.ErrGateFailed)}
+
+	got, err := h.engine.Execute(t.Context(), req(t, isolation.EventPullRequest, false, "refs/pull/410/head"))
+
+	if errors.Is(err, ports.ErrOversubscribed) || !errors.Is(err, ports.ErrGateFailed) {
+		t.Fatalf("err = %v, want the gate's failure, not ErrOversubscribed", err)
+	}
+	if got.Cause != run.CauseCommit {
+		t.Errorf("Cause = %q, want %q", got.Cause, run.CauseCommit)
+	}
+	if !strings.Contains(err.Error(), "5.9") || !strings.Contains(err.Error(), "no timeout") {
+		t.Errorf("err should say it ran under load and showed no timeout: %v", err)
+	}
+	if title := proveTitle(h); strings.Contains(title, "inconclusive") {
+		t.Errorf("prove check title = %q, want a plain failure", title)
+	}
+	if verdict, _ := Decide(h.store, got.SHA, got.Ref, time.Now(), got.Inputs); verdict != Settled {
+		t.Errorf("Decide = %v, want Settled: the commit's failure waits for a change", verdict)
+	}
+}
+
+// The same mark on a quiet machine changes nothing: it was the commit's.
+func TestTheMarkOnAQuietMachineChangesNothing(t *testing.T) {
+	h := loadHarness(t, &fakeLoad{perCore: 1})
+	h.proveErr = noTimeout{ports.ErrGateFailed}
+
+	got, err := h.engine.Execute(t.Context(), req(t, isolation.EventPush, false, "refs/heads/main"))
+
+	if !errors.Is(err, ports.ErrGateFailed) || got.Cause != run.CauseCommit || strings.Contains(err.Error(), "per core") {
+		t.Fatalf("err = %v, Cause = %q; want the plain failure", err, got.Cause)
+	}
+}
