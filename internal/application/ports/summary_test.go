@@ -116,3 +116,44 @@ func TestTaskSummaryStillCallsAFailureAFailure(t *testing.T) {
 		t.Errorf("conclusion = %v, want failure", conclusion)
 	}
 }
+
+// A gate the host failed under is red, as every commit that has not passed
+// is, but it says the host failed, not the commit (#298).
+// causedHost is a host failure that names its cause, wrapping output that
+// must not reach the check.
+type causedHost struct{ cause string }
+
+func (c causedHost) Error() string {
+	return ErrHostFailed.Error() + " (" + c.cause + "): push https://bot:SECRET@registry: read-only file system"
+}
+func (c causedHost) Unwrap() []error   { return []error{ErrHostFailed, ErrGateFailed} }
+func (c causedHost) HostCause() string { return c.cause }
+
+func TestProveSummarySaysTheHostFailedNotTheCommit(t *testing.T) {
+	conclusion, title, summary := ProveSummary(false, "", causedHost{"the container runtime's disk was read-only"})
+
+	if conclusion != ConclusionFailure {
+		t.Errorf("conclusion = %q, want failure: an ungated commit must not read green", conclusion)
+	}
+	if title != "gate inconclusive: the build host failed" {
+		t.Errorf("title = %q", title)
+	}
+	// The cause in the error block, not only in the recovery text, which
+	// lists every cause a host failure can have.
+	if !strings.Contains(summary, "```\n"+ErrHostFailed.Error()+": the container runtime's disk was read-only\n```") ||
+		!strings.Contains(summary, "retries") {
+		t.Errorf("summary does not name the cause and the retry:\n%s", summary)
+	}
+	if strings.Contains(summary, "SECRET") {
+		t.Errorf("summary carries the error's text, not only its cause:\n%s", summary)
+	}
+}
+
+// A host failure that names no cause shows none, and nothing of its text.
+func TestProveSummaryOfAHostFailureWithNoCauseShowsNoOutput(t *testing.T) {
+	err := fmt.Errorf("%w: push https://bot:SECRET@registry: read-only file system", ErrHostFailed)
+	_, _, summary := ProveSummary(false, "", err)
+	if strings.Contains(summary, "SECRET") || !strings.Contains(summary, ErrHostFailed.Error()) {
+		t.Errorf("summary:\n%s", summary)
+	}
+}

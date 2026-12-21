@@ -104,6 +104,7 @@ func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, dir string
 		}
 	}
 
+	gateOut, gateTail := teeTail(req.Output)
 	if _, err := w.Runner.Run(ctx, execx.Cmd{
 		Name: w.WardenBin,
 		// --attest-only is not optional, and it is not a tuning knob.
@@ -124,8 +125,8 @@ func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, dir string
 		Args:    gateArgs(req),
 		Dir:     dir,
 		Env:     env,
-		Stdout:  req.Output,
-		Stderr:  req.Output,
+		Stdout:  gateOut,
+		Stderr:  gateOut,
 		Confine: confine,
 	}); err != nil {
 		if code, isExit := execx.ExitCode(err); isExit {
@@ -134,7 +135,11 @@ func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, dir string
 					"needs are installed by prove.setup in .kiln.yaml, e.g. `setup: npm ci`)",
 					ports.ErrToolMissing, err)
 			}
-			return fmt.Errorf("%w: %w", wardenVerdict(code), err)
+			verdict := wardenVerdict(code)
+			if errors.Is(verdict, ports.ErrGateFailed) {
+				return blameHost(fmt.Errorf("%w: %w", verdict, err), gateTail)
+			}
+			return fmt.Errorf("%w: %w", verdict, err)
 		}
 		return fmt.Errorf("prove: %w", err)
 	}

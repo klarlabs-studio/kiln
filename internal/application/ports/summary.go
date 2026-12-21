@@ -74,6 +74,13 @@ const unpublishedRecovery = "The change passed the gate. Its warden note was wri
 	"hold different notes for the same commit. Reconcile refs/notes/warden in the box's clone " +
 	"(see docs/operating.md, \"Provenance not published\"); the next retry completes."
 
+// hostFailedRecovery is what a reader of a check the host failed needs.
+const hostFailedRecovery = "The gate failed because the build machine did: its disk was full, the container " +
+	"runtime's disk was read-only, or the docker daemon could not be reached. Nothing was learnt about this " +
+	"commit. Kiln retries it on the box's usual backoff (15 minutes, doubling to hourly), not after a day, " +
+	"and the check turns green once the gate passes. If it keeps coming back, fix the machine: free disk, " +
+	"restart Docker. See docs/operating.md, \"Inconclusive: the build host failed\"."
+
 // oversubscribedRecovery is what a reader of an inconclusive check needs to
 // know: that nothing is required of the author, and when it resolves itself.
 const oversubscribedRecovery = "The gate failed while the build machine was running more work than it has " +
@@ -127,6 +134,18 @@ func ProveSummary(skipped bool, reason string, err error) (Conclusion, string, s
 		// ran, but on a machine too busy for its result to mean anything.
 		return ConclusionFailure, "gate inconclusive: the machine was oversubscribed",
 			"```\n" + strings.TrimSpace(err.Error()) + "\n```\n\n" + oversubscribedRecovery
+	case errors.Is(err, ErrHostFailed):
+		// Red for the same reason (#298): the gate ran, and the machine
+		// under it failed, so the result says nothing about the change.
+		// The cause, not err.Error(): the error wraps the gate's exit, whose
+		// text ends in what the gate printed.
+		said := ErrHostFailed.Error()
+		var hf HostFailure
+		if errors.As(err, &hf) {
+			said += ": " + hf.HostCause()
+		}
+		return ConclusionFailure, "gate inconclusive: the build host failed",
+			"```\n" + said + "\n```\n\n" + hostFailedRecovery
 	case errors.Is(err, ErrToolMissing), errors.Is(err, ErrGateUnavailable):
 		// Still a failure conclusion, and deliberately: a commit whose gate
 		// never ran has not been gated, and ConclusionNeutral posts as a

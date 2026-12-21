@@ -8,6 +8,17 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **A gate the build host failed under is inconclusive, not the commit's
+  failure (#298).** When the gate's output shows the disk full, the
+  container runtime's disk read-only, or the docker daemon unreachable, the
+  run is recorded as the machine's failure: `Kiln / Prove` stays red but
+  says "gate inconclusive: the build host failed", and the commit is retried
+  on the box's backoff (15 minutes, doubling to hourly) rather than after
+  24 hours. A read-only path a test hits on its own stays the commit's. The
+  check and the ledger name a fixed cause, never the gate's output line. A
+  commit that keeps failing for the box's reasons (6 times in a row under the
+  same inputs) falls back from the hourly to the daily retry.
+
 - **Box gates run at the default QoS on macOS (#212).** The launchd units
   `kiln box install` writes asked for `ProcessType` `Background`, which
   confines the box and its gates to efficiency cores with throttled I/O and

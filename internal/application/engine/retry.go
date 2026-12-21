@@ -40,7 +40,21 @@ const (
 	// and rechecks daily like Settled in case the load was misread. The
 	// owner can still run it by hand.
 	Stopped
+	// Exhausted means the commit failed EnvironmentRetryLimit times in a row
+	// for the box's reasons under these inputs: a host that stays broken, a
+	// machine that stays loaded, a tool still missing. The watch loop falls
+	// back from the hourly backoff to the daily retry, like Settled, until
+	// the commit or its inputs change (#303 review).
+	Exhausted
 )
+
+// EnvironmentRetryLimit is how many failures in a row for the box's reasons,
+// of one commit under the same inputs, the hourly backoff allows before the
+// commit falls back to the daily retry: 15 and 30 minutes, then hourly, about
+// four hours in all. What the box fixes in that time (a disk freed, Docker
+// restarted) is retried soon; what it does not is not re-run every hour for
+// as long as the commit stays open.
+const EnvironmentRetryLimit = 6
 
 // SelfOversubscribedLimit is how many inconclusive runs in a row of one
 // commit, under the same inputs, whose load the gate drove itself, stop the
@@ -117,6 +131,13 @@ func decideRetry(s ports.Ledger, sha, ref string, now time.Time, inputs string, 
 	if gateDrivenStreak(s, sha, ref, inputs, "") >= SelfOversubscribedLimit {
 		if due := last.Add(SettledRetry); now.Before(due) {
 			return Stopped, due.Sub(now)
+		}
+		return Build, 0
+	}
+
+	if environmentStreak(runsOf(s), sha, ref, inputs) >= EnvironmentRetryLimit {
+		if due := last.Add(SettledRetry); now.Before(due) {
+			return Exhausted, due.Sub(now)
 		}
 		return Build, 0
 	}
@@ -242,6 +263,27 @@ func gateDrivenStreak(s ports.Ledger, sha, ref, inputs, skip string) int {
 }
 
 func streakIn(runs []*run.Run, sha, ref, inputs, skip string) int {
+	return countStreak(runs, sha, ref, inputs, skip, func(r *run.Run) bool { return r.Load != nil && r.Load.GateDriven })
+}
+
+// environmentStreak counts the latest runs in a row of sha on ref that failed
+// for the box's reasons under inputs.
+func environmentStreak(runs []*run.Run, sha, ref, inputs string) int {
+	return countStreak(runs, sha, ref, inputs, "", func(r *run.Run) bool { return r.Cause == run.CauseEnvironment })
+}
+
+// runsOf is the ledger's runs, or none when it cannot be read.
+func runsOf(s ports.Ledger) []*run.Run {
+	runs, err := s.List()
+	if err != nil {
+		return nil
+	}
+	return runs
+}
+
+// countStreak counts the latest terminal runs in a row of sha on ref that
+// failed under inputs and match counts.
+func countStreak(runs []*run.Run, sha, ref, inputs, skip string, counts func(*run.Run) bool) int {
 	var mine []*run.Run
 	for _, r := range runs {
 		if r != nil && r.SHA == sha && r.Ref == ref && r.ID != skip && r.Phase.Terminal() {
@@ -251,7 +293,7 @@ func streakIn(runs []*run.Run, sha, ref, inputs, skip string) int {
 	slices.SortStableFunc(mine, func(a, b *run.Run) int { return finished(b).Compare(finished(a)) })
 	n := 0
 	for _, r := range mine {
-		if r.Phase != run.PhaseFailed || r.Load == nil || !r.Load.GateDriven || r.Inputs != inputs {
+		if r.Phase != run.PhaseFailed || !counts(r) || r.Inputs != inputs {
 			break
 		}
 		n++
@@ -318,6 +360,7 @@ func causeOf(err error) run.Cause {
 		return run.CauseProvenance
 	case errors.Is(err, ErrPhaseTimeout),
 		errors.Is(err, ports.ErrOversubscribed),
+		errors.Is(err, ports.ErrHostFailed),
 		errors.Is(err, ports.ErrToolMissing),
 		errors.Is(err, ports.ErrGateUnavailable):
 		return run.CauseEnvironment

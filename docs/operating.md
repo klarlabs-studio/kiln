@@ -1342,6 +1342,46 @@ lower its parallelism. Raising `KILN_OVERSUBSCRIBED_LOAD` hides the problem
 without fixing it, and `0` turns the check off. If that something is the gate
 itself, see the next section.
 
+## Inconclusive: the build host failed
+
+**`Kiln / Prove` fails with "gate inconclusive: the build host failed"**: the
+gate ran and failed because the machine under it did (#298). Kiln reads the
+end of the gate's output for three causes a commit's own code does not make:
+
+- `no space left on device`: the disk is full;
+- `read-only file system` reported by the container runtime (a line naming
+  the docker daemon, containerd or docker): Docker Desktop's VM disk went
+  read-only, usually after the host disk filled;
+- `Cannot connect to the Docker daemon`: Docker is not running.
+
+A read-only path a test hit on its own, in its sandbox or a fixture, is not
+one of these, and stays the commit's failure.
+
+The check stays red: the commit has not passed a gate. But the run counts as
+the machine's failure, so the commit is retried on the box's usual backoff
+(15 minutes, doubling to hourly) instead of waiting a day as a commit that
+failed on its merits. Fix the machine (free disk, restart Docker) and the
+next retry goes green. A tick already refuses to start on a box with less
+than `KILN_MIN_FREE_GB` free (*Disk*); this covers what fills or breaks
+during a gate, and Docker's own disk, which the host's free space does not
+show.
+
+A commit could print one of these lines itself. It gains only the shorter
+backoff: the check stays red until its gate passes.
+
+The hourly retry is bounded by count. After 6 failures in a row for the box's
+reasons (`EnvironmentRetryLimit`: a host failure, an oversubscribed machine,
+a missing tool), of one commit under the same kiln, tools and pipeline, the
+commit falls back to the daily retry, and the tick says "failed 6 times in a
+row for the box's reasons; retrying daily". A new commit, a change to kiln or
+its tools, or `kiln run --ref <ref>` gates it sooner.
+
+The check and the run ledger name the cause ("the disk was full", "the
+container runtime's disk was read-only", "the docker daemon could not be
+reached"), never the line of the gate's output that showed it: output can
+carry a secret, such as a registry URL with its token (#56). The line is in
+the run's log.
+
 ## Inconclusive: the gate oversubscribes the machine by itself
 
 **`Kiln / Prove` fails with "gate inconclusive: the gate oversubscribes the
