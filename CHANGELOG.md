@@ -19,6 +19,14 @@ All notable changes to kiln are documented here. The format follows
   commit that keeps failing for the box's reasons (6 times in a row under the
   same inputs) falls back from the hourly to the daily retry.
 
+- **Box gates run at the default QoS on macOS (#212).** The launchd units
+  `kiln box install` writes asked for `ProcessType` `Background`, which
+  confines the box and its gates to efficiency cores with throttled I/O and
+  coalesced timers; time-bounded tests in a gate (netrun's 5 s git bound)
+  failed below the oversubscription mark and counted as real failures. Units
+  now ask for `Standard`. **Boxes installed before keep `Background` until
+  installed again**; `kiln doctor` names them.
+
 - **Doctor and box install probe warden's own notes push (#204).** Where a
   commit's `.warden.yaml` sets `status.enabled`, warden pushes the note
   itself with the operator's credentials, and kiln never pushes for it; but
