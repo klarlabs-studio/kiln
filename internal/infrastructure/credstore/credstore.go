@@ -80,6 +80,10 @@ type Store struct {
 	// Installed reports a keychain tool present at its fixed path. Nil
 	// checks the file system; tests set it.
 	Installed func(path string) bool
+	// deadline bounds the keychain read; nil is context.WithTimeout. Tests
+	// expire it by hand, so what they prove does not depend on how fast the
+	// machine is (#309).
+	deadline func(context.Context, time.Duration) (context.Context, context.CancelFunc)
 }
 
 // New builds a store.
@@ -258,7 +262,11 @@ func trustedFor(exe string) []string {
 const keychainReadTimeout = 5 * time.Second
 
 func (s *Store) keychainGet(ctx context.Context) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, keychainReadTimeout)
+	bound := s.deadline
+	if bound == nil {
+		bound = context.WithTimeout
+	}
+	ctx, cancel := bound(ctx, keychainReadTimeout)
 	defer cancel()
 
 	res, err := s.Runner.Run(ctx, execx.Cmd{

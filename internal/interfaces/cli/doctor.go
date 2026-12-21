@@ -494,7 +494,7 @@ func (r *doctorReport) checkRepositoryKey(ctx context.Context, deps *boot.Deps) 
 	// its public half compared with the pin, and zeroed.
 	src := &signingkey.Source{
 		Runner: deps.Runner, Path: path,
-		Identity:     &signingkey.Keychain{Runner: deps.Runner, Account: account, Security: securityBinary},
+		Identity:     &signingkey.Keychain{Runner: deps.Runner, Account: account, Security: securityBinary, Deadline: keychainDeadline},
 		Fingerprints: fps,
 		// A file encrypted to a classic recipient opens, and is named (#272).
 		Warn: r.warn,

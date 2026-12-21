@@ -8,6 +8,21 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **The keychain timeout tests no longer depend on how fast the machine is
+  (#309, #296).** Two tests failed the pre-push gate under load with nothing
+  wrong in the code. One timed a hung keychain read against its 5 s deadline
+  and allowed 2 s of slack; at a load of about 22 the timer fired 10 s late.
+  The other ran a shell-script stand-in for `security` under the production
+  5 s deadline, which a slow fork missed. The keychain lookups in credstore
+  and signingkey now take their deadline from a seam that is
+  `context.WithTimeout` at the same 5 s in production. The tests end it by
+  hand once the stand-in is waiting, and a stand-in reached without that
+  deadline fails at once, so a lookup that is no longer bounded fails the
+  test in milliseconds instead of hanging it. Separate tests read the
+  default deadline off the context: the real clock, 5 s after the call. The
+  CLI's stand-in runs under a deadline only the test ends. No production
+  timeout changed.
+
 - **A gate failure under load with no timeout in its output is the commit's,
   not inconclusive (#304).** Kiln marked every gate rejection on an
   oversubscribed machine inconclusive and retried it, so a commit with a real
