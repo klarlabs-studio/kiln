@@ -338,7 +338,7 @@ Every ranked risk above and every #66 split is fixed. What is not:
 | **B5-S3**: key rotation or private Rekor breaks admission | Open on the RollOps side (ADR 0002 finding 1). |
 | **#272**: the signing key is age-encrypted to classic X25519 recipients | The code moved to post-quantum recipients (#277); the key's rotation is pending with the owner. |
 | **#288**: repository names in the shared build line | Salted (#290), which hides them from users outside `_kiln` only: every box user reads the salt, so one box can confirm a repository it guesses for another's place. Open question. |
-| **#204**: warden pushes notes with the operator's credentials | Open; `kiln box install` and doctor do not probe it yet. |
+| **#204**: warden pushes notes with the operator's credentials | Install warns and doctor probes (#301); warden still pushes notes with the operator credentials where `status.enabled` is set, by design until warden can use a box credential. |
 | **#195**: trust-scoped dependency and build caches beyond Go | Open; design. |
 | **#282**: the tree key's push base (B2-T7) | The open part of B2-T7's residual: the forge's push history is read only to its first 100 activity entries, so a push older than that falls back to a broader first-parent base, and that fallback is logged only at Debug. Open; minor. |
 | **B2-D2**: the shared build slots between boxes (ADR 0017 change 2) | **Accepted residual**, see its row: a box can delay or deny another box's builds by holding slots, squatting a slot or place name, or forging its own places and `due` dates; order and timing only, never integrity. The #288 salt hides repository names from non-members of `_kiln` only. |
