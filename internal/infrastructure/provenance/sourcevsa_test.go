@@ -79,7 +79,9 @@ func (w *wardenSummarising) Run(ctx context.Context, c execx.Cmd) (execx.Result,
 		w.attestArgs = c.Args
 		w.config = readConfig()
 		if w.attestFails {
-			return execx.Result{Stderr: "ssh signing: incorrect passphrase supplied to decrypt private key"}, &execx.ExitError{Code: 1}
+			// As execx reports it: the output in the result and in the error.
+			said := "ssh signing: incorrect passphrase supplied to decrypt private key"
+			return execx.Result{Stderr: said}, &execx.ExitError{Cmd: c.String(), Code: 1, Stderr: said, Combined: said}
 		}
 		if w.attestPrints != nil {
 			return execx.Result{Stdout: *w.attestPrints}, nil

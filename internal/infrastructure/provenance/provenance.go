@@ -23,6 +23,7 @@ import (
 	"strings"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
+	"go.klarlabs.de/kiln/internal/domain/run"
 
 	"go.klarlabs.de/kiln/internal/domain/isolation"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
@@ -120,7 +121,7 @@ func (w *Warden) VerifyNote(ctx context.Context, repoDir, sha, note string, poli
 		defer func() { _ = os.RemoveAll(scratch) }()
 	}
 	if err != nil {
-		return ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: "could not stage note " + note + " to verify: " + err.Error()}
+		return ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: "could not stage note " + note + " to verify: " + run.WithoutOutput(err)}
 	}
 	verdict := w.verifyIn(ctx, scratch, sha)
 	if verdict.Skip() {
@@ -209,18 +210,20 @@ func (w *Warden) verifyIn(ctx context.Context, repoDir, sha string) ports.Proven
 		return ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: fmt.Sprintf("%s not on PATH: cannot check provenance", w.Binary)}
 	}
 	if code, ok := execx.ExitCode(err); ok {
-		return ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: fmt.Sprintf("warden verify exited %d: %s", code, verdictHint(res, code))}
+		// Warden's words go to the box's log, not the reason: the reason is
+		// the prove check's summary when the gate then passes (#307).
+		if detail := strings.TrimSpace(res.Stderr); detail != "" && w.Log != nil {
+			w.Log.Warn("warden verify refused the note", "exit", code, "said", detail)
+		}
+		return ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: fmt.Sprintf("warden verify exited %d: %s", code, verdictHint(code))}
 	}
-	return ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: fmt.Sprintf("warden verify could not run: %v", err)}
+	return ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: fmt.Sprintf("warden verify could not run: %s", run.WithoutOutput(err))}
 }
 
 // verdictHint turns warden's --quiet exit code into something an operator can
 // act on. --quiet prints nothing by design, so without this the Check summary
 // would read "exited 1" and leave the reader to guess.
-func verdictHint(res execx.Result, code int) string {
-	if detail := strings.TrimSpace(res.Stderr); detail != "" {
-		return detail
-	}
+func verdictHint(code int) string {
 	switch code {
 	case 1:
 		return "no trusted, signed note covers this commit — re-proving"
@@ -324,9 +327,8 @@ func (w *Warden) SourceAttestation(ctx context.Context, repoDir, sha, ref, note 
 		Dir:  scratch,
 	})
 	if err != nil {
-		if detail := strings.TrimSpace(res.Stderr); detail != "" {
-			err = fmt.Errorf("%w: %s", err, detail)
-		}
+		// What attest printed is in err already, where the publish check
+		// leaves it out (#307); repeated after it, nothing could.
 		return ports.SourceSummary{}, w.attestFailed(keyID, fmt.Errorf("provenance: warden attest: %w", err))
 	}
 	body := strings.TrimSpace(res.Stdout)

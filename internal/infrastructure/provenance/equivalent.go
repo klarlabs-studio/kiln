@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
+	"go.klarlabs.de/kiln/internal/domain/run"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 	"go.klarlabs.de/kiln/internal/infrastructure/gitobj"
 )
@@ -113,7 +114,7 @@ func (e *Equivalent) Verify(ctx context.Context, repoDir, sha string, exclude []
 	}
 	help, err := e.supported(ctx)
 	if err != nil {
-		return reprove(err.Error())
+		return reprove(run.WithoutOutput(err))
 	}
 	// Pinned to the watched branch's tip, never the clone's refs (#269).
 	if why := pinsHelp(help, "equivalent", e.Binary, false); why != "" {
@@ -124,7 +125,7 @@ func (e *Equivalent) Verify(ctx context.Context, repoDir, sha string, exclude []
 	}
 	b, err := e.basis(ctx, repoDir, sha, remote, branch, false, "")
 	if err != nil {
-		return reprove("cannot pin the verify to the watched branch: " + err.Error())
+		return reprove("cannot pin the verify to the watched branch: " + run.WithoutOutput(err))
 	}
 	args := []string{
 		"verify", "--commit", sha,
@@ -149,7 +150,7 @@ func (e *Equivalent) Verify(ctx context.Context, repoDir, sha string, exclude []
 	var v treeVerdict
 	if jerr := json.Unmarshal([]byte(strings.TrimSpace(res.Stdout)), &v); jerr != nil {
 		if err != nil {
-			return reprove(fmt.Sprintf("warden verify --proof-key equivalent failed: %v", err))
+			return reprove(fmt.Sprintf("warden verify --proof-key equivalent failed: %s", run.WithoutOutput(err)))
 		}
 		return reprove("warden verify --proof-key equivalent gave no verdict kiln can read")
 	}
@@ -159,7 +160,7 @@ func (e *Equivalent) Verify(ctx context.Context, repoDir, sha string, exclude []
 	}
 	if why != "" || err != nil {
 		if why == "" {
-			why = fmt.Sprintf("warden verify exited with %v", err)
+			why = fmt.Sprintf("warden verify exited with %s", run.WithoutOutput(err))
 		}
 		return reprove("no merge-result proof stands for " + shortSHA(sha) + ": " + why)
 	}
@@ -208,11 +209,11 @@ func (e *Equivalent) SameMerge(ctx context.Context, repoDir, sha, proven, remote
 	}
 	c, err := e.commit(ctx, repoDir, sha)
 	if err != nil {
-		return "cannot read " + shortSHA(sha) + ": " + err.Error()
+		return "cannot read " + shortSHA(sha) + ": " + run.WithoutOutput(err)
 	}
 	p, err := e.commit(ctx, repoDir, proven)
 	if err != nil {
-		return "cannot read the merge result " + shortSHA(proven) + ": " + err.Error()
+		return "cannot read the merge result " + shortSHA(proven) + ": " + run.WithoutOutput(err)
 	}
 	switch {
 	case len(c.parents) != 2:
@@ -240,7 +241,7 @@ func (e *Equivalent) onWatchedBranch(ctx context.Context, repoDir, base, remote,
 	tip, found, err := e.Remote.Tip(ctx, remote, ref)
 	switch {
 	case err != nil:
-		return "cannot ask " + remote + " for " + ref + ": " + err.Error()
+		return "cannot ask " + remote + " for " + ref + ": " + run.WithoutOutput(err)
 	case !found:
 		return remote + " has no " + ref
 	}

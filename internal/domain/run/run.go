@@ -10,7 +10,6 @@ package run
 import (
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -297,7 +296,7 @@ type summarizable interface {
 	Summary() string
 }
 
-// ledgerMessage renders err for the run record.
+// ledgerMessage renders err for the run record: WithoutOutput.
 //
 // The ledger is a git-tracked file that keeps one error string per failed run,
 // forever. Storing err.Error() put whatever the failing command printed into
@@ -309,19 +308,92 @@ type summarizable interface {
 // Nothing diagnostic is lost. Commands stream their output to the run's writer
 // as they go, so the detail is already in the log the operator reads. What the
 // ledger keeps is what kiln concluded: which command failed, and how.
-func ledgerMessage(err error) string {
-	var s summarizable
-	if !errors.As(err, &s) {
-		return err.Error()
+func ledgerMessage(err error) string { return WithoutOutput(err) }
+
+// WithoutOutput is err's text with every failed command's output taken out:
+// each command it wraps, however deep and however many (errors.Join, %w
+// twice), is named by its Summary instead. It is what kiln may keep or
+// publish of an error, in the ledger and in a check (#56, #307); the output
+// itself streams to the run's log as the command runs.
+//
+// The text is kiln's own words around each command. Where a wrapping did not
+// embed a command's text verbatim, or repeated its output as plain text after
+// it, the outer text cannot be trusted to be free of the output, and only the
+// commands' summaries are kept.
+func WithoutOutput(err error) string {
+	if err == nil {
+		return ""
 	}
-	full, detailed, summary := err.Error(), s.Error(), s.Summary()
-	if trimmed := strings.Replace(full, detailed, summary, 1); trimmed != full {
-		return trimmed
+	cmds := commandsIn(err)
+	msg := err.Error()
+	for _, c := range cmds {
+		detailed, summary := c.Error(), c.Summary()
+		if detailed == summary {
+			continue
+		}
+		if !strings.Contains(msg, detailed) {
+			return summariesOf(cmds)
+		}
+		msg = strings.ReplaceAll(msg, detailed, summary)
 	}
-	// The wrapping did not embed the detailed form verbatim, so the outer text
-	// cannot be assumed free of the output. Keep the part known to be safe
-	// rather than guessing which half to trust.
-	return summary
+	for _, c := range cmds {
+		if out := outputOf(c); out != "" && strings.Contains(msg, out) {
+			return summariesOf(cmds)
+		}
+	}
+	return msg
+}
+
+// commandsIn is every failed command err wraps, outermost first, each once.
+// A command is not looked into: what it wraps is part of its own text.
+func commandsIn(err error) []summarizable {
+	var found []summarizable
+	var walk func(error)
+	walk = func(e error) {
+		if e == nil {
+			return
+		}
+		if s, ok := e.(summarizable); ok {
+			// By its words, not by ==: an error type need not be comparable.
+			for _, f := range found {
+				if f.Error() == s.Error() && f.Summary() == s.Summary() {
+					return
+				}
+			}
+			found = append(found, s)
+			return
+		}
+		switch u := e.(type) {
+		case interface{ Unwrap() []error }:
+			for _, inner := range u.Unwrap() {
+				walk(inner)
+			}
+		case interface{ Unwrap() error }:
+			walk(u.Unwrap())
+		}
+	}
+	walk(err)
+	return found
+}
+
+// outputOf is the part of a command's text that is its output: what follows
+// its summary. "" when the text does not start with the summary.
+func outputOf(c summarizable) string {
+	rest, ok := strings.CutPrefix(c.Error(), c.Summary())
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(strings.TrimPrefix(rest, ":"))
+}
+
+// summariesOf joins the commands' summaries, the part of each known to be
+// free of output.
+func summariesOf(cmds []summarizable) string {
+	parts := make([]string, 0, len(cmds))
+	for _, c := range cmds {
+		parts = append(parts, c.Summary())
+	}
+	return strings.Join(parts, "; ")
 }
 
 // Duration is how long the run took; for an open run, how long it has been

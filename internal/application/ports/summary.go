@@ -54,7 +54,7 @@ func notApplicableSummary(err error, output string) (Conclusion, string, string)
 	if errors.As(err, &na) && na.Path != "" {
 		title = "not applicable: this commit predates " + na.Path
 	}
-	body := "```\n" + strings.TrimSpace(err.Error()) + "\n```\n\n" +
+	body := "```\n" + strings.TrimSpace(run.WithoutOutput(err)) + "\n```\n\n" +
 		"The task did not run: the file it calls is not in this commit or its history. " +
 		"Rebase onto a commit that has it, or remove the task from the pipeline."
 	if output != "" {
@@ -113,6 +113,11 @@ func ReusedProofTitle(proven string) string {
 }
 
 // ProveSummary renders the body of the prove check.
+//
+// The check is public on the pull request, so it shows what kiln concluded
+// and never what a command printed (#56, #307): every error is rendered
+// WithoutOutput, and reason is built the same way where it is made. The
+// output is in the box's log.
 func ProveSummary(skipped bool, reason string, err error) (Conclusion, string, string) {
 	switch {
 	case errors.Is(err, ErrProvenanceUnpublished):
@@ -122,18 +127,18 @@ func ProveSummary(skipped bool, reason string, err error) (Conclusion, string, s
 		// status nobody is going to post. The title says the change is fine;
 		// the body says what is wrong and what happens next.
 		return ConclusionFailure, "gate passed, provenance not published",
-			"```\n" + strings.TrimSpace(err.Error()) + "\n```\n\n" + unpublishedRecovery
+			"```\n" + strings.TrimSpace(run.WithoutOutput(err)) + "\n```\n\n" + unpublishedRecovery
 	case errors.Is(err, ErrSelfOversubscribed):
 		// Still red, for the same reason as below. The title moves the blame
 		// from the machine to the gate's own parallelism.
 		return ConclusionFailure, "gate inconclusive: the gate oversubscribes the machine by itself",
-			"```\n" + strings.TrimSpace(err.Error()) + "\n```\n\n" + selfOversubscribedRecovery
+			"```\n" + strings.TrimSpace(run.WithoutOutput(err)) + "\n```\n\n" + selfOversubscribedRecovery
 	case errors.Is(err, ErrOversubscribed):
 		// Red, like every commit that has not passed; ConclusionNeutral would
 		// post a success commit status. What changes is the claim: the gate
 		// ran, but on a machine too busy for its result to mean anything.
 		return ConclusionFailure, "gate inconclusive: the machine was oversubscribed",
-			"```\n" + strings.TrimSpace(err.Error()) + "\n```\n\n" + oversubscribedRecovery
+			"```\n" + strings.TrimSpace(run.WithoutOutput(err)) + "\n```\n\n" + oversubscribedRecovery
 	case errors.Is(err, ErrHostFailed):
 		// Red for the same reason (#298): the gate ran, and the machine
 		// under it failed, so the result says nothing about the change.
@@ -153,9 +158,9 @@ func ProveSummary(skipped bool, reason string, err error) (Conclusion, string, s
 		// green. What changes is the claim, not the colour. "gate failed"
 		// tells an author their change is bad; nothing looked at their change.
 		return ConclusionFailure, "gate could not run",
-			"```\n" + strings.TrimSpace(err.Error()) + "\n```"
+			"```\n" + strings.TrimSpace(run.WithoutOutput(err)) + "\n```"
 	case err != nil:
-		return ConclusionFailure, "gate failed", "```\n" + strings.TrimSpace(err.Error()) + "\n```"
+		return ConclusionFailure, "gate failed", "```\n" + strings.TrimSpace(run.WithoutOutput(err)) + "\n```"
 	case skipped:
 		// A skipped gate concludes `success`, not `skipped`: the commit *is*
 		// gated — by the note Warden signed — and a branch protection rule
@@ -166,14 +171,15 @@ func ProveSummary(skipped bool, reason string, err error) (Conclusion, string, s
 	}
 }
 
-// PublishSummary renders the body of the publish check.
+// PublishSummary renders the body of the publish check. Like the prove
+// check's, its error is what kiln concluded, never a command's output (#307).
 //
 // It lists every artifact the run produced, because a release that shipped an
 // image and a set of binaries is one event, and splitting it across two checks
 // would make branch protection wait on a name that does not always exist.
 func PublishSummary(artifacts []run.Artifact, err error) (Conclusion, string, string) {
 	if err != nil {
-		return ConclusionFailure, "publish failed", "```\n" + strings.TrimSpace(err.Error()) + "\n```"
+		return ConclusionFailure, "publish failed", "```\n" + strings.TrimSpace(run.WithoutOutput(err)) + "\n```"
 	}
 	if len(artifacts) == 0 {
 		return ConclusionNeutral, "nothing published", "No artifact was routed to this event."
