@@ -1368,6 +1368,19 @@ show.
 A commit could print one of these lines itself. It gains only the shorter
 backoff: the check stays red until its gate passes.
 
+The hourly retry is bounded by count. After 6 failures in a row for the box's
+reasons (`EnvironmentRetryLimit`: a host failure, an oversubscribed machine,
+a missing tool), of one commit under the same kiln, tools and pipeline, the
+commit falls back to the daily retry, and the tick says "failed 6 times in a
+row for the box's reasons; retrying daily". A new commit, a change to kiln or
+its tools, or `kiln run --ref <ref>` gates it sooner.
+
+The check and the run ledger name the cause ("the disk was full", "the
+container runtime's disk was read-only", "the docker daemon could not be
+reached"), never the line of the gate's output that showed it: output can
+carry a secret, such as a registry URL with its token (#56). The line is in
+the run's log.
+
 ## Inconclusive: the gate oversubscribes the machine by itself
 
 **`Kiln / Prove` fails with "gate inconclusive: the gate oversubscribes the
