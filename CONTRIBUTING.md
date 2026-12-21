@@ -50,16 +50,29 @@ So:
 
 ## Architecture
 
-- `internal/engine` — the one path a run takes; every surface calls this.
-- `internal/prove`, `internal/publish`, `internal/verify` — the phases.
-- `internal/attest`, `internal/provenance` — statements, and who signed them.
-- `internal/isolation` — what an event is allowed to do. A pure function of
-  (event × fork); callers state intent, the policy decides.
-- `internal/execx` — the subprocess seam everything shells out through.
-- `internal/cli`, `internal/mcpsrv`, `internal/daemon` — delivery.
+The tree is layered, inward only:
 
-Keep the phases ignorant of each other, and keep policy decisions out of the
-surfaces.
+- `internal/domain/` — the centre: `config`, `isolation` (what an event is
+  allowed to do, a pure function of event × fork: callers state intent, the
+  policy decides), `run`, `policy`, `release`, `write` and the rest. It
+  imports nothing internal.
+- `internal/application/` — what kiln does, in the domain's terms and the
+  ports it declares: `internal/application/{engine,watch,admission,poll,ports}`.
+  `engine` is the one path a run takes; every surface calls it. Imports the
+  domain only.
+- `internal/infrastructure/` — the adapters that implement the ports: the
+  phases (`internal/infrastructure/{prove,publish,verify}`), statements and
+  who signed them (`internal/infrastructure/{attest,provenance}`), and
+  `internal/infrastructure/execx`, the subprocess seam everything shells out
+  through. Imports the domain and the application.
+- `internal/interfaces/` — delivery: `internal/interfaces/{cli,mcpsrv,daemon}`.
+  Outermost; it assembles, it does not decide.
+- `internal/boot/` — the composition root, the one place that knows every
+  layer.
+
+`internal/arch` enforces the rule: a test fails the build when a layer
+imports outward. Keep the phases ignorant of each other, and keep policy
+decisions out of the surfaces.
 
 ## Commits & PRs
 
