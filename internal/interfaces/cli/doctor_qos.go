@@ -76,9 +76,24 @@ func (r *doctorReport) checkBoxQoS(h boxHost) {
 		}
 		if kind == "Background" {
 			r.warn("box %s: its unit runs gates at Background QoS, on efficiency cores with throttled I/O, so "+
-				"time-bounded tests fail on a busy Mac (#212) — install it again: kiln box install", name)
+				"time-bounded tests fail on a busy Mac (#212) — install it again: %s", name, qosFix(raw))
 			continue
 		}
 		r.ok("box %s: gates run at %s QoS", name, kind)
 	}
+}
+
+// qosFix is the install that rewrites a box's unit: a daemon that runs as
+// its own user (ADR 0017) is installed again as that user, in its
+// directory; an operator's LaunchAgent with a plain kiln box install.
+func qosFix(raw []byte) string {
+	user, ok := plistTopString(raw, "UserName")
+	if !ok || user == "" {
+		return "kiln box install"
+	}
+	cmd := "kiln box install --user " + shellWord(user)
+	if dir, ok := plistTopString(raw, "WorkingDirectory"); ok && dir != "" {
+		cmd += " --dir " + shellWord(dir)
+	}
+	return cmd
 }

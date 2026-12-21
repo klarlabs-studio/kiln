@@ -41,6 +41,9 @@ func TestDoctorNamesABoxThatRunsItsGatesAtBackgroundQoS(t *testing.T) {
 	if line := lineOf(out, "box old:"); !reportHas(out, "warn", "box old:") || !strings.Contains(line, "#212") || !strings.Contains(line, "kiln box install") {
 		t.Errorf("doctor does not name box old's Background QoS and the fix:\n%s", out)
 	}
+	if line := lineOf(out, "box old:"); strings.Contains(line, "--user") {
+		t.Errorf("an operator's box reinstalls as the operator's, got %q", line)
+	}
 	if strings.Contains(out, "box new:") && !reportHas(out, "ok", "box new:") {
 		t.Errorf("box new, at Standard, is warned about:\n%s", out)
 	}
@@ -95,6 +98,11 @@ func TestDoctorNamesABoxUserDaemonAtBackgroundQoS(t *testing.T) {
 
 	if !reportHas(out, "warn", "box own:") || !strings.Contains(lineOf(out, "box own:"), "#212") {
 		t.Errorf("doctor does not name the daemon box at Background QoS:\n%s", out)
+	}
+	// A daemon box runs as its own user: the fix installs it again as that
+	// user, not as a LaunchAgent of the operator's.
+	if line := lineOf(out, "box own:"); !strings.Contains(line, "kiln box install --user _kiln-own") {
+		t.Errorf("the daemon box's fix should be kiln box install --user _kiln-own, got %q", line)
 	}
 }
 
