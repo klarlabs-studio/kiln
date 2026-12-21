@@ -3,6 +3,7 @@ package prove
 import (
 	"bytes"
 	"errors"
+	"io"
 	"strings"
 	"sync"
 
@@ -12,12 +13,14 @@ import (
 // wallClockSymptoms are what a gate prints when time or the machine, not the
 // change, failed it (#304): a timeout or deadline, a process killed or
 // signalled, a worker that stopped answering, memory or file handles run
-// out, a service not up yet. Broad on purpose: a line that might be the load
+// out, a service not up yet or a socket lost (Node's error codes included,
+// so an npm registry fetch that timed out is the machine's). Broad on purpose: a line that might be the load
 // keeps a rejection under load inconclusive.
 var wallClockSymptoms = []string{
 	"timeout", "timed out", "deadline", "exceeded", "killed", "signal:", "context canceled",
 	"took too long", "not respond", "out of memory", "cannot allocate memory",
 	"resource temporarily unavailable", "too many open files", "connection refused", "connection reset",
+	"etimedout", "econnreset", "econnrefused", "esockettimedout", "socket hang up", "eai_again",
 }
 
 // symptomLineBytes bounds the unfinished line kept between writes. A longer
@@ -25,9 +28,11 @@ var wallClockSymptoms = []string{
 // across the cut is still seen.
 const symptomLineBytes = 64 << 10
 
-// symptoms reads a gate's whole output, line by line as it streams, for a
+// symptoms reads one stream of a gate's whole output, line by line as it streams, for a
 // wall-clock symptom. The whole output, not a tail: go test's timeout panic
-// comes before a stack dump longer than any tail kiln keeps.
+// comes before a stack dump longer than any tail kiln keeps. One per stream:
+// stdout and stderr interleave, and a line split across writes on one of them
+// is still one line.
 type symptoms struct {
 	mu      sync.Mutex
 	partial []byte
@@ -76,12 +81,17 @@ func (s *symptoms) Seen() bool {
 	return s.seen
 }
 
-// markNoTimeout marks a gate rejection whose output showed no wall-clock
-// symptom with ports.ErrNoTimeoutSeen, keeping its message. A host failure
-// (#298) keeps its own meaning and is not marked.
-func markNoTimeout(err error, out *symptoms) error {
-	if errors.Is(err, ports.ErrHostFailed) || out.Seen() {
+// markNoTimeout marks a gate rejection whose output, on none of its streams,
+// showed a wall-clock symptom with ports.ErrNoTimeoutSeen, keeping its
+// message. A host failure (#298) keeps its own meaning and is not marked.
+func markNoTimeout(err error, streams ...*symptoms) error {
+	if errors.Is(err, ports.ErrHostFailed) {
 		return err
+	}
+	for _, s := range streams {
+		if s.Seen() {
+			return err
+		}
 	}
 	return noTimeout{err}
 }
@@ -90,3 +100,11 @@ type noTimeout struct{ err error }
 
 func (n noTimeout) Error() string   { return n.err.Error() }
 func (n noTimeout) Unwrap() []error { return []error{ports.ErrNoTimeoutSeen, n.err} }
+
+// orDiscard is out, or io.Discard where the caller asked for no output.
+func orDiscard(out io.Writer) io.Writer {
+	if out == nil {
+		return io.Discard
+	}
+	return out
+}

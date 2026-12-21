@@ -13,10 +13,11 @@ All notable changes to kiln are documented here. The format follows
   oversubscribed machine inconclusive and retried it, so a commit with a real
   lint finding or dependency conflict was re-proved for days and never turned
   conclusively red. 61% of the inconclusive runs on one busy machine showed no
-  wall-clock symptom at all. Kiln now reads the gate's whole output: a rejection
-  under load stays inconclusive only when a line shows a timeout, deadline,
-  kill, signal, lost worker, memory or file-handle exhaustion, or a refused
-  connection.
+  wall-clock symptom at all. Kiln now reads the gate's whole output, and
+  nox's, each stream line by line: a rejection under load stays inconclusive
+  only when a line shows a timeout, deadline, kill, signal, lost worker,
+  memory or file-handle exhaustion, a refused or reset connection, or a Node
+  network error (`ETIMEDOUT`, `ECONNRESET`, `EAI_AGAIN`, a socket hang up).
 
 - **A gate the build host failed under is inconclusive, not the commit's
   failure (#298).** When the gate's output shows the disk full, the
