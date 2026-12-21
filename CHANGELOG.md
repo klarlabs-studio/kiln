@@ -8,6 +8,14 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **Doctor and box install probe warden's own notes push (#204).** Where a
+  commit's `.warden.yaml` sets `status.enabled`, warden pushes the note
+  itself with the operator's credentials, and kiln never pushes for it; but
+  doctor's probe used kiln's token, so it reported green while every gate
+  ended "gate passed, provenance not published". Doctor now also dry-runs
+  warden's push as warden makes it (no kiln token, no terminal, no SSH
+  agent) and fails when it cannot get through; `kiln box install` warns.
+
 - **A launchd job that exits mid-check no longer fails the sweep (#291).**
   The check for jobs the box user scheduled lists the user's launchd domain,
   then prints each job; a transient agent (Spotlight's `mdworker`) that
