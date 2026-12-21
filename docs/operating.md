@@ -1420,6 +1420,16 @@ Kiln now confirms the note is on the remote before a trusted run counts —
 branch pushes, tags and same-repository pull requests; forks publish nothing.
 When it is not, the run fails with the reason, and the next tick retries it.
 
+**Where the commit's `.warden.yaml` sets `status.enabled`, warden pushes the
+note itself, with your credentials, never kiln's token** (#204): warden posts
+its status only from a run in which it pushed the note, so kiln does not push
+for it. On an HTTPS remote that push needs a git credential helper for
+github.com that answers with nobody present (`gh auth setup-git`, or the
+osxkeychain helper with a stored token); over SSH, a key with no passphrase
+and no agent. `kiln box install` warns and `kiln doctor` fails when that push
+cannot get through unattended; doctor's other push check covers kiln's own
+token, which warden's push never has.
+
 **The retry publishes the proof the box already holds, without the gate
 ([#188](https://github.com/klarlabs-studio/kiln/issues/188)),** when all of
 these hold. Otherwise the gate runs again on the usual backoff (15 minutes,

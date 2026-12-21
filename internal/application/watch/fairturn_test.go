@@ -173,13 +173,24 @@ func TestADeferredRevisionKeepsItsPlaceAcrossTicksAndGetsTheSlot(t *testing.T) {
 	wg.Add(1)
 	go tick(c)
 	waitForLog(t, clog, "waiting for a build slot")
+	// The invariant itself, before the slot is freed (#223): C, arriving
+	// while A waits in its kept place, sees exactly A ahead of it. B kept
+	// its place too, but nobody waits in it, so it holds nobody up. Checked
+	// here, from C's own view of the line, rather than only from the order
+	// the builds ran in, so a failure says which part of the line was wrong.
+	if line := logLine(clog, "waiting for a build slot"); !strings.Contains(line, `"queued_ahead":1,`) {
+		_ = outside.Release()
+		wg.Wait()
+		t.Fatalf("c, joining behind a's kept place, does not see exactly a ahead: %q\na's log:\n%s\nc's log:\n%s",
+			line, alog.String(), clog.String())
+	}
 	_ = outside.Release()
 	wg.Wait()
 
 	// A, first in line, built first. B kept its place but was not waiting,
 	// and a place nobody is waiting in holds nobody up: C built next.
 	if got := r.order(); len(got) != 2 || got[0] != "org/a" || got[1] != "org/c" {
-		t.Errorf("built %v, want org/a then org/c", got)
+		t.Errorf("built %v, want org/a then org/c\na's log:\n%s\nc's log:\n%s", got, alog.String(), clog.String())
 	}
 
 	// B comes back and builds.
@@ -334,6 +345,17 @@ func TestABoxArrivingAtTheReleaseDoesNotTakeTheSlotFromTheOneWaiting(t *testing.
 func waitForLog(t *testing.T, l *syncLog, want string) {
 	t.Helper()
 	waitForLogCount(t, l, want, 1)
+}
+
+// logLine is the last line of l that says want, or "".
+func logLine(l *syncLog, want string) string {
+	found := ""
+	for line := range strings.SplitSeq(l.String(), "\n") {
+		if strings.Contains(line, want) {
+			found = line
+		}
+	}
+	return found
 }
 
 // waitForLogCount waits until l says want at least n times.

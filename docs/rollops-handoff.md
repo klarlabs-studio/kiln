@@ -27,8 +27,12 @@ That last field matters for audit. The chain is two statements:
 1. **Warden's note** on the commit — the configured checks ran and passed.
 2. **Kiln's digest** on the run — this image was built from that commit.
 
-MVP records both. An in-toto/SLSA export can be layered on later without
-changing either.
+Kiln publishes the second as [SLSA v1](https://slsa.dev/provenance/v1)
+provenance: an in-toto statement attached to the image digest with `cosign
+attest`, pinning the commit Warden's note is bound to, which is what makes the
+two statements one chain (README, "Two statements, one chain").
+[ADR 0002](adr/0002-kiln-rollops-handoff.md) describes the handoff as it
+stands, and `kiln verify` checks the chain.
 
 ## Today's gap: registration
 
