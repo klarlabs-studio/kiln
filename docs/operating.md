@@ -437,6 +437,19 @@ gate that starts has headroom before its result would stop counting. Admission
 decides when a gate starts; the inconclusive verdict below still covers load
 that arrives after it has.
 
+### A box's gates run at the default QoS (macOS)
+
+`kiln box install` writes `ProcessType` `Standard` into the box's launchd
+unit, so a gate runs as it does on a developer's machine (#212). With
+`Background`, which boxes installed before #212 still have, launchd confines
+the box and everything its gate starts to the efficiency cores, throttles
+its I/O and coalesces its timers: under ordinary load a plain `git` can stall
+past a test's own time bound, below `KILN_OVERSUBSCRIBED_LOAD`, so the
+failure counts as real. The load gate and build slots, not the QoS, keep a
+box from crowding out the machine. `kiln doctor` names each box still at
+`Background`; `kiln box install` again (with `--user` for a box of its own)
+fixes it.
+
 ## Timeouts
 
 `KILN_PHASE_TIMEOUT` (default `45m`) bounds the gate and each artifact's
@@ -1434,6 +1447,16 @@ as built and the pull request waited forever on a status nobody would post
 Kiln now confirms the note is on the remote before a trusted run counts —
 branch pushes, tags and same-repository pull requests; forks publish nothing.
 When it is not, the run fails with the reason, and the next tick retries it.
+
+**Where the commit's `.warden.yaml` sets `status.enabled`, warden pushes the
+note itself, with your credentials, never kiln's token** (#204): warden posts
+its status only from a run in which it pushed the note, so kiln does not push
+for it. On an HTTPS remote that push needs a git credential helper for
+github.com that answers with nobody present (`gh auth setup-git`, or the
+osxkeychain helper with a stored token); over SSH, a key with no passphrase
+and no agent. `kiln box install` warns and `kiln doctor` fails when that push
+cannot get through unattended; doctor's other push check covers kiln's own
+token, which warden's push never has.
 
 **The retry publishes the proof the box already holds, without the gate
 ([#188](https://github.com/klarlabs-studio/kiln/issues/188)),** when all of

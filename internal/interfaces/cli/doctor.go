@@ -159,6 +159,8 @@ func (r *doctorReport) collect(ctx context.Context, deps *boot.Deps, sha, ref st
 			// Whether each box's docker engine is pinned, which trusted runs
 			// need since #268 (#270).
 			r.checkDockerPins(h)
+			// Whether a box's gates run throttled (#212).
+			r.checkBoxQoS(h)
 		}
 
 		// What this machine's boxes can reach of a cluster (#181).
@@ -732,7 +734,7 @@ func (r *doctorReport) checkNotesPush(ctx context.Context, deps *boot.Deps) {
 	if remote == "" {
 		remote = "origin"
 	}
-	res := gitcred.Probe(ctx, deps.GitRunner, deps.Dir, remote)
+	res := notesProbe(ctx, deps.GitRunner, deps.Dir, remote)
 	const remedy = "`kiln box install` moves a github.com SSH remote to HTTPS with kiln's token; " +
 		"or give the box a deploy key without a passphrase (core.sshCommand)"
 	switch res.Verdict {
@@ -749,6 +751,7 @@ func (r *doctorReport) checkNotesPush(ctx context.Context, deps *boot.Deps) {
 		r.fail("%s (%s) refused a dry-run push of %s with no terminal and no SSH agent: %s. %s",
 			remote, gitcred.RedactURL(res.URL), provenance.NotesRef, res.Detail, remedy)
 	}
+	r.checkWardensPush(ctx, deps.Runner, deps.Dir, remote)
 }
 
 // checkRegistries reports whether the box can authenticate to the registries

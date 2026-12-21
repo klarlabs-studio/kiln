@@ -481,7 +481,7 @@ func (a *agent) plist() string {
   <key>RunAtLoad</key><true/>
   <key>StandardOutPath</key><string>%s</string>
   <key>StandardErrorPath</key><string>%s</string>
-  <key>ProcessType</key><string>Background</string>
+  <key>ProcessType</key><string>Standard</string>
 </dict>
 </plist>
 `, a.label, a.exe, a.command(), a.repo, xmlText(a.path()), a.plistEnv(),

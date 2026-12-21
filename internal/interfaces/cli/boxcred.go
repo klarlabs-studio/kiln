@@ -12,6 +12,7 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/gitcred"
 	"go.klarlabs.de/kiln/internal/infrastructure/gitguard"
 	"go.klarlabs.de/kiln/internal/infrastructure/pipelinefile"
+	"go.klarlabs.de/kiln/internal/infrastructure/provenance"
 )
 
 // setUpPush gives the box one way to publish its proof notes that needs
@@ -65,7 +66,32 @@ func (a *agent) setUpPush(ctx context.Context, io IO) error {
 		io.printf("  push  %s is not github.com over SSH or HTTPS: kiln's token is not offered to it\n", remote)
 	}
 	io.print("        `kiln doctor` dry-runs the push the way the schedule makes it\n")
+	a.warnWardensPush(ctx, io, remote)
 	return nil
+}
+
+// warnWardensPush says, before the schedule loads, when warden will push the
+// box's note itself (its .warden.yaml posts warden's status) and that push,
+// made with this account's credentials and none of kiln's, cannot get
+// through with nobody present (#204): every gate would pass and publish no
+// proof. A warning, not a refusal: the credential is the operator's to set
+// up, and doctor checks it again.
+func (a *agent) warnWardensPush(ctx context.Context, io IO, remote string) {
+	plain := execx.NewSystem()
+	if !wardenPushes(ctx, plain, a.repo) {
+		return
+	}
+	switch res := notesProbe(ctx, plain, a.repo, remote); res.Verdict {
+	case gitcred.ProbeOK, gitcred.ProbeNoRemote:
+	default:
+		detail := res.Detail
+		if res.Verdict == gitcred.ProbeNeedsAgent {
+			detail = "it gets through only with this shell's SSH agent"
+		}
+		io.printf("  warn  warden pushes %s itself here (its .warden.yaml posts warden's status), with your "+
+			"credentials, not kiln's token, and that push fails with nobody present: %s. Every gate will pass "+
+			"and publish no proof (#204): %s\n", provenance.NotesRef, detail, wardenPushRemedy)
+	}
 }
 
 // watchedRemote is the remote the box fetches from and warden pushes to.
