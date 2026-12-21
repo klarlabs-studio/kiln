@@ -1395,7 +1395,10 @@ The check and the run ledger name the cause ("the disk was full", "the
 container runtime's disk was read-only", "the docker daemon could not be
 reached"), never the line of the gate's output that showed it: output can
 carry a secret, such as a registry URL with its token (#56). The line is in
-the run's log.
+the run's log. The same holds for every prove and publish check (#307): it
+names the command that failed and its exit status, and what the command
+printed is only in the run's log. A task's check is the exception: it shows
+the task's own output, which the task's author chose to print.
 
 ## Inconclusive: the gate oversubscribes the machine by itself
 

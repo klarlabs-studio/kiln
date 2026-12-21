@@ -90,14 +90,20 @@ func TestUnsignedOrUntrustedNoteReproves(t *testing.T) {
 	}
 }
 
-func TestWardenStderrIsSurfaced(t *testing.T) {
+// What warden printed stays out of the reason (#307): the reason is the prove
+// check's summary when the gate then passes, and the attestation's gate
+// reason. Warden's words go to the box's log.
+func TestWardenStderrStaysOutOfTheReason(t *testing.T) {
 	fake := execx.NewFake().On("warden verify", execx.Response{
-		ExitCode: 1, Stderr: "note signed by an untrusted key AAAA",
+		ExitCode: 1, Stderr: "note signed by an untrusted key SECRETTOKEN",
 	})
 	got := NewWarden(fake, "warden", []string{"KEY1"}).Verify(t.Context(), "/repo", sha, trusting)
 
-	if !strings.Contains(got.Reason, "untrusted key AAAA") {
-		t.Errorf("reason should quote warden, got %q", got.Reason)
+	if strings.Contains(got.Reason, "SECRETTOKEN") {
+		t.Errorf("the reason quotes warden's output: %q", got.Reason)
+	}
+	if !strings.Contains(got.Reason, "warden verify exited 1") || !strings.Contains(got.Reason, "re-proving") {
+		t.Errorf("reason = %q, want the exit and what kiln does about it", got.Reason)
 	}
 }
 

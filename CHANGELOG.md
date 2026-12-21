@@ -207,6 +207,18 @@ All notable changes to kiln are documented here. The format follows
 
 ### Security
 
+- **The prove and publish checks no longer quote what a command printed
+  (#307).** The gate-failed, oversubscribed, could-not-run and
+  provenance-unpublished branches of `Kiln / Prove`, and a failed
+  `Kiln / Publish`, showed the error's full text, which ends in the last
+  lines the command wrote to stderr: raw gate output, public on the pull
+  request. A passing prove check's summary could quote `warden verify`'s
+  stderr, or a failed git command's, as the reason a proof was not reused.
+  Every check now names the command that failed and how it exited, never
+  its output, as the run ledger already did (#56), including when one error
+  holds several failed commands. `warden verify`'s explanation goes to the
+  box's log. Task checks still show the task's own output, by design.
+
 - **The tree key's push base comes from the forge, not the clone (#279).**
   #276 took the last tip seen on a ref from kiln's run ledger, which lives in
   the clone, where a run on the box's uid can rewrite it: one push of a risky

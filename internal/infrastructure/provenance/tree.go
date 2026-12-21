@@ -11,6 +11,7 @@ import (
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/domain/config"
 	"go.klarlabs.de/kiln/internal/domain/isolation"
+	"go.klarlabs.de/kiln/internal/domain/run"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 	"go.klarlabs.de/kiln/internal/infrastructure/gitobj"
 	"go.klarlabs.de/kiln/internal/infrastructure/runnerid"
@@ -209,7 +210,7 @@ func (t *Tree) Verify(ctx context.Context, repoDir, sha, runner string, exclude 
 	}
 	b, err := t.basis(ctx, repoDir, sha, remote, branch, true, since)
 	if err != nil {
-		return reprove("cannot pin the verify to the watched branch: " + err.Error())
+		return reprove("cannot pin the verify to the watched branch: " + run.WithoutOutput(err))
 	}
 	args := []string{
 		"verify", "--commit", sha,
@@ -245,7 +246,7 @@ func (t *Tree) Verify(ctx context.Context, repoDir, sha, runner string, exclude 
 	var v treeVerdict
 	if jerr := json.Unmarshal([]byte(strings.TrimSpace(res.Stdout)), &v); jerr != nil {
 		if err != nil {
-			return reprove(fmt.Sprintf("warden verify --proof-key tree failed: %v", err))
+			return reprove(fmt.Sprintf("warden verify --proof-key tree failed: %s", run.WithoutOutput(err)))
 		}
 		return reprove("warden verify --proof-key tree gave no verdict kiln can read")
 	}
@@ -255,7 +256,7 @@ func (t *Tree) Verify(ctx context.Context, repoDir, sha, runner string, exclude 
 	}
 	if why != "" || err != nil {
 		if why == "" {
-			why = fmt.Sprintf("warden verify exited with %v", err)
+			why = fmt.Sprintf("warden verify exited with %s", run.WithoutOutput(err))
 		}
 		return reprove("no tree-scoped proof stands for " + shortSHA(sha) + ": " + why)
 	}
@@ -401,11 +402,11 @@ func (t *Tree) SameTree(ctx context.Context, repoDir, sha, proven string) string
 	store := gitobj.Store{Runner: t.Runner, Dir: repoDir}
 	own, _, err := store.Commit(ctx, sha)
 	if err != nil {
-		return "cannot read " + shortSHA(sha) + " verified: " + err.Error()
+		return "cannot read " + shortSHA(sha) + " verified: " + run.WithoutOutput(err)
 	}
 	lent, _, err := store.Commit(ctx, proven)
 	if err != nil {
-		return "cannot read the proven commit " + shortSHA(proven) + " verified: " + err.Error()
+		return "cannot read the proven commit " + shortSHA(proven) + " verified: " + run.WithoutOutput(err)
 	}
 	if own != lent {
 		return fmt.Sprintf("trees differ: %s has %s, %s has %s", shortSHA(proven), lent, shortSHA(sha), own)

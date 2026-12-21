@@ -700,7 +700,7 @@ func (e *Engine) acceptRemoteNote(ctx context.Context, req Request, policy isola
 	theirs, err := e.Republisher.RemoteNote(ctx, req.Dir, remote, req.SHA)
 	switch {
 	case err != nil:
-		return conflict("it could not be read: " + err.Error())
+		return conflict("it could not be read: " + run.WithoutOutput(err))
 	case theirs == "":
 		return conflict("it is gone again")
 	}
@@ -863,7 +863,7 @@ func (e *Engine) confirmSkip(
 			remoteOf(req) + ": re-proving so warden publishes it and posts the gate's status"}, false
 	}
 	if prior.err != nil {
-		return reprove("kiln could not read which note it verified: " + prior.err.Error() + ": re-proving")
+		return reprove("kiln could not read which note it verified: " + run.WithoutOutput(prior.err) + ": re-proving")
 	}
 	if prior.id == "" {
 		return reprove("the box holds no note for " + run.ShortSHA(req.SHA) + " to stand in for the gate: re-proving")
@@ -884,7 +884,7 @@ func (e *Engine) confirmSkip(
 	held, err := e.remoteHolds(ctx, req, prior.id)
 	switch {
 	case err != nil:
-		return reprove(strings.TrimPrefix(err.Error(), ports.ErrProvenanceUnpublished.Error()+": ") +
+		return reprove(strings.TrimPrefix(run.WithoutOutput(err), ports.ErrProvenanceUnpublished.Error()+": ") +
 			": re-proving so warden publishes it")
 	case held == noteNoRemote:
 		log.Warn("no remote to confirm the provenance note on; it stays local", "remote", remoteOf(req))
