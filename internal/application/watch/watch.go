@@ -204,6 +204,9 @@ type Wait struct {
 	// for this commit, and the loop retries it only once a day (#211). A new
 	// commit, new inputs or `kiln run` moves it sooner.
 	Stopped bool
+	// Exhausted means the commit failed engine.EnvironmentRetryLimit times
+	// in a row for the box's reasons, and the loop retries it daily.
+	Exhausted bool
 }
 
 // Outcome pairs a job with what happened to it.
@@ -321,9 +324,11 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 			delete(seen, discoveryKey(job))
 			result.Skipped = append(result.Skipped, job)
 			continue
-		case verdict == engine.Backoff || verdict == engine.Settled || verdict == engine.Stopped:
+		case verdict == engine.Backoff || verdict == engine.Settled || verdict == engine.Stopped ||
+			verdict == engine.Exhausted:
 			result.Waiting = append(result.Waiting, Wait{
 				Job: job, Retry: wait, Settled: verdict == engine.Settled, Stopped: verdict == engine.Stopped,
+				Exhausted: verdict == engine.Exhausted,
 			})
 			continue
 		case dryRun:
@@ -427,6 +432,12 @@ func (w *Watcher) coverage(job Job) (engine.Verdict, time.Duration) {
 		log.Info("not retrying: the gate oversubscribes the machine by itself; "+
 			"cap its parallelism and push, or retry by hand with kiln run",
 			"ref", job.Ref, "sha", run.ShortSHA(job.SHA), "runs", engine.SelfOversubscribedLimit,
+			"wait", engine.DescribeBackoff(wait))
+	case engine.Exhausted:
+		// Info: an operator has to see why a commit is no longer retried
+		// hourly, and that the box, not the commit, keeps failing it.
+		log.Info("failed too often for the box's reasons; retrying daily",
+			"ref", job.Ref, "sha", run.ShortSHA(job.SHA), "runs", engine.EnvironmentRetryLimit,
 			"wait", engine.DescribeBackoff(wait))
 	}
 	return verdict, wait

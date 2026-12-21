@@ -137,8 +137,15 @@ func ProveSummary(skipped bool, reason string, err error) (Conclusion, string, s
 	case errors.Is(err, ErrHostFailed):
 		// Red for the same reason (#298): the gate ran, and the machine
 		// under it failed, so the result says nothing about the change.
+		// The cause, not err.Error(): the error wraps the gate's exit, whose
+		// text ends in what the gate printed.
+		said := ErrHostFailed.Error()
+		var hf HostFailure
+		if errors.As(err, &hf) {
+			said += ": " + hf.HostCause()
+		}
 		return ConclusionFailure, "gate inconclusive: the build host failed",
-			"```\n" + strings.TrimSpace(err.Error()) + "\n```\n\n" + hostFailedRecovery
+			"```\n" + said + "\n```\n\n" + hostFailedRecovery
 	case errors.Is(err, ErrToolMissing), errors.Is(err, ErrGateUnavailable):
 		// Still a failure conclusion, and deliberately: a commit whose gate
 		// never ran has not been gated, and ConclusionNeutral posts as a

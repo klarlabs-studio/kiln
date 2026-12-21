@@ -263,3 +263,45 @@ func TestAGateTheHostFailedIsRetriedSoon(t *testing.T) {
 		t.Errorf("verdict %v %s after the failure, want Build: a host failure waits the box's backoff", verdict, RetryBase+time.Minute)
 	}
 }
+
+// A failure for the box's reasons is retried on the hourly backoff, but not
+// forever (#303 review): a host that stays broken, or a machine that stays
+// loaded, would re-run the gate every hour for as long as the commit is
+// open. After EnvironmentRetryLimit in a row under the same inputs the
+// commit falls back to the daily retry; new inputs start the count again.
+func TestABoxFailureThatKeepsComingBackIsRetriedDaily(t *testing.T) {
+	const ref = "refs/heads/main"
+	s := store.NewMemory()
+	first := time.Date(2026, 12, 20, 6, 0, 0, 0, time.UTC)
+	for i := range EnvironmentRetryLimit {
+		saveFailure(t, s, ref, run.CauseEnvironment, "inputs-b", first.Add(time.Duration(i)*time.Hour))
+	}
+	last := first.Add(time.Duration(EnvironmentRetryLimit-1) * time.Hour)
+
+	verdict, wait := Decide(s, sha, ref, last.Add(RetryCap+time.Minute), "inputs-b")
+	if verdict != Exhausted || wait != SettledRetry-RetryCap-time.Minute {
+		t.Errorf("Decide = %v in %s, want Exhausted in %s", verdict, wait, SettledRetry-RetryCap-time.Minute)
+	}
+	if verdict, _ := Decide(s, sha, ref, last.Add(SettledRetry+time.Minute), "inputs-b"); verdict != Build {
+		t.Errorf("Decide a day later = %v, want Build", verdict)
+	}
+	if verdict, _ := Decide(s, sha, ref, last.Add(RetryCap+time.Minute), "inputs-c"); verdict != Build {
+		t.Errorf("Decide under new inputs = %v, want Build on the hourly backoff", verdict)
+	}
+}
+
+func TestABoxFailureBelowTheLimitKeepsTheHourlyRetry(t *testing.T) {
+	const ref = "refs/heads/main"
+	s := store.NewMemory()
+	first := time.Date(2026, 12, 20, 6, 0, 0, 0, time.UTC)
+	for i := range EnvironmentRetryLimit - 1 {
+		saveFailure(t, s, ref, run.CauseEnvironment, "inputs-b", first.Add(time.Duration(i)*time.Hour))
+	}
+	// An earlier run the commit itself failed is not part of the streak.
+	saveFailure(t, s, ref, run.CauseCommit, "inputs-b", first.Add(-time.Hour))
+	last := first.Add(time.Duration(EnvironmentRetryLimit-2) * time.Hour)
+
+	if verdict, _ := Decide(s, sha, ref, last.Add(RetryCap+time.Minute), "inputs-b"); verdict != Build {
+		t.Errorf("Decide = %v after %d box failures, want Build", verdict, EnvironmentRetryLimit-1)
+	}
+}

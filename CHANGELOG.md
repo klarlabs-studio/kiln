@@ -14,7 +14,10 @@ All notable changes to kiln are documented here. The format follows
   run is recorded as the machine's failure: `Kiln / Prove` stays red but
   says "gate inconclusive: the build host failed", and the commit is retried
   on the box's backoff (15 minutes, doubling to hourly) rather than after
-  24 hours. A read-only path a test hits on its own stays the commit's.
+  24 hours. A read-only path a test hits on its own stays the commit's. The
+  check and the ledger name a fixed cause, never the gate's output line. A
+  commit that keeps failing for the box's reasons (6 times in a row under the
+  same inputs) falls back from the hourly to the daily retry.
 
 - **A launchd job that exits mid-check no longer fails the sweep (#291).**
   The check for jobs the box user scheduled lists the user's launchd domain,

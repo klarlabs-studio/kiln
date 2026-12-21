@@ -351,8 +351,11 @@ func printTick(io IO, res watch.Result, dryRun bool) {
 			continue
 		}
 		why := "failed recently"
-		if wait.Settled {
+		switch {
+		case wait.Settled:
 			why = "failed on this commit, waiting for a change"
+		case wait.Exhausted:
+			why = fmt.Sprintf("failed %d times in a row for the box's reasons; retrying daily", engine.EnvironmentRetryLimit)
 		}
 		io.printf("wait    %-24s %s (%s; %s)\n", wait.Job.Label, run.ShortSHA(wait.Job.SHA),
 			why, engine.DescribeBackoff(wait.Retry))
