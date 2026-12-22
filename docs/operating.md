@@ -1073,6 +1073,40 @@ not optional.
 Gate keys rotate the same way, with `KILN_TRUSTED_KEYS` and a policy's
 `source.keys`, which have always been lists.
 
+### Proofs a retired gate key signed: `KILN_RETIRED_KEYS`
+
+A warden signing-key rotation moves the old key to `retired_keys` in
+`.warden.yaml`, with a `last_signed` bound (warden ADR 0014 §3). Once you
+drop the old key from `KILN_TRUSTED_KEYS`, the tree and equivalent proof keys
+(`KILN_PROOF_KEY`) refuse every proof it signed, and the box proves that work
+again. That's safe, but slow.
+
+To keep lending those proofs within their bound, pin each retired key in
+`KILN_RETIRED_KEYS`, comma-separated, as
+`<fingerprint>@<full commit id of its last_signed>`:
+
+```sh
+KILN_RETIRED_KEYS=SHA256:abc…@3f2c…(40 or 64 hex)
+```
+
+- **Take the values from the reviewed default branch** after the rotation
+  merged: `git show origin/main:.warden.yaml`, its `retired_keys`. `warden
+  key list` shortens `last_signed`, so it isn't a source for the full id.
+- **It's operator-pinned like `KILN_TRUSTED_KEYS`:** never read from a pull
+  request or a checkout, and only used next to at least one trusted key.
+- **A malformed entry stops boot**, naming the setting and the entry. It isn't
+  dropped, because a dropped entry would look like reuse that silently
+  stopped.
+- **Each entry reaches warden as `--retired-key`** on the tree and
+  equivalent verifies. warden then lends a proof the retired key signed only
+  from its `last_signed` or an ancestor of it.
+- **It needs warden v0.49.0 or later.** An older warden isn't given the flag:
+  the box logs once that it can't use the setting, and proves the work again
+  as before.
+- **Not yet for the commit key:** the provenance skip (`KILN_TRUSTED_KEYS`
+  with the commit's own note) and the source summary still refuse the retired
+  key's notes until warden#503 ships.
+
 ## Disk
 
 A tick refuses to build on a box with less than `KILN_MIN_FREE_GB` free

@@ -310,17 +310,22 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		// Opt-in, per box, never per pipeline (#191, warden ADR 0010).
 		// Each verify is pinned to the watched branch as the pinned remote
 		// names it, never the clone's refs (#269).
-		deps.Engine.TreeProofs = buildTreeProofs(env, runner, prover, deps.Remote)
+		tree := buildTreeProofs(env, runner, prover, deps.Remote)
+		tree.RetiredKeys, tree.Warn = env.RetiredKeys, func(msg string) { log.Warn(msg) }
+		deps.Engine.TreeProofs = tree
 		log.Info("KILN_PROOF_KEY=tree: a trusted proof of an identical tree, policy, toolchain and runner "+
-			"stands in for the gate", "trusted_keys", len(env.TrustedKeys))
+			"stands in for the gate", "trusted_keys", len(env.TrustedKeys), "retired_keys", len(env.RetiredKeys))
 	}
 	if env.EquivalentProofs() {
 		// Opt-in, per box, never per pipeline (#208, ADR 0016). The base
 		// parent is placed on the watched branch as the pinned remote names
 		// it, never the clone (#220).
-		deps.Engine.EquivalentProofs = provenance.NewEquivalent(runner, env.Warden, env.TrustedKeys, deps.Remote)
+		equivalent := provenance.NewEquivalent(runner, env.Warden, env.TrustedKeys, deps.Remote)
+		equivalent.RetiredKeys, equivalent.Warn = env.RetiredKeys, func(msg string) { log.Warn(msg) }
+		deps.Engine.EquivalentProofs = equivalent
 		log.Info("KILN_PROOF_KEY=equivalent: a trusted proof of a merge result stands in for the gate "+
-			"of the update-branch commit with the same tree and parents", "trusted_keys", len(env.TrustedKeys))
+			"of the update-branch commit with the same tree and parents", "trusted_keys", len(env.TrustedKeys),
+			"retired_keys", len(env.RetiredKeys))
 	}
 	wirePipelineSource(deps.Engine, env, runner, deps.Remote, opts.PipelinePath, log, deps.Dir)
 

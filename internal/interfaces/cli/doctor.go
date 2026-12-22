@@ -715,9 +715,29 @@ func (r *doctorReport) checkCredentials(ctx context.Context, deps *boot.Deps) {
 		// Not a failure: a box that always re-proves is correct, just slower.
 		r.warn("no KILN_TRUSTED_KEYS: every run re-proves, because kiln only skips for a note " +
 			"signed by a key the operator pinned")
-	} else {
+	} else if len(deps.Env.RetiredKeys) == 0 {
 		r.ok("%d trusted signing key(s) pinned: a matching warden note may skip the re-prove",
 			len(deps.Env.TrustedKeys))
+	}
+	r.checkRetiredKeys(deps.Env)
+}
+
+// checkRetiredKeys reports the retired signers (KILN_RETIRED_KEYS, #323)
+// next to the trusted ones, and says when they can do nothing: they are
+// used only next to a trusted key, and only by the tree and equivalent
+// proof keys (the commit key waits for warden#503).
+func (r *doctorReport) checkRetiredKeys(env envconfig.Env) {
+	switch {
+	case len(env.RetiredKeys) == 0:
+	case len(env.TrustedKeys) == 0:
+		r.warn("KILN_RETIRED_KEYS is set without KILN_TRUSTED_KEYS: retired keys are used only next to " +
+			"a trusted one, so nothing they signed is lent")
+	case !env.TreeProofs() && !env.EquivalentProofs():
+		r.warn("KILN_RETIRED_KEYS is set, but KILN_PROOF_KEY names neither tree nor equivalent: the retired " +
+			"keys do nothing (the commit key does not take them until warden#503)")
+	default:
+		r.ok("%d trusted signing key(s) and %d retired key(s) pinned: a matching warden note may skip the "+
+			"re-prove, and a retired key's proof is lent up to its last_signed", len(env.TrustedKeys), len(env.RetiredKeys))
 	}
 }
 

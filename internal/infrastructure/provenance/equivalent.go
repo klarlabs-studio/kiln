@@ -29,6 +29,13 @@ type Equivalent struct {
 	// TrustedKeys are the operator-pinned signers (KILN_TRUSTED_KEYS). The
 	// equivalent key never reads a roster from the checkout under test.
 	TrustedKeys []string
+	// RetiredKeys are the operator-pinned retired signers
+	// (KILN_RETIRED_KEYS, #323), each fingerprint@last_signed, passed as
+	// --retired-key when warden takes it.
+	RetiredKeys []string
+	// Warn says, once, that warden cannot take RetiredKeys.
+	Warn    func(string)
+	retired retiredPins
 	// Remote answers which commit the watched branch names now. Nil
 	// refuses every loan: the base parent cannot be placed.
 	Remote RemoteTip
@@ -133,6 +140,7 @@ func (e *Equivalent) Verify(ctx context.Context, repoDir, sha string, exclude []
 		"--key", strings.Join(e.TrustedKeys, ","),
 		"--json", "--trusted-anchor", b.Anchor,
 	}
+	args = append(args, e.retired.args(e.RetiredKeys, help, "equivalent", e.Binary, e.Warn)...)
 	if len(exclude) > 0 {
 		args = append(args, "--exclude", strings.Join(exclude, ","))
 	}

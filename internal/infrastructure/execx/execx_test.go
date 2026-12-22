@@ -76,6 +76,17 @@ func TestSystemRunRespectsCancellation(t *testing.T) {
 	}
 }
 
+// The retired keys name a signer whose proofs are still lent, and up to
+// which commit (#323 review): like the trusted keys, a fork head must not
+// learn which signature to forge.
+func TestTheTrustedAndRetiredKeysAreWithheldFromAnUntrustedRun(t *testing.T) {
+	for _, name := range []string{"KILN_TRUSTED_KEYS", "KILN_RETIRED_KEYS"} {
+		if !IsSecretVar(name) {
+			t.Errorf("%s reaches an untrusted run's environment", name)
+		}
+	}
+}
+
 func TestScrubRemovesCredentials(t *testing.T) {
 	in := []string{
 		"PATH=/usr/bin",
@@ -84,6 +95,7 @@ func TestScrubRemovesCredentials(t *testing.T) {
 		// Built from parts: a literal NAME=value pair reads as a committed
 		// credential to a scanner (#156). What Scrub sees is the same.
 		envPair("KILN_TRUSTED_KEYS", "AAAA"),
+		envPair("KILN_RETIRED_KEYS", "SHA256:old@"+strings.Repeat("c3", 20)),
 		envPair("KILN_SIGNING_IDENTITY", "keychain:armada"),
 		envPair("MY_APP_"+"SECRET", "hunter"+"2"),
 		envPair("REGISTRY_"+"PASSWORD", "hunter"+"2"),

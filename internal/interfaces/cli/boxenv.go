@@ -36,6 +36,9 @@ var carried = []string{
 	"KILN_COSIGN_SIGNING_CONFIG",
 	"KILN_COSIGN_TRUSTED_ROOT",
 	"KILN_TRUSTED_KEYS",
+	// Retired signers and their last_signed bound (#323): dropped, nothing
+	// a retired key signed would be lent, and nothing would say so.
+	"KILN_RETIRED_KEYS",
 	"KILN_GITHUB_APP_ID",
 	"KILN_GITHUB_APP_INSTALLATION_ID",
 	"KILN_GITHUB_APP_KEY_FILE",

@@ -16,6 +16,7 @@ func TestBoxCarriesKilnsOperatorSettingsIntoTheUnit(t *testing.T) {
 	t.Setenv("KILN_COSIGN_SIGNING_CONFIG", "/etc/kiln/signing_config.json")
 	t.Setenv("KILN_COSIGN_TRUSTED_ROOT", "/etc/kiln/trusted_root.json")
 	t.Setenv("KILN_TRUSTED_KEYS", "test-warden-public-key")
+	t.Setenv("KILN_RETIRED_KEYS", "SHA256:old@"+strings.Repeat("c3", 20))
 	t.Setenv("KILN_GITHUB_APP_ID", "5365857")
 	t.Setenv("KILN_GITHUB_APP_KEY_FILE", "/etc/kiln/app.pem")
 	t.Setenv("DOCKER_HOST", "unix:///Users/me/.docker/run/docker.sock")
@@ -29,7 +30,7 @@ func TestBoxCarriesKilnsOperatorSettingsIntoTheUnit(t *testing.T) {
 			"KILN_SIGNING_KEY_FINGERPRINT", "sha256:pinned",
 			"KILN_COSIGN_SIGNING_CONFIG", "KILN_COSIGN_TRUSTED_ROOT",
 			"KILN_TRUSTED_KEYS", "KILN_GITHUB_APP_ID", "KILN_GITHUB_APP_KEY_FILE",
-			"DOCKER_HOST",
+			"DOCKER_HOST", "KILN_RETIRED_KEYS", "SHA256:old@" + strings.Repeat("c3", 20),
 		} {
 			if !strings.Contains(unit, want) {
 				t.Errorf("%s unit lacks %s:\n%s", goos, want, unit)

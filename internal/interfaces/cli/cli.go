@@ -104,6 +104,8 @@ Environment:
   KILN_WARDEN          warden binary name
   KILN_NOX             nox binary name
   KILN_TRUSTED_KEYS    signer keys that permit a provenance skip
+  KILN_RETIRED_KEYS    retired signers, fingerprint@last_signed, whose proofs
+                       stay lent up to that commit (tree and equivalent keys)
   GITHUB_TOKEN         checks and pull request lookup
   KILN_LOG_LEVEL       debug, info, warn or error
 

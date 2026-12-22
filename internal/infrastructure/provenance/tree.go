@@ -37,6 +37,13 @@ type Tree struct {
 	// TrustedKeys are the operator-pinned signers (KILN_TRUSTED_KEYS). Tree
 	// reuse without one is refused outright, by warden and here.
 	TrustedKeys []string
+	// RetiredKeys are the operator-pinned retired signers
+	// (KILN_RETIRED_KEYS, #323), each fingerprint@last_signed, passed as
+	// --retired-key when warden takes it.
+	RetiredKeys []string
+	// Warn says, once, that warden cannot take RetiredKeys.
+	Warn    func(string)
+	retired retiredPins
 	// Identity derives the runner identity.
 	Identity runnerid.Identity
 
@@ -218,6 +225,7 @@ func (t *Tree) Verify(ctx context.Context, repoDir, sha, runner string, exclude 
 		"--key", strings.Join(t.TrustedKeys, ","),
 		"--json", "--trusted-anchor", b.Anchor,
 	}
+	args = append(args, t.retired.args(t.RetiredKeys, t.usage(ctx), "tree", t.Binary, t.Warn)...)
 	if b.PushBase != "" {
 		args = append(args, "--push-base", b.PushBase)
 	}

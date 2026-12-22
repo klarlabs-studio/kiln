@@ -1,6 +1,7 @@
 package provenance
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -71,7 +72,11 @@ func TestTreeProofsWithARealWarden(t *testing.T) {
 
 	// The watched branch on the pinned remote: origin's main (#269).
 	watchedRemote := remoteref.Remote{Name: "origin", URL: origin.Dir, Runner: sys}
-	tree := NewTree(sys, bin, []string{key}, noIdentity, watchedRemote)
+	// What warden itself printed for each verify kiln ran: kiln keeps
+	// command output out of its reasons (#307), so the cause of a refusal
+	// is read here, from warden, not from kiln's verdict.
+	rec := &verifyRecorder{Runner: sys}
+	tree := NewTree(rec, bin, []string{key}, noIdentity, watchedRemote)
 	if err := tree.supported(t.Context()); err != nil {
 		t.Fatalf("this warden has no tree proofs: %v", err)
 	}
@@ -182,9 +187,35 @@ func TestTreeProofsWithARealWarden(t *testing.T) {
 	if swapped.Skip() {
 		t.Errorf("lent from another note planted under the pinned id %s: %+v", pinned[:7], swapped)
 	}
-	if !strings.Contains(swapped.Reason, "hash") {
-		t.Errorf("refused, but not for the planted bytes: %s", swapped.Reason)
+	said := rec.last
+	if !strings.Contains(said.args, "--note-object "+pinned) {
+		t.Fatalf("the last verify kiln ran was not the pinned one: %s", said.args)
 	}
+	if !strings.Contains(said.output, "hash") {
+		t.Errorf("refused, but warden did not name the planted bytes: %s\n%s", said.args, said.output)
+	}
+	if strings.Contains(swapped.Reason, said.output) {
+		t.Errorf("warden's output reached kiln's reason (#307): %s", swapped.Reason)
+	}
+}
+
+// verifyRecorder runs commands as Runner does and keeps what warden printed
+// for the last `warden verify --commit` it ran.
+type verifyRecorder struct {
+	execx.Runner
+	last struct{ args, output string }
+}
+
+func (r *verifyRecorder) Run(ctx context.Context, c execx.Cmd) (execx.Result, error) {
+	res, err := r.Runner.Run(ctx, c)
+	if len(c.Args) > 1 && c.Args[0] == "verify" && c.Args[1] == "--commit" {
+		r.last.args = strings.Join(c.Args, " ")
+		r.last.output = res.Stdout + res.Stderr
+		if err != nil {
+			r.last.output += err.Error()
+		}
+	}
+	return res, err
 }
 
 // assertPinned checks a verify pinned to the proven commit's note object
