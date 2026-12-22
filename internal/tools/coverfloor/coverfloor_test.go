@@ -45,7 +45,7 @@ func TestTouchedFloors(t *testing.T) {
 		"a subpackage":       {[]string{"internal/application/engine/sub/y.go"}, []string{"engine"}},
 		"a sibling prefix":   {[]string{"internal/interfaces/mcpsrvx/z.go"}, nil},
 		"an unfloored pkg":   {[]string{"internal/interfaces/cli/status.go"}, nil},
-		"testdata":           {[]string{"internal/interfaces/mcpsrv/testdata/a.json"}, nil},
+		"testdata":           {[]string{"internal/interfaces/mcpsrv/testdata/fixture.go"}, nil},
 		"the floors":         {[]string{".coverctl.yaml"}, []string{"engine", "mcpsrv"}},
 		"the dependencies":   {[]string{"go.sum"}, []string{"engine", "mcpsrv"}},
 		"go.mod":             {[]string{"go.mod"}, []string{"engine", "mcpsrv"}},
@@ -68,12 +68,13 @@ func TestTouchedFloors(t *testing.T) {
 // ran it: with -coverpkg every test binary reports every block.
 func TestCoverageMergesBlocksAcrossTestBinaries(t *testing.T) {
 	profile := `mode: set
-go.klarlabs.de/kiln/internal/a/a.go:1.1,2.2 3 0
+go.klarlabs.de/kiln/internal/a/a.go:1.1,2.2 3 1
 go.klarlabs.de/kiln/internal/a/a.go:3.1,4.2 1 0
 go.klarlabs.de/kiln/internal/a/sub/s.go:1.1,2.2 4 1
 go.klarlabs.de/kiln/internal/b/b.go:1.1,2.2 5 1
-go.klarlabs.de/kiln/internal/a/a.go:1.1,2.2 3 1
+go.klarlabs.de/kiln/internal/a/a.go:1.1,2.2 3 0
 go.klarlabs.de/kiln/internal/a/a.go:3.1,4.2 1 0
+go.klarlabs.de/kiln/internal/a/sub/s.go:1.1,2.2 4 0
 `
 	got, err := measure(strings.NewReader(profile), "go.klarlabs.de/kiln",
 		[]floor{{Name: "a", Dir: "internal/a"}, {Name: "b", Dir: "internal/b"}, {Name: "c", Dir: "internal/c"}})
@@ -93,7 +94,8 @@ go.klarlabs.de/kiln/internal/a/a.go:3.1,4.2 1 0
 }
 
 func TestAMalformedProfileIsAnError(t *testing.T) {
-	for _, p := range []string{"", "mode: set\nnot a block\n", "mode: set\nx.go:1.1,2.2 three 1\n"} {
+	for _, p := range []string{"", "mode: set\nnot a block\n", "mode: set\nx.go:1.1,2.2 three 1\n",
+		"mode: set\nnoposition 1 1\n"} {
 		if _, err := measure(strings.NewReader(p), "m", nil); err == nil {
 			t.Errorf("profile %q accepted", p)
 		}
