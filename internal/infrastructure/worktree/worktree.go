@@ -31,11 +31,16 @@ type Tree struct {
 	Path string
 	// SHA is the commit it holds.
 	SHA string
+	// SharedObjects is the clone's object store a private tree reads
+	// through its alternates (AddPrivate), which a confinement grants read
+	// only; "" for a tree registered in the clone.
+	SharedObjects string
 
-	repo   string
-	runner execx.Runner
-	owner  *lock.Lock
-	closed bool
+	private bool
+	repo    string
+	runner  execx.Runner
+	owner   *lock.Lock
+	closed  bool
 }
 
 // Add checks sha out of the repository at repoDir into a fresh temp directory.
@@ -98,6 +103,17 @@ func (t *Tree) Close(ctx context.Context) error {
 		return nil
 	}
 	t.closed = true
+
+	if t.private {
+		// A repository of its own (AddPrivate): nothing of it is registered
+		// in the clone. Removed whole, read-only directories included,
+		// without following a link out of it.
+		_ = t.owner.Release()
+		if err := freshcache.RemoveTree(strings.TrimSuffix(t.Path, "/tree")); err != nil {
+			return fmt.Errorf("worktree: clean %s: %w", t.Path, err)
+		}
+		return nil
+	}
 
 	_, gitErr := t.runner.Run(ctx, execx.Cmd{
 		Name: "git",
@@ -327,7 +343,10 @@ func Reap(ctx context.Context, r execx.Runner, repoDir string, olderThan time.Du
 		if err != nil || info.ModTime().After(cutoff) {
 			continue
 		}
-		if err := os.RemoveAll(path); err != nil {
+		// Read-only directories included (a module cache a build left in the
+		// tree), and never through a link: what a run wrote is removed, not
+		// what it points to.
+		if err := freshcache.RemoveTree(path); err != nil {
 			if firstErr == nil {
 				firstErr = fmt.Errorf("worktree: remove %s: %w", path, err)
 			}

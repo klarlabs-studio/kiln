@@ -1,0 +1,214 @@
+package worktree
+
+import (
+	"context"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"go.klarlabs.de/kiln/internal/infrastructure/execx"
+	"go.klarlabs.de/kiln/internal/infrastructure/freshcache"
+	"go.klarlabs.de/kiln/internal/infrastructure/lock"
+)
+
+// AddPrivate checks sha out into a repository of its own, for a run without
+// secrets (#345).
+//
+// Add registers its tree in the box's clone: the tree's git directory is a
+// corner of the clone's .git. A run without secrets must not write the
+// clone's .git, and on Linux Landlock keeps it read-only for one. But a gate
+// makes worktrees of its own (warden's validation worktree), and git
+// registers a worktree in the repository's common directory: the clone's
+// .git, refused. So such a run gets a repository of its own, in its own
+// directory, which the confinement already lets it write:
+//
+//   - objects: exactly the commit's, in a store whose ids index-pack computed
+//     from the bytes (verifiedObjects, #241), so a gc or prune in the clone
+//     cannot take the commit away; the rest of the history through
+//     objects/info/alternates, the clone's object store, which the
+//     confinement grants read only (SharedObjects);
+//   - refs: HEAD detached at sha; the clone's remote-tracking refs, tags and
+//     warden notes, copied as object ids, for the base a gate diffs against
+//     and the notes it reads;
+//   - config: git's defaults, the checkout's filter settings, and the
+//     remote's URL without credentials (sanitizedRemote); nothing else of
+//     the clone's (no credential helper, header, insteadOf or hook path).
+//
+// What the run writes in it is never read by a trusted run: the whole
+// directory is removed with the tree. The clone's own .git is unchanged.
+func AddPrivate(ctx context.Context, r execx.Runner, repoDir, sha string, filters Filters) (*Tree, error) {
+	if strings.TrimSpace(sha) == "" {
+		return nil, fmt.Errorf("worktree: no commit to check out")
+	}
+	dir, err := os.MkdirTemp("", TempPrefix+"*")
+	if err != nil {
+		return nil, fmt.Errorf("worktree: create temp dir: %w", err)
+	}
+	owner, _ := lock.TryAcquire(filepath.Join(dir, ownerFile), "private tree "+sha)
+	target := dir + "/tree"
+
+	shared, err := privateRepository(ctx, r, repoDir, dir, target, sha, filters)
+	if err != nil {
+		_ = owner.Release()
+		_ = freshcache.RemoveTree(dir)
+		return nil, fmt.Errorf("worktree: check out %s into a repository of its own: %w", sha, err)
+	}
+	return &Tree{Path: target, SHA: sha, SharedObjects: shared, private: true, repo: repoDir, runner: r, owner: owner}, nil
+}
+
+// WithPrivate is WithFiltered with a private tree (AddPrivate): fn gets the
+// tree's path and the clone's object store it reads.
+func WithPrivate(ctx context.Context, r execx.Runner, repoDir, sha string, filters Filters,
+	fn func(dir, sharedObjects string) error,
+) (err error) {
+	tree, err := AddPrivate(ctx, r, repoDir, sha, filters)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cerr := tree.Close(context.WithoutCancel(ctx)); err == nil {
+			err = cerr
+		}
+	}()
+	return fn(tree.Path, tree.SharedObjects)
+}
+
+// privateRepository makes target a repository holding sha (AddPrivate) and
+// returns the clone's object store it reads through its alternates.
+func privateRepository(ctx context.Context, r execx.Runner, repoDir, outer, target, sha string, filters Filters) (string, error) {
+	// The checkout's own question (checkout), asked of the clone: the
+	// index path it also answers is the clone's, and not used here.
+	res, err := r.Run(ctx, execx.Cmd{
+		Name: "git",
+		Args: []string{"rev-parse", "--path-format=absolute", "--git-common-dir", "--git-path", "index", "--show-object-format"},
+		Dir:  repoDir,
+	})
+	if err != nil {
+		return "", err
+	}
+	lines := strings.Split(strings.TrimRight(res.Stdout, "\n"), "\n")
+	if len(lines) != 3 {
+		return "", fmt.Errorf("unexpected rev-parse output %q", res.Stdout)
+	}
+	common, format := filepath.Clean(lines[0]), lines[2]
+	shared := filepath.Join(common, "objects")
+	gitDir := filepath.Join(target, ".git")
+	env := checkoutEnv(filepath.Join(gitDir, "index"))
+	git := func(args ...string) (string, error) {
+		out, err := r.Run(ctx, execx.Cmd{Name: "git", Args: args, Dir: outer, Env: env})
+		return out.Stdout, err
+	}
+
+	if _, err := git("init", "--quiet", "--template=", "--object-format="+format, target); err != nil {
+		return "", err
+	}
+	if err := verifiedObjects(ctx, r, common, gitDir, outer, sha, env); err != nil {
+		return "", fmt.Errorf("copy %s's objects into a verified store: %w", sha, err)
+	}
+	info := filepath.Join(gitDir, "objects", "info")
+	if err := os.MkdirAll(info, 0o700); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(filepath.Join(info, "alternates"), []byte(shared+"\n"), 0o600); err != nil {
+		return "", err
+	}
+	for _, kv := range filters.config() {
+		if _, err := git("config", "--file", filepath.Join(gitDir, "config"), kv[0], kv[1]); err != nil {
+			return "", err
+		}
+	}
+	if err := copyRefs(ctx, r, common, gitDir, outer, env); err != nil {
+		return "", fmt.Errorf("copy the clone's refs: %w", err)
+	}
+	if _, err := git("--git-dir="+gitDir, "update-ref", "--no-deref", "HEAD", sha); err != nil {
+		return "", err
+	}
+	if remote, err := git("--git-dir="+common, "config", "--get", "remote.origin.url"); err == nil {
+		if clean := sanitizedRemote(strings.TrimSpace(remote)); clean != "" {
+			for _, kv := range [][2]string{
+				{"remote.origin.url", clean},
+				{"remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"},
+			} {
+				if _, err := git("config", "--file", filepath.Join(gitDir, "config"), kv[0], kv[1]); err != nil {
+					return "", err
+				}
+			}
+		}
+	}
+	if _, err := r.Run(ctx, execx.Cmd{
+		Name: "git",
+		Args: []string{"--git-dir=" + gitDir, "--work-tree=" + target, "read-tree", "--reset", "-u", sha},
+		Dir:  target, Env: env,
+	}); err != nil {
+		return "", err
+	}
+	if filters.LFS == "" && filters.Log != nil && NamesLFS(ctx, r, target, sha, env, "--git-dir="+gitDir) {
+		filters.Log.Warn("this commit stores files in Git LFS, and they were checked out as pointer files: "+
+			"the build sees the pointers, not the objects; set KILN_GIT_FILTERS=lfs if it needs them", "commit", sha)
+	}
+	return shared, nil
+}
+
+// copiedRefs are the clone's refs a gate reads: the base it diffs against,
+// tags for describe, and warden's notes.
+var copiedRefs = []string{"refs/remotes/", "refs/tags/", "refs/notes/warden"}
+
+// copyRefs copies those refs from the clone at common into gitDir, as object
+// ids: what they point to is read through the alternates.
+func copyRefs(ctx context.Context, r execx.Runner, common, gitDir, outer string, env []string) error {
+	list, err := r.Run(ctx, execx.Cmd{
+		Name: "git",
+		Args: append([]string{"--git-dir=" + common, "for-each-ref", "--format=%(objectname) %(refname)"}, copiedRefs...),
+		Dir:  outer, Env: env,
+	})
+	if err != nil {
+		return err
+	}
+	var batch strings.Builder
+	for line := range strings.SplitSeq(strings.TrimSpace(list.Stdout), "\n") {
+		oid, ref, ok := strings.Cut(line, " ")
+		if !ok || !objectID.MatchString(oid) || strings.ContainsAny(ref, " \t\n\x00") {
+			continue
+		}
+		fmt.Fprintf(&batch, "update %s %s\n", ref, oid)
+	}
+	if batch.Len() == 0 {
+		return nil
+	}
+	_, err = r.Run(ctx, execx.Cmd{
+		Name: "git", Args: []string{"--git-dir=" + gitDir, "update-ref", "--stdin"},
+		Dir: outer, Env: env, Stdin: strings.NewReader(batch.String()),
+	})
+	return err
+}
+
+var (
+	objectID = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
+	// scpRemote is git's scp-like form, user@host:path: a user name, never a
+	// password.
+	scpRemote = regexp.MustCompile(`^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[A-Za-z0-9._/~-]+$`)
+)
+
+// sanitizedRemote is the remote's URL without anything that could be a
+// credential, or "" when it cannot be said without one: the user and
+// password of a URL are dropped, and a URL with a query or a fragment, or
+// a transport kiln does not name (ext::, a local path), is not copied.
+func sanitizedRemote(raw string) string {
+	if scpRemote.MatchString(raw) {
+		return raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.RawQuery != "" || u.Fragment != "" {
+		return ""
+	}
+	switch u.Scheme {
+	case "https", "http", "ssh", "git":
+	default:
+		return ""
+	}
+	u.User = nil
+	return u.String()
+}

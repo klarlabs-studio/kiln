@@ -1,0 +1,156 @@
+package prove
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"testing"
+
+	"go.klarlabs.de/kiln/internal/application/ports"
+	"go.klarlabs.de/kiln/internal/domain/isolation"
+	"go.klarlabs.de/kiln/internal/gittest"
+	"go.klarlabs.de/kiln/internal/infrastructure/execx"
+)
+
+// gitDirSnapshot is every file under a .git: mode and content hash.
+func gitDirSnapshot(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	if err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		entry := info.Mode().String()
+		if info.Mode().IsRegular() {
+			raw, err := os.ReadFile(path) //nolint:gosec // the test's own repository
+			if err != nil {
+				return err
+			}
+			sum := sha256.Sum256(raw)
+			entry += hex.EncodeToString(sum[:])
+		}
+		out[path] = entry
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// forcePrivate makes privateTree answer want for a confined policy, on any
+// platform, for the test.
+func forcePrivate(t *testing.T, want bool) {
+	t.Helper()
+	was := privateTree
+	privateTree = func(p isolation.Policy) bool { return want && p.Confined() }
+	t.Cleanup(func() { privateTree = was })
+}
+
+// #345: a confined run's gate gets a repository of its own. Its git makes a
+// worktree there, as warden's gate does, and writes a note; the clone's
+// .git is unchanged afterwards, and the confinement grants the clone's
+// object store, which the private repository reads, read only.
+func TestAConfinedRunsGateGetsARepositoryOfItsOwn(t *testing.T) {
+	forcePrivate(t, true)
+	origin := gittest.New(t)
+	origin.Commit("base", "a.txt", "base\n")
+	clone := origin.Clone(t)
+	head := clone.Commit("a fork's change", "a.txt", "change\n")
+	before := gitDirSnapshot(t, filepath.Join(clone.Dir, ".git"))
+
+	var confine *execx.Confinement
+	gateGit := func(dir string, args ...string) error {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
+			"GIT_AUTHOR_NAME=g", "GIT_AUTHOR_EMAIL=g@t", "GIT_COMMITTER_NAME=g", "GIT_COMMITTER_EMAIL=g@t")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("the gate's git %v: %v\n%s", args, err, out)
+			return err
+		}
+		return nil
+	}
+	fake := execx.NewFake()
+	fake.On("warden run pre-push", execx.Response{Fn: func(c execx.Cmd) (execx.Result, error) {
+		confine = c.Confine
+		if err := gateGit(c.Dir, "worktree", "add", "--detach", filepath.Join(t.TempDir(), "warden-wt-1"), "HEAD"); err != nil {
+			return execx.Result{}, err
+		}
+		return execx.Result{}, gateGit(c.Dir, "notes", "--ref", "warden", "add", "-f", "-m", "untrusted", "HEAD")
+	}})
+	fake.On("git", execx.Response{Fn: func(c execx.Cmd) (execx.Result, error) {
+		return execx.NewSystem().Run(t.Context(), c)
+	}})
+
+	if err := NewWarden(fake, "warden", "nox").Prove(t.Context(), ports.ProveRequest{
+		RepoDir: clone.Dir, SHA: head, Policy: untrusted,
+	}); err != nil {
+		t.Fatalf("Prove: %v", err)
+	}
+
+	after := gitDirSnapshot(t, filepath.Join(clone.Dir, ".git"))
+	for path, entry := range after {
+		if before[path] != entry {
+			t.Errorf("the run changed the clone's %s", path)
+		}
+	}
+	for path := range before {
+		if _, ok := after[path]; !ok {
+			t.Errorf("the run removed the clone's %s", path)
+		}
+	}
+	objects, _ := filepath.EvalSymlinks(filepath.Join(clone.Dir, ".git", "objects"))
+	if confine == nil || !slices.Contains(confine.Readable, objects) || slices.Contains(confine.Writable, objects) {
+		t.Errorf("confinement %+v: want the clone's objects (%s) readable, never writable", confine, objects)
+	}
+}
+
+// A trusted run keeps the worktree registered in the clone: it is not
+// confined, and its gate publishes the note warden writes there.
+func TestATrustedRunKeepsTheRegisteredWorktree(t *testing.T) {
+	forcePrivate(t, true)
+	repo := gittest.New(t)
+	sha := repo.Commit("first", "a.txt", "x\n")
+
+	gitFile := ""
+	fake := execx.NewFake()
+	fake.On("warden run pre-push", execx.Response{Fn: func(c execx.Cmd) (execx.Result, error) {
+		raw, err := os.ReadFile(filepath.Join(c.Dir, ".git"))
+		gitFile = string(raw)
+		return execx.Result{}, err
+	}})
+	fake.On("git", execx.Response{Fn: func(c execx.Cmd) (execx.Result, error) {
+		return execx.NewSystem().Run(t.Context(), c)
+	}})
+
+	if err := NewWarden(fake, "warden", "nox").Prove(t.Context(), ports.ProveRequest{
+		RepoDir: repo.Dir, SHA: sha, Policy: trusted,
+	}); err != nil {
+		t.Fatalf("Prove: %v", err)
+	}
+	if gitFile == "" {
+		t.Error("a trusted run's tree has no .git file: want the worktree registered in the clone")
+	}
+}
+
+// Only a confined run on Linux gets one: there Landlock keeps the clone's
+// .git read-only (#345). macOS keeps its path until ADR 0020 says.
+func TestPrivateTreesAreForConfinedRunsOnLinux(t *testing.T) {
+	if got := privateTree(trusted); got {
+		t.Error("a trusted run gets a private tree")
+	}
+	if got, want := privateTree(untrusted), isLinux(); got != want {
+		t.Errorf("a confined run: private tree %v, want %v on this platform", got, want)
+	}
+}
+
+func isLinux() bool { return runtime.GOOS == "linux" }

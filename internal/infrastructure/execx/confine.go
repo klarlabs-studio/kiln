@@ -34,6 +34,10 @@ type Confinement struct {
 	// Writable are further directories the command may write, such as the
 	// untrusted Go build cache. Each is created if it does not exist.
 	Writable []string
+	// Readable are further directories the command may read and never
+	// write, such as the clone's object store a private tree reads through
+	// its alternates (#345).
+	Readable []string
 }
 
 const (
@@ -146,6 +150,12 @@ func (c Confinement) plan(cmdPath string, args, env []string, scratch, home stri
 		p.RW = append(p.RW, private)
 	}
 
+	for _, dir := range c.Readable {
+		if !filepath.IsAbs(dir) || contains(dir, home) {
+			return confinePlan{}, fmt.Errorf("execx: confine readable %q must be absolute and must not contain the home directory", dir)
+		}
+		p.RO = append(p.RO, filepath.Clean(dir))
+	}
 	p.RO = append(p.RO, systemReadOnly...)
 	p.RO = append(p.RO, filepath.Dir(cmdPath))
 	if real, err := filepath.EvalSymlinks(cmdPath); err == nil {

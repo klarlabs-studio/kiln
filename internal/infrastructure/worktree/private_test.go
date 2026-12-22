@@ -1,0 +1,327 @@
+package worktree
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"go.klarlabs.de/kiln/internal/gittest"
+	"go.klarlabs.de/kiln/internal/infrastructure/execx"
+)
+
+// gitIn runs git in dir with no global or system configuration, as a gate's
+// own git would see the tree, and returns its trimmed output.
+func gitIn(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
+		"GIT_AUTHOR_NAME=gate", "GIT_AUTHOR_EMAIL=gate@test.local",
+		"GIT_COMMITTER_NAME=gate", "GIT_COMMITTER_EMAIL=gate@test.local")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %s in %s: %v\n%s", strings.Join(args, " "), dir, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// snapshot is every entry under dir: its type, mode, link target and
+// content hash. Two equal snapshots are the same tree, byte for byte.
+func snapshot(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, path)
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		entry := info.Mode().String()
+		switch {
+		case info.Mode()&fs.ModeSymlink != 0:
+			target, _ := os.Readlink(path)
+			entry += " -> " + target
+		case info.Mode().IsRegular():
+			raw, err := os.ReadFile(path) //nolint:gosec // the test's own repository
+			if err != nil {
+				return err
+			}
+			sum := sha256.Sum256(raw)
+			entry += " " + hex.EncodeToString(sum[:])
+		}
+		out[rel] = entry
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func diffSnapshots(before, after map[string]string) []string {
+	var changed []string
+	for k, v := range after {
+		if before[k] != v {
+			changed = append(changed, k)
+		}
+	}
+	for k := range before {
+		if _, ok := after[k]; !ok {
+			changed = append(changed, k+" (removed)")
+		}
+	}
+	return changed
+}
+
+// box is a box's clone: origin with a base and a pull request head on top,
+// a warden note on the base, and origin/main fetched.
+func box(t *testing.T) (clone *gittest.Repo, base, head string) {
+	t.Helper()
+	origin := gittest.New(t)
+	base = origin.Commit("base", "app.txt", "base\n")
+	clone = origin.Clone(t)
+	clone.Git("notes", "--ref", "warden", "add", "-m", "a note", base)
+	clone.Git("checkout", "-q", "-b", "pr")
+	head = clone.Commit("the change", "app.txt", "change\n")
+	clone.Git("checkout", "-q", "main")
+	return clone, base, head
+}
+
+// #345: a run without secrets gets a repository of its own, not a worktree
+// registered in the box's clone. What the run's git writes (a worktree of
+// its own, as warden's gate makes, refs, notes, config) lands in that
+// repository, and the clone's .git is the same, byte for byte, afterwards:
+// Landlock keeps it read-only for such a run, and no trusted run may read
+// anything the run wrote.
+func TestAPrivateTreeLeavesTheSharedGitUnchanged(t *testing.T) {
+	clone, _, head := box(t)
+	before := snapshot(t, filepath.Join(clone.Dir, ".git"))
+
+	tree, err := AddPrivate(t.Context(), execx.NewSystem(), clone.Dir, head, Filters{})
+	if err != nil {
+		t.Fatalf("AddPrivate: %v", err)
+	}
+	// What a gate's git does in its tree: warden's validation worktree,
+	// a note, a ref, configuration.
+	gitIn(t, tree.Path, "worktree", "add", "--detach", filepath.Join(t.TempDir(), "warden-wt-1"), "HEAD")
+	gitIn(t, tree.Path, "notes", "--ref", "warden", "add", "-f", "-m", "the run's note", "HEAD")
+	gitIn(t, tree.Path, "update-ref", "refs/heads/planted", "HEAD")
+	gitIn(t, tree.Path, "config", "core.hooksPath", "/tmp")
+	if err := tree.Close(context.Background()); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	if changed := diffSnapshots(before, snapshot(t, filepath.Join(clone.Dir, ".git"))); len(changed) > 0 {
+		t.Errorf("the run changed the clone's .git: %v", changed)
+	}
+	if list := clone.Git("worktree", "list", "--porcelain"); strings.Count(list, "worktree ") != 1 {
+		t.Errorf("the clone lists worktrees other than its own:\n%s", list)
+	}
+}
+
+// The private repository holds what a gate reads: the commit checked out
+// at a detached HEAD, its history and the base ref through the clone's
+// objects, and the box's warden notes.
+func TestAPrivateTreeHasWhatAGateReads(t *testing.T) {
+	clone, base, head := box(t)
+
+	tree, err := AddPrivate(t.Context(), execx.NewSystem(), clone.Dir, head, Filters{})
+	if err != nil {
+		t.Fatalf("AddPrivate: %v", err)
+	}
+	defer func() { _ = tree.Close(context.Background()) }()
+
+	if got := gitIn(t, tree.Path, "rev-parse", "HEAD"); got != head {
+		t.Errorf("HEAD = %s, want %s", got, head)
+	}
+	if out, err := exec.Command("git", "-C", tree.Path, "symbolic-ref", "-q", "HEAD").CombinedOutput(); err == nil {
+		t.Errorf("HEAD is on a branch (%s), want it detached", strings.TrimSpace(string(out)))
+	}
+	if got := gitIn(t, tree.Path, "rev-parse", "refs/remotes/origin/main"); got != base {
+		t.Errorf("origin/main = %s, want the box's %s", got, base)
+	}
+	if got := gitIn(t, tree.Path, "merge-base", "HEAD", "origin/main"); got != base {
+		t.Errorf("merge base = %s, want %s", got, base)
+	}
+	if got := gitIn(t, tree.Path, "notes", "--ref", "warden", "show", base); got != "a note" {
+		t.Errorf("the base's warden note = %q", got)
+	}
+	if got := gitIn(t, tree.Path, "status", "--porcelain"); got != "" {
+		t.Errorf("the tree is not clean:\n%s", got)
+	}
+	raw, err := os.ReadFile(filepath.Join(tree.Path, "app.txt"))
+	if err != nil || string(raw) != "change\n" {
+		t.Errorf("app.txt = %q, %v", raw, err)
+	}
+	if got := tree.SharedObjects; got != filepath.Join(resolve(clone.Dir), ".git", "objects") {
+		t.Errorf("SharedObjects = %q", got)
+	}
+}
+
+// Nothing of the clone's configuration is copied but its remote's URL,
+// and that only without credentials in it: no token in a URL, no
+// credential helper, no extra header.
+func TestAPrivateTreeCarriesNoCredentials(t *testing.T) {
+	for name, c := range map[string]struct {
+		url, want string
+	}{
+		"a token in the URL":     {"https://x-access-token:ghs_secret@github.com/o/r.git", "https://github.com/o/r.git"},
+		"a user in the URL":      {"https://someone@github.com/o/r.git", "https://github.com/o/r.git"},
+		"a plain https URL":      {"https://github.com/o/r.git", "https://github.com/o/r.git"},
+		"ssh, scp form":          {"git@github.com:o/r.git", "git@github.com:o/r.git"},
+		"a query":                {"https://github.com/o/r.git?token=ghs_secret", ""},
+		"not a URL kiln can say": {"ext::sh -c evil", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clone, _, head := box(t)
+			clone.Git("remote", "set-url", "origin", c.url)
+			clone.Git("config", "credential.helper", "store")
+			clone.Git("config", "http.extraHeader", "Authorization: bearer ghs_secret")
+			clone.Git("config", "url.https://x:ghs_secret@github.com/.insteadOf", "https://github.com/")
+
+			tree, err := AddPrivate(t.Context(), execx.NewSystem(), clone.Dir, head, Filters{})
+			if err != nil {
+				t.Fatalf("AddPrivate: %v", err)
+			}
+			defer func() { _ = tree.Close(context.Background()) }()
+
+			raw, err := os.ReadFile(filepath.Join(tree.Path, ".git", "config"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			config := string(raw)
+			for _, leak := range []string{"ghs_secret", "credential", "extraheader", "insteadof", "someone"} {
+				if strings.Contains(strings.ToLower(config), strings.ToLower(leak)) {
+					t.Errorf("the private repository's config carries %q:\n%s", leak, config)
+				}
+			}
+			got := ""
+			if strings.Contains(config, "[remote \"origin\"]") {
+				got = gitIn(t, tree.Path, "config", "--get", "remote.origin.url")
+			}
+			if got != c.want {
+				t.Errorf("remote.origin.url = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// A gc and prune in the clone while the run goes on cannot take the
+// commit away: its objects are in the private repository's own verified
+// store, not only behind the alternates.
+func TestAPrivateTreeKeepsItsCommitThroughAPruneInTheClone(t *testing.T) {
+	clone, _, head := box(t)
+	tree, err := AddPrivate(t.Context(), execx.NewSystem(), clone.Dir, head, Filters{})
+	if err != nil {
+		t.Fatalf("AddPrivate: %v", err)
+	}
+	defer func() { _ = tree.Close(context.Background()) }()
+
+	clone.Git("branch", "-D", "pr")
+	clone.Git("reflog", "expire", "--expire=now", "--all")
+	clone.Git("gc", "-q", "--prune=now")
+	if _, err := exec.Command("git", "-C", clone.Dir, "cat-file", "-e", head).CombinedOutput(); err == nil {
+		t.Fatal("fixture: the clone still holds the head after the prune")
+	}
+
+	gitIn(t, tree.Path, "cat-file", "-e", head+"^{tree}")
+	if got := gitIn(t, tree.Path, "status", "--porcelain"); got != "" {
+		t.Errorf("after the clone's prune the tree is not clean:\n%s", got)
+	}
+}
+
+// Close removes the whole private repository, read-only directories
+// included, and never follows a link out of it.
+func TestClosingAPrivateTreeRemovesItWithoutFollowingLinks(t *testing.T) {
+	clone, _, head := box(t)
+	tree, err := AddPrivate(t.Context(), execx.NewSystem(), clone.Dir, head, Filters{})
+	if err != nil {
+		t.Fatalf("AddPrivate: %v", err)
+	}
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "keep.txt"), []byte("keep\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(tree.Path, "link")); err != nil {
+		t.Fatal(err)
+	}
+	locked := filepath.Join(tree.Path, "modcache", "m@v1")
+	if err := os.MkdirAll(locked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(locked, "go.mod"), []byte("module m\n"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	outer := filepath.Dir(tree.Path)
+
+	if err := tree.Close(context.Background()); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, err := os.Lstat(outer); !os.IsNotExist(err) {
+		t.Errorf("the private repository is still there: %v", err)
+	}
+	if raw, err := os.ReadFile(filepath.Join(outside, "keep.txt")); err != nil || string(raw) != "keep\n" {
+		t.Errorf("a link's target was touched: %q, %v", raw, err)
+	}
+}
+
+// A killed run leaves its private tree behind with no git entry anywhere;
+// the collector removes it by age, read-only directories included, and
+// never follows a link out of it.
+func TestReapCollectsAKilledRunsPrivateTree(t *testing.T) {
+	ownTemp(t)
+	clone, _, head := box(t)
+	tree, err := AddPrivate(t.Context(), execx.NewSystem(), clone.Dir, head, Filters{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "keep.txt"), []byte("keep\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(tree.Path, "link")); err != nil {
+		t.Fatal(err)
+	}
+	locked := filepath.Join(tree.Path, "modcache", "m@v1")
+	if err := os.MkdirAll(locked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(locked, "go.mod"), []byte("module m\n"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	// A SIGKILL: no Close, and the kernel drops the lock.
+	if err := tree.owner.Release(); err != nil {
+		t.Fatal(err)
+	}
+	outer := filepath.Dir(tree.Path)
+	old := time.Now().Add(-72 * time.Hour)
+	if err := os.Chtimes(outer, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := Reap(t.Context(), execx.NewSystem(), clone.Dir, ReapAfter); err != nil {
+		t.Fatalf("Reap: %v", err)
+	}
+	if _, err := os.Lstat(outer); !os.IsNotExist(err) {
+		t.Errorf("a killed run's private tree survived: %v", err)
+	}
+	if raw, err := os.ReadFile(filepath.Join(outside, "keep.txt")); err != nil || string(raw) != "keep\n" {
+		t.Errorf("a link's target was touched: %q, %v", raw, err)
+	}
+}

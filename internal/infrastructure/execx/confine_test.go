@@ -157,3 +157,25 @@ func TestConfineStatusNamesTheMode(t *testing.T) {
 		t.Errorf("ConfineStatus = %q", s)
 	}
 }
+
+// #345: a run without secrets reads the clone's object store through its
+// private repository's alternates. That store is granted read only, never
+// writable, and like every grant it must be absolute and not contain home.
+func TestPlanGrantsWhatItIsGivenToReadReadOnly(t *testing.T) {
+	objects := filepath.Join(t.TempDir(), "clone", ".git", "objects")
+	p, err := (Confinement{Root: t.TempDir(), Readable: []string{objects}}).plan("/bin/sh", nil, nil, "/tmp/s", "/home/op")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(p.RO, objects) {
+		t.Errorf("RO %v lacks the clone's object store", p.RO)
+	}
+	if slices.Contains(p.RW, objects) {
+		t.Errorf("the clone's object store is writable: RW %v", p.RW)
+	}
+	for _, bad := range []string{"objects", "/home"} {
+		if _, err := (Confinement{Root: t.TempDir(), Readable: []string{bad}}).plan("/bin/sh", nil, nil, "/tmp/s", "/home/op"); err == nil {
+			t.Errorf("a readable %q was accepted", bad)
+		}
+	}
+}

@@ -20,6 +20,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -90,7 +91,7 @@ func (w *Warden) Prove(ctx context.Context, req ports.ProveRequest) error {
 	}
 	started := time.Now()
 	var entered, left time.Time
-	err := worktree.WithFiltered(ctx, w.Runner, req.RepoDir, req.SHA, w.Filters, func(dir string) error {
+	inTree := func(dir, shared string) error {
 		entered = time.Now()
 		phases.Checkout = entered.Sub(started)
 		defer func() { left = time.Now() }()
@@ -103,17 +104,27 @@ func (w *Warden) Prove(ctx context.Context, req ports.ProveRequest) error {
 		}
 		if strings.TrimSpace(req.Setup) != "" {
 			mark = time.Now()
-			err := w.runSetup(ctx, req, dir)
+			err := w.runSetup(ctx, req, dir, shared)
 			phases.Setup = time.Since(mark)
 			if err != nil {
 				return err
 			}
 		}
 		mark = time.Now()
-		err := w.runGate(ctx, req, dir, phases)
+		err := w.runGate(ctx, req, dir, shared, phases)
 		phases.Warden = time.Since(mark)
 		return err
-	})
+	}
+	var err error
+	if privateTree(req.Policy) {
+		// A confined run gets a repository of its own: its gate's git
+		// registers worktrees there, never in the clone's .git (#345).
+		err = worktree.WithPrivate(ctx, w.Runner, req.RepoDir, req.SHA, w.Filters, inTree)
+	} else {
+		err = worktree.WithFiltered(ctx, w.Runner, req.RepoDir, req.SHA, w.Filters, func(dir string) error {
+			return inTree(dir, "")
+		})
+	}
 	if entered.IsZero() {
 		// The checkout itself failed: all of it was the checkout.
 		phases.Checkout = time.Since(started)
@@ -123,9 +134,9 @@ func (w *Warden) Prove(ctx context.Context, req ports.ProveRequest) error {
 	return err
 }
 
-func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, dir string, phases *ports.ProvePhases) error {
+func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, dir, shared string, phases *ports.ProvePhases) error {
 	env := w.env(req)
-	confine := w.confinement(req, dir)
+	confine := w.confinement(req, dir, shared)
 	args := gateArgs(req)
 	timingsPath := ""
 	if w.writesTimings(ctx) {
@@ -229,7 +240,7 @@ func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, dir string
 		Env:     env,
 		Stdout:  io.MultiWriter(orDiscard(req.Output), noxStdout),
 		Stderr:  io.MultiWriter(orDiscard(req.Output), noxStderr),
-		Confine: w.confinement(req, dir),
+		Confine: w.confinement(req, dir, shared),
 	}); err != nil {
 		if _, isExit := execx.ExitCode(err); isExit {
 			return markNoTimeout(fmt.Errorf("%w: nox scan reported findings: %w", ports.ErrGateFailed, err), noxStdout, noxStderr)
@@ -245,7 +256,7 @@ func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, dir string
 // it: an install that could not reach the registry has said nothing about the
 // change, and telling its author otherwise is the misreport the exit-code
 // split below exists to prevent.
-func (w *Warden) runSetup(ctx context.Context, req ports.ProveRequest, dir string) error {
+func (w *Warden) runSetup(ctx context.Context, req ports.ProveRequest, dir, shared string) error {
 	if strings.TrimSpace(req.Setup) == "" {
 		return nil
 	}
@@ -256,7 +267,7 @@ func (w *Warden) runSetup(ctx context.Context, req ports.ProveRequest, dir strin
 		Env:     w.env(req),
 		Stdout:  req.Output,
 		Stderr:  req.Output,
-		Confine: w.confinement(req, dir),
+		Confine: w.confinement(req, dir, shared),
 	}); err != nil {
 		return fmt.Errorf("%w: prove.setup failed: %w", ports.ErrToolMissing, err)
 	}
@@ -266,16 +277,28 @@ func (w *Warden) runSetup(ctx context.Context, req ports.ProveRequest, dir strin
 // confinement keeps an untrusted run's commands off the operator's disk: the
 // worktree and the untrusted Go cache are all they may write (#66 split 7).
 // A trusted run gets nil; its commands need the operator's credentials.
-func (w *Warden) confinement(req ports.ProveRequest, dir string) *execx.Confinement {
+func (w *Warden) confinement(req ports.ProveRequest, dir, shared string) *execx.Confinement {
 	if !req.Policy.Confined() {
 		return nil
 	}
 	c := &execx.Confinement{Root: dir}
+	if shared != "" {
+		// A private tree reads the clone's objects through its
+		// alternates: granted read only (#345).
+		c.Readable = []string{shared}
+	}
 	if cache := gocache.UntrustedDir(w.GoCache); cache != "" {
 		c.Writable = []string{cache}
 	}
 	return c
 }
+
+// privateTree says whether a run's gate gets a repository of its own
+// (worktree.AddPrivate) rather than a worktree registered in the clone
+// (#345): on Linux, where Landlock keeps the clone's .git read-only for a
+// confined run and a gate's git could not register a worktree there.
+// macOS keeps the registered worktree until ADR 0020 decides its path.
+var privateTree = func(p isolation.Policy) bool { return runtime.GOOS == "linux" && p.Confined() }
 
 // env builds the child environment.
 //
