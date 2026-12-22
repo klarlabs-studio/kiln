@@ -135,6 +135,16 @@ All notable changes to kiln are documented here. The format follows
 
 ### Added
 
+- **`KILN_RETIRED_KEYS`: proofs a retired gate key signed stay usable after a
+  rotation (#323).** Each entry is `<fingerprint>@<full commit id of its
+  last_signed>`, operator-pinned like `KILN_TRUSTED_KEYS`; a malformed one
+  stops boot, naming the setting. The tree and equivalent proof keys pass each
+  to `warden verify` as `--retired-key` (warden v0.49.0, warden#502), so a
+  proof the retired key signed is lent only from its `last_signed` or an
+  ancestor. An older warden isn't given the flag; the box logs that once and
+  proves the work again, as before. The commit key's skip and the source
+  summary wait for warden#503.
+
 - **`kiln retry`: the operator asks a box to run a commit again now (#194,
   ADR 0018, accepted by the owner 2026-12-22).** `kiln retry --box NAME --sha <full id> --reason …`
   writes a request into a directory only the operator can write. The box acts
