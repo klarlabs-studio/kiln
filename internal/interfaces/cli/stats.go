@@ -39,6 +39,10 @@ type statsJSON struct {
 	Memory          memoryJSON `json:"memory"`
 	UntrustedMemory memoryJSON `json:"untrusted_memory"`
 	MemoryUnknown   int        `json:"memory_unknown"`
+	// GateStatusLooked and GateStatus are warden's commit status after the
+	// passing gates that post it, by what the forge showed (#343).
+	GateStatusLooked int            `json:"gate_status_looked"`
+	GateStatus       map[string]int `json:"gate_status"`
 }
 
 type memoryJSON struct {
@@ -121,7 +125,16 @@ func toStatsJSON(box string, s runstats.Summary) statsJSON {
 		RunnerPerResult: s.RunnerMinutesPerResult, Attempts: s.Attempts, Retries: s.Retries,
 		InconclusiveRate: s.InconclusiveRate, ByOutcome: by, Triggers: s.Triggers,
 		Memory: toMemoryJSON(s.Memory), UntrustedMemory: toMemoryJSON(s.UntrustedMemory), MemoryUnknown: s.MemoryUnknown,
+		GateStatusLooked: s.GateStatusLooked, GateStatus: gateStatusJSON(s.GateStatus),
 	}
+}
+
+func gateStatusJSON(by map[run.GateStatus]int) map[string]int {
+	out := make(map[string]int, len(by))
+	for k, n := range by {
+		out[string(k)] = n
+	}
+	return out
 }
 
 // runStats is `kiln status --stats` (#192): read-only arithmetic over one
@@ -213,6 +226,27 @@ func printStats(io IO, name string, s runstats.Summary) {
 		io.printf("  triggers   %s (why each attempt ran)\n", strings.Join(parts, ", "))
 	}
 	printMemory(io, s)
+	printGateStatus(io, s)
+}
+
+// printGateStatus is the count warden ADR 0015 asks for (#343): after how
+// many passing gates that post warden's commit status kiln looked for it,
+// and what the forge showed.
+func printGateStatus(io IO, s runstats.Summary) {
+	if s.GateStatusLooked == 0 {
+		return
+	}
+	parts := make([]string, 0, len(s.GateStatus))
+	for k, n := range s.GateStatus {
+		parts = append(parts, fmt.Sprintf("%s %d", k, n))
+	}
+	sort.Strings(parts)
+	gates := "passing gates"
+	if s.GateStatusLooked == 1 {
+		gates = "passing gate"
+	}
+	io.printf("  status     warden's commit status after %d %s that post it: %s\n",
+		s.GateStatusLooked, gates, strings.Join(parts, ", "))
 }
 
 // printMemory is the gate's peak memory in words (#192): what the figure is,

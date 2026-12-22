@@ -59,6 +59,29 @@ const (
 	CauseSuperseded Cause = "superseded"
 )
 
+// GateStatus is warden's commit status for a commit as the forge showed it
+// right after a gate that passed (#343).
+type GateStatus string
+
+const (
+	// GateStatusSuccess is the status a passing gate posts.
+	GateStatusSuccess GateStatus = "success"
+	// GateStatusMissing is no status under warden's context at all: the
+	// case warden ADR 0015 asks to count, which otherwise only shows as a
+	// pull request that waits.
+	GateStatusMissing GateStatus = "missing"
+	// GateStatusPending is a status warden posts on purpose for a partial
+	// (affected-scope) gate, which must not satisfy a required check. It
+	// is not missing.
+	GateStatusPending GateStatus = "pending"
+	// GateStatusFailure and GateStatusError are those states.
+	GateStatusFailure GateStatus = "failure"
+	GateStatusError   GateStatus = "error"
+	// GateStatusUnknown is a status kiln could not read: no forge, no
+	// permission, the forge not answering. Never counted as missing.
+	GateStatusUnknown GateStatus = "unknown"
+)
+
 // Run is one execution of the engine.
 //
 // The JSON tags are a stored format: `.kiln/state.json` written by one version
@@ -155,6 +178,13 @@ type Run struct {
 	// result: the kiln build, the tool versions and the pipeline. A commit
 	// that failed on its own merits is retried when this changes.
 	Inputs string `json:"inputs,omitempty"`
+
+	// GateStatus is what the forge showed for warden's own commit status
+	// after this run's gate ran and passed, in a repository whose warden
+	// config turns that status on (#343, warden ADR 0015 §1). It records,
+	// and never changes the run's verdict. Empty when it was not looked
+	// for: no gate ran, a fork, the status is not on, or an older kiln.
+	GateStatus GateStatus `json:"gate_status,omitempty"`
 
 	// Load is the machine's load around a gate whose result was inconclusive
 	// because the machine was oversubscribed. Nil otherwise.

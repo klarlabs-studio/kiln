@@ -167,6 +167,16 @@ All notable changes to kiln are documented here. The format follows
 
 ### Added
 
+- **kiln counts passing gates whose `warden/gate` status isn't `success`
+  (#343, warden ADR 0015 §1).** After a gate that ran and passed, where the
+  commit's `.warden.yaml` sets `status.enabled: true`, kiln reads the commit's
+  status from the forge and records `success`, `missing`, `pending` (a partial
+  gate's, on purpose), `failure`, `error` or `unknown` (kiln couldn't read it;
+  never counted as missing) on the run. It never changes the verdict.
+  `kiln status` shows it, `--list` marks a status that isn't `success`, and
+  `kiln status --stats` counts them. It reads the forge, not warden's output,
+  so it works with any warden.
+
 - **The gate's peak memory (#192).** Each run records the peak resident memory
   of the gate's largest process: warden or a process it waited for, from the
   kernel's accounting. `kiln status` shows it for a run, and

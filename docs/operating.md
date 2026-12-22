@@ -1811,6 +1811,38 @@ The next retry completes; `kiln run --ref refs/pull/N/head` does it now. A
 `kiln run` in a checkout with no remote at all is not affected: there is
 nowhere to publish to, and kiln logs that the note stays local.
 
+### warden's status, counted
+
+**After a gate that ran and passed, where the commit's `.warden.yaml` sets
+`status.enabled: true`, kiln reads the commit's status from the forge and
+records what it shows on the run** (#343, warden ADR 0015 §1). warden posts
+`warden/gate` (or its `status.context`) from inside the gate and exits 0 when
+that post fails, so a missing status otherwise shows only as a pull request
+that waits.
+
+| The forge shows | Recorded |
+|---|---|
+| `success` | `success` |
+| nothing under the context | `missing` |
+| `pending` | `pending`: what warden posts for a partial (affected-scope) gate, on purpose. Not missing. |
+| `failure` or `error` | that state |
+| no answer: no forge or token, no `statuses` permission, the forge failing, or more statuses than one page with the context not among them | `unknown`, never missing |
+
+- **It never changes the run's verdict:** the run, its `Kiln / Prove` check
+  and `kiln run`'s exit stay as the gate decided. It's a count, not a failure.
+- **Not looked for:** skips, reused proofs and republishes (no gate of theirs
+  ran), forks (their gate posts nothing), failed gates, and a `.warden.yaml`
+  that only `extends` another (kiln can't settle it, and counts no guess).
+- **Shown:**
+  - `kiln status` adds a `status` line;
+  - `--list` marks a run whose status wasn't `success`;
+  - `--json` has `gate_status`;
+  - `kiln status --stats` counts them over its window, with
+    `gate_status_looked` and `gate_status` in its JSON.
+- **It reads the forge, not warden's output,** so it works with any warden.
+  The read uses the token kiln already holds (`statuses: read`, which kiln's
+  App permission `statuses: write` includes).
+
 ### Moving an existing box off SSH
 
 A box installed before #193 keeps the remote it was cloned with. Check it,

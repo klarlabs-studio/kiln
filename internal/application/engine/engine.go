@@ -188,6 +188,13 @@ type Engine struct {
 	// the confirmation, which is what a test that is not about it should get.
 	// See ports.NotePublication.
 	Notes ports.NotePublication
+	// StatusConfig and Statuses look, after a gate that ran and passed,
+	// for the commit status warden posts in a repository that turns it on,
+	// and record what the forge shows on the run (#343). Neither changes
+	// the verdict. Nil StatusConfig looks for nothing; nil Statuses, with
+	// the status on, records it as unknown.
+	StatusConfig ports.WardenStatusConfig
+	Statuses     ports.CommitStatuses
 	// SourceAttester carries warden's verification summary onto the artifact.
 	// Nil publishes build provenance alone.
 	SourceAttester SourceAttester
@@ -699,6 +706,9 @@ func (e *Engine) doProve(
 		started := time.Now()
 		err = e.confirmGateNote(ctx, req, r, policy, prior, log)
 		timing(r).Publication = time.Since(started).Round(time.Millisecond).String()
+		if err == nil {
+			e.recordGateStatus(ctx, req, r, log)
+		}
 	}
 
 	conclusion, title, summary := ports.ProveSummary(r.Skipped, verdict.Reason, err)
