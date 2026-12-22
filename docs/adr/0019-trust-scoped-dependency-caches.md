@@ -13,10 +13,19 @@
 Built today, the cache would be read-only only on paper, on macOS and for containers. And it would feed release builds, which are signed. Before #295 every box shares the operator's uid, so one poisoned entry could reach every box's releases.
 
 **What I'd do instead, in this order:**
-1. **Close a gap that exists today (a security fix, not speed).** On macOS, a run without secrets keeps the box user's `HOME`. So it already shares Go's module cache (`~/go/pkg/mod`), Cargo's registry (`~/.cargo/registry`) and npm's cache with the trusted runs that build releases.
-   - Go and Cargo check a download's hash when they fetch it, not every time a build reads the unpacked files.
-   - Linux doesn't have this gap: its confinement points `HOME`, `GOPATH`, `GOMODCACHE` and the XDG directories at a per-run scratch (`execx/confine.go`).
-   - The fix is to point them at a scratch on macOS too, for runs without secrets. It needs its own issue; I read this from the code and haven't demonstrated it on a box.
+1. **Close a gap that exists today (a security fix, not speed): #339, threat model B2-T9.** On macOS, a run without secrets keeps the box user's `HOME`. So it shares Go's module cache, Cargo's registry and npm's cache with the trusted runs that build and sign releases. #339 demonstrates it on a scratch box.
+   - **A scratch `HOME` for such runs, as Linux's confinement gives them, is hygiene, not a boundary.** It stops accidental sharing. But the gate keeps the box's uid and can still write `~/go/pkg/mod` or `~/.cargo/registry` by absolute path.
+   - **What the tools check, measured (details in #339):**
+     - Go and Cargo compile an unpacked module or crate that was changed in the cache.
+     - `go mod verify` checks the cache against itself, not against `go.sum`.
+     - Cargo doesn't re-check a cached `.crate` against `Cargo.lock`.
+     - npm's `npm ci` does check cached content against the lockfile, so npm with a lockfile is safe.
+   - **What would be a boundary on macOS:**
+     - **A separate uid for runs without secrets.** A second user per box: ADR 0017's work again, and its own ADR.
+     - **`sandbox-exec` with a write profile.** Deprecated, undocumented profiles, and it would need real-kernel tests.
+     - **Publishing runs that don't read a cache such a run could have written.** A fresh per-run `GOMODCACHE`, `CARGO_HOME`, npm cache and `GOCACHE`, each download checked against the lockfile.
+   - **I recommend the last one,** plus the scratch `HOME` as hygiene. It holds without a new uid or an undocumented sandbox, and it protects what's signed.
+     - **Measured cost per release:** 3.8 s and 160 MB for kiln's Go modules; 6 s and 271 MB for netrun's crates; and the cold compile, 44 s per `go build` target on two cores (3.5 s warm).
 2. **Measure before caching.** Once warden v0.49.0 is on the boxes, `kiln status --stats --steps` (#331) shows how much of netrun's gate is downloads, compiling and testing. No cache is worth its risk without that number (netrun#139).
 3. **Only if the numbers show it pays,** take **option B** below. It extends today's two-tier Go cache to the dependency caches of builds that run on the host: trusted runs use a trusted tier, runs without secrets use their own tier, and the two never cross. Linux first, where it's enforced. Containers stay cold.
 
@@ -25,7 +34,7 @@ Built today, the cache would be read-only only on paper, on macOS and for contai
 **What is cached today:**
 - **Go's build cache, in two tiers per box (#152, #157):** a trusted one for runs with secrets, and an untrusted one shared by runs without secrets (fork pull requests, same-repo pull requests, scrubbed tasks). Boot claims both or neither, so an untrusted run never falls back to the trusted tier (threat model B2-T1).
 - **On Linux,** a run without secrets is confined by Landlock. It may write its worktree, the untrusted Go cache and a per-run scratch, which becomes `HOME`, `TMPDIR` and the XDG directories. Its module and dependency caches therefore start empty every run.
-- **On macOS,** nothing confines such a run, and it keeps the box user's `HOME`. See the gap above.
+- **On macOS,** nothing confines such a run: it keeps the box user's `HOME` and uid. See the gap above (#339, B2-T9). That gap is also why the trusted Go build cache on macOS is separate only by convention (B2-T1): an untrusted gate can write it by path.
 - **Containers** start cold, by design.
 
 **Who can reach what:**
@@ -64,14 +73,21 @@ Built today, the cache would be read-only only on paper, on macOS and for contai
 ## Decision
 
 None yet; for the owner. Proposed:
-1. **Now:** option A, plus a separate issue for the macOS gap: runs without secrets get a scratch `HOME`, `GOPATH`, `GOMODCACHE`, `CARGO_HOME` and npm cache, as Linux's confinement gives them.
+1. **Now:** option A, plus #339 for the macOS gap.
+   - **The boundary:** publishing runs build with a fresh dependency cache and Go build cache that no earlier run wrote.
+   - **The hygiene:** runs without secrets get a scratch `HOME`, `GOPATH`, `GOMODCACHE`, `CARGO_HOME` and npm cache, as Linux's confinement gives them.
 2. **After the netrun#139 baseline:** option B on Linux, if downloads are a measured share of the gate worth the code.
 3. **C and D:** not without a separate uid for untrusted runs (C on macOS), and a Docker daemon an untrusted gate can't reach (D). Each would be its own ADR.
 
 ## Consequences
 
-- **With A:** nothing changes for speed. The macOS fix makes pull-request runs there as cold as on Linux: slower, but no longer sharing a writable cache with release builds.
+- **With A and #339:** nothing gets faster.
+  - Releases pay a cold download and compile, as measured above.
+  - Pull-request runs on macOS become as cold as on Linux.
+  - What's signed no longer depends on a cache any earlier run could write.
 - **With B:** a threat-model row beside B2-T1 for the dependency tiers, with the same split, the same "both or neither" boot claim, and the same per-box separation.
+  - Publishing runs would still not read even the trusted tier, if #339's fresh caches are kept.
+  - B's tiers then only speed up the runs that don't publish.
 
 ## Tests B would need (from #195's acceptance)
 
