@@ -20,7 +20,7 @@ func trustedDir(path string, uid int) error {
 	if err := unix.Lstat(path, &st); err != nil {
 		return err
 	}
-	if err := judgeDir(st.Mode&unix.S_IFMT == unix.S_IFDIR, int(st.Uid), uint32(st.Mode), uid); err != nil {
+	if err := judgeDir(st.Mode&unix.S_IFMT == unix.S_IFDIR, int(st.Uid), modeOf(st.Mode), uid); err != nil {
 		return err
 	}
 	real, err := filepath.EvalSymlinks(filepath.Dir(path))
@@ -31,7 +31,7 @@ func trustedDir(path string, uid int) error {
 		if err := unix.Stat(dir, &st); err != nil {
 			return err
 		}
-		if err := judgeAncestor(int(st.Uid), uint32(st.Mode), uid); err != nil {
+		if err := judgeAncestor(int(st.Uid), modeOf(st.Mode), uid); err != nil {
 			return fmt.Errorf("%s %w", dir, err)
 		}
 		if parent := filepath.Dir(dir); parent == dir {
@@ -54,7 +54,7 @@ func openTrusted(path string, uid int) ([]byte, int, error) {
 	if err := unix.Fstat(fd, &st); err != nil {
 		return nil, 0, err
 	}
-	if err := judgeFile(st.Mode&unix.S_IFMT == unix.S_IFREG, uint64(st.Nlink), int(st.Uid), uint32(st.Mode), st.Size, uid); err != nil {
+	if err := judgeFile(st.Mode&unix.S_IFMT == unix.S_IFREG, linksOf(st.Nlink), int(st.Uid), modeOf(st.Mode), st.Size, uid); err != nil {
 		return nil, 0, err
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, MaxSize+1))
@@ -66,3 +66,11 @@ func openTrusted(path string, uid int) ([]byte, int, error) {
 	}
 	return raw, int(st.Uid), nil
 }
+
+// modeOf and linksOf carry a stat field whose type differs by platform (Mode
+// is uint16 on darwin and uint32 on Linux, Nlink uint16 and uint64) into the
+// rules, as toolguard's widen does: a plain conversion is needed on one
+// platform and flagged as unneeded on the other.
+func modeOf[T ~uint16 | ~uint32](v T) uint32 { return uint32(v) }
+
+func linksOf[T ~uint16 | ~uint32 | ~uint64](v T) uint64 { return uint64(v) }
