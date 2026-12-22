@@ -1315,6 +1315,16 @@ and max over the window. Know what the figure is before you read it:
   (#332), keeps it.
 - **It's not the sum of the tree.** Two 2 GiB test processes running side by
   side show as 2 GiB, not 4.
+- **On Linux it has a floor: kiln's own memory.** Go starts warden in kiln's
+  address space (`CLONE_VM`). When warden then execs, Linux counts that
+  address space's high-water mark toward warden's peak. So a Linux figure is
+  never below what kiln itself held when it started the gate, even if the
+  gate used almost nothing. Measured on Linux 7.0:
+  - a kiln that had touched 300 MiB saw `true` report 310 MiB;
+  - a small one saw 7 MiB, against its own lifetime peak of 12 MiB.
+
+  So the floor is kiln's memory at that moment, not kiln's lifetime peak.
+  macOS has no such floor (a bare shell reports 2 MiB).
 - **Containers aren't in it.** The Docker daemon runs them, not the gate, so
   a container build's memory doesn't show here.
 - **Neither is prove.setup's**, nor any task's.
