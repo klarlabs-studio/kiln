@@ -135,6 +135,18 @@ All notable changes to kiln are documented here. The format follows
 
 ### Added
 
+- **Per-step gate timing: `kiln status --stats --steps` (#192).** With warden
+  v0.49.0 or later, each run records warden's own timing of the gate's steps
+  and batches (`warden run --timings-json`); kiln asks only a warden whose
+  argument check names the flag. `--steps` shows, per step, p50/p90, how often
+  it executed, didn't (cached, predicted, skipped) or was never reached, and
+  how many of those runs failed, with the batches' share of the Warden phase.
+  Untrusted runs appear apart. kiln reads the document as hostile input: a
+  directory of the run's own, `O_NOFOLLOW|O_NONBLOCK`, a regular file of the
+  gate's user only, 256 KiB, every duration within the Warden phase kiln timed,
+  and step names recorded by place unless plain. Timings never change a run's
+  result.
+
 - **`KILN_RETIRED_KEYS`: proofs a retired gate key signed stay usable after a
   rotation (#323).** Each entry is `<fingerprint>@<full commit id of its
   last_signed>`, operator-pinned like `KILN_TRUSTED_KEYS`; a malformed one
