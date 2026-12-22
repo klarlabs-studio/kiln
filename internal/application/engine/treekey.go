@@ -263,18 +263,31 @@ func cut(s string, limit int) string {
 // record, which no run on the box can write; the run ledger, in the clone,
 // is not read for it. "" when the forge cannot be asked, holds no such push,
 // or does not answer: the push base then comes from history alone
-// (provenance.pushBaseOf), and is bounded the same way either way.
+// (provenance.pushBaseOf), and is bounded the same way either way. That is
+// said at Info with why, so an operator can see which base a run used
+// (#282).
 func (e *Engine) pushBefore(ctx context.Context, req Request, log ports.Logger) string {
-	if e.Pushes == nil || req.Ref == "" {
+	fromHistory := func(why string) string {
+		log.Info(pushBaseFromHistory, "ref", req.Ref, "why", why)
 		return ""
+	}
+	if e.Pushes == nil {
+		return fromHistory("no forge to ask: no GitHub token, or not a GitHub repository")
+	}
+	if req.Ref == "" {
+		return fromHistory("the run names no ref to ask the forge about")
 	}
 	before, ok, err := e.Pushes.PushBefore(ctx, req.Ref, req.SHA)
 	if err != nil {
-		log.Debug("the forge did not say what the push measured from; measuring from history", "err", err)
-		return ""
+		return fromHistory(err.Error())
 	}
 	if !ok {
-		return ""
+		return fromHistory("the forge records no push of this commit to the ref with a before: " +
+			"not pushed there, or the push created the ref")
 	}
 	return before
 }
+
+// pushBaseFromHistory is the line a run logs when its tree key's push base
+// comes from history and not from the forge's record of the push.
+const pushBaseFromHistory = "the push base comes from history, not the forge's record of the push"
