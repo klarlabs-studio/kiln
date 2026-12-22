@@ -157,3 +157,22 @@ func TestProveSummaryOfAHostFailureWithNoCauseShowsNoOutput(t *testing.T) {
 		t.Errorf("summary:\n%s", summary)
 	}
 }
+
+// A warden killed by a signal reached no verdict (#332): the check stays
+// red, like every commit that has not passed, but says the gate was
+// inconclusive and kiln retries it, never that the change failed.
+func TestProveSummarySaysAKilledWardenReachedNoVerdict(t *testing.T) {
+	err := fmt.Errorf("%w: warden: killed by signal 9 (killed)", ErrGateKilled)
+	conclusion, title, body := ProveSummary(false, "", err)
+	if conclusion != ConclusionFailure {
+		t.Errorf("conclusion = %v, want failure: an ungated commit must not read as passing", conclusion)
+	}
+	if title != "gate inconclusive: warden was killed" {
+		t.Errorf("title = %q", title)
+	}
+	for _, want := range []string{"killed by signal 9 (killed)", "retries", "daily"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body lacks %q:\n%s", want, body)
+		}
+	}
+}

@@ -151,6 +151,13 @@ func ProveSummary(skipped bool, reason string, err error) (Conclusion, string, s
 		}
 		return ConclusionFailure, "gate inconclusive: the build host failed",
 			"```\n" + said + "\n```\n\n" + hostFailedRecovery
+	case errors.Is(err, ErrGateKilled):
+		// Red, for the same reason as below: a gate that reached no verdict
+		// has not passed. What it says is that nothing judged the change
+		// (#332). The error holds the command and the signal, never what
+		// warden printed.
+		return ConclusionFailure, "gate inconclusive: warden was killed",
+			"```\n" + strings.TrimSpace(run.WithoutOutput(err)) + "\n```\n\n" + killedRecovery
 	case errors.Is(err, ErrToolMissing), errors.Is(err, ErrGateUnavailable):
 		// Still a failure conclusion, and deliberately: a commit whose gate
 		// never ran has not been gated, and ConclusionNeutral posts as a
@@ -227,3 +234,9 @@ func summaryTitle(artifacts []run.Artifact) string {
 	}
 	return "published and signed: " + strings.Join(kinds, " + ")
 }
+
+// killedRecovery is what a killed warden's check says happens next (#332).
+const killedRecovery = "warden was ended by a signal kiln did not send (the out-of-memory killer, macOS jetsam, " +
+	"an operator's kill, or a step of the gate killing its parent), so nothing judged the change. kiln retries it " +
+	"as a box failure, with backoff; after 6 in a row it falls back to the daily retry. A gate that is killed " +
+	"every time is most often one that runs the machine out of memory."

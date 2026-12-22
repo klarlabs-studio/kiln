@@ -199,7 +199,7 @@ func classify(err error) error {
 	case errors.Is(err, ports.ErrGateFailed):
 		return wrapExit(ExitFailed, err)
 	case errors.Is(err, ports.ErrToolMissing), errors.Is(err, ports.ErrGateUnavailable),
-		errors.Is(err, publish.ErrToolMissing):
+		errors.Is(err, ports.ErrGateKilled), errors.Is(err, publish.ErrToolMissing):
 		// The gate never ran. Same bucket as a missing toolchain, and
 		// deliberately not ExitFailed: that would say the change was rejected,
 		// which is a claim nothing here is entitled to make.

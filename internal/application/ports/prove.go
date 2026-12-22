@@ -108,3 +108,10 @@ var ErrGatePassedUnpublished = errors.New("gate passed, but warden could not pub
 // Also not a gate failure: nothing is wrong with the change and nothing is
 // missing from the box, so the honest answer is "not yet".
 var ErrGateUnavailable = errors.New("gate could not run: another process holds the lock")
+
+// ErrGateKilled reports a warden ended by a signal kiln did not send (the
+// out-of-memory killer, macOS jetsam, an operator's kill, a gate's own step
+// killing its parent) before it reached a verdict (#332). Like the other
+// results without a verdict it is never a pass and never the commit's: the
+// box retries it as a box failure, under the same bound.
+var ErrGateKilled = errors.New("gate inconclusive: warden was killed before it reached a verdict")

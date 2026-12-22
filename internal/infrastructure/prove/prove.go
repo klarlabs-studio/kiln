@@ -189,6 +189,9 @@ func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, dir string
 	// and reading them never changes the result.
 	w.recordTimings(timingsPath, time.Since(gateStarted), req, phases, err)
 	if err != nil {
+		if _, killed := execx.KilledBy(err); killed {
+			return fmt.Errorf("%w: %s", ports.ErrGateKilled, killedSummary(err))
+		}
 		if code, isExit := execx.ExitCode(err); isExit {
 			if code == wardenEnvironment && strings.TrimSpace(req.Setup) == "" {
 				return fmt.Errorf("%w: %w (kiln gates a fresh worktree, so dependencies the gate "+
@@ -425,6 +428,9 @@ func gateVerdictOf(err error) string {
 	if err == nil {
 		return "passed"
 	}
+	if _, killed := execx.KilledBy(err); killed {
+		return "inconclusive"
+	}
 	code, isExit := execx.ExitCode(err)
 	if !isExit {
 		return "inconclusive"
@@ -436,4 +442,14 @@ func gateVerdictOf(err error) string {
 		return "failed"
 	}
 	return "inconclusive"
+}
+
+// killedSummary is how a killed warden is reported: the command and the
+// signal, never what it printed (#307).
+func killedSummary(err error) string {
+	var ee *execx.ExitError
+	if errors.As(err, &ee) {
+		return ee.Summary()
+	}
+	return "killed by a signal"
 }
