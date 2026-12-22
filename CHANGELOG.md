@@ -8,6 +8,12 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **`kiln status` says whose failure a run was (refs #194).** The ledger
+  records a failed run's cause (the commit's, the box's, publication only,
+  superseded), and `--json` had it, but the text said only "failed". A failed
+  run now shows its cause and how the watch loop retries it, and
+  `kiln status --list` shows the cause next to "failed".
+
 - **The tree key reads the forge's push history past its first page, and
   says when it measures from history instead (#282).** kiln read only the
   first 100 entries of GitHub's repository activity for the push that
