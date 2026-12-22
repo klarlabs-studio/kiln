@@ -21,6 +21,9 @@ import (
 // Set is one run's caches, under Root.
 type Set struct {
 	Root string
+	// GoBuild says whether Env gives Go a fresh build cache too (New sets
+	// it). Off, the build cache the run inherited is kept.
+	GoBuild bool
 }
 
 // The directories and files of a set, by the variable that names each.
@@ -43,7 +46,7 @@ func New(parent string) (*Set, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Set{Root: root}
+	s := &Set{Root: root, GoBuild: true}
 	for _, l := range layout {
 		p := filepath.Join(root, l.path)
 		if l.file {
@@ -65,7 +68,9 @@ func New(parent string) (*Set, error) {
 func (s *Set) Env(env []string) []string {
 	drop := map[string]bool{"goenv": true}
 	for _, l := range layout {
-		drop[strings.ToLower(l.name)] = true
+		if l.name != "GOCACHE" || s.GoBuild {
+			drop[strings.ToLower(l.name)] = true
+		}
 	}
 	out := make([]string, 0, len(env)+len(layout)+1)
 	for _, kv := range env {
@@ -76,7 +81,9 @@ func (s *Set) Env(env []string) []string {
 		out = append(out, kv)
 	}
 	for _, l := range layout {
-		out = append(out, l.name+"="+filepath.Join(s.Root, l.path))
+		if l.name != "GOCACHE" || s.GoBuild {
+			out = append(out, l.name+"="+filepath.Join(s.Root, l.path))
+		}
 	}
 	return append(out, "GOENV=off")
 }

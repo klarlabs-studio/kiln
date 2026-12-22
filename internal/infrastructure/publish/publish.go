@@ -25,6 +25,7 @@ import (
 	"go.klarlabs.de/kiln/internal/domain/config"
 	"go.klarlabs.de/kiln/internal/infrastructure/attest"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
+	"go.klarlabs.de/kiln/internal/infrastructure/freshcache"
 	"go.klarlabs.de/kiln/internal/infrastructure/obs"
 	"go.klarlabs.de/kiln/internal/infrastructure/remoteref"
 	"go.klarlabs.de/kiln/internal/infrastructure/signingkey"
@@ -41,6 +42,9 @@ var ErrToolMissing = errors.New("required tool missing")
 type Docker struct {
 	Runner execx.Runner
 	Log    ports.Logger
+	// FreshDir is where each image build's own empty caches are made; empty
+	// is the system's temporary directory.
+	FreshDir string
 	// Tips is the watched remote as boot pinned it. A branch build moves
 	// :latest and the version tags only for its tip (#144, #220).
 	Tips remoteref.Remote
@@ -121,10 +125,16 @@ func (d *Docker) Publish(ctx context.Context, req ports.PublishRequest) (ports.P
 		return ports.PublishResult{}, err
 	}
 
+	set, err := freshCaches(d.FreshDir)
+	if err != nil {
+		return ports.PublishResult{}, err
+	}
+	defer closeFresh(set, d.Log)
+
 	var result ports.PublishResult
 	err = worktree.WithFiltered(ctx, d.Runner, req.RepoDir, req.SHA, d.Filters, func(dir string) error {
 		var inner error
-		result, inner = d.build(ctx, req, plan, dir)
+		result, inner = d.build(ctx, req, plan, dir, set)
 		return inner
 	})
 	return result, err
@@ -145,15 +155,15 @@ func (d *Docker) preflight() error {
 	return nil
 }
 
-func (d *Docker) build(ctx context.Context, req ports.PublishRequest, plan Plan, dir string) (ports.PublishResult, error) {
+func (d *Docker) build(ctx context.Context, req ports.PublishRequest, plan Plan, dir string, set *freshcache.Set) (ports.PublishResult, error) {
 	multiArch := len(plan.Platforms) > 1
 
 	var digest string
 	var err error
 	if multiArch {
-		digest, err = d.buildxPush(ctx, req, plan, dir)
+		digest, err = d.buildxPush(ctx, req, plan, dir, set)
 	} else {
-		digest, err = d.classicBuildPush(ctx, req, plan, dir)
+		digest, err = d.classicBuildPush(ctx, req, plan, dir, set)
 	}
 	if err != nil {
 		return ports.PublishResult{}, err
@@ -455,7 +465,7 @@ func buildEnv(plan Plan) ([]string, error) {
 
 // classicBuildPush is the single-platform path: plain `docker build`, one push
 // per tag, then read the digest the registry assigned.
-func (d *Docker) classicBuildPush(ctx context.Context, req ports.PublishRequest, plan Plan, dir string) (string, error) {
+func (d *Docker) classicBuildPush(ctx context.Context, req ports.PublishRequest, plan Plan, dir string, set *freshcache.Set) (string, error) {
 	args := []string{"build", "--platform", plan.Platforms[0], "-f", plan.Dockerfile}
 	args = append(args, plan.BuildArgFlags()...)
 	args = append(args, plan.SecretFlags()...)
@@ -473,6 +483,9 @@ func (d *Docker) classicBuildPush(ctx context.Context, req ports.PublishRequest,
 	if err != nil {
 		return "", err
 	}
+	// The image is built by the daemon, not from the host's caches; the
+	// set keeps every build command a publish starts on the same footing.
+	env = set.Env(env)
 
 	if _, err := d.Runner.Run(ctx, execx.Cmd{
 		Name: d.Docker, Args: args, Dir: dir, Env: env,
@@ -492,7 +505,7 @@ func (d *Docker) classicBuildPush(ctx context.Context, req ports.PublishRequest,
 // buildxPush is the multi-platform path. A multi-arch image cannot exist in
 // the local daemon's image store, so buildx builds and pushes in one step and
 // reports the manifest-list digest through a metadata file.
-func (d *Docker) buildxPush(ctx context.Context, req ports.PublishRequest, plan Plan, dir string) (string, error) {
+func (d *Docker) buildxPush(ctx context.Context, req ports.PublishRequest, plan Plan, dir string, set *freshcache.Set) (string, error) {
 	metaFile, err := os.CreateTemp("", "kiln-buildx-*.json")
 	if err != nil {
 		return "", fmt.Errorf("publish: create metadata file: %w", err)
@@ -520,6 +533,9 @@ func (d *Docker) buildxPush(ctx context.Context, req ports.PublishRequest, plan 
 	if err != nil {
 		return "", err
 	}
+	// The image is built by the daemon, not from the host's caches; the
+	// set keeps every build command a publish starts on the same footing.
+	env = set.Env(env)
 
 	if err := d.withRetry(ctx, "docker buildx build", func(ctx context.Context) error {
 		_, err := d.Runner.Run(ctx, execx.Cmd{

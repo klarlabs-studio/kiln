@@ -11,7 +11,9 @@ import (
 
 // A release cross-compiles every target, which is as much cache as a week of
 // gates; it belongs in kiln's bounded cache like everything else a box builds.
+// (On Linux; on macOS a release's Go build cache is its own: fresh_test.go.)
 func TestAReleaseUsesKilnsGoCache(t *testing.T) {
+	keepTrustedGoBuild(t)
 	repo, head, fake := releaseRepo(t, signingConfig)
 	g := NewGoreleaser(fake, obs.Discard(), "tok", false)
 	g.GoCache = "/cache/kiln/go-build"
@@ -32,6 +34,7 @@ func TestAReleaseUsesKilnsGoCache(t *testing.T) {
 }
 
 func TestWithoutAKilnCacheAReleaseSetsNoGOCACHE(t *testing.T) {
+	keepTrustedGoBuild(t)
 	t.Setenv("GOCACHE", "")
 	repo, head, fake := releaseRepo(t, signingConfig)
 
