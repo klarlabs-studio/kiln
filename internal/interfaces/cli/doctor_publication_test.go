@@ -95,12 +95,14 @@ func TestDoctorRedactsARemotesCredentials(t *testing.T) {
 	cred := strings.Join([]string{"x-access-token", "SECRET-198"}, ":")
 	repo.Git("remote", "add", "origin", "https://"+cred+"@127.0.0.1:1/o/r.git")
 
-	out, _, _ := capture(t, "doctor")
+	out, errOut, code := capture(t, "doctor")
 
-	if strings.Contains(out, "SECRET-198") {
+	// A remote URL that carries a credential is refused (#288 review):
+	// doctor stops, names the setting and prints the token nowhere.
+	if strings.Contains(out+errOut, "SECRET-198") {
 		t.Error("doctor printed the remote's credential")
 	}
-	if !strings.Contains(out, "proof publication") {
-		t.Errorf("no proof publication section:\n%s", out)
+	if code == ExitOK || !strings.Contains(errOut, "remote origin carries a credential") {
+		t.Errorf("doctor did not refuse the remote, naming it (exit %d):\n%s%s", code, out, errOut)
 	}
 }
