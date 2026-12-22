@@ -152,7 +152,7 @@ func printStatus(io IO, r *run.Run) {
 	}
 	io.printf("\nphase   %s\n", phaseLabel(r))
 	if r.Phase == run.PhaseFailed {
-		io.printf("cause   %s\n", causeLabel(r.Cause))
+		io.printf("cause   %s\n", causeLabel(r))
 	}
 
 	switch {
@@ -190,21 +190,45 @@ func printStatus(io IO, r *run.Run) {
 	}
 }
 
-// causeLabel says whose failure a run was, and so how the watch loop
-// retries it (#194, engine.Decide).
-func causeLabel(c run.Cause) string {
-	switch c {
+// causeLabel says whose failure r was, and so how the watch loop retries it
+// (#194). The times and limits are engine.Decide's own constants, so the
+// text cannot drift from the code.
+func causeLabel(r *run.Run) string {
+	backoff := "the box's backoff, " + span(engine.RetryBase) + " doubling to " + span(engine.RetryCap)
+	switch r.Cause {
 	case run.CauseCommit:
-		return "the commit's: the gate rejected it; retried when its inputs change, else after 24 h"
+		return "the commit's: the gate or a task rejected it; retried when the inputs (kiln, its tools, " +
+			"the pipeline) change, else after " + span(engine.SettledRetry)
 	case run.CauseEnvironment:
-		return "the box's (the host, the machine's load, a missing tool): retried on the box's backoff, " +
-			"15 minutes doubling to hourly, then daily after " + strconv.Itoa(engine.EnvironmentRetryLimit) + " in a row"
+		return fmt.Sprintf("the box's (the host, the machine's load, a missing tool): retried on %s; "+
+			"after %d in a row, every %s; after %d in a row whose load the gate drove itself, "+
+			"not retried until the inputs change or %s passes",
+			backoff, engine.EnvironmentRetryLimit, span(engine.SettledRetry),
+			engine.SelfOversubscribedLimit, span(engine.SettledRetry))
 	case run.CauseProvenance:
-		return "publication only: the gate passed and its proof was not published; republished without a gate"
+		if r.RepublishRefused != "" {
+			return "publication only: the gate passed and its proof was not published; republishing it was " +
+				"refused, so the gate runs again on " + backoff
+		}
+		return "publication only: the gate passed and its proof was not published; republished without a " +
+			"gate when the box's note is a trusted proof under the same inputs, else the gate runs again on " +
+			backoff
 	case run.CauseSuperseded:
 		return "superseded: its pull request head moved on; nothing was learnt about the commit"
 	default:
-		return "not recorded (a run from before kiln recorded causes): retried on the box's backoff"
+		return "not recorded (a run from before kiln recorded causes): retried on " + backoff
+	}
+}
+
+// span writes d as a whole number of hours or minutes when it is one.
+func span(d time.Duration) string {
+	switch {
+	case d%time.Hour == 0:
+		return strconv.Itoa(int(d/time.Hour)) + "h"
+	case d%time.Minute == 0:
+		return strconv.Itoa(int(d/time.Minute)) + "m"
+	default:
+		return d.String()
 	}
 }
 
