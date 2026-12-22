@@ -171,6 +171,31 @@ func TestBoxUserNameIsValidated(t *testing.T) {
 	}
 }
 
+// The retired keys (#323) move with the box to its own user, as the trusted
+// keys do: dropped, nothing a retired key signed would be lent, silently.
+func TestBoxUserKeepsTheRetiredKeys(t *testing.T) {
+	home := operatorHome(t)
+	retired := "SHA256:old@" + strings.Repeat("c3", 20)
+	for _, goos := range goosList {
+		t.Run(goos, func(t *testing.T) {
+			t.Setenv("KILN_RETIRED_KEYS", retired)
+			env := baseEnv(home)
+			env["KILN_RETIRED_KEYS"] = retired
+			shell := installedAgent(t, goos, home, filepath.Join(home, "boxes", "app"), env, true, 30*time.Minute)
+			p, err := newBoxUserPlan(shell, boxUserOptions{User: "_kiln", Operator: "op", OperatorUID: 501, OperatorHome: home})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := p.daemon.env["KILN_RETIRED_KEYS"]; got != retired {
+				t.Errorf("the box user's unit has KILN_RETIRED_KEYS=%q, want %q", got, retired)
+			}
+			if !strings.Contains(p.unit(), retired) {
+				t.Errorf("the box user's unit lacks the retired keys:\n%s", p.unit())
+			}
+		})
+	}
+}
+
 // The settings come from the box's installed unit, not from the shell that
 // runs the migration: a branches-only box stays branches-only (it must not
 // start building fork pull requests), and keeps its interval and env.

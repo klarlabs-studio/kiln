@@ -348,6 +348,9 @@ var secretNames = map[string]bool{
 	// The trusted-key list is not itself a secret, but a fork head that can
 	// read it learns exactly which signature to try to forge.
 	"KILN_TRUSTED_KEYS": true,
+	// Likewise the retired keys (#323): each names a signer whose proofs
+	// are still lent, and up to which commit.
+	"KILN_RETIRED_KEYS": true,
 	// A keychain account, not the identity; a fork head that can read it
 	// learns which item to ask for (ADR 0012, S3).
 	"KILN_SIGNING_IDENTITY": true,
