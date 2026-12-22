@@ -42,3 +42,14 @@ func TestTheGatesPeakMemoryIsSummarised(t *testing.T) {
 		t.Errorf("unknown %d, want 1: the gate that ran without a figure", s.MemoryUnknown)
 	}
 }
+
+// Over enough gates the p90 and the max part: nearest rank, 18th of 20.
+func TestThePeakMemorysP90IsNotItsMax(t *testing.T) {
+	var peaks []int64
+	for i := int64(20); i >= 1; i-- {
+		peaks = append(peaks, i<<20)
+	}
+	if got := memoryStat(peaks); got != (MemoryStat{Runs: 20, P50: 10 << 20, P90: 18 << 20, Max: 20 << 20}) {
+		t.Errorf("memoryStat = %+v", got)
+	}
+}
