@@ -103,6 +103,13 @@ type Result struct {
 	Stdout   string
 	Stderr   string
 	ExitCode int
+	// PeakRSS is the peak resident memory, in bytes, of the largest process
+	// among the command and the descendants it waited for, as the kernel
+	// accounted the wait (#192): not the sum of the tree. Zero when unknown
+	// (the command never started, or the platform does not report it).
+	// Containers run by a daemon are not the command's descendants and are
+	// not in it.
+	PeakRSS int64
 }
 
 // Output is the trimmed stdout, which is what every caller that reads a value
@@ -310,7 +317,7 @@ func (s System) Run(ctx context.Context, c Cmd) (Result, error) {
 	ownGroup(cmd)
 	err = cmd.Run()
 	reapGroup(cmd)
-	res := Result{Stdout: stdout.String(), Stderr: stderr.String()}
+	res := Result{Stdout: stdout.String(), Stderr: stderr.String(), PeakRSS: peakRSSOf(cmd.ProcessState)}
 	if err == nil {
 		return res, nil
 	}

@@ -92,6 +92,8 @@ func recordPhases(t *run.Timing, p ports.ProvePhases) {
 	if len(p.Steps) > 0 {
 		t.StepsGate = p.StepsGate
 	}
+	// The kernel's figure for the gate's largest process (#192).
+	t.PeakRSS, t.PeakRSSUntrusted = p.PeakRSS, p.PeakRSSUntrusted && p.PeakRSS > 0
 }
 
 // triggerOf is why this run of req ran, from the ledger's earlier attempts

@@ -33,6 +33,23 @@ type statsJSON struct {
 	// timing, trusted runs and untrusted ones apart.
 	Steps          *stepsJSON `json:"steps,omitempty"`
 	UntrustedSteps *stepsJSON `json:"untrusted_steps,omitempty"`
+	// Memory and UntrustedMemory are the gate's peak memory in bytes (#192),
+	// trusted runs and runs without secrets apart; MemoryUnknown the gates
+	// that ran without a figure.
+	Memory          memoryJSON `json:"memory"`
+	UntrustedMemory memoryJSON `json:"untrusted_memory"`
+	MemoryUnknown   int        `json:"memory_unknown"`
+}
+
+type memoryJSON struct {
+	Runs int   `json:"runs"`
+	P50  int64 `json:"p50_bytes"`
+	P90  int64 `json:"p90_bytes"`
+	Max  int64 `json:"max_bytes"`
+}
+
+func toMemoryJSON(m runstats.MemoryStat) memoryJSON {
+	return memoryJSON{Runs: m.Runs, P50: m.P50, P90: m.P90, Max: m.Max}
 }
 
 type stepsJSON struct {
@@ -103,6 +120,7 @@ func toStatsJSON(box string, s runstats.Summary) statsJSON {
 		PerHour:    s.PerHour, P50: s.P50.String(), P90: s.P90.String(),
 		RunnerPerResult: s.RunnerMinutesPerResult, Attempts: s.Attempts, Retries: s.Retries,
 		InconclusiveRate: s.InconclusiveRate, ByOutcome: by, Triggers: s.Triggers,
+		Memory: toMemoryJSON(s.Memory), UntrustedMemory: toMemoryJSON(s.UntrustedMemory), MemoryUnknown: s.MemoryUnknown,
 	}
 }
 
@@ -194,6 +212,40 @@ func printStats(io IO, name string, s runstats.Summary) {
 		sort.Strings(parts)
 		io.printf("  triggers   %s (why each attempt ran)\n", strings.Join(parts, ", "))
 	}
+	printMemory(io, s)
+}
+
+// printMemory is the gate's peak memory in words (#192): what the figure is,
+// and what it is not, on the first line.
+func printMemory(io IO, s runstats.Summary) {
+	if m := s.Memory; m.Runs > 0 {
+		io.printf("  memory     p50 %s, p90 %s, max %s over %s (the largest process of each, as the kernel "+
+			"counted it: not the sum, and no containers)\n", sizeOf(m.P50), sizeOf(m.P90), sizeOf(m.Max), gates(m.Runs))
+	}
+	if m := s.UntrustedMemory; m.Runs > 0 {
+		io.printf("  memory     untrusted runs: p50 %s, p90 %s, max %s over %s\n",
+			sizeOf(m.P50), sizeOf(m.P90), sizeOf(m.Max), gates(m.Runs))
+	}
+	if s.MemoryUnknown > 0 {
+		io.printf("  memory     %s without a figure\n", gates(s.MemoryUnknown))
+	}
+}
+
+func gates(n int) string {
+	if n == 1 {
+		return "1 gate"
+	}
+	return fmt.Sprintf("%d gates", n)
+}
+
+// sizeOf is a byte count as an operator reads it: MiB below a GiB, GiB with
+// one decimal from there.
+func sizeOf(n int64) string {
+	const mib, gib = 1 << 20, 1 << 30
+	if n < gib {
+		return fmt.Sprintf("%d MiB", (n+mib/2)/mib)
+	}
+	return fmt.Sprintf("%.1f GiB", float64(n)/gib)
 }
 
 // printSteps is --steps in text: trusted runs' figures, slowest step first,

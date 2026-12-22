@@ -103,6 +103,20 @@ type Summary struct {
 	// commits by why each ran (run.Trigger); "unrecorded" for attempts from
 	// before triggers were recorded (#192).
 	Triggers map[string]int
+	// Memory and UntrustedMemory are the gate's peak memory over the
+	// attempts that finished in the window, trusted runs and runs without
+	// secrets apart (#192); MemoryUnknown counts the attempts whose gate ran
+	// without a figure (an older kiln, a platform that reports none).
+	Memory, UntrustedMemory MemoryStat
+	MemoryUnknown           int
+}
+
+// MemoryStat is the gate's peak resident memory over some runs (#192): the
+// largest process of each gate, as the kernel accounted it, in bytes. P50
+// and P90 are nearest rank.
+type MemoryStat struct {
+	Runs          int
+	P50, P90, Max int64
 }
 
 type key struct{ repo, ref, sha string }
@@ -162,6 +176,7 @@ func Summarize(runs []*run.Run, from, to time.Time) Summary {
 		s.InconclusiveRate = float64(inconclusive) / float64(s.Attempts)
 	}
 	s.P50, s.P90 = percentile(toResult, 0.5), percentile(toResult, 0.9)
+	s.Memory, s.UntrustedMemory, s.MemoryUnknown = summarizeMemory(runs, from, to)
 	return s
 }
 
@@ -194,4 +209,34 @@ func percentile(ds []time.Duration, p float64) time.Duration {
 	slices.Sort(sorted)
 	i := max(int(math.Ceil(p*float64(len(sorted))))-1, 0)
 	return sorted[i]
+}
+
+// summarizeMemory is the gate's peak memory over the attempts that finished
+// in [from, to) with a gate that ran (#192).
+func summarizeMemory(runs []*run.Run, from, to time.Time) (trusted, untrusted MemoryStat, unknown int) {
+	var t, u []int64
+	for _, r := range runs {
+		if r == nil || r.Timing == nil || r.Timing.Warden == "" || r.FinishedAt.Before(from) || !r.FinishedAt.Before(to) {
+			continue
+		}
+		switch {
+		case r.Timing.PeakRSS <= 0:
+			unknown++
+		case r.Timing.PeakRSSUntrusted:
+			u = append(u, r.Timing.PeakRSS)
+		default:
+			t = append(t, r.Timing.PeakRSS)
+		}
+	}
+	return memoryStat(t), memoryStat(u), unknown
+}
+
+func memoryStat(peaks []int64) MemoryStat {
+	if len(peaks) == 0 {
+		return MemoryStat{}
+	}
+	sorted := slices.Clone(peaks)
+	slices.Sort(sorted)
+	rank := func(p float64) int64 { return sorted[max(int(math.Ceil(p*float64(len(sorted))))-1, 0)] }
+	return MemoryStat{Runs: len(sorted), P50: rank(0.5), P90: rank(0.9), Max: sorted[len(sorted)-1]}
 }
