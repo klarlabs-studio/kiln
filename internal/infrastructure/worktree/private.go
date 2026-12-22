@@ -40,6 +40,13 @@ import (
 //
 // What the run writes in it is never read by a trusted run: the whole
 // directory is removed with the tree. The clone's own .git is unchanged.
+//
+// The run can write this repository's .git, its config (core.fsmonitor,
+// core.hooksPath) and hooks included. So once the checkout is done, kiln
+// runs nothing in the tree outside the confinement: no git, no tool, as
+// the box. Close and the collector remove it without running anything in
+// it. prove's TestNothingRunsUnconfinedInAPrivateTreeAfterItsCheckout
+// holds Prove to that.
 func AddPrivate(ctx context.Context, r execx.Runner, repoDir, sha string, filters Filters) (*Tree, error) {
 	if strings.TrimSpace(sha) == "" {
 		return nil, fmt.Errorf("worktree: no commit to check out")

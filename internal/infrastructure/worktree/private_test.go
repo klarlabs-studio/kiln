@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io/fs"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,8 +24,8 @@ func gitIn(t *testing.T, dir string, args ...string) string {
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
-		"GIT_AUTHOR_NAME=gate", "GIT_AUTHOR_EMAIL=gate@test.local",
-		"GIT_COMMITTER_NAME=gate", "GIT_COMMITTER_EMAIL=gate@test.local")
+		"GIT_AUTHOR_NAME=Kiln Test", "GIT_AUTHOR_EMAIL=kiln@test.local",
+		"GIT_COMMITTER_NAME=Kiln Test", "GIT_COMMITTER_EMAIL=kiln@test.local")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %s in %s: %v\n%s", strings.Join(args, " "), dir, err, out)
@@ -176,10 +177,15 @@ func TestAPrivateTreeHasWhatAGateReads(t *testing.T) {
 // and that only without credentials in it: no token in a URL, no
 // credential helper, no extra header.
 func TestAPrivateTreeCarriesNoCredentials(t *testing.T) {
+	// A made-up token, put into URLs from parts, as a box's could be.
+	const secret = "ghs_secret"
+	withUser := func(user *url.Userinfo, path string) string {
+		return (&url.URL{Scheme: "https", User: user, Host: "github.com", Path: path}).String()
+	}
 	for name, c := range map[string]struct {
 		url, want string
 	}{
-		"a token in the URL":                  {"https://x-access-token:ghs_secret@github.com/o/r.git", "https://github.com/o/r.git"},
+		"a token in the URL":                  {withUser(url.UserPassword("x-access-token", secret), "/o/r.git"), "https://github.com/o/r.git"},
 		"a user in the URL":                   {"https://someone@github.com/o/r.git", "https://github.com/o/r.git"},
 		"a plain https URL":                   {"https://github.com/o/r.git", "https://github.com/o/r.git"},
 		"ssh, scp form":                       {"git@github.com:o/r.git", "git@github.com:o/r.git"},
@@ -192,7 +198,7 @@ func TestAPrivateTreeCarriesNoCredentials(t *testing.T) {
 			clone.Git("remote", "set-url", "origin", c.url)
 			clone.Git("config", "credential.helper", "store")
 			clone.Git("config", "http.extraHeader", "Authorization: bearer ghs_secret")
-			clone.Git("config", "url.https://x:ghs_secret@github.com/.insteadOf", "https://github.com/")
+			clone.Git("config", "url."+withUser(url.UserPassword("x", secret), "/")+".insteadOf", "https://github.com/")
 
 			tree, err := AddPrivate(t.Context(), execx.NewSystem(), clone.Dir, head, Filters{})
 			if err != nil {
@@ -205,7 +211,7 @@ func TestAPrivateTreeCarriesNoCredentials(t *testing.T) {
 				t.Fatal(err)
 			}
 			config := string(raw)
-			for _, leak := range []string{"ghs_secret", "credential", "extraheader", "insteadof", "someone"} {
+			for _, leak := range []string{secret, "credential", "extraheader", "insteadof", "someone"} {
 				if strings.Contains(strings.ToLower(config), strings.ToLower(leak)) {
 					t.Errorf("the private repository's config carries %q:\n%s", leak, config)
 				}

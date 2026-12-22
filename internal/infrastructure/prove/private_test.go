@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
@@ -72,7 +73,8 @@ func TestAConfinedRunsGateGetsARepositoryOfItsOwn(t *testing.T) {
 		cmd := exec.Command("git", args...)
 		cmd.Dir = dir
 		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
-			"GIT_AUTHOR_NAME=g", "GIT_AUTHOR_EMAIL=g@t", "GIT_COMMITTER_NAME=g", "GIT_COMMITTER_EMAIL=g@t")
+			"GIT_AUTHOR_NAME=Kiln Test", "GIT_AUTHOR_EMAIL=kiln@test.local",
+			"GIT_COMMITTER_NAME=Kiln Test", "GIT_COMMITTER_EMAIL=kiln@test.local")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Errorf("the gate's git %v: %v\n%s", args, err, out)
 			return err
@@ -154,3 +156,47 @@ func TestPrivateTreesAreForConfinedRunsOnLinux(t *testing.T) {
 }
 
 func isLinux() bool { return runtime.GOOS == "linux" }
+
+// #350 review: the run can write its private repository's .git: its config
+// (core.fsmonitor, core.hooksPath) and its hooks. Any git kiln ran there
+// outside the confinement after the checkout would run the run's code with
+// the box's rights. So once the checkout is done, everything Prove runs
+// with a directory inside the tree is confined: setup, the gate, nox.
+func TestNothingRunsUnconfinedInAPrivateTreeAfterItsCheckout(t *testing.T) {
+	forcePrivate(t, true)
+	repo := gittest.New(t)
+	sha := repo.Commit("first", "a.txt", "x\n")
+	fake := execx.NewFake()
+	fake.On("git", execx.Response{Fn: func(c execx.Cmd) (execx.Result, error) {
+		return execx.NewSystem().Run(t.Context(), c)
+	}})
+
+	if err := NewWarden(fake, "warden", "nox").Prove(t.Context(), ports.ProveRequest{
+		RepoDir: repo.Dir, SHA: sha, Policy: untrusted, Setup: "true", Nox: true,
+	}); err != nil {
+		t.Fatalf("Prove: %v", err)
+	}
+
+	tree, checkedOut := "", false
+	for _, c := range fake.Calls() {
+		if c.Name == "sh" && slices.Equal(c.Args, []string{"-c", "true"}) {
+			// The setup: the first of the run's own code. The checkout is
+			// done, and the tree is the setup's directory.
+			tree, checkedOut = c.Dir, true
+		}
+		if !checkedOut || !strings.HasPrefix(c.Dir, tree) {
+			continue
+		}
+		if c.Confine == nil {
+			t.Errorf("after the checkout, %s ran unconfined in the private tree", c.String())
+		}
+	}
+	if !checkedOut {
+		t.Fatal("the setup never ran: the test proves nothing")
+	}
+	for _, name := range []string{"sh", "warden", "nox"} {
+		if !fake.Ran(name) {
+			t.Errorf("%s never ran: the test proves nothing about it", name)
+		}
+	}
+}

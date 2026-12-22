@@ -8,7 +8,7 @@
 # so, and scripts/real-warden-tests.sh fails if it does not. Remove the
 # marker when the pin moves to a release with warden#510.
 ./internal/infrastructure/prove TestStepTimingsWithARealWarden
-./internal/infrastructure/prove TestAnUntrustedGateLeavesTheClonesGitUnchangedWithARealWarden
+./internal/infrastructure/prove TestTheClonesGitIsUnchangedAfterAnUntrustedGateWithARealWarden
 ./internal/infrastructure/provenance TestMergeResultProofsWithARealWarden
 ./internal/infrastructure/provenance TestARealWardenWithoutMergeResultsIsTooOld
 ./internal/infrastructure/provenance TestARiskyTipDoesNotBorrowALowRiskProofOfItsTree

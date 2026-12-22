@@ -48,7 +48,7 @@ func TestStepTimingsWithARealWarden(t *testing.T) {
 	}
 }
 
-// TestAnUntrustedGateLeavesTheClonesGitUnchangedWithARealWarden: a real
+// TestTheClonesGitIsUnchangedAfterAnUntrustedGateWithARealWarden: a real
 // warden gates a run without secrets, confined, and passes; the clone's
 // .git is the same, byte for byte, afterwards (#345). warden makes its
 // validation worktree in the run's own repository, which the confinement
@@ -56,7 +56,7 @@ func TestStepTimingsWithARealWarden(t *testing.T) {
 //
 // Opt-in: KILN_TEST_WARDEN. Where a run without secrets gets no repository
 // of its own (macOS, until ADR 0020 decides), it skips, saying so.
-func TestAnUntrustedGateLeavesTheClonesGitUnchangedWithARealWarden(t *testing.T) {
+func TestTheClonesGitIsUnchangedAfterAnUntrustedGateWithARealWarden(t *testing.T) {
 	bin := os.Getenv("KILN_TEST_WARDEN")
 	if bin == "" {
 		t.Skip("KILN_TEST_WARDEN is not set")
