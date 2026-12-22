@@ -470,6 +470,12 @@ operator later reads, and must not become a way to lift files off the build
 box. Directory matches are skipped rather than walked, so a stray `*` does not
 copy the whole checkout.
 
+**Only regular files are copied.** A named pipe or other special file that a
+pattern matches is reported by name and skipped, without waiting on it, and a
+file is opened without following a link, so one put in its place after the
+match is refused too. A file with several hard links is copied: builds make
+them on purpose (cargo's `target/release/<bin>` is one).
+
 Retention is bounded at the last 20 runs, for the same reason the ledger caps
 itself and the docker prune keeps ten builds: a box that keeps everything
 forever fills its disk, and the first symptom is an unrelated build failing.
