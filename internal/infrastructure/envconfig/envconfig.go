@@ -220,6 +220,12 @@ type Env struct {
 	// Every box of one user must see the same directory: they share the
 	// user's global git configuration (#141); a test sets its own (#263).
 	GitGuardDir string
+	// RetryDir and RetryUID are the operator's retry directory and the uid
+	// that must own it and every request in it (KILN_RETRY_DIR,
+	// KILN_RETRY_UID, ADR 0018), set in the unit of a box on its own user.
+	// Unset, a box running as a login account reads <user config
+	// dir>/kiln/retry as its own uid, and any other box reads none.
+	RetryDir, RetryUID string
 	// ToolGuardVendorTeams are the Developer ID team IDs whose signed
 	// self-updates the tool guard lets through on macOS
 	// (KILN_TOOLGUARD_VENDOR_TEAMS, separated by commas or spaces), as the
@@ -291,6 +297,8 @@ func Load() Env {
 		SlotDir:              strings.TrimSpace(os.Getenv("KILN_SLOT_DIR")),
 		ToolGuardDir:         strings.TrimSpace(os.Getenv("KILN_TOOLGUARD_DIR")),
 		GitGuardDir:          strings.TrimSpace(os.Getenv("KILN_GITGUARD_DIR")),
+		RetryDir:             strings.TrimSpace(os.Getenv("KILN_RETRY_DIR")),
+		RetryUID:             strings.TrimSpace(os.Getenv("KILN_RETRY_UID")),
 		ToolGuardVendorTeams: strings.TrimSpace(os.Getenv("KILN_TOOLGUARD_VENDOR_TEAMS")),
 		WardenSigner:         strings.TrimSpace(os.Getenv("KILN_WARDEN_SIGNER")),
 		WardenSSHKey:         strings.TrimSpace(os.Getenv("KILN_WARDEN_SSH_KEY")),

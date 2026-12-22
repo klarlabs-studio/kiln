@@ -38,10 +38,9 @@ func TestTheRepositoryIsTheOperatorsWhateverTheCloneSays(t *testing.T) {
 	for name, plant := range clonePlants() {
 		t.Run(name, func(t *testing.T) {
 			for name, setting := range map[string]envconfig.Env{
-				"GITHUB_REPOSITORY":                {Repository: operatorRepo},
-				"KILN_REMOTE_URL over SSH":         {RemoteURL: "git@github.com:" + operatorRepo + ".git"},
-				"KILN_REMOTE_URL over HTTPS":       {RemoteURL: "https://github.com/" + operatorRepo},
-				"KILN_REMOTE_URL with credentials": {RemoteURL: "https://x-access-token:" + "t" + "@github.com/" + operatorRepo + ".git"},
+				"GITHUB_REPOSITORY":          {Repository: operatorRepo},
+				"KILN_REMOTE_URL over SSH":   {RemoteURL: "git@github.com:" + operatorRepo + ".git"},
+				"KILN_REMOTE_URL over HTTPS": {RemoteURL: "https://github.com/" + operatorRepo},
 			} {
 				repo := plantedClone(t, plant)
 				e := env(t)
@@ -148,11 +147,12 @@ func TestAFleetMemberIsNamedByItsOwnEntry(t *testing.T) {
 }
 
 // A box on another forge names its source from the pinned URL, never the
-// clone's, and never carries the URL's credentials into provenance.
+// clone's. A pinned URL that carries credentials is refused at boot
+// (credential_test.go), so none can reach provenance either.
 func TestANonGitHubPinNamesTheSource(t *testing.T) {
 	repo := plantedClone(t, clonePlants()["remote.origin.url"])
 	e := env(t)
-	e.RemoteURL = "https://oauth2:SECRETVALUE@gitlab.example.com/team/app.git"
+	e.RemoteURL = "https://gitlab.example.com/team/app.git"
 	deps := build(t, repo.Dir, e)
 	if deps.RepoErr == nil {
 		t.Fatalf("Repo = %q: a GitLab URL is not a GitHub repository", deps.Repo)

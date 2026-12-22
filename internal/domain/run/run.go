@@ -144,6 +144,9 @@ type Run struct {
 	// keeps the newest store.MaxRuns runs: a commit whose earlier runs were
 	// trimmed reads as TriggerFirst.
 	Trigger Trigger `json:"trigger,omitempty"`
+	// Retry is the operator's request this run answered (kiln retry, ADR
+	// 0018); nil for every other run.
+	Retry *RetryRequest `json:"retry,omitempty"`
 	// Attempt counts this commit's attempts on this ref, this one included,
 	// among the runs the ledger still holds: after trimming it is low.
 	Attempt int `json:"attempt,omitempty"`
@@ -244,6 +247,9 @@ const (
 	TriggerByHand Trigger = "by_hand"
 	// TriggerRepublish publishes a retained proof without a gate (#188).
 	TriggerRepublish Trigger = "republish"
+	// TriggerRequested is a run the operator asked for with kiln retry
+	// (ADR 0018).
+	TriggerRequested Trigger = "requested"
 	// TriggerScheduled is a scheduled task run (#196).
 	TriggerScheduled Trigger = "scheduled"
 )
@@ -494,4 +500,16 @@ func (r *Run) Clone() *Run {
 		}
 	}
 	return &cp
+}
+
+// RetryRequest is an operator's request to run one commit of one repository
+// again now (kiln retry, ADR 0018). UID is the owner of the request file as
+// the box read it, never what the file says.
+type RetryRequest struct {
+	ID          string    `json:"id"`
+	Repository  string    `json:"repository"`
+	Commit      string    `json:"commit"`
+	Reason      string    `json:"reason,omitempty"`
+	RequestedAt time.Time `json:"requested_at"`
+	UID         int       `json:"uid"`
 }

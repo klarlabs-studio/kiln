@@ -247,6 +247,22 @@ func failureHistory(s ports.Ledger, sha, ref string) (int, time.Time, *run.Run) 
 	return count, last, latest
 }
 
+// LatestFailed says whether the latest finished run of sha on ref failed: the
+// only commit an operator's retry request may run again (ADR 0018). A commit
+// whose latest run succeeded, or that never ran, has nothing to retry.
+func LatestFailed(s ports.Ledger, sha, ref string) bool {
+	var latest *run.Run
+	for _, r := range runsOf(s) {
+		if r == nil || r.SHA != sha || r.Ref != ref || !r.Phase.Terminal() {
+			continue
+		}
+		if latest == nil || finished(r).After(finished(latest)) {
+			latest = r
+		}
+	}
+	return latest != nil && latest.Phase == run.PhaseFailed
+}
+
 // gateDrivenStreak counts the latest finished runs of sha on ref, newest
 // first, that were inconclusive under load the gate drove itself under
 // inputs, up to the first that was not. A run still in progress, and the run

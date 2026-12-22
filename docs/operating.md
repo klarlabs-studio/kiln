@@ -106,7 +106,10 @@ depends on whose failure it was:
 
 - **The box's** — a missing toolchain, a held lock, a timeout, a registry or
   network error, or anything kiln cannot place — backs off 15m, 30m, then
-  hourly, so a fixed box recovers without anybody pushing.
+  hourly, so a fixed box recovers without anybody pushing. After 6 such
+  failures in a row it is retried once a day: a box broken for hours is
+  fixed by a person, who can then run it again at once with
+  [`kiln retry`](#run-a-commit-again-now-kiln-retry).
 - **The commit's** — the gate rejected it or a task exited non-zero — is
   retried as soon as kiln, a tool version or the pipeline changes, and
   otherwise once a day. Re-running it unchanged would only repeat the verdict.
@@ -125,6 +128,63 @@ satisfy branch protection for a commit nothing checked.
 
 One failing job does not stop the others — otherwise anybody who can open a
 pull request could halt the pipeline.
+
+### Run a commit again now: `kiln retry`
+
+When you have fixed what failed (a full disk, a broken tool, a flaky test),
+ask the box to run the commit again at its next tick instead of waiting for
+its retry:
+
+```sh
+kiln retry --box NAME --sha <full commit id> --reason "the disk was full"
+```
+
+- **What it asks.** One commit of the box's repository, by its full id, run
+  once **on a ref where its latest run failed**. It retries a failure and
+  nothing else. The box builds one commit as several jobs when it sits on
+  several refs, such as a release tag on main's head. The request goes to the
+  job whose latest run on its own ref failed: if main succeeded and the tag
+  failed at publish, only the tag runs, and main publishes nothing more. If
+  more than one ref failed, the first in the box's job order takes it (the
+  tracked branch, then tags, then pull requests); to retry another failed ref
+  of the same commit now, run `kiln retry` again for the same commit: each
+  request takes one failed ref. If no ref of the commit failed, nothing runs,
+  nothing is published twice, and the request is used up ("the commit has no
+  failed run to retry on any ref this box builds it as" in the box log). A
+  run deferred for want of a slot keeps its request for the next tick. If the failed run had published
+  some artifacts before failing, the requested run publishes them all again
+  from the first, as the scheduled retry would. The run is recorded with the trigger `requested`, the request's id,
+  your reason, its time and the uid that owns the request file.
+- **What it does not skip.** It skips only the wait for a retry. The run goes
+  through the queue, the machine's load, the head check and every guard, and
+  the gate runs whatever proof exists: no provenance skip, no tree or
+  merge-result reuse, no republish. A commit the box does not build as a head
+  right now (a fork whose head is not approved, a closed pull request, any
+  other commit) is not built for it; the request waits until it expires.
+- **Used once, for 7 days.** The box records each request it acted on, and
+  ignores requests older than 7 days.
+- **Only from you.** The request goes into a directory only you can write,
+  and the box reads it but never creates or widens it. It trusts a request
+  only when the directory and every directory above it are root's or yours and
+  writable by no one else, and the file, opened without following a link, is
+  a regular file with one link, yours, writable by no one else, and at most
+  4 KiB ([ADR 0018](adr/0018-an-operator-retry-request.md)).
+  - A box on its own user (`kiln box install --user`) reads
+    `/Library/Kiln/retry` (`/var/lib/kiln/retry` on Linux), which its install
+    made yours. A box on its own user installed before `kiln retry` reads no
+    requests: install it again.
+  - A box that runs as you reads `kiln/retry` in your configuration
+    directory, which `kiln retry` makes.
+- **No agent can ask.** There is no MCP tool for it.
+
+**This only fully holds once the box runs as its own user.** On a box that
+still runs as you, a gate runs as you too, so it could write a request as
+well, or delete the box's record of the requests it acted on. What it would
+gain is an earlier retry of a commit whose latest run failed, which the box
+would retry anyway, through every check, and nothing else: no run of a
+commit that succeeded, no skipped gate, no fork approval, no other commit, no
+credential. The reason it gives is shown as one line with every control
+character replaced, and only in `kiln status --json`. `kiln retry` says so when it writes a request for such a box.
 
 ### What a new box does not do
 

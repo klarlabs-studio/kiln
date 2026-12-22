@@ -135,6 +135,22 @@ All notable changes to kiln are documented here. The format follows
 
 ### Added
 
+- **`kiln retry`: the operator asks a box to run a commit again now (#194,
+  ADR 0018, accepted by the owner 2026-12-22).** `kiln retry --box NAME --sha <full id> --reason …`
+  writes a request into a directory only the operator can write. The box acts
+  on it at its next tick, once, for a ref of the commit whose latest run
+  failed (the first in job order if several did; a second request takes the
+  next), and skips only the wait: every check still applies, and the gate
+  runs whatever proof exists. A ref that succeeded is not run again, so
+  nothing is published twice. The run is recorded with the trigger `requested` and the
+  request. A box on its own user reads `/Library/Kiln/retry`
+  (`/var/lib/kiln/retry` on Linux), which its install makes the operator's; a
+  box running as the operator reads `kiln/retry` in the operator's
+  configuration. There is no MCP tool for it. On a box that still runs as the
+  operator, a gate could write a request too, which only moves a retry of a
+  failed commit earlier. The reason is kept as one line, without control
+  characters.
+
 - **The gate's time, split by phase (#192).** Each run now records, apart
   from `timing.gate`, how long the gate's phases took:
   - `timing.checkout`: making the disposable worktree at the commit;
@@ -326,6 +342,26 @@ All notable changes to kiln are documented here. The format follows
   and the ledger records it as `proven_by`. Default behaviour is unchanged.
 
 ### Security
+
+- **A remote URL that carries a credential is refused (#288 review).** kiln
+  hands a remote's URL to git, and git to its https helper, as command-line
+  arguments, which every user on the machine can read. Boot now refuses a URL
+  with a password, or with any user name over https (GitHub accepts a token
+  there), in `KILN_REMOTE_URLS`, `KILN_REMOTE_URL` and the clone's fetch
+  remote (its URL, push URL, and what `insteadOf` rewrites them to). The
+  refusal names the setting and never prints the URL. `kiln doctor`,
+  `kiln status` and every other command that boots report it. ssh user names
+  (`ssh://git@host`, `git@host:path`) stay allowed. The box authenticates with
+  its token or GitHub App, never with a URL.
+
+- **Accepted residual: repository names are visible between boxes (#288).**
+  A box on the same machine (a `_kiln` member) can learn which repositories
+  the other boxes build: it can confirm a guessed name through the salted
+  queue, read repository URLs in other boxes' `git` process arguments, and
+  see the commit ids places wait for. That exposes names, never contents or
+  credentials: a remote URL that carries a credential, which would reach
+  git's argv, is refused at boot (#324). The owner accepted it
+  (2026-12-22), and the threat model's B2-D2 row now records it.
 
 - **The prove and publish checks no longer quote what a command printed
   (#307).** The gate-failed, oversubscribed, could-not-run and
