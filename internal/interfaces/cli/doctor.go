@@ -719,25 +719,43 @@ func (r *doctorReport) checkCredentials(ctx context.Context, deps *boot.Deps) {
 		r.ok("%d trusted signing key(s) pinned: a matching warden note may skip the re-prove",
 			len(deps.Env.TrustedKeys))
 	}
-	r.checkRetiredKeys(deps.Env)
+	r.checkRetiredKeys(ctx, deps)
 }
 
 // checkRetiredKeys reports the retired signers (KILN_RETIRED_KEYS, #323)
-// next to the trusted ones, and says when they can do nothing: they are
-// used only next to a trusted key, and only by the tree and equivalent
-// proof keys (the commit key waits for warden#503).
-func (r *doctorReport) checkRetiredKeys(env envconfig.Env) {
-	switch {
-	case len(env.RetiredKeys) == 0:
-	case len(env.TrustedKeys) == 0:
+// next to the trusted ones, says where they are used, and says when they
+// can do nothing. They are used only next to a trusted key: by the tree and
+// equivalent proof keys, and by the commit key's skip and the source
+// summary when this warden's verify takes them there (warden#510, #330).
+func (r *doctorReport) checkRetiredKeys(ctx context.Context, deps *boot.Deps) {
+	env := deps.Env
+	if len(env.RetiredKeys) == 0 {
+		return
+	}
+	if len(env.TrustedKeys) == 0 {
 		r.warn("KILN_RETIRED_KEYS is set without KILN_TRUSTED_KEYS: retired keys are used only next to " +
 			"a trusted one, so nothing they signed is lent")
-	case !env.TreeProofs() && !env.EquivalentProofs():
-		r.warn("KILN_RETIRED_KEYS is set, but KILN_PROOF_KEY names neither tree nor equivalent: the retired " +
-			"keys do nothing (the commit key does not take them until warden#503)")
-	default:
-		r.ok("%d trusted signing key(s) and %d retired key(s) pinned: a matching warden note may skip the "+
-			"re-prove, and a retired key's proof is lent up to its last_signed", len(env.TrustedKeys), len(env.RetiredKeys))
+		return
+	}
+	proofKeys := env.TreeProofs() || env.EquivalentProofs()
+	commitKey := provenance.TakesRetiredForCommitKey(ctx, deps.Runner, env.Warden)
+	var uses []string
+	if proofKeys {
+		uses = append(uses, "the tree and equivalent keys")
+	}
+	if commitKey {
+		uses = append(uses, "the commit key's skip and source summary")
+	}
+	if len(uses) == 0 {
+		r.warn("KILN_RETIRED_KEYS is set, but KILN_PROOF_KEY names neither tree nor equivalent, and this " +
+			"warden's verify does not take them for the commit key (warden#510): the retired keys do nothing")
+		return
+	}
+	r.ok("%d trusted signing key(s) and %d retired key(s) pinned: a retired key's note or proof is trusted up to "+
+		"its last_signed for %s", len(env.TrustedKeys), len(env.RetiredKeys), strings.Join(uses, " and "))
+	if !commitKey {
+		r.note("the commit key's skip and the source summary refuse a retired key's notes: this warden's verify " +
+			"does not take them there (warden#510)")
 	}
 }
 

@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/domain/run"
@@ -57,6 +58,17 @@ type Warden struct {
 	Signer, SSHKey string
 	// Log is told what a summary leaves out. Nil says nothing.
 	Log ports.Logger
+	// RetiredKeys are the operator's retired signers (KILN_RETIRED_KEYS),
+	// each fingerprint@last_signed: passed as --retired-key on the commit
+	// key's verify and on attest when this warden takes them there
+	// (warden#510, #330).
+	RetiredKeys []string
+
+	// help is warden's usage of a subcommand, by subcommand, kept once
+	// warden answered; warned the uses already said to lack the flag.
+	mu     sync.Mutex
+	help   map[string]string
+	warned map[string]bool
 }
 
 // NewWarden builds a verifier.
@@ -184,7 +196,7 @@ func (w *Warden) noteScratch(ctx context.Context, repoDir, sha, note string) (st
 func (w *Warden) verifyIn(ctx context.Context, repoDir, sha string) ports.ProvenanceResult {
 	res, err := w.Runner.Run(ctx, execx.Cmd{
 		Name: w.Binary,
-		Args: []string{
+		Args: append([]string{
 			"verify",
 			"--commit", sha,
 			// --require-signed is implied by --key, but stating it makes the
@@ -193,7 +205,7 @@ func (w *Warden) verifyIn(ctx context.Context, repoDir, sha string) ports.Proven
 			"--require-signed",
 			"--key", strings.Join(w.TrustedKeys, ","),
 			"--quiet",
-		},
+		}, w.retiredArgs(ctx, "verify", "the commit key's provenance skip", verifyTakesRetiredForCommit)...),
 		Dir: repoDir,
 		// The verifier reads notes; it never runs repo-authored commands, so
 		// it does not need a scrubbed environment. It does need the operator's,
@@ -315,6 +327,7 @@ func (w *Warden) SourceAttestation(ctx context.Context, repoDir, sha, ref, note 
 			return ports.SourceSummary{}, fmt.Errorf("provenance: note %s does not verify: %s", shortSHA(note), v.Reason)
 		}
 		args = append(args, "--key", strings.Join(w.TrustedKeys, ","))
+		args = append(args, w.retiredArgs(ctx, "attest", "the source summary", attestTakesRetired)...)
 	}
 	// --sign is what makes this worth carrying. Without it warden emits a bare
 	// statement that kiln would have to sign on warden's behalf, and a
@@ -416,4 +429,78 @@ func shortSHA(sha string) string {
 		return sha
 	}
 	return sha[:7]
+}
+
+// retiredArgs are the --retired-key arguments for warden's sub, used for
+// use, when this warden takes them there (#330); none otherwise, and the box
+// says so once for that use. Nothing is asked of warden without retired keys.
+func (w *Warden) retiredArgs(ctx context.Context, sub, use string, takes func(help string) bool) []string {
+	if len(w.RetiredKeys) == 0 {
+		return nil
+	}
+	if !takes(w.helpFor(ctx, sub)) {
+		w.mu.Lock()
+		first := !w.warned[use]
+		if w.warned == nil {
+			w.warned = map[string]bool{}
+		}
+		w.warned[use] = true
+		w.mu.Unlock()
+		if first && w.Log != nil {
+			w.Log.Warn("KILN_RETIRED_KEYS is set, but "+w.Binary+" "+sub+" does not take --retired-key for "+use+
+				" (warden#510): a note a retired key signed is refused there, and the work is proven again", "use", use)
+		}
+		return nil
+	}
+	out := make([]string, 0, 2*len(w.RetiredKeys))
+	for _, pin := range w.RetiredKeys {
+		out = append(out, "--retired-key", pin)
+	}
+	return out
+}
+
+// helpFor is `warden <sub> -h`, kept once warden answered with a usage that
+// names its -key flag; anything else is asked again next time.
+func (w *Warden) helpFor(ctx context.Context, sub string) string {
+	w.mu.Lock()
+	if h, ok := w.help[sub]; ok {
+		w.mu.Unlock()
+		return h
+	}
+	w.mu.Unlock()
+	res, _ := w.Runner.Run(ctx, execx.Cmd{Name: w.Binary, Args: []string{sub, "-h"}, Dir: os.TempDir()})
+	text := res.Stdout + res.Stderr
+	if hasFlag(text, "key") {
+		w.mu.Lock()
+		if w.help == nil {
+			w.help = map[string]string{}
+		}
+		w.help[sub] = text
+		w.mu.Unlock()
+	}
+	return text
+}
+
+// verifyTakesRetiredForCommit says whether warden's verify takes
+// --retired-key for the commit key (warden#510). Its usage keeps the opening
+// "with --proof-key tree or equivalent:", which serves reads as the keys the
+// flag serves, so the commit-key use is read from the text after it: warden
+// says "It applies to the commit key too".
+func verifyTakesRetiredForCommit(help string) bool {
+	desc := strings.Join(strings.Fields(flagUsage(help, "retired-key")), " ")
+	return hasFlag(help, "retired-key") && strings.Contains(desc, "applies to the commit key too")
+}
+
+// attestTakesRetired says whether warden's attest takes --retired-key: its
+// usage has no proof-key opening, so the flag is the use.
+func attestTakesRetired(help string) bool { return hasFlag(help, "retired-key") }
+
+// TakesRetiredForCommitKey says whether the warden binary's verify takes
+// --retired-key for the commit key (warden#510): for kiln doctor.
+func TakesRetiredForCommitKey(ctx context.Context, r execx.Runner, binary string) bool {
+	if binary == "" {
+		binary = "warden"
+	}
+	res, _ := r.Run(ctx, execx.Cmd{Name: binary, Args: []string{"verify", "-h"}, Dir: os.TempDir()})
+	return verifyTakesRetiredForCommit(res.Stdout + res.Stderr)
 }

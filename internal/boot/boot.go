@@ -245,6 +245,9 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 	wardenProvenance.RemoteURL = deps.Remote.URL
 	wardenProvenance.Signer, wardenProvenance.SSHKey = env.WardenSigner, env.WardenSSHKey
 	wardenProvenance.Log = log
+	// The commit key's skip and the source summary take them too, from a
+	// warden that does (warden#510, #330).
+	wardenProvenance.RetiredKeys = env.RetiredKeys
 
 	prover := buildProver(env, runner)
 	prover.Filters = deps.Checkout
