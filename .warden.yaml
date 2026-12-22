@@ -14,7 +14,19 @@ commands:
   lint: "golangci-lint run --allow-parallel-runners --timeout=15m ./..."
   test: "go test -race ./..."
   vet: "go vet ./..."
+  # The coverage floors CI enforces (.coverctl.yaml), for the floored
+  # packages this push changes (#316), measured as CI measures (-coverpkg
+  # over every test that reaches the package), without a new tool on PATH.
+  # It narrows the gap to CI, not closes it: a change outside a floor that
+  # lowers it (a deleted test elsewhere), and Linux-only files, still only
+  # fail in CI. An empty change set (a box gating main) measures nothing.
+  # It reads WARDEN_CHANGED_FILES and `go run` is opaque, so warden treats
+  # it as commit-scoped: never declare it tree_safe. That ends tree-keyed
+  # reuse (KILN_PROOF_KEY=tree) of kiln's own proofs, which no box uses
+  # today; merge-result reuse holds (same parents, same change set), and a
+  # reattest reruns it on the squash's own change. internal/tools/coverfloor.
+  coverfloor: "go run ./internal/tools/coverfloor"
 steps:
   pre_commit: [lint]
-  pre_push: [vet, test, lint]
+  pre_push: [vet, test, lint, coverfloor]
 parallel: true
