@@ -169,6 +169,25 @@ type NotePublication interface {
 	Published(ctx context.Context, repoDir, remote, sha string) (bool, error)
 }
 
+// WardenStatusConfig reads whether a commit's warden configuration posts
+// warden's own commit status, and under which context (#343).
+type WardenStatusConfig interface {
+	// WardenStatusContext is the context warden posts its status under for
+	// sha (status.context, default warden/gate), and on is whether the
+	// commit's own config sets status.enabled: true. A config that only
+	// extends another is not on: kiln cannot settle it, and counts nothing
+	// it guessed. An error means the config could not be read.
+	WardenStatusContext(ctx context.Context, repoDir, sha string) (statusContext string, on bool, err error)
+}
+
+// CommitStatuses reads a commit's statuses from the forge (#343).
+type CommitStatuses interface {
+	// CommitStatus is the latest state posted under statusContext for sha;
+	// found is false when there is none. An error means the forge could not
+	// be asked, or answered only in part: not an answer either way.
+	CommitStatus(ctx context.Context, sha, statusContext string) (state string, found bool, err error)
+}
+
 // NoteRepublisher publishes a warden note the box already holds, for a gate
 // that passed and whose note did not reach the remote (#193, #188).
 //

@@ -109,6 +109,14 @@ type Summary struct {
 	// without a figure (an older kiln, a platform that reports none).
 	Memory, UntrustedMemory MemoryStat
 	MemoryUnknown           int
+	// GateStatusLooked counts the attempts finished in the window whose
+	// gate passed in a repository that turns warden's commit status on, so
+	// kiln looked for it (#343); GateStatus counts them by what the forge
+	// showed. Missing, pending and unknown stay apart: warden ADR 0015 asks
+	// how often the status is missing, and a read that failed says nothing
+	// about that.
+	GateStatusLooked int
+	GateStatus       map[run.GateStatus]int
 }
 
 // MemoryStat is the gate's peak resident memory over some runs (#192): the
@@ -177,7 +185,23 @@ func Summarize(runs []*run.Run, from, to time.Time) Summary {
 	}
 	s.P50, s.P90 = percentile(toResult, 0.5), percentile(toResult, 0.9)
 	s.Memory, s.UntrustedMemory, s.MemoryUnknown = summarizeMemory(runs, from, to)
+	s.GateStatusLooked, s.GateStatus = summarizeGateStatus(runs, from, to)
 	return s
+}
+
+// summarizeGateStatus counts, over the attempts that finished in [from,
+// to), what the forge showed for the status of a gate kiln looked at
+// (#343).
+func summarizeGateStatus(runs []*run.Run, from, to time.Time) (int, map[run.GateStatus]int) {
+	looked, by := 0, map[run.GateStatus]int{}
+	for _, r := range runs {
+		if r == nil || r.GateStatus == "" || r.FinishedAt.Before(from) || !r.FinishedAt.Before(to) {
+			continue
+		}
+		looked++
+		by[r.GateStatus]++
+	}
+	return looked, by
 }
 
 // firstSeen is when the commit's first attempt was discovered eligible: the

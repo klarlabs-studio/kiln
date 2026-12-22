@@ -136,6 +136,9 @@ func printList(io IO, ledger *store.File, limit int, asJSON bool) error {
 		if r.Phase == run.PhaseFailed && r.Cause != "" {
 			phase += " (" + string(r.Cause) + ")"
 		}
+		if r.GateStatus != "" && r.GateStatus != run.GateStatusSuccess {
+			phase += " (status " + string(r.GateStatus) + ")"
+		}
 		io.printf("%-10s %-9s %-20s %-24s %s\n",
 			run.ShortSHA(r.SHA), r.Event, phase, truncateRef(r.Ref), r.StartedAt.Format(time.RFC3339))
 	}
@@ -158,6 +161,9 @@ func printStatus(io IO, r *run.Run) {
 	io.printf("\nphase   %s\n", phaseLabel(r))
 	if r.Phase == run.PhaseFailed {
 		io.printf("cause   %s\n", causeLabel(r))
+	}
+	if r.GateStatus != "" {
+		io.printf("status  warden's commit status on the forge: %s\n", gateStatusLabel(r.GateStatus))
 	}
 
 	switch {
@@ -199,6 +205,22 @@ func printStatus(io IO, r *run.Run) {
 	io.printf("started %s\n", r.StartedAt.Format(time.RFC3339))
 	if !r.FinishedAt.IsZero() {
 		io.printf("took    %s\n", r.Duration().Round(time.Millisecond))
+	}
+}
+
+// gateStatusLabel is what the forge showed for warden's commit status
+// after the run's gate (#343), and that it changed nothing.
+func gateStatusLabel(s run.GateStatus) string {
+	const recorded = " (recorded; it does not change the run's verdict)"
+	switch s {
+	case run.GateStatusSuccess:
+		return string(s)
+	case run.GateStatusPending:
+		return "pending, as warden posts it for a partial gate" + recorded
+	case run.GateStatusUnknown:
+		return "unknown, kiln could not read it" + recorded
+	default:
+		return string(s) + recorded
 	}
 }
 

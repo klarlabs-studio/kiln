@@ -152,28 +152,74 @@ func (n *Notes) drop(ctx context.Context, repoDir, ref string) {
 // The file is read with every object checked against its id (gitobj,
 // #241): a substituted object is an error, which gates too.
 func (n *Notes) WardenPostsStatus(ctx context.Context, repoDir, sha string) (bool, error) {
+	body, found, err := n.wardenConfig(ctx, repoDir, sha)
+	switch {
+	case err != nil:
+		return true, err
+	case !found:
+		return false, nil
+	}
+	var cfg wardenStatusConfig
+	if err := yaml.Unmarshal(body, &cfg); err != nil {
+		return true, nil //nolint:nilerr // unreadable: assume it posts, and gate
+	}
+	if cfg.Status.Enabled != nil {
+		return *cfg.Status.Enabled, nil
+	}
+	return cfg.Extends != "", nil
+}
+
+// wardenStatusConfig is the part of a warden config about its own commit
+// status.
+type wardenStatusConfig struct {
+	Extends string `yaml:"extends"`
+	Status  struct {
+		Enabled *bool  `yaml:"enabled"`
+		Context string `yaml:"context"`
+	} `yaml:"status"`
+}
+
+// defaultStatusContext is the context warden posts under when the config
+// names none (warden's domain.DefaultStatusContext).
+const defaultStatusContext = "warden/gate"
+
+// wardenConfig is the commit's own warden config file, read with every
+// object checked against its id (gitobj, #241); found is false when the
+// commit has none.
+func (n *Notes) wardenConfig(ctx context.Context, repoDir, sha string) ([]byte, bool, error) {
 	store := gitobj.Store{Runner: n.Runner, Dir: repoDir}
 	for _, name := range []string{".warden.yaml", ".warden.yml"} {
 		body, found, err := store.File(ctx, sha, name)
 		if err != nil {
-			return true, err
+			return nil, false, err
 		}
-		if !found {
-			continue // not in the commit
+		if found {
+			return body, true, nil
 		}
-		var cfg struct {
-			Extends string `yaml:"extends"`
-			Status  struct {
-				Enabled *bool `yaml:"enabled"`
-			} `yaml:"status"`
-		}
-		if err := yaml.Unmarshal(body, &cfg); err != nil {
-			return true, nil //nolint:nilerr // unreadable: assume it posts, and gate
-		}
-		if cfg.Status.Enabled != nil {
-			return *cfg.Status.Enabled, nil
-		}
-		return cfg.Extends != "", nil
 	}
-	return false, nil
+	return nil, false, nil
+}
+
+// WardenStatusContext is the context warden posts its status under for
+// sha, and whether the commit's own config turns the status on (#343).
+//
+// Only an explicit status.enabled: true is on. A config that only extends
+// another may or may not post, and the count must not mix in a guess, so
+// it is off here; WardenPostsStatus, which decides a republish, treats the
+// same doubt as on, because there a wrong no would strand a pull request.
+// An unparsable or substituted config is an error.
+func (n *Notes) WardenStatusContext(ctx context.Context, repoDir, sha string) (string, bool, error) {
+	body, found, err := n.wardenConfig(ctx, repoDir, sha)
+	if err != nil || !found {
+		return defaultStatusContext, false, err
+	}
+	var cfg wardenStatusConfig
+	if err := yaml.Unmarshal(body, &cfg); err != nil {
+		return "", false, fmt.Errorf("read the commit's warden config: %w", err)
+	}
+	statusContext := cfg.Status.Context
+	if statusContext == "" {
+		statusContext = defaultStatusContext
+	}
+	return statusContext, cfg.Status.Enabled != nil && *cfg.Status.Enabled, nil
 }

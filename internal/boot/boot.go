@@ -276,6 +276,11 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		// kiln token, fails (#193), and republishes one whose push failed
 		// without running its gate again (#188).
 		Republisher: notes,
+		// After a passing gate in a repository that turns warden's status
+		// on, what the forge shows for it is recorded on the run and
+		// counted: it never changes the verdict (#343, warden ADR 0015).
+		StatusConfig: notes,
+		Statuses:     commitStatuses(deps.GitHub),
 		// Every note kiln publishes or accepts is verified as that exact
 		// object first (#206, #210).
 		NoteVerifier: wardenProvenance,
@@ -448,6 +453,15 @@ func buildClient(env envconfig.Env, repo github.Repo, app *github.AppTokens, log
 		c.Tokens = app
 	}
 	return c
+}
+
+// commitStatuses is the forge's statuses, or nil without a forge: then a
+// repository that turns warden's status on records it as unknown.
+func commitStatuses(gh *github.Client) ports.CommitStatuses {
+	if gh == nil || !gh.Enabled() {
+		return nil
+	}
+	return gh
 }
 
 // pushHistory is the forge's record of pushes, or nil when there is no
