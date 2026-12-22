@@ -50,3 +50,44 @@ func TestRetiredKeysWithARealWarden(t *testing.T) {
 		}
 	}
 }
+
+// TestCommitKeyRetiredKeysWithARealWarden pins what kiln relies on in a real
+// warden with warden#510: its verify help offers --retired-key for the commit
+// key in the words kiln reads, its attest help offers the flag, and the
+// commit key's verify as kiln builds it is not refused as a usage error
+// (#330). Opt-in, KILN_TEST_WARDEN; a warden without #510 skips, saying so.
+func TestCommitKeyRetiredKeysWithARealWarden(t *testing.T) {
+	bin := os.Getenv("KILN_TEST_WARDEN")
+	if bin == "" {
+		t.Skip("KILN_TEST_WARDEN is not set")
+	}
+	t.Setenv("WARDEN_CONFIG_DIR", t.TempDir())
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	t.Setenv("GIT_CONFIG_SYSTEM", "/dev/null")
+	rec := &verifyRecorder{Runner: execx.NewSystem()}
+	if !TakesRetiredForCommitKey(t.Context(), rec, bin) {
+		t.Skipf("%s verify does not take --retired-key for the commit key: it predates warden#510", bin)
+	}
+	w := NewWarden(rec, bin, []string{"SHA256:trusted"})
+	if !attestTakesRetired(w.helpFor(t.Context(), "attest")) {
+		t.Errorf("kiln does not read %s attest's help as offering --retired-key", bin)
+	}
+
+	repo := gittest.New(t)
+	repo.Write(".warden.yaml", treeGate)
+	head := repo.Commit("base", "README.md", "base\n")
+	w.RetiredKeys = []string{"SHA256:retired@" + head}
+	w.Log = newWarnLog()
+	if got := w.Verify(t.Context(), repo.Dir, head, trusting); got.Skip() {
+		t.Errorf("a commit with no note was skipped: %+v", got)
+	}
+	said := rec.last
+	if !strings.Contains(said.args, "--retired-key SHA256:retired@"+head) {
+		t.Fatalf("the verify kiln ran carried no retired key: %s", said.args)
+	}
+	for _, refusal := range []string{"flag provided but not defined", "unknown flag", "usage:"} {
+		if strings.Contains(said.output, refusal) {
+			t.Errorf("warden refused the verify kiln built (%q):\n%s", refusal, said.output)
+		}
+	}
+}

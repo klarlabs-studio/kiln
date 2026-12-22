@@ -39,6 +39,10 @@ type wardenSummarising struct {
 	attestFails bool
 	// attestPrints, when set, is all warden attest prints.
 	attestPrints *string
+	// help is what `warden <sub> -h` prints, by subcommand (#330); and
+	// verifyArgs every verify's arguments.
+	help       map[string]string
+	verifyArgs [][]string
 }
 
 func (w *wardenSummarising) LookPath(name string) (string, error) { return name, nil }
@@ -51,6 +55,12 @@ func (w *wardenSummarising) Run(ctx context.Context, c execx.Cmd) (execx.Result,
 			w.plant(c.Dir)
 		}
 		return res, err
+	}
+	if len(c.Args) > 1 && c.Args[1] == "-h" {
+		return execx.Result{Stderr: w.help[c.Args[0]]}, &execx.ExitError{Code: 2}
+	}
+	if c.Args[0] == "verify" {
+		w.verifyArgs = append(w.verifyArgs, c.Args)
 	}
 	readConfig := func() string {
 		raw, _ := os.ReadFile(filepath.Join(c.Dir, ".warden.yaml")) //nolint:gosec // test

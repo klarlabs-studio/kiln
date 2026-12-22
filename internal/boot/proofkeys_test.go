@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"go.klarlabs.de/kiln/internal/domain/isolation"
 	"go.klarlabs.de/kiln/internal/gittest"
 	"go.klarlabs.de/kiln/internal/infrastructure/obs"
 )
@@ -132,5 +133,39 @@ func TestAMalformedRetiredKeyStopsBoot(t *testing.T) {
 	if _, err := Build(t.Context(), Options{Dir: repo.Dir, Env: &e, Log: obs.Discard()}); err == nil ||
 		!strings.Contains(err.Error(), "KILN_RETIRED_KEYS") {
 		t.Errorf("Build = %v, want the setting refused", err)
+	}
+}
+
+// The retired keys reach the commit key's skip too (#330), from a warden
+// whose verify takes them there (warden#510).
+func TestTheRetiredKeysReachTheCommitKeysSkip(t *testing.T) {
+	upstream := gittest.New(t)
+	upstream.Commit("first", "app.txt", "one\n")
+	box := upstream.Clone(t)
+	calls := filepath.Join(t.TempDir(), "calls")
+	warden := filepath.Join(t.TempDir(), "warden")
+	help := "  -key string\n    \tpinned keys\n  -retired-key value\n    \twith --proof-key tree or equivalent: a retired " +
+		"signer, repeatable. It applies to the commit key too, a single-commit verify and --range (#503).\n"
+	script := "#!/bin/sh\n" +
+		"if [ \"$2\" = \"-h\" ]; then cat >&2 <<'EOF'\n" + help + "EOF\nexit 2; fi\n" +
+		"echo \"$*\" >> " + calls + "\n"
+	if err := os.WriteFile(warden, []byte(script), 0o755); err != nil { //nolint:gosec // test fixture
+		t.Fatal(err)
+	}
+	retired := "SHA256:old@" + strings.Repeat("c3", 20)
+	e := env(t)
+	e.Warden = warden
+	e.TrustedKeys = []string{"KEY1"}
+	e.RetiredKeys = []string{retired}
+	e.RemoteURL = upstream.Dir
+	deps := build(t, box.Dir, e)
+
+	deps.Engine.Provenance.Verify(t.Context(), box.Dir, box.Head(), isolation.For(isolation.EventPush, false))
+	raw, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatalf("warden was never asked to verify: %v", err)
+	}
+	if !strings.Contains(string(raw), "--retired-key "+retired) {
+		t.Errorf("the commit key's verify lacks the retired key:\n%s", raw)
 	}
 }
