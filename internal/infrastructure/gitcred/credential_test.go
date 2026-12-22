@@ -26,6 +26,10 @@ func TestHasCredential(t *testing.T) {
 		"https://user%3Apw@github.com/acme/app.git":             true,
 		"https://github.com:443/acme/app.git":                   false,
 		"":                                                      false,
+		"https://github.com?x=a@b":                              false,
+		"https://github.com#a@b":                                false,
+		"SSH://git@github.com/acme/app.git":                     false,
+		"  ssh://git@github.com/acme/app.git":                   false,
 	} {
 		if got := HasCredential(raw); got != want {
 			t.Errorf("HasCredential(%q) = %v, want %v", raw, got, want)

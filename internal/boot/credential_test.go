@@ -34,6 +34,8 @@ func TestARemoteURLWithACredentialIsRefused(t *testing.T) {
 			pushURL: "https://" + secret + "@github.com/acme/app.git", names: "remote origin"},
 		"an insteadOf rule": {env: envconfig.Env{RemoteURL: clean}, origin: clean,
 			insteadOf: "https://" + secret + "@github.com/", names: "remote origin"},
+		"an insteadOf rule for fetching only": {env: envconfig.Env{RemoteURL: clean}, origin: clean,
+			pushURL: "ssh://git@github.com/acme/app.git", insteadOf: "https://" + secret + "@github.com/", names: "remote origin"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			repo := gittest.New(t)
