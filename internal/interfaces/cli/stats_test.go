@@ -140,3 +140,27 @@ func TestStatusStatsNamesTriggersAndReuseInWords(t *testing.T) {
 		t.Errorf("json = %+v", got)
 	}
 }
+
+// `kiln run` is a run by hand, whatever the ledger held before: its trigger
+// says so, written out (#192).
+func TestARunByHandRecordsItsTrigger(t *testing.T) {
+	repo := repoWith(t, `apiVersion: kiln.klarlabs.de/v1
+kind: Pipeline
+on:
+  pull_request: [prove]
+prove: {from: warden}
+`)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("KILN_TOOLGUARD_DIR", t.TempDir())
+	if _, errOut, code := capture(t, "run", "--sha", "HEAD", "--event", "pull_request", "--fork", "--quiet"); code != ExitOK {
+		t.Fatalf("run: exit %d: %s", code, errOut)
+	}
+	r, err := store.NewFile(filepath.Join(repo.Dir, ".kiln", "state.json")).Latest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(r.Trigger) != "by_hand" || r.Attempt != 1 {
+		t.Errorf("trigger %q, attempt %d; want \"by_hand\", 1", r.Trigger, r.Attempt)
+	}
+}
