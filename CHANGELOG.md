@@ -136,7 +136,7 @@ All notable changes to kiln are documented here. The format follows
 ### Added
 
 - **`kiln retry`: the operator asks a box to run a commit again now (#194,
-  ADR 0018, proposed).** `kiln retry --box NAME --sha <full id> --reason …`
+  ADR 0018, accepted by the owner 2026-12-22).** `kiln retry --box NAME --sha <full id> --reason …`
   writes a request into a directory only the operator can write. The box acts
   on it at its next tick, once, for a ref of the commit whose latest run
   failed (the first in job order if several did; a second request takes the

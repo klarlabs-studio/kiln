@@ -1,6 +1,6 @@
 # ADR 0018: An operator's retry request
 
-- Status: **proposed** (2026-12-22)
+- Status: **Accepted** (owner, 2026-12-22)
 - Deciders: owner
 - Issue: #194, option A (owner's decision, 2026-12-22): `kiln retry`, through a request file in a directory only the operator can write. The 6-failure fallback to daily retries stays.
 
