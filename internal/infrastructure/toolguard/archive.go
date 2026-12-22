@@ -81,7 +81,8 @@ func prune(dir, name string, keep int) error {
 			copies = append(copies, e.Name())
 		}
 	}
-	sort.Strings(copies)
+	// os.ReadDir sorts by name, and a copy's name sorts by its stamp: the
+	// oldest copies come first.
 	for len(copies) > keep {
 		if err := os.Remove(filepath.Join(dir, copies[0])); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("toolguard: keep the replaced record: %w", err)

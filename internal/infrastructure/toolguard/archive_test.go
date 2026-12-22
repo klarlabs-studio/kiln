@@ -192,22 +192,30 @@ func TestAcknowledgedListsTheArchive(t *testing.T) {
 	if _, err := g.Ack(t.Context(), repo); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(g.StateDir, "acknowledged", "junk.json"), []byte("not json"), 0o600); err != nil {
-		t.Fatal(err)
+	junk := filepath.Join(g.StateDir, "acknowledged", "junk.json")
+	garbled := filepath.Join(g.StateDir, "acknowledged", "rec-"+time.Now().UTC().Format(archiveStamp)+".json")
+	for _, f := range []string{junk, garbled} {
+		if err := os.WriteFile(f, []byte("not json"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	list, err := g.Acknowledged()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list) != 2 {
-		t.Fatalf("Acknowledged = %+v, want the record and the unreadable file", list)
+	if len(list) != 3 {
+		t.Fatalf("Acknowledged = %+v, want the record and the two unreadable files", list)
 	}
 	a := list[0]
 	if a.Repo != repo || a.RunID != "run-7" || string(a.Outcome) != "failed" || a.Replaced.Before(start) || a.Problem != "" {
 		t.Errorf("archived = %+v", a)
 	}
-	if j := list[1]; j.File != filepath.Join(g.StateDir, "acknowledged", "junk.json") || j.Problem == "" {
-		t.Errorf("an unreadable file = %+v, want it listed with its problem", j)
+	problems := map[string]string{}
+	for _, a := range list[1:] {
+		problems[a.File] = a.Problem
+	}
+	if problems[junk] != "not named <record>-<time>.json" || !strings.HasPrefix(problems[garbled], "not a record: ") {
+		t.Errorf("unreadable files = %q, want each listed with its problem", problems)
 	}
 }
