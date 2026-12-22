@@ -167,19 +167,28 @@ func TestPushBeforeNeverFollowsALinkOffTheAPI(t *testing.T) {
 	}))
 	t.Cleanup(foreign.Close)
 	other := strings.Repeat("c", 40)
-	for name, link := range map[string]string{
-		"another host":    foreign.URL + "/repos/klarlabs-studio/kiln/activity?after=x",
-		"a relative link": "/repos/klarlabs-studio/kiln/activity?after=x",
-		"another scheme":  "ftp://example.invalid/activity",
+	for name, link := range map[string]func(api string) string{
+		"another host":    func(string) string { return foreign.URL + "/repos/klarlabs-studio/kiln/activity?after=x" },
+		"a relative link": func(string) string { return "/repos/klarlabs-studio/kiln/activity?after=x" },
+		"another scheme":  func(string) string { return "ftp://example.invalid/activity" },
+		// The API's URL is a prefix of the host's name: not the API.
+		"a host extending the API's": func(api string) string { return api + ".evil.invalid/repos/klarlabs-studio/kiln/activity" },
+		"credentials in the link": func(api string) string {
+			return strings.Replace(api, "://", "://kiln:secret@", 1) + "/repos/klarlabs-studio/kiln/activity"
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			var api string
 			client := testClient(t, func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Link", "<"+link+`>; rel="next"`)
+				w.Header().Set("Link", "<"+link(api)+`>; rel="next"`)
 				_, _ = w.Write([]byte("[" + activityEntry(other, other) + "]"))
 			})
+			api = client.BaseURL
 			_, ok, err := client.PushBefore(t.Context(), "refs/heads/main", strings.Repeat("a", 40))
-			if err == nil || ok {
-				t.Errorf("PushBefore followed or accepted a next page off the API: ok %v, err %v", ok, err)
+			// Refused before any request is made: not a failed request to
+			// wherever the link pointed.
+			if ok || err == nil || !strings.Contains(err.Error(), "not followed") {
+				t.Errorf("PushBefore = ok %v, err %v; want the next page refused as not on the API", ok, err)
 			}
 			if n := elsewhere.Load(); n != 0 {
 				t.Fatalf("the foreign server was asked %d time(s)", n)
