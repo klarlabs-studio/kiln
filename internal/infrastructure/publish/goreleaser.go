@@ -19,6 +19,7 @@ import (
 	"go.klarlabs.de/kiln/internal/domain/config"
 	"go.klarlabs.de/kiln/internal/infrastructure/attest"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
+	"go.klarlabs.de/kiln/internal/infrastructure/freshcache"
 	"go.klarlabs.de/kiln/internal/infrastructure/gocache"
 	"go.klarlabs.de/kiln/internal/infrastructure/obs"
 	"go.klarlabs.de/kiln/internal/infrastructure/worktree"
@@ -40,6 +41,9 @@ import (
 type Goreleaser struct {
 	Runner execx.Runner
 	Log    ports.Logger
+	// FreshDir is where each release's own empty caches are made; empty is
+	// the system's temporary directory.
+	FreshDir string
 	// Binary is the goreleaser executable (KILN_GORELEASER).
 	Binary string
 	// Filters are the filter drivers its checkout may run (#238).
@@ -127,11 +131,16 @@ func (g *Goreleaser) Publish(ctx context.Context, req ports.PublishRequest) (por
 	if err := g.preflight(req); err != nil {
 		return ports.PublishResult{}, err
 	}
+	set, err := freshCaches(g.FreshDir)
+	if err != nil {
+		return ports.PublishResult{}, err
+	}
+	defer closeFresh(set, g.Log)
 
 	var result ports.PublishResult
-	err := worktree.WithFiltered(ctx, g.Runner, req.RepoDir, req.SHA, g.Filters, func(dir string) error {
+	err = worktree.WithFiltered(ctx, g.Runner, req.RepoDir, req.SHA, g.Filters, func(dir string) error {
 		var inner error
-		result, inner = g.release(ctx, req, dir)
+		result, inner = g.release(ctx, req, dir, set)
 		return inner
 	})
 	return result, err
@@ -164,7 +173,7 @@ func (g *Goreleaser) preflight(req ports.PublishRequest) error {
 	return nil
 }
 
-func (g *Goreleaser) release(ctx context.Context, req ports.PublishRequest, dir string) (ports.PublishResult, error) {
+func (g *Goreleaser) release(ctx context.Context, req ports.PublishRequest, dir string, set *freshcache.Set) (ports.PublishResult, error) {
 	cfgPath := req.Artifact.Config
 	if cfgPath == "" {
 		cfgPath = ".goreleaser.yaml"
@@ -188,7 +197,7 @@ func (g *Goreleaser) release(ctx context.Context, req ports.PublishRequest, dir 
 		args = append(args, "--skip=publish,announce,sign")
 	}
 
-	env := gocache.Env(os.Environ(), g.GoCache)
+	env := set.Env(gocache.Env(os.Environ(), g.GoCache))
 	token := g.Token
 	if g.Tokens != nil && !g.Dry {
 		minted, err := g.Tokens(ctx)

@@ -6,6 +6,22 @@ All notable changes to kiln are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **A publish builds with its own caches, and without the tools' per-user
+  configuration (behaviour change).** `goreleaser release`, `docker build` and
+  `docker buildx build` get a fresh Go module cache, Cargo home and npm cache
+  (and, on macOS, Go build cache), made after the gate and removed when the
+  publish ends. Go's user env file and npm's user and global `npmrc` aren't
+  read. **A release that relied on them for a private registry, proxy or token
+  must now get those settings from the box's environment** (`GOPRIVATE`,
+  `GOPROXY`, `CARGO_REGISTRIES_<NAME>_*`, `npm_config_registry`, or the
+  project's `.npmrc` with `${VAR}`): see operating.md, *A publish builds with
+  its own caches*. A publish that can't make its caches fails rather than
+  using the shared ones. The worktree collector removes caches a killed
+  publish left behind.
+
+
 ### Fixed
 
 - **A warden killed by a signal is no longer a failed gate (#332).** When the
