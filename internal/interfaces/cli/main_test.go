@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"go.klarlabs.de/kiln/internal/testpath"
 )
 
 // TestMain isolates the package from the machine it runs on.
@@ -66,6 +68,20 @@ func TestMain(m *testing.M) {
 	boxUserUID = func(string) (int, error) { return 0, errors.New("no user database in tests") }
 	boxAccountLookup = func(string) func(string) (boxAccount, error) {
 		return func(string) (boxAccount, error) { return boxAccount{}, errors.New("no user database in tests") }
+	}
+	// Nor the PATH of the user running the suite (#325): the tool guard
+	// refuses a run when a tool on it changed, and that user's tools may
+	// update while the suite runs. The tests see git, docker where the
+	// machine has it (TestAContextSwitchedBetweenBootsDoesNotMoveTheEngine
+	// needs its CLI), each as it resolves now, and root's system
+	// directories; a test that plants a tool prepends its own directory, as
+	// before.
+	path, err := testpath.Fixed(dir, testpath.Tools{Required: []string{"git"}, Optional: []string{"docker"}})
+	if err != nil {
+		panic(err)
+	}
+	if err := os.Setenv("PATH", path); err != nil {
+		panic(err)
 	}
 	code := m.Run()
 	_ = os.RemoveAll(dir)
