@@ -123,6 +123,10 @@ func TestAnUnpublishedProofIsPublishedWithoutASecondGate(t *testing.T) {
 	if r.Timing == nil || r.Timing.Publication == "" || r.Timing.Gate != "" {
 		t.Errorf("timing = %+v, want publication time and no gate time", r.Timing)
 	}
+	// Why it ran, written out (#192): a republish, the commit's second attempt.
+	if string(r.Trigger) != "republish" || r.Attempt != 2 {
+		t.Errorf("trigger %q, attempt %d; want \"republish\", 2", r.Trigger, r.Attempt)
+	}
 	if c, ok := h.checks.Conclusions(ports.NameProve); !ok || c != ports.ConclusionSuccess {
 		t.Errorf("prove check = %s (completed %v)", c, ok)
 	}

@@ -110,7 +110,8 @@ func TestEachAttemptHasAnOutcomeClass(t *testing.T) {
 	}{
 		{run.Run{Phase: run.PhaseSucceeded}, Passed},
 		{run.Run{Phase: run.PhaseSucceeded, Skipped: true}, Reused},
-		{run.Run{Phase: run.PhaseSucceeded, Skipped: true, ProvenBy: "p"}, Reused},
+		{run.Run{Phase: run.PhaseSucceeded, Skipped: true, ProvenBy: "p"}, ReusedTree},
+		{run.Run{Phase: run.PhaseSucceeded, Skipped: true, Republished: true}, Republished},
 		{run.Run{Phase: run.PhaseFailed, Cause: run.CauseCommit}, Failed},
 		{run.Run{Phase: run.PhaseFailed, Cause: run.CauseProvenance}, PublishFailed},
 		{run.Run{Phase: run.PhaseFailed, Cause: run.CauseEnvironment, Load: &run.Load{}}, Inconclusive},
@@ -162,5 +163,50 @@ func TestASupersededCommitIsNoResultButItsWorkCounts(t *testing.T) {
 	}
 	if math.Abs(s.RunnerMinutesPerResult-25) > 1e-9 {
 		t.Errorf("runner minutes per result %v, want 25", s.RunnerMinutesPerResult)
+	}
+}
+
+// The outcome classes and triggers are the stats' words: written out, so a
+// placeholder value cannot pass (#192).
+func TestOutcomeClassesAndTriggersAreNamedInWords(t *testing.T) {
+	for o, want := range map[Outcome]string{
+		Passed: "passed", Reused: "reused_note", ReusedTree: "reused_tree", Republished: "republished",
+		Failed: "failed", Inconclusive: "inconclusive", PublishFailed: "publish_failed",
+		Superseded: "superseded", Environment: "environment",
+	} {
+		if string(o) != want {
+			t.Errorf("outcome %q, want %q", o, want)
+		}
+	}
+	for _, o := range []Outcome{Reused, ReusedTree, Republished} {
+		if !o.Verified() {
+			t.Errorf("%s is not counted as verified", o)
+		}
+	}
+}
+
+// Attempts are counted by why they ran: a first attempt, a retry after the
+// commit's failure, after the box's, and so on; one recorded before #192
+// had no trigger.
+func TestAttemptsAreCountedByTrigger(t *testing.T) {
+	at := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	mk := func(sha string, trigger run.Trigger, phase run.Phase, cause run.Cause, end time.Duration) *run.Run {
+		r := &run.Run{SHA: sha, Ref: "refs/heads/main", Repo: "o/r", Phase: phase, Cause: cause, Trigger: trigger}
+		r.StartedAt = at.Add(end - time.Minute)
+		r.FinishedAt = at.Add(end)
+		return r
+	}
+	runs := []*run.Run{
+		mk("a", "first", run.PhaseFailed, run.CauseEnvironment, 0),
+		mk("a", "retry_environment", run.PhaseSucceeded, "", time.Hour),
+		mk("b", "first", run.PhaseSucceeded, "", time.Hour),
+		mk("c", "", run.PhaseSucceeded, "", time.Hour),
+	}
+	s := Summarize(runs, at.Add(-time.Hour), at.Add(2*time.Hour))
+	want := map[string]int{"first": 2, "retry_environment": 1, "unrecorded": 1}
+	for k, n := range want {
+		if s.Triggers[k] != n {
+			t.Errorf("triggers[%q] = %d, want %d (%v)", k, s.Triggers[k], n, s.Triggers)
+		}
 	}
 }

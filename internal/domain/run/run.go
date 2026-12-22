@@ -138,6 +138,13 @@ type Run struct {
 	// trying again. Empty on success, and on runs recorded by an older kiln.
 	Cause Cause `json:"cause,omitempty"`
 
+	// Trigger is why this attempt ran, apart from how it ended (#192): a
+	// commit can fail again on a retry that was meant to fix it. Empty in
+	// ledgers from before it was recorded.
+	Trigger Trigger `json:"trigger,omitempty"`
+	// Attempt counts this commit's attempts on this ref, this one included.
+	Attempt int `json:"attempt,omitempty"`
+
 	// Inputs fingerprints everything outside the commit that shaped the
 	// result: the kiln build, the tool versions and the pipeline. A commit
 	// that failed on its own merits is retried when this changes.
@@ -188,7 +195,44 @@ type Timing struct {
 	Gate string `json:"gate,omitempty"`
 	// Publication is pushing the proof note and confirming it on the remote.
 	Publication string `json:"publication,omitempty"`
+	// Status is posting the prove check's result: the required status a
+	// result is measured to, apart from the note (#192).
+	Status string `json:"status,omitempty"`
 }
+
+// Trigger is why a run ran (#192).
+type Trigger string
+
+// The triggers a run records. A retry names whose failure it follows, which
+// is what decided when it ran (engine.Decide).
+const (
+	// TriggerFirst is a commit's first attempt on its ref.
+	TriggerFirst Trigger = "first"
+	// TriggerRetryCommit follows the commit's own failure, under the same
+	// inputs: the daily recheck.
+	TriggerRetryCommit Trigger = "retry_commit"
+	// TriggerInputsChanged follows the commit's own failure after kiln,
+	// its tools or the pipeline changed.
+	TriggerInputsChanged Trigger = "inputs_changed"
+	// TriggerRetryEnvironment follows a failure of the box's.
+	TriggerRetryEnvironment Trigger = "retry_environment"
+	// TriggerRetryProvenance follows a proof that was not published.
+	TriggerRetryProvenance Trigger = "retry_provenance"
+	// TriggerAfterSuperseded is a head that came back after its run was
+	// cancelled for a newer one.
+	TriggerAfterSuperseded Trigger = "after_superseded"
+	// TriggerRetry follows a failure recorded without a cause (an older
+	// ledger).
+	TriggerRetry Trigger = "retry"
+	// TriggerAgain is a commit run again after it succeeded.
+	TriggerAgain Trigger = "again"
+	// TriggerByHand is `kiln run`, or an agent's kiln_run.
+	TriggerByHand Trigger = "by_hand"
+	// TriggerRepublish publishes a retained proof without a gate (#188).
+	TriggerRepublish Trigger = "republish"
+	// TriggerScheduled is a scheduled task run (#196).
+	TriggerScheduled Trigger = "scheduled"
+)
 
 // Task is one automation the run executed.
 //

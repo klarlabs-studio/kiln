@@ -228,6 +228,7 @@ func (f *facade) Run(ctx context.Context, in mcpsrv.RunRequest) (mcpsrv.RunOutpu
 					Repo:     repoName(d),
 					Dir:      d.Dir,
 					Pipeline: d.Pipeline,
+					ByHand:   true,
 				})
 				out = mcpsrv.FromRun(r)
 				return execErr
