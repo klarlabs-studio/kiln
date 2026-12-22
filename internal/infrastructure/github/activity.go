@@ -72,16 +72,11 @@ func (c *Client) PushBefore(ctx context.Context, ref, after string) (string, boo
 		ErrPushBeyondActivity, maxActivityPages*100, maxActivityPages)
 }
 
-// onAPI returns the path of link, an absolute URL, under the API kiln was
-// configured with; anything else is refused, since the request would carry
-// the token there.
+// onAPI returns the path of link under the API kiln was configured with.
+// Anything else is refused, the request would carry the token there: another
+// host or scheme, a relative link, one with credentials in it.
 func (c *Client) onAPI(link string) (string, error) {
-	base := c.baseURL()
-	u, err := url.Parse(link)
-	if err != nil || !u.IsAbs() || u.User != nil {
-		return "", errors.New("github: the activity's next page is not an absolute API URL; not followed")
-	}
-	path, ok := strings.CutPrefix(u.String(), base)
+	path, ok := strings.CutPrefix(link, c.baseURL())
 	if !ok || !strings.HasPrefix(path, "/") {
 		return "", errors.New("github: the activity's next page is not on the API kiln uses; not followed")
 	}
