@@ -1,12 +1,15 @@
 package provenance
 
 import (
+	"errors"
 	"os"
 	"strings"
 	"testing"
 
+	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/gittest"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
+	"go.klarlabs.de/kiln/internal/infrastructure/prove"
 	"go.klarlabs.de/kiln/internal/infrastructure/runnerid"
 )
 
@@ -89,5 +92,91 @@ func TestCommitKeyRetiredKeysWithARealWarden(t *testing.T) {
 		if strings.Contains(said.output, refusal) {
 			t.Errorf("warden refused the verify kiln built (%q):\n%s", refusal, said.output)
 		}
+	}
+}
+
+// TestARetiredKeysBoundWithARealWarden is the outcome table of the #334
+// review, against a real warden with warden#510: commits a before b gated
+// with a key that is then retired, another key trusted, and the retired
+// key pinned with last_signed at a, at b, at a later c, or not pinned. The
+// three places kiln asks agree, for each commit: Verify (the commit key's
+// skip), VerifyNote (the exact note, in kiln's scratch) and
+// SourceAttestation (the summary). Accepted at or before the bound,
+// refused after it and without the pin.
+//
+// Opt-in: KILN_TEST_WARDEN names a warden with warden#510 (after v0.49.0);
+// an older one skips, saying so.
+func TestARetiredKeysBoundWithARealWarden(t *testing.T) {
+	bin := os.Getenv("KILN_TEST_WARDEN")
+	if bin == "" {
+		t.Skip("KILN_TEST_WARDEN is not set")
+	}
+	t.Setenv("WARDEN_CONFIG_DIR", t.TempDir())
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	t.Setenv("GIT_CONFIG_SYSTEM", "/dev/null")
+	sys := execx.NewSystem()
+	if !TakesRetiredForCommitKey(t.Context(), sys, bin) {
+		t.Skipf("%s verify does not take --retired-key for the commit key: it predates warden#510", bin)
+	}
+
+	origin := gittest.New(t)
+	origin.Write(".warden.yaml", treeGate)
+	origin.Commit("base", "README.md", "base\n")
+	box := origin.Clone(t)
+	prover := prove.NewWarden(sys, bin, "nox")
+	gate := func(sha string) string {
+		t.Helper()
+		err := prover.Prove(t.Context(), ports.ProveRequest{RepoDir: box.Dir, SHA: sha, Policy: trusting})
+		if err != nil && !errors.Is(err, ports.ErrGatePassedUnpublished) {
+			t.Fatalf("gate %s: %v", sha[:7], err)
+		}
+		note, _, _ := strings.Cut(box.Git("notes", "--ref", "warden", "list", sha), "\n")
+		if !isFullSHA(strings.TrimSpace(note)) {
+			t.Fatalf("gate %s wrote no note: %q", sha[:7], note)
+		}
+		return strings.TrimSpace(note)
+	}
+	a := box.Commit("a", "a.txt", "a\n")
+	noteA := gate(a)
+	b := box.Commit("b", "b.txt", "b\n")
+	noteB := gate(b)
+	retired := fingerprint(t, bin)
+	c := box.Commit("c", "c.txt", "c\n") // later, never gated
+
+	// The key is retired: another one is trusted, and signs the summary.
+	t.Setenv("WARDEN_CONFIG_DIR", t.TempDir())
+	current := fingerprint(t, bin)
+	if current == retired {
+		t.Fatal("fixture: the second config directory has the same key")
+	}
+
+	commits := []struct {
+		name, sha, note string
+	}{{"a", a, noteA}, {"b", b, noteB}}
+	for _, bound := range []struct {
+		name, sha string
+		accepts   map[string]bool
+	}{
+		{"last_signed a", a, map[string]bool{"a": true, "b": false}},
+		{"last_signed b", b, map[string]bool{"a": true, "b": true}},
+		{"last_signed c, later", c, map[string]bool{"a": true, "b": true}},
+		{"not pinned", "", map[string]bool{"a": false, "b": false}},
+	} {
+		t.Run(bound.name, func(t *testing.T) {
+			w := NewWarden(sys, bin, []string{current})
+			if bound.sha != "" {
+				w.RetiredKeys = []string{retired + "@" + bound.sha}
+			}
+			for _, commit := range commits {
+				want := bound.accepts[commit.name]
+				verify := w.Verify(t.Context(), box.Dir, commit.sha, trusting)
+				note := w.VerifyNote(t.Context(), box.Dir, commit.sha, commit.note, trusting)
+				_, summaryErr := w.SourceAttestation(t.Context(), box.Dir, commit.sha, "refs/heads/main", commit.note)
+				if verify.Skip() != want || note.Skip() != want || (summaryErr == nil) != want {
+					t.Errorf("commit %s: Verify %v (%s), VerifyNote %v (%s), SourceAttestation accepted %v (%v); want all %v",
+						commit.name, verify.Skip(), verify.Reason, note.Skip(), note.Reason, summaryErr == nil, summaryErr, want)
+				}
+			}
+		})
 	}
 }

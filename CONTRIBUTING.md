@@ -59,6 +59,12 @@ So:
   passes before the fix, it is testing something else.
 - **Round-trip anything that leaves the process.** Attestation shapes, exit
   codes and CLI arguments are contracts with other programs.
+- **Some tests run against a real warden,** opt-in: `KILN_TEST_WARDEN` names
+  the binary, and `KILN_TEST_OLD_WARDEN` one from before merge-result proofs.
+  CI runs them on Linux against the pinned, verified release
+  (`scripts/real-warden-tests.sh`, #329) and fails if one skips. A new such
+  test goes in `scripts/real-warden-tests.txt`; `internal/arch` refuses one
+  that isn't there.
 
 ## Architecture
 
