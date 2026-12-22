@@ -8,6 +8,14 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **A warden killed by a signal is no longer a failed gate (#332).** When the
+  out-of-memory killer, jetsam, an operator or a step of the gate kills warden
+  itself, kiln recorded a failed gate. It now records that no verdict was
+  reached: the check stays red but says "gate inconclusive: warden was killed"
+  and names the signal, `kiln run` exits 3, and the run counts as the box's
+  failure, retried with backoff and daily after 6 in a row. The step statistics
+  count it as inconclusive.
+
 - **`kiln status` says whose failure a run was (refs #194).** The ledger
   records a failed run's cause (the commit's, the box's, publication only,
   superseded), and `--json` had it, but the text said only "failed". A failed

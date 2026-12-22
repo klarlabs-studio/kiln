@@ -1511,9 +1511,25 @@ show.
 A commit could print one of these lines itself. It gains only the shorter
 backoff: the check stays red until its gate passes.
 
+**`Kiln / Prove` fails with "gate inconclusive: warden was killed"** (#332):
+warden itself was ended by a signal kiln didn't send, so nothing judged the
+change. Usually that's the out-of-memory killer or macOS jetsam; it can also be
+an operator's `kill`, or a step of the gate killing its parent. The check
+names the signal ("killed by signal 9 (killed)"), and `kiln run` exits 3.
+- **It counts as the box's failure, like a host failure:** the same backoff and
+  the same bound below. It's never a pass and never the commit's.
+- **A gate that is killed every time** is most often one that runs the machine
+  out of memory. Look at the run's log and the machine's memory, not at the
+  change.
+- **A fork's gate can kill its own warden.** All that gains it is this red check
+  and the bounded retries, the same as naming a tool that isn't installed.
+- **kiln's own timeout or cancellation** is reported as that, not as a killed
+  warden.
+- **A step killed inside the gate** stays what warden reports for it.
+
 The hourly retry is bounded by count. After 6 failures in a row for the box's
 reasons (`EnvironmentRetryLimit`: a host failure, an oversubscribed machine,
-a missing tool), of one commit under the same kiln, tools and pipeline, the
+a missing tool, a killed warden), of one commit under the same kiln, tools and pipeline, the
 commit falls back to the daily retry, and the tick says "failed 6 times in a
 row for the box's reasons; retrying daily". A new commit, a change to kiln or
 its tools, or `kiln run --ref <ref>` gates it sooner.
