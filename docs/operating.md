@@ -1823,7 +1823,7 @@ that waits.
 | The forge shows | Recorded |
 |---|---|
 | `success` | `success` |
-| nothing under the context | `missing` |
+| nothing under the context, on a read right after the gate and again about 5 s later | `missing` |
 | `pending` | `pending`: what warden posts for a partial (affected-scope) gate, on purpose. Not missing. |
 | `failure` or `error` | that state |
 | no answer: no forge or token, no `statuses` permission, the forge failing, or more statuses than one page with the context not among them | `unknown`, never missing |

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/domain/isolation"
@@ -23,19 +24,31 @@ func (c *statusConfig) WardenStatusContext(context.Context, string, string) (str
 	return c.context, c.on, c.err
 }
 
-// forgeStatuses is the forge's answer for one commit's status, scripted.
+// forgeStatuses is the forge's answer for one commit's status, scripted:
+// state, found and err every time, or then, in order, from the second read.
 type forgeStatuses struct {
 	state   string
 	found   bool
 	err     error
+	then    []forgeAnswer
 	asked   int
 	context string
 	sha     string
 }
 
+type forgeAnswer struct {
+	state string
+	found bool
+	err   error
+}
+
 func (f *forgeStatuses) CommitStatus(_ context.Context, sha, statusContext string) (string, bool, error) {
 	f.asked++
 	f.sha, f.context = sha, statusContext
+	if f.asked > 1 && len(f.then) >= f.asked-1 {
+		a := f.then[f.asked-2]
+		return a.state, a.found, a.err
+	}
 	return f.state, f.found, f.err
 }
 
@@ -48,6 +61,8 @@ func withStatuses(t *testing.T, cfg *statusConfig, forge *forgeStatuses) *harnes
 	if forge != nil {
 		h.engine.Statuses = forge
 	}
+	// The wait before a second read is recorded, never slept.
+	h.engine.statusWait = func(context.Context, time.Duration) error { return nil }
 	return h
 }
 
@@ -63,7 +78,7 @@ func TestAPassingGateRecordsWhatTheForgeShowsForItsStatus(t *testing.T) {
 		want  run.GateStatus
 	}{
 		"success":         {forgeStatuses{state: "success", found: true}, run.GateStatusSuccess},
-		"missing":         {forgeStatuses{}, run.GateStatusMissing},
+		"missing":         {forgeStatuses{then: []forgeAnswer{{}}}, run.GateStatusMissing},
 		"pending":         {forgeStatuses{state: "pending", found: true}, run.GateStatusPending},
 		"failure":         {forgeStatuses{state: "failure", found: true}, run.GateStatusFailure},
 		"error":           {forgeStatuses{state: "error", found: true}, run.GateStatusError},
@@ -87,7 +102,7 @@ func TestAPassingGateRecordsWhatTheForgeShowsForItsStatus(t *testing.T) {
 			if r.GateStatus != c.want {
 				t.Errorf("gate status = %q, want %q", r.GateStatus, c.want)
 			}
-			if forge.asked != 1 || forge.sha != sha || forge.context != "warden/gate" {
+			if forge.asked < 1 || forge.sha != sha || forge.context != "warden/gate" {
 				t.Errorf("asked the forge %d times, for %q under %q", forge.asked, forge.sha, forge.context)
 			}
 			stored, _ := h.store.Get(r.ID)
@@ -188,4 +203,78 @@ func TestOnlyAGateThatRanAndPassedIsLookedAt(t *testing.T) {
 			t.Errorf("asked %d times, recorded %q for a failed gate", forge.asked, r.GateStatus)
 		}
 	})
+}
+
+// #344 review: the forge is read right after warden posted, and a status
+// can take a moment to show. Nothing on the first read is read once more,
+// after a short wait inside the same limit, before it counts as missing:
+// a slow read must not inflate the count.
+func TestNothingOnTheFirstReadIsReadOnceMore(t *testing.T) {
+	for name, c := range map[string]struct {
+		then  []forgeAnswer
+		want  run.GateStatus
+		reads int
+	}{
+		"missing, then success": {[]forgeAnswer{{state: "success", found: true}}, run.GateStatusSuccess, 2},
+		"missing twice":         {[]forgeAnswer{{}}, run.GateStatusMissing, 2},
+		"missing, then an error": {[]forgeAnswer{{err: errors.New("github: 502 Bad Gateway")}},
+			run.GateStatusUnknown, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			forge := &forgeStatuses{then: c.then}
+			h := withStatuses(t, &statusConfig{context: "warden/gate", on: true}, forge)
+			var waited []time.Duration
+			h.engine.statusWait = func(_ context.Context, d time.Duration) error {
+				waited = append(waited, d)
+				return nil
+			}
+			r, err := h.engine.Execute(t.Context(), req(t, isolation.EventPush, false, "refs/heads/main"))
+			if err != nil || r.Phase != run.PhaseSucceeded {
+				t.Fatalf("err = %v, phase = %s", err, r.Phase)
+			}
+			if r.GateStatus != c.want || forge.asked != c.reads {
+				t.Errorf("gate status = %q after %d reads, want %q after %d", r.GateStatus, forge.asked, c.want, c.reads)
+			}
+			if len(waited) != 1 || waited[0] <= 0 || waited[0] >= gateStatusTimeout {
+				t.Errorf("waited %v before the second read, want one wait inside the %s limit", waited, gateStatusTimeout)
+			}
+		})
+	}
+}
+
+// Only nothing is read again: an answer is recorded as it is, and a read
+// that failed is unknown at once.
+func TestAnAnswerIsNotReadAgain(t *testing.T) {
+	for name, forge := range map[string]*forgeStatuses{
+		"success": {state: "success", found: true},
+		"pending": {state: "pending", found: true},
+		"error":   {err: errors.New("github: rate limited")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := withStatuses(t, &statusConfig{context: "warden/gate", on: true}, forge)
+			waits := 0
+			h.engine.statusWait = func(context.Context, time.Duration) error { waits++; return nil }
+			if _, err := h.engine.Execute(t.Context(), req(t, isolation.EventPush, false, "refs/heads/main")); err != nil {
+				t.Fatal(err)
+			}
+			if forge.asked != 1 || waits != 0 {
+				t.Errorf("read %d times, waited %d times; want one read, no wait", forge.asked, waits)
+			}
+		})
+	}
+}
+
+// A wait the limit or a cancellation cuts short never reads as missing:
+// the second read did not happen, so kiln does not know.
+func TestAWaitCutShortIsUnknown(t *testing.T) {
+	forge := &forgeStatuses{then: []forgeAnswer{{}}}
+	h := withStatuses(t, &statusConfig{context: "warden/gate", on: true}, forge)
+	h.engine.statusWait = func(context.Context, time.Duration) error { return context.DeadlineExceeded }
+	r, err := h.engine.Execute(t.Context(), req(t, isolation.EventPush, false, "refs/heads/main"))
+	if err != nil || r.Phase != run.PhaseSucceeded {
+		t.Fatalf("err = %v, phase = %s", err, r.Phase)
+	}
+	if r.GateStatus != run.GateStatusUnknown || forge.asked != 1 {
+		t.Errorf("gate status = %q after %d reads, want unknown after 1", r.GateStatus, forge.asked)
+	}
 }

@@ -455,8 +455,6 @@ func buildClient(env envconfig.Env, repo github.Repo, app *github.AppTokens, log
 	return c
 }
 
-// pushHistory is the forge's record of pushes, or nil when there is no
-// forge to ask: never a typed nil the engine would call.
 // commitStatuses is the forge's statuses, or nil without a forge: then a
 // repository that turns warden's status on records it as unknown.
 func commitStatuses(gh *github.Client) ports.CommitStatuses {
@@ -466,6 +464,8 @@ func commitStatuses(gh *github.Client) ports.CommitStatuses {
 	return gh
 }
 
+// pushHistory is the forge's record of pushes, or nil when there is no
+// forge to ask: never a typed nil the engine would call.
 func pushHistory(gh *github.Client) ports.PushHistory {
 	if gh == nil || !gh.Enabled() {
 		return nil

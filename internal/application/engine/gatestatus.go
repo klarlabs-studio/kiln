@@ -8,9 +8,15 @@ import (
 	"go.klarlabs.de/kiln/internal/domain/run"
 )
 
-// gateStatusTimeout bounds the forge read. It only records, so it must
-// never hold a run that already passed for long.
+// gateStatusTimeout bounds the forge reads, the wait between them
+// included. It only records, so it must never hold a run that already
+// passed for long.
 const gateStatusTimeout = 30 * time.Second
+
+// gateStatusRecheck is how long kiln waits before it reads the forge a
+// second time, when the first read, right after warden posted, showed
+// nothing: a status can take a moment to show (#344 review).
+const gateStatusRecheck = 5 * time.Second
 
 // recordGateStatus records on r what the forge shows for warden's own
 // commit status after this run's gate ran and passed (#343, warden ADR
@@ -47,6 +53,13 @@ func (e *Engine) recordGateStatus(ctx context.Context, req Request, r *run.Run, 
 	ctx, cancel := context.WithTimeout(ctx, gateStatusTimeout)
 	defer cancel()
 	state, found, err := e.Statuses.CommitStatus(ctx, req.SHA, statusContext)
+	if err == nil && !found {
+		// Nothing yet: read once more before it counts as missing. A wait
+		// the limit or a cancellation cuts short is unknown, never missing.
+		if err = e.waitForStatus(ctx, gateStatusRecheck); err == nil {
+			state, found, err = e.Statuses.CommitStatus(ctx, req.SHA, statusContext)
+		}
+	}
 	r.GateStatus = gateStatusOf(state, found, err)
 	switch r.GateStatus {
 	case run.GateStatusSuccess:
@@ -76,5 +89,20 @@ func gateStatusOf(state string, found bool, err error) run.GateStatus {
 		return s
 	default:
 		return run.GateStatusUnknown
+	}
+}
+
+// waitForStatus waits d, or less when ctx ends first, which is an error.
+func (e *Engine) waitForStatus(ctx context.Context, d time.Duration) error {
+	if e.statusWait != nil {
+		return e.statusWait(ctx, d)
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
 	}
 }

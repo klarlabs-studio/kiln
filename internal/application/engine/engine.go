@@ -195,6 +195,9 @@ type Engine struct {
 	// the status on, records it as unknown.
 	StatusConfig ports.WardenStatusConfig
 	Statuses     ports.CommitStatuses
+	// statusWait is the wait before the forge is read a second time; nil
+	// waits on a timer. Tests replace it, so they never sleep.
+	statusWait func(ctx context.Context, d time.Duration) error
 	// SourceAttester carries warden's verification summary onto the artifact.
 	// Nil publishes build provenance alone.
 	SourceAttester SourceAttester
