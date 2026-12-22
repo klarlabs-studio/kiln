@@ -101,6 +101,7 @@ func parseTimings(body []byte, phase time.Duration) timingsRead {
 	}
 	bound := (phase + timingsSlack).Milliseconds()
 	out := timingsRead{}
+	seen := map[string]bool{}
 	var batches int64
 	for _, b := range d.Timings.Batches {
 		if b.DurationMS < 0 || b.DurationMS > bound {
@@ -124,6 +125,13 @@ func parseTimings(body []byte, phase time.Duration) timingsRead {
 		if !plainStepName.MatchString(name) {
 			name = fmt.Sprintf("step-%d", i+1)
 		}
+		// warden collapses duplicate steps, so it never names one twice; a
+		// document that does, or whose renamed step takes a plain step's
+		// name, would count a run twice for it (#331 review).
+		if seen[name] {
+			return timingsRead{Dropped: "the timings file names a step twice"}
+		}
+		seen[name] = true
 		out.Steps = append(out.Steps, run.StepTiming{
 			Step: name, Batch: s.Batch, Status: s.Status, Outcome: s.Outcome, DurationMS: s.DurationMS,
 		})

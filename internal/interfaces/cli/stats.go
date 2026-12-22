@@ -36,29 +36,33 @@ type statsJSON struct {
 }
 
 type stepsJSON struct {
-	Runs       int        `json:"runs"`
-	FailedRuns int        `json:"failed_runs"`
-	BatchShare float64    `json:"batch_share"`
-	Steps      []stepJSON `json:"steps"`
+	Runs             int        `json:"runs"`
+	GateFailed       int        `json:"gate_failed"`
+	GateInconclusive int        `json:"gate_inconclusive"`
+	BatchShare       float64    `json:"batch_share"`
+	Steps            []stepJSON `json:"steps"`
 }
 
 type stepJSON struct {
-	Step        string `json:"step"`
-	Runs        int    `json:"runs"`
-	Executed    int    `json:"executed"`
-	NotExecuted int    `json:"not_executed"`
-	NotReached  int    `json:"not_reached"`
-	FailedRuns  int    `json:"failed_runs"`
-	P50         string `json:"p50"`
-	P90         string `json:"p90"`
+	Step             string `json:"step"`
+	Runs             int    `json:"runs"`
+	Executed         int    `json:"executed"`
+	NotExecuted      int    `json:"not_executed"`
+	NotReached       int    `json:"not_reached"`
+	GateFailed       int    `json:"gate_failed"`
+	GateInconclusive int    `json:"gate_inconclusive"`
+	P50              string `json:"p50"`
+	P90              string `json:"p90"`
 }
 
 func toStepsJSON(s runstats.StepSummary) *stepsJSON {
-	out := &stepsJSON{Runs: s.Runs, FailedRuns: s.FailedRuns, BatchShare: s.BatchShare, Steps: []stepJSON{}}
+	out := &stepsJSON{Runs: s.Runs, GateFailed: s.GateFailed, GateInconclusive: s.GateInconclusive,
+		BatchShare: s.BatchShare, Steps: []stepJSON{}}
 	for _, st := range s.Steps {
 		out.Steps = append(out.Steps, stepJSON{Step: st.Step, Runs: st.Runs, Executed: st.Executed,
-			NotExecuted: st.NotExecuted, NotReached: st.NotReached, FailedRuns: st.FailedRuns,
-			P50: st.P50.String(), P90: st.P90.String()})
+			NotExecuted: st.NotExecuted, NotReached: st.NotReached, GateFailed: st.GateFailed,
+			GateInconclusive: st.GateInconclusive,
+			P50:              st.P50.String(), P90: st.P90.String()})
 	}
 	return out
 }
@@ -201,13 +205,14 @@ func printSteps(io IO, trusted, untrusted *runstats.StepSummary) {
 	if trusted.Runs == 0 {
 		io.printf("  steps      no runs with warden's step timings in the window (warden v0.49.0 records them)\n")
 	} else {
-		io.printf("  steps      %d runs with warden's step timings (%d failed); batches %.0f%% of the Warden phase\n",
-			trusted.Runs, trusted.FailedRuns, 100*trusted.BatchShare)
+		io.printf("  steps      %d runs with warden's step timings (the gate failed in %d, was inconclusive in %d); "+
+			"batches %.0f%% of the Warden phase\n",
+			trusted.Runs, trusted.GateFailed, trusted.GateInconclusive, 100*trusted.BatchShare)
 		printStepLines(io, trusted.Steps)
 	}
 	if untrusted.Runs > 0 {
-		io.printf("  untrusted runs, apart (their gates report their own figures): %d run%s (%d failed)\n",
-			untrusted.Runs, plural(untrusted.Runs), untrusted.FailedRuns)
+		io.printf("  untrusted runs, apart (their gates report their own figures): %d run%s (the gate failed in %d)\n",
+			untrusted.Runs, plural(untrusted.Runs), untrusted.GateFailed)
 		printStepLines(io, untrusted.Steps)
 	}
 }
@@ -218,8 +223,12 @@ func printStepLines(io IO, steps []runstats.StepStat) {
 		width = max(width, len(st.Step))
 	}
 	for _, st := range steps {
-		io.printf("    %-*s   p50 %s, p90 %s; %d runs: %d executed, %d cached, predicted or skipped, %d not reached; %d in a failed run\n",
-			width, st.Step, st.P50, st.P90, st.Runs, st.Executed, st.NotExecuted, st.NotReached, st.FailedRuns)
+		line := fmt.Sprintf("    %-*s   p50 %s, p90 %s; %d runs: %d executed, %d cached, predicted or skipped, %d not reached; "+
+			"the gate failed in %d", width, st.Step, st.P50, st.P90, st.Runs, st.Executed, st.NotExecuted, st.NotReached, st.GateFailed)
+		if st.GateInconclusive > 0 {
+			line += fmt.Sprintf(", was inconclusive in %d", st.GateInconclusive)
+		}
+		io.printf("%s\n", line)
 	}
 }
 

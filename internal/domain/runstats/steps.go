@@ -15,10 +15,13 @@ type StepSummary struct {
 	From, To time.Time
 	// Untrusted says which runs this summary covers.
 	Untrusted bool
-	// Runs are the attempts with steps recorded; FailedRuns those whose
-	// gate failed. A failing gate's timings are kept: they show where the
-	// time went before it failed.
-	Runs, FailedRuns int
+	// Runs are the attempts with steps recorded. GateFailed are those whose
+	// gate failed, by the gate's own verdict, not the run's phase: a gate
+	// that passed before a failed build is no failed gate (#331 review).
+	// GateInconclusive are those whose gate reached no verdict (a held lock,
+	// a missing tool, a cancelled or timed-out run), counted in neither.
+	// A failing gate's timings are kept: they show where the time went.
+	Runs, GateFailed, GateInconclusive int
 	// BatchShare is the batches' time over the Warden phase kiln timed,
 	// over the same runs: what is left is warden's own work between them
 	// and the scanner after it.
@@ -33,9 +36,9 @@ type StepStat struct {
 	Step string
 	// Runs listed the step; Executed ran it; NotExecuted passed it without
 	// doing its work (cached, predicted, skipped); NotReached never got to
-	// it, an earlier step having failed. FailedRuns are the runs listing it
-	// whose gate failed.
-	Runs, Executed, NotExecuted, NotReached, FailedRuns int
+	// it, an earlier step having failed. GateFailed and GateInconclusive
+	// are the runs listing it whose gate failed, or reached no verdict.
+	Runs, Executed, NotExecuted, NotReached, GateFailed, GateInconclusive int
 	// P50 and P90 are over the step's measured durations, nearest rank.
 	P50, P90 time.Duration
 }
@@ -53,10 +56,13 @@ func SummarizeSteps(runs []*run.Run, from, to time.Time, untrusted bool) StepSum
 			r.FinishedAt.Before(from) || !r.FinishedAt.Before(to) {
 			continue
 		}
-		failed := r.Phase == run.PhaseFailed
+		gate := r.Timing.StepsGate
 		s.Runs++
-		if failed {
-			s.FailedRuns++
+		switch gate {
+		case "failed":
+			s.GateFailed++
+		case "inconclusive":
+			s.GateInconclusive++
 		}
 		if phase, err := time.ParseDuration(r.Timing.Warden); err == nil && phase > 0 {
 			warden += phase
@@ -72,8 +78,11 @@ func SummarizeSteps(runs []*run.Run, from, to time.Time, untrusted bool) StepSum
 				order = append(order, st.Step)
 			}
 			stat.Runs++
-			if failed {
-				stat.FailedRuns++
+			switch gate {
+			case "failed":
+				stat.GateFailed++
+			case "inconclusive":
+				stat.GateInconclusive++
 			}
 			switch {
 			case st.Status == "not_run":

@@ -225,6 +225,12 @@ type Timing struct {
 	// fork's): its gate could have written any figures, so the default step
 	// statistics leave it out (#192 review).
 	StepsUntrusted bool `json:"steps_untrusted,omitempty"`
+	// StepsGate is the gate's own verdict, from warden's exit, never from
+	// the document: passed, failed, or inconclusive (no verdict: a held
+	// lock, a missing tool, a cancelled or timed-out run). The run's phase
+	// is not it: a gate that passed before a failed build is a failed run
+	// and a passed gate (#331 review).
+	StepsGate string `json:"steps_gate,omitempty"`
 }
 
 // StepTiming is one gate step as warden timed it (#192).

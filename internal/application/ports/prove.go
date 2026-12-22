@@ -64,6 +64,9 @@ type ProvePhases struct {
 	StepsDropped string
 	// StepsUntrusted: a run without secrets reported them (#192 review).
 	StepsUntrusted bool
+	// StepsGate is the gate's verdict as warden's exit gave it: passed,
+	// failed or inconclusive (run.Timing.StepsGate).
+	StepsGate string
 }
 
 // Prover gates a commit.

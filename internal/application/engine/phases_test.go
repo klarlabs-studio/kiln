@@ -2,12 +2,14 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/domain/isolation"
 	"go.klarlabs.de/kiln/internal/domain/run"
+	"go.klarlabs.de/kiln/internal/domain/runstats"
 )
 
 // The ledger records the gate's phases as the prover timed them (#192):
@@ -71,5 +73,31 @@ func TestTheLedgerRecordsWardensStepTimings(t *testing.T) {
 				t.Fatalf("timing = %+v", tm)
 			}
 		})
+	}
+}
+
+// A gate that passed before a build or publish failed is a failed run and a
+// passed gate (#331 review): the gate's own verdict is what the steps carry,
+// and the step statistics count no failed gate for it.
+func TestAPassedGateBeforeAFailedPublishRecordsAPassedGate(t *testing.T) {
+	h := newHarness(t)
+	ms := int64(10)
+	h.engine.Prover = ports.ProveFunc(func(_ context.Context, req ports.ProveRequest) error {
+		*req.Phases = ports.ProvePhases{Warden: time.Second, StepsGate: "passed",
+			Steps: []run.StepTiming{{Step: "lint", Batch: 1, Status: "pass", Outcome: "executed", DurationMS: &ms}}}
+		return nil
+	})
+	h.engine.Publisher = ports.PublishFunc(func(context.Context, ports.PublishRequest) (ports.PublishResult, error) {
+		return ports.PublishResult{}, errors.New("registry refused the push")
+	})
+	r, err := h.engine.Execute(t.Context(), req(t, isolation.EventPush, false, "refs/heads/main"))
+	if err == nil || r.Phase != run.PhaseFailed {
+		t.Fatalf("Execute = %v, phase %s: want the publish to fail the run", err, r.Phase)
+	}
+	if r.Timing == nil || r.Timing.StepsGate != "passed" {
+		t.Fatalf("timing = %+v, want the gate recorded as passed", r.Timing)
+	}
+	if s := runstats.SummarizeSteps([]*run.Run{r}, r.StartedAt.Add(-time.Minute), r.FinishedAt.Add(time.Minute), false); s.GateFailed != 0 {
+		t.Errorf("a passed gate before a failed publish counted as a failed gate: %+v", s)
 	}
 }

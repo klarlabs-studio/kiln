@@ -115,6 +115,11 @@ func TestATimingsDocumentKilnCannotCheckIsDropped(t *testing.T) {
 		"unknown outcome": doc(step(`"a"`, "pass", "free", "1"), batch),
 		"no timings":      `{"schema":"warden.timings/v1","run_id":"r1","hook":"pre-push","outcome":"pass"}`,
 		"trailing data":   doc(okSteps, okBatches) + `{"schema":"warden.timings/v1"}`,
+		// warden collapses duplicate steps, so it never names one twice
+		// (#331 review); nor may a renamed one take a plain step's name.
+		"a step named twice": doc(step(`"a"`, "pass", "executed", "1")+","+step(`"a"`, "pass", "executed", "1"), batch),
+		"a renamed step colliding": doc(step(`"a"`, "pass", "executed", "1")+","+step(`"a b"`, "pass", "executed", "1")+","+
+			step(`"step-2"`, "pass", "executed", "1"), batch),
 	} {
 		got := readTimings(writeDoc(t, body), time.Second)
 		if got.Dropped == "" || len(got.Steps) != 0 || len(got.Batches) != 0 {

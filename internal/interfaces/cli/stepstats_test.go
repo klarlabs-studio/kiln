@@ -33,6 +33,9 @@ func TestStatusStatsStepsShowsWardensStepTiming(t *testing.T) {
 		}
 		if phase == run.PhaseFailed {
 			r.Cause = run.CauseCommit
+			r.Timing.StepsGate = "failed"
+		} else {
+			r.Timing.StepsGate = "passed"
 		}
 		if err := ledger.Save(r); err != nil {
 			t.Fatal(err)
@@ -47,9 +50,9 @@ func TestStatusStatsStepsShowsWardensStepTiming(t *testing.T) {
 		t.Fatalf("code %d: %s", code, errOut)
 	}
 	for _, want := range []string{
-		"steps      2 runs with warden's step timings (1 failed); batches 75% of the Warden phase",
-		"    test   p50 0s, p90 900ms; 2 runs: 1 executed, 1 cached, predicted or skipped, 0 not reached; 1 in a failed run",
-		"    lint   p50 100ms, p90 300ms; 2 runs: 2 executed, 0 cached, predicted or skipped, 0 not reached; 1 in a failed run",
+		"steps      2 runs with warden's step timings (the gate failed in 1, was inconclusive in 0); batches 75% of the Warden phase",
+		"    test   p50 0s, p90 900ms; 2 runs: 1 executed, 1 cached, predicted or skipped, 0 not reached; the gate failed in 1",
+		"    lint   p50 100ms, p90 300ms; 2 runs: 2 executed, 0 cached, predicted or skipped, 0 not reached; the gate failed in 1",
 		"  untrusted runs, apart (their gates report their own figures): 1 run",
 	} {
 		if !strings.Contains(text, want) {
@@ -61,7 +64,7 @@ func TestStatusStatsStepsShowsWardensStepTiming(t *testing.T) {
 	var got struct {
 		Steps struct {
 			Runs       int
-			FailedRuns int     `json:"failed_runs"`
+			FailedRuns int     `json:"gate_failed"`
 			BatchShare float64 `json:"batch_share"`
 			Steps      []struct {
 				Step     string
