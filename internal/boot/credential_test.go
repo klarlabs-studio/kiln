@@ -7,6 +7,7 @@ import (
 	"go.klarlabs.de/kiln/internal/gittest"
 	"go.klarlabs.de/kiln/internal/infrastructure/envconfig"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
+	"go.klarlabs.de/kiln/internal/infrastructure/obs"
 )
 
 const secret = "ghp_SECRETSECRETSECRET"
@@ -79,5 +80,18 @@ func TestARemoteURLWithoutACredentialBoots(t *testing.T) {
 	// No clone, no remote: nothing to refuse.
 	if err := refuseRemoteCredentials(t.Context(), execx.NewSystem(), t.TempDir(), "", envconfig.Env{}, false); err != nil {
 		t.Errorf("no repository: %v", err)
+	}
+}
+
+// Build itself refuses: what used to be accepted and stripped from
+// provenance now stops boot, naming the setting.
+func TestBuildRefusesACredentialInTheRemoteURL(t *testing.T) {
+	repo := gittest.New(t)
+	repo.Commit("first", "app.txt", "one\n")
+	e := env(t)
+	e.RemoteURL = "https://oauth2:" + secret + "@gitlab.example.com/team/app.git"
+	_, err := Build(t.Context(), Options{Dir: repo.Dir, Env: &e, Log: obs.Discard()})
+	if err == nil || !strings.Contains(err.Error(), "KILN_REMOTE_URL carries a credential") || strings.Contains(err.Error(), secret) {
+		t.Errorf("Build = %v, want the refusal naming KILN_REMOTE_URL and not the URL", err)
 	}
 }
