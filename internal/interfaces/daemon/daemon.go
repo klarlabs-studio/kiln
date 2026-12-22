@@ -86,6 +86,8 @@ type Server struct {
 	// AdmissionWait bounds how long a webhook build waits to be admitted.
 	// Zero is DefaultAdmissionWait.
 	AdmissionWait time.Duration
+	// admissionCtx replaces the admission wait's context, for a test.
+	admissionCtx func() (context.Context, context.CancelFunc)
 	// BuildTimeout bounds a webhook build once admitted. Zero is
 	// BackgroundTimeout.
 	BuildTimeout time.Duration
@@ -365,11 +367,7 @@ func (s *Server) startBackground(job github.Job) {
 	go func() {
 		defer s.background.Done()
 
-		wait := s.AdmissionWait
-		if wait <= 0 {
-			wait = DefaultAdmissionWait
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), wait)
+		ctx, cancel := s.admissionContext()
 		defer cancel()
 
 		out, err := s.executeWhenAdmitted(ctx, job)
@@ -381,6 +379,20 @@ func (s *Server) startBackground(job github.Job) {
 		s.Log.Info("webhook build complete",
 			"run", out.ID, "sha", job.SHA, "ref", job.Ref, "digest", out.Digest)
 	}()
+}
+
+// admissionContext is what a webhook build waits for admission in:
+// AdmissionWait from now. A test replaces it to end the wait at a moment
+// of its choosing rather than after real seconds (#347).
+func (s *Server) admissionContext() (context.Context, context.CancelFunc) {
+	if s.admissionCtx != nil {
+		return s.admissionCtx()
+	}
+	wait := s.AdmissionWait
+	if wait <= 0 {
+		wait = DefaultAdmissionWait
+	}
+	return context.WithTimeout(context.Background(), wait)
 }
 
 // DefaultBusyRetry is how long a webhook build on a busy machine waits before

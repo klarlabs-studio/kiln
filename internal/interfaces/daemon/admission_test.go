@@ -111,21 +111,22 @@ func TestAWebhookBuildAdmittedLateGetsItsWholeBuildBudget(t *testing.T) {
 	srv, repo := newServer(t)
 	srv.Admission.Slots = &fullThenFree{busy: 3}
 	srv.Admission.SlotWait = 0
-	srv.BusyRetry = 200 * time.Millisecond
-	srv.AdmissionWait = 2 * time.Second
+	srv.BusyRetry = time.Millisecond
 	srv.BuildTimeout = 30 * time.Second
+	// The admission wait ends when the gate starts, not after real seconds
+	// (#347): however long the polls before took, the build was admitted
+	// late, at the very end of its wait.
+	admission, endAdmission := context.WithCancel(context.Background())
+	srv.admissionCtx = func() (context.Context, context.CancelFunc) { return admission, endAdmission }
 	var buildErr error
 	gates := 0
 	prove := srv.Deps.Engine.Prover
 	srv.Deps.Engine.Prover = ports.ProveFunc(func(ctx context.Context, r ports.ProveRequest) error {
-		// Admitted after ~600ms of a 2s wait: the gate outlives the wait.
 		gates++
-		select {
-		case <-ctx.Done():
-			buildErr = ctx.Err()
-			return ctx.Err()
-		case <-time.After(2 * time.Second):
-		}
+		endAdmission()
+		// A cancelled parent cancels its children at once: no wait needed
+		// to see whether the build's context hangs off the admission's.
+		buildErr = ctx.Err()
 		return prove.Prove(ctx, r)
 	})
 
@@ -135,7 +136,7 @@ func TestAWebhookBuildAdmittedLateGetsItsWholeBuildBudget(t *testing.T) {
 		t.Fatalf("the gate ran %d time(s): want one, once admitted", gates)
 	}
 	if buildErr != nil {
-		t.Errorf("the gate was cancelled by the admission wait's deadline: %v", buildErr)
+		t.Errorf("the gate was cancelled with the admission wait: %v", buildErr)
 	}
 }
 

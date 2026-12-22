@@ -54,6 +54,11 @@ func head(t *testing.T, f *fixture) string {
 // the run starts, and the tick after waits again.
 func TestARetryRequestRunsAWaitingCommitOnce(t *testing.T) {
 	f := newFixture(t)
+	// The watcher's own clock, not the machine's: the commit waits out a
+	// backoff of real minutes, and a run that took longer (a loaded
+	// machine, a sleep) let it expire before the third tick (#347).
+	at := time.Now()
+	f.watcher.Now = func() time.Time { return at }
 	failing := *f.watcher.Engine
 	failing.Prover = ports.ProveFunc(func(context.Context, ports.ProveRequest) error { return errors.New("gate failed") })
 	f.watcher.Engine = &failing
@@ -84,6 +89,8 @@ func TestARetryRequestRunsAWaitingCommitOnce(t *testing.T) {
 		t.Errorf("asked for %q, want the box's own repository", q.asked)
 	}
 
+	// A minute later on the watcher's clock, whatever the machine's did.
+	at = at.Add(time.Minute)
 	res, err = f.watcher.Once(t.Context(), false)
 	if err != nil {
 		t.Fatal(err)
