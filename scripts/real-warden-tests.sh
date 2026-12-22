@@ -33,25 +33,45 @@ while read -r pkg name marker; do
 	said=$(jq -r --arg p "$path" --arg t "$name" \
 		'select(.Package == $p and .Test == $t and .Action == "output") | .Output' "$out")
 	want=pass
-	[ "$marker" = needs-510 ] && want=skip
+	case "$marker" in
+	needs-510) want=skip ;;
+	known-linux-gap-345) want=fail ;;
+	esac
 	if [ "$action" != "$want" ]; then
 		echo "FAIL $name: ${action:-did not run}, want $want" >&2
-		printf '%s' "$said" >&2
+		printf '%s\n' "$said" >&2
 		failed=1
 		continue
 	fi
 	if [ "$want" = skip ] && ! grep -q 'predates warden#510' <<<"$said"; then
 		echo "FAIL $name: skipped for another reason than warden#510:" >&2
-		printf '%s' "$said" >&2
+		printf '%s\n' "$said" >&2
+		failed=1
+		continue
+	fi
+	if [ "$want" = fail ] && ! grep -q "could not create directory of '.*/\.git/worktrees/warden-wt-.*': Permission denied" <<<"$said"; then
+		echo "FAIL $name: failed, but not with #345's error:" >&2
+		printf '%s\n' "$said" >&2
 		failed=1
 		continue
 	fi
 	echo "ok   $name ($action)"
 done <"$list"
 
-if grep -q '"Action":"fail"' "$out" && [ "$failed" = 0 ]; then
-	echo "FAIL: go test reported a failure outside the listed tests:" >&2
-	jq -r 'select(.Action == "fail") | "\(.Package) \(.Test // "")"' "$out" >&2
+# A failure outside the listed tests (a package that did not build, a
+# subtest of an unmarked test) fails the job too. The known-gap tests'
+# own failures, and the package failures they cause, are accounted for above.
+known=$(grep -v '^#' "$list" | awk '$3 == "known-linux-gap-345" { print $2 }' | paste -sd '|' -)
+others=$(jq -r --arg k "^(${known:-^$})(/|$)" \
+	'select(.Action == "fail" and .Test != null and (.Test | test($k) | not)) | "\(.Package) \(.Test)"' "$out")
+if [ -n "$others" ]; then
+	echo "FAIL: go test reported failures outside the listed tests:" >&2
+	echo "$others" >&2
+	failed=1
+fi
+if jq -e 'select(.Action == "fail" and .Test == null and (.Output // "" | test("build failed|setup failed")))' "$out" >/dev/null 2>&1 ||
+	grep -q '\[build failed\]\|\[setup failed\]' "$out"; then
+	echo "FAIL: a package did not build" >&2
 	failed=1
 fi
 exit "$failed"

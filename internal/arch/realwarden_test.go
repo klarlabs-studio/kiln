@@ -97,8 +97,9 @@ func realWardenList(t *testing.T, path string) []string {
 		if len(fields) == 0 || strings.HasPrefix(fields[0], "#") {
 			continue
 		}
-		if len(fields) > 3 || (len(fields) == 3 && fields[2] != "needs-510") || len(fields) < 2 {
-			t.Errorf("scripts/real-warden-tests.txt: %q is not <package> <test> [needs-510]", scan.Text())
+		if len(fields) > 3 || (len(fields) == 3 && fields[2] != "needs-510" && fields[2] != "known-linux-gap-345") ||
+			len(fields) < 2 {
+			t.Errorf("scripts/real-warden-tests.txt: %q is not <package> <test> [needs-510 | known-linux-gap-345]", scan.Text())
 			continue
 		}
 		out = append(out, fields[0]+" "+fields[1])
