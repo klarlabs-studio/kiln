@@ -173,6 +173,7 @@ var commands = map[string]command{
 		return runWatch(ctx, args, io, true)
 	},
 	"status":  runStatus,
+	"retry":   runRetry,
 	"attest":  runAttest,
 	"verify":  runVerify,
 	"prune":   runPrune,

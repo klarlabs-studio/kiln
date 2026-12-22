@@ -135,6 +135,22 @@ All notable changes to kiln are documented here. The format follows
 
 ### Added
 
+- **`kiln retry`: the operator asks a box to run a commit again now (#194,
+  ADR 0018, accepted by the owner 2026-12-22).** `kiln retry --box NAME --sha <full id> --reason …`
+  writes a request into a directory only the operator can write. The box acts
+  on it at its next tick, once, for a ref of the commit whose latest run
+  failed (the first in job order if several did; a second request takes the
+  next), and skips only the wait: every check still applies, and the gate
+  runs whatever proof exists. A ref that succeeded is not run again, so
+  nothing is published twice. The run is recorded with the trigger `requested` and the
+  request. A box on its own user reads `/Library/Kiln/retry`
+  (`/var/lib/kiln/retry` on Linux), which its install makes the operator's; a
+  box running as the operator reads `kiln/retry` in the operator's
+  configuration. There is no MCP tool for it. On a box that still runs as the
+  operator, a gate could write a request too, which only moves a retry of a
+  failed commit earlier. The reason is kept as one line, without control
+  characters.
+
 - **The gate's time, split by phase (#192).** Each run now records, apart
   from `timing.gate`, how long the gate's phases took:
   - `timing.checkout`: making the disposable worktree at the commit;

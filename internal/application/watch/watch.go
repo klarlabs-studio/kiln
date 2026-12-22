@@ -95,6 +95,9 @@ type Watcher struct {
 	Pipeline config.Pipeline
 	// Repo is owner/name for the ledger.
 	Repo string
+	// Retries are the operator's requests to run a commit again now (kiln
+	// retry, ADR 0018). Nil reads none.
+	Retries ports.RetryRequests
 	// BranchesOnly restricts discovery to the tracked branch. `kiln poll` sets
 	// it; it is the subset of watch that needs no GitHub token at all.
 	BranchesOnly bool
@@ -300,8 +303,15 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 			}
 		}()
 	}
-	for _, job := range jobs {
+	claimed := w.claimRequests(jobs, dryRun)
+	for i, job := range jobs {
 		verdict, wait := w.coverage(job)
+		asked := claimed[i]
+		if asked != nil {
+			w.logger().Info("running on the operator's retry request", "ref", job.Ref,
+				"sha", run.ShortSHA(job.SHA), "request", asked.ID, "reason", asked.Reason)
+			verdict, wait = engine.Build, 0
+		}
 		if verdict == engine.Republish && !dryRun {
 			// A proof that only failed to publish is published without the
 			// gate, and without a build slot: it is a push, not a build
@@ -386,7 +396,21 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 			continue
 		}
 
-		outcome, superseded := w.executeWatched(ctx, job, attempt{queued: time.Since(queued), discovered: discovered, slot: slot})
+		if asked != nil {
+			// Used once, from the moment its run starts: a run deferred
+			// above keeps the request for the next tick. One that cannot be
+			// used up is not acted on, or it would run on every tick; the
+			// job waits as it would have, and the tick goes on.
+			if err := w.Retries.Consume(asked.ID, w.now()); err != nil {
+				_ = slot.Release()
+				w.logger().Warn("retry request not acted on: it could not be used up", "request", asked.ID,
+					"ref", job.Ref, "sha", run.ShortSHA(job.SHA), "err", err)
+				result.Waiting = append(result.Waiting, Wait{Job: job, Retry: wait})
+				continue
+			}
+		}
+		outcome, superseded := w.executeWatched(ctx, job,
+			attempt{queued: time.Since(queued), discovered: discovered, slot: slot, retry: asked})
 		_ = slot.Release()
 		if superseded {
 			result.Superseded = append(result.Superseded, job)
@@ -403,6 +427,90 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 	}
 	result.Busy = full || loaded
 	return result, nil
+}
+
+// claimRequests decides, before any job runs, which of the tick's jobs the
+// operator's retry requests run (ADR 0018). A request names a commit, and a
+// commit can be several jobs: a release tag usually sits on the tracked
+// branch's head. It retries a failure and nothing else, so among the jobs
+// with its commit it goes to one whose latest run on its ref failed, the
+// first in the tick's job order (the tracked branch, then tags, then pull
+// requests). Several requests for one commit go to its failed jobs one each,
+// oldest request first. A request no failed job takes is used up and said
+// once: the commit succeeded, or never ran, on every ref the box builds it
+// as, and nothing is published twice. A request whose commit is no job of
+// this tick waits. The map is by job index; a claimed request is used up
+// only when its run starts, so a run deferred keeps it for the next tick.
+func (w *Watcher) claimRequests(jobs []Job, dryRun bool) map[int]*run.RetryRequest {
+	claimed := map[int]*run.RetryRequest{}
+	requested := w.retryRequests()
+	if len(requested) == 0 {
+		return claimed
+	}
+	matched := map[string]bool{}
+	for i, job := range jobs {
+		queue := requested[job.SHA]
+		if len(queue) == 0 && !matched[job.SHA] {
+			continue
+		}
+		matched[job.SHA] = true
+		if len(queue) == 0 || !w.failedLast(job) {
+			continue
+		}
+		claimed[i] = &queue[0]
+		requested[job.SHA] = queue[1:]
+	}
+	log := w.logger()
+	for commit, queue := range requested {
+		for _, r := range queue {
+			if !matched[commit] {
+				log.Info("retry request waits: its commit is no head this box builds now", "request", r.ID,
+					"sha", run.ShortSHA(commit))
+				continue
+			}
+			log.Info("retry request used up: the commit has no failed run to retry on any ref this box builds it as",
+				"request", r.ID, "sha", run.ShortSHA(commit))
+			if dryRun {
+				continue
+			}
+			if err := w.Retries.Consume(r.ID, w.now()); err != nil {
+				log.Warn("retry request could not be used up", "request", r.ID, "err", err)
+			}
+		}
+	}
+	return claimed
+}
+
+// failedLast says whether job's latest run on its ref failed: waiting for
+// its retry, or due one now.
+func (w *Watcher) failedLast(job Job) bool {
+	verdict, _ := engine.Decide(w.Store, job.SHA, job.Ref, w.now(), w.Engine.Inputs(w.Pipeline))
+	switch verdict {
+	case engine.Backoff, engine.Settled, engine.Stopped, engine.Exhausted, engine.Republish:
+		return true
+	case engine.Build:
+		return engine.LatestFailed(w.Store, job.SHA, job.Ref)
+	}
+	return false
+}
+
+// retryRequests are the operator's pending requests for this repository,
+// by commit, oldest first (ADR 0018). A directory the box cannot trust is
+// logged and read as none: a request never makes a tick fail.
+func (w *Watcher) retryRequests() map[string][]run.RetryRequest {
+	out := map[string][]run.RetryRequest{}
+	if w.Retries == nil {
+		return out
+	}
+	pending, err := w.Retries.Pending(w.Repo, w.now())
+	if err != nil {
+		w.logger().Warn("not reading retry requests", "err", err)
+		return out
+	}
+	for _, r := range pending {
+		out[r.Commit] = append(out[r.Commit], r)
+	}
+	return out
 }
 
 // coverage asks the ledger whether this job needs a run now.
@@ -675,6 +783,8 @@ type attempt struct {
 	queued     time.Duration
 	discovered time.Time
 	slot       ports.BuildSlot
+	// retry is the operator's request this run answers, if any.
+	retry *run.RetryRequest
 }
 
 // execute builds one job.
@@ -694,6 +804,7 @@ func (w *Watcher) execute(ctx context.Context, job Job, at attempt) Outcome {
 		Output:     w.Output,
 		Queued:     at.queued,
 		Discovered: at.discovered,
+		Retry:      at.retry,
 	}
 	if waits, ok := admission.WaitsOf(at.slot); ok {
 		req.Admitted, req.LoadWait, req.SlotWait = true, waits.Load, waits.Slot
