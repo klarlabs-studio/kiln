@@ -39,12 +39,13 @@ var mcpParity = map[string]parity{
 
 // boxParity is mcpParity for the verbs of `kiln box`.
 var boxParity = map[string]parity{
-	"install":   {Exempt: "installs a launchd or systemd schedule: the operator's decision, not an agent's"},
-	"uninstall": {Exempt: "removes a box's schedule, which stops its CI and deploys"},
-	"status":    {Tool: "kiln_boxes"},
-	"list":      {Tool: "kiln_boxes"},
-	"log":       {Tool: "kiln_box_log"},
-	"ack-tools": {Exempt: "accepts binaries on PATH that trusted runs then execute with secrets: the operator's judgement, not an agent's"},
+	"install":      {Exempt: "installs a launchd or systemd schedule: the operator's decision, not an agent's"},
+	"uninstall":    {Exempt: "removes a box's schedule, which stops its CI and deploys"},
+	"status":       {Tool: "kiln_boxes"},
+	"list":         {Tool: "kiln_boxes"},
+	"log":          {Tool: "kiln_box_log"},
+	"ack-tools":    {Exempt: "accepts binaries on PATH that trusted runs then execute with secrets: the operator's judgement, not an agent's"},
+	"tools-report": {Tool: "kiln_tools_report"},
 }
 
 // Exec runs one kiln command in this process and returns what a shell would

@@ -647,6 +647,7 @@ Same engine, four ways in.
 | `kiln box install\|status\|uninstall` | A launchd or systemd schedule for this repository. `install --trust-vendor-team TEAMID` lets the tool guard accept that Developer ID team's notarized self-updates ([ADR 0014](docs/adr/0014-a-vendor-signed-update-is-not-a-planted-tool.md)); `status` lists the vendor updates it accepted. `install --user _kiln` writes, for you to review and run with sudo, the steps that move it to a dedicated user ([ADR 0015](docs/adr/0015-boxes-run-as-their-own-user.md)) |
 | `kiln box list` / `kiln box log` | The boxes on this machine; the last lines of one's tick log |
 | `kiln box ack-tools [--box NAME\|auto \| --all]` | Accept binaries that appeared or changed on a user-writable `PATH` directory since a fork run started (a `brew upgrade`, a `go install`), so trusted runs start again. Names every path it accepts (#167). Not needed on macOS for the notarized self-update of a vendor whose team is in `KILN_TOOLGUARD_VENDOR_TEAMS`, which the guard accepts, logs and lists here and in `kiln box status` ([ADR 0014](docs/adr/0014-a-vendor-signed-update-is-not-a-planted-tool.md)) |
+| `kiln box tools-report [--box NAME\|auto \| --all] [--json]` | Read-only: the tool guard's records, which run took each, how it ended and how far it was observed, each path it refuses and whether the file that path ran when recorded is still as recorded. Accepts nothing; see [Refused: a binary on PATH changed](docs/operating.md#refused-a-binary-on-path-changed-tool-guard) (#179) |
 | `kiln verify <ref>` | Walk a published artifact's whole provenance chain. `--policy` for artifacts kiln did not build; `--json` for a gate; `--bundle DIR` offline from a `cosign save` copy |
 | `kiln prune [--dry-run]` | Reclaim local docker disk for this pipeline |
 | `kiln mcp serve` | Stdio MCP |
@@ -667,6 +668,7 @@ Ctrl-C cancels through `signal.NotifyContext`, so worktrees are cleaned up rathe
 | `kiln_verify` | Read-only (`kiln verify --json`) |
 | `kiln_plan` | Read-only (`kiln doctor --config-only --sha --ref`) |
 | `kiln_attest` | Read-only: prints the predicate (`kiln attest`) |
+| `kiln_tools_report` | Read-only: the tool guard's records and what they refuse (`kiln box tools-report --json`) |
 | `kiln_run` | Pull request prove always; push/tag refused unless `KILN_MCP_ALLOW_RUN=1` |
 
 The tools that stand for a command run that command in-process, so their output and exit codes (`exit_code` in the result) are the CLI's. `login`, `app`, `init`, `watch`, `poll`, `prune`, `box install/uninstall` and `box ack-tools` have no tool: they store credentials, write the repository, run for ever, delete, change the machine's schedule, or accept binaries trusted runs will execute. A test fails when a new command has neither a tool nor a stated exemption.

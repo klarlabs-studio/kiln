@@ -23,10 +23,14 @@ type tools struct {
 	// finishCtxErr is what the context Finish got said.
 	cancelOnWatch context.CancelFunc
 	finishCtxErr  error
+	// runIDs are the runs watched; outcome is how the last one ended.
+	runIDs  []string
+	outcome ports.RunOutcome
 }
 
-func (g *tools) Watch(_ context.Context, _ string, untrustedHead bool) (ports.ToolWatch, error) {
+func (g *tools) Watch(_ context.Context, _, runID string, untrustedHead bool) (ports.ToolWatch, error) {
 	g.watched++
+	g.runIDs = append(g.runIDs, runID)
 	g.untrustedHead = append(g.untrustedHead, untrustedHead)
 	if g.cancelOnWatch != nil {
 		g.cancelOnWatch()
@@ -39,8 +43,9 @@ func (g *tools) Verify(context.Context) error {
 	return g.verifyErr
 }
 
-func (g *tools) Finish(ctx context.Context) ([]string, error) {
+func (g *tools) Finish(ctx context.Context, outcome ports.RunOutcome) ([]string, error) {
 	g.finished++
+	g.outcome = outcome
 	g.finishCtxErr = ctx.Err()
 	return g.planted, nil
 }
