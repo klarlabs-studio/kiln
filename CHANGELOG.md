@@ -135,6 +135,21 @@ All notable changes to kiln are documented here. The format follows
 
 ### Added
 
+- **The pre-push gate checks the coverage floors CI enforces (#316).** A
+  push the gate passed could still fail CI on coverage (#313: `mcpsrv` at
+  74.2% against its 75% floor), because only CI measured the floors. A new
+  `coverfloor` step takes the floored packages a push changes from warden's
+  change set, runs the tests of every package that imports one with
+  `-coverpkg` set to those floors, and compares each with `.coverctl.yaml`,
+  measuring as CI does. When those tests fail it shows their output. Two
+  cases still fail only in CI: a change outside a floored package that
+  lowers it, and a figure that differs on Linux because of build-tagged
+  files. A push that touches no floored package exits at once, and an empty
+  change set (a box gating main) measures nothing; a change to
+  `.coverctl.yaml`, `go.mod` or `go.sum` checks every floor. It needs no new
+  tool on PATH. It is commit-scoped for warden, so kiln's own proofs are no
+  longer reusable by tree (`KILN_PROOF_KEY=tree`, which no box sets).
+
 - **`kiln box ack-tools` keeps the record it replaces (#314).** Accepting a
   change used to lose the record's evidence: the run that took it, how it
   ended, and what it fingerprinted. Before it takes a fork's record again or
@@ -156,7 +171,11 @@ All notable changes to kiln are documented here. The format follows
   attempts by trigger ("unrecorded" for older runs), and splits the results
   that stood on an existing proof into `reused_note`, `reused_tree` and
   `republished` (all verified). Older ledgers load as before. Read-only:
-  nothing about admission, retries or the gate changes.
+  nothing about admission, retries or the gate changes. **For scripts:**
+  `by_outcome.reused` in `kiln status --stats --json` is now
+  `by_outcome.reused_note`. Trigger and attempt are read from the ledger,
+  which keeps the newest 500 runs: a commit whose earlier runs were trimmed
+  reads as `first`, with a low attempt number.
 
 - **`kiln box tools-report`: the tool guard's evidence, read only (#179).**
   A Homebrew upgrade during a gate left a refusal that mixed the operator's

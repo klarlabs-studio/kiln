@@ -57,6 +57,9 @@ var layers = []struct {
 	// The rule itself, and the git fixture tests build repositories with.
 	{"arch/", "arch", nil},
 	{"gittest/", "testfixture", nil},
+	// Development tooling the pre-push gate runs (coverfloor, #316). It
+	// checks the repository, is no part of kiln, and imports nothing of it.
+	{"tools/", "devtools", nil},
 }
 
 func layerOf(pkg string) (string, bool) {
