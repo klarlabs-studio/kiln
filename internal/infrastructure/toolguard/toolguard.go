@@ -176,13 +176,21 @@ type record struct {
 	Finished time.Time `json:"finished,omitzero"`
 	// Lasting marks the record of a run whose head was untrusted: it stays
 	// after the run, as the baseline trusted runs are checked against.
-	Lasting    bool                   `json:"lasting"`
-	RunID      string                 `json:"run_id,omitempty"`
-	Outcome    ports.RunOutcome       `json:"outcome,omitempty"`
-	Unobserved string                 `json:"unobserved,omitempty"`
-	Dirs       []string               `json:"dirs"`
-	Tools      []string               `json:"tools,omitempty"`
-	Files      map[string]fingerprint `json:"files"`
+	Lasting    bool             `json:"lasting"`
+	RunID      string           `json:"run_id,omitempty"`
+	Outcome    ports.RunOutcome `json:"outcome,omitempty"`
+	Unobserved string           `json:"unobserved,omitempty"`
+	// Acknowledged is when the operator accepted this record's files as
+	// its baseline (kiln box ack-tools re-took a fork's record): no run was
+	// observed here, and Finished stays zero. Zero for a record a run took,
+	// and in records acknowledged before #179, which set Finished to Started.
+	Acknowledged time.Time `json:"acknowledged,omitzero"`
+	// ReplacedRun is the run whose record the acknowledgement replaced;
+	// empty when that record named none.
+	ReplacedRun string                 `json:"replaced_run,omitempty"`
+	Dirs        []string               `json:"dirs"`
+	Tools       []string               `json:"tools,omitempty"`
+	Files       map[string]fingerprint `json:"files"`
 }
 
 // Watch implements ports.ToolGuard.
@@ -382,11 +390,7 @@ func refusal(held []heldRecord) error {
 	fmt.Fprintf(&b, "%s, in a directory the box user can write, is new or different since an untrusted run "+
 		"recorded it, and a trusted run would execute it with its secrets.", strings.Join(all, ", "))
 	for _, h := range held {
-		fmt.Fprintf(&b, " Record %s: the untrusted run in %s started at %s", h.path, h.rec.Repo,
-			h.rec.Started.Format(time.RFC3339))
-		if !h.rec.Finished.IsZero() {
-			fmt.Fprintf(&b, " and finished at %s", h.rec.Finished.Format(time.RFC3339))
-		}
+		fmt.Fprintf(&b, " Record %s: %s", h.path, h.rec.origin())
 		parts := make([]string, 0, len(h.changes))
 		for _, c := range h.changes {
 			parts = append(parts, c.path+" ("+h.rec.when(c.at)+")")
@@ -402,18 +406,63 @@ func refusal(held []heldRecord) error {
 	return fmt.Errorf("%w: %s", ports.ErrToolTampered, b.String())
 }
 
-// when says whether a change came while the run was going or after it.
+// origin says what took the record: a run, from its start to its finish, or
+// the operator accepting a baseline (#179).
+func (r record) origin() string {
+	switch {
+	case !r.Acknowledged.IsZero():
+		return fmt.Sprintf("a baseline accepted by the operator for %s at %s, %s", r.Repo,
+			r.Acknowledged.Format(time.RFC3339), r.replacing())
+	case r.looksAccepted():
+		return fmt.Sprintf("taken for %s at %s; it looks like a baseline the operator accepted, "+
+			"though the record does not say so itself", r.Repo, r.Started.Format(time.RFC3339))
+	}
+	out := fmt.Sprintf("the untrusted run in %s started at %s", r.Repo, r.Started.Format(time.RFC3339))
+	if !r.Finished.IsZero() {
+		out += " and finished at " + r.Finished.Format(time.RFC3339)
+	}
+	return out
+}
+
+// replacing names the run whose record an acknowledgement replaced.
+func (r record) replacing() string {
+	if r.ReplacedRun == "" {
+		return "replacing a record that named no run"
+	}
+	return "replacing run " + r.ReplacedRun + "'s record"
+}
+
+// looksAccepted reports a record acknowledged before acknowledgements were
+// recorded (#179): no run, and a finish equal to its start, as the old
+// acknowledgement wrote it. A run's own finish is never its start.
+func (r record) looksAccepted() bool {
+	return r.Acknowledged.IsZero() && r.RunID == "" && !r.Finished.IsZero() && r.Finished.Equal(r.Started)
+}
+
+// when says whether a change came while the run was going or after it, or,
+// for an accepted baseline, after it was accepted.
 // at is the kernel's change time of what is there now, which the box user
 // cannot set back; a change after the finish was made by another process:
 // a self-updater, an upgrade, or something the run left behind.
 func (r record) when(at time.Time) string {
+	stamp := at.UTC().Format(time.RFC3339)
 	switch {
+	case !r.Acknowledged.IsZero():
+		if at.After(r.Acknowledged) {
+			return "after the baseline was accepted, at " + stamp
+		}
+		return "at or before the baseline was accepted, at " + stamp
+	case r.looksAccepted():
+		if at.After(r.Started) {
+			return "after that baseline was taken, at " + stamp
+		}
+		return "at or before that baseline was taken, at " + stamp
 	case r.Finished.IsZero():
 		return "during that run or since: it recorded no finish"
 	case !at.After(r.Finished):
 		return "during that run"
 	default:
-		return "after that run finished, at " + at.UTC().Format(time.RFC3339)
+		return "after that run finished, at " + stamp
 	}
 }
 
@@ -524,7 +573,10 @@ func settle(ctx context.Context, rec record, path string, signers bool) error {
 	if err != nil {
 		return err
 	}
-	fresh.Finished = fresh.Started
+	// An accepted baseline, not a run observed to its end: no Finished
+	// (#179). The comparison does not read either.
+	fresh.Acknowledged = fresh.Started
+	fresh.ReplacedRun = rec.RunID
 	return fresh.write(path)
 }
 

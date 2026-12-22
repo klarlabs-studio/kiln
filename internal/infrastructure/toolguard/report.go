@@ -26,7 +26,9 @@ const (
 	NeverObserved Observation = "never observed to the run's end"
 	// Legacy: a record taken before records named their run, with no end
 	// recorded. Which run took it, and how it ended, are unknown.
-	Legacy Observation = "a legacy record: which run took it, and how it ended, are unknown"
+	Legacy           Observation = "a legacy record: which run took it, and how it ended, are unknown"
+	BaselineAccepted Observation = "x"
+	LooksAccepted    Observation = "y"
 )
 
 // Backing is whether the file a refused path ran when it was recorded is
@@ -78,7 +80,11 @@ type Report struct {
 	Lasting           bool
 	Started, Finished time.Time
 	Outcome           ports.RunOutcome
-	Observation       Observation
+	// Acknowledged and ReplacedRun are set for a baseline the operator
+	// accepted: when, and the run whose record it replaced.
+	Acknowledged time.Time
+	ReplacedRun  string
+	Observation  Observation
 	// Note says more about the observation: why an end could not be
 	// compared, or what a missing one can mean.
 	Note    string
@@ -124,6 +130,7 @@ func (g *Guard) Report(ctx context.Context, repoDir string) ([]Report, error) {
 		r := Report{
 			Record: path, Repo: rec.Repo, RunID: rec.RunID, Lasting: rec.Lasting,
 			Started: rec.Started, Finished: rec.Finished, Outcome: rec.Outcome,
+			Acknowledged: rec.Acknowledged, ReplacedRun: rec.ReplacedRun,
 			Observation: obs, Note: note, Relinks: d.relinks,
 		}
 		for _, c := range d.changes {
@@ -141,6 +148,15 @@ func (g *Guard) Report(ctx context.Context, repoDir string) ([]Report, error) {
 // observation is how far the record's run was observed, and a note on it.
 func (r record) observation() (Observation, string) {
 	switch {
+	case !r.Acknowledged.IsZero():
+		return BaselineAccepted, "accepted by the operator at " + r.Acknowledged.UTC().Format(time.RFC3339) +
+			" with kiln box ack-tools, " + r.replacing()
+	case r.looksAccepted():
+		return LooksAccepted, "it names no run and its finish equals its start, as kiln box ack-tools wrote " +
+			"a baseline before acknowledgements were recorded (#179); the record does not say so itself"
+	case !r.Finished.IsZero() && r.RunID == "":
+		return ObservedToTheEnd, "compared at " + r.Finished.UTC().Format(time.RFC3339) +
+			"; which run took it is not recorded (a record from before #179)"
 	case !r.Finished.IsZero():
 		return ObservedToTheEnd, "compared at " + r.Finished.UTC().Format(time.RFC3339)
 	case r.Unobserved != "":

@@ -55,13 +55,19 @@ func printToolReport(io IO, r toolguard.Report) {
 		kind = "an untrusted head's run, kept after it"
 	}
 	io.printf("record %s\n", r.Record)
-	io.printf("  box clone %s, taken by %s: run %s, started %s\n", r.Repo, kind, run, r.Started.UTC().Format(time.RFC3339))
-	outcome := string(r.Outcome)
-	if outcome == "" {
-		outcome = "not recorded"
+	switch r.Observation {
+	case toolguard.BaselineAccepted, toolguard.LooksAccepted:
+		io.printf("  box clone %s: %s, taken %s\n", r.Repo, r.Observation, r.Started.UTC().Format(time.RFC3339))
+		io.printf("  (%s)\n", r.Note)
+	default:
+		io.printf("  box clone %s, taken by %s: run %s, started %s\n", r.Repo, kind, run, r.Started.UTC().Format(time.RFC3339))
+		outcome := string(r.Outcome)
+		if outcome == "" {
+			outcome = "not recorded"
+		}
+		io.printf("  how the run ended: %s\n", outcome)
+		io.printf("  observation: %s (%s)\n", r.Observation, r.Note)
 	}
-	io.printf("  how the run ended: %s\n", outcome)
-	io.printf("  observation: %s (%s)\n", r.Observation, r.Note)
 	if len(r.Refused) == 0 {
 		io.print("  refuses nothing\n")
 	}

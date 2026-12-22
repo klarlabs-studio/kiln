@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -254,5 +255,115 @@ func TestANewPathHasNoRecordedFile(t *testing.T) {
 	r := reportOf(t, g)
 	if len(r.Refused) != 1 || !r.Refused[0].New || r.Refused[0].Backing != BackingNone {
 		t.Errorf("refused = %+v, want one new path with no recorded file", r.Refused)
+	}
+}
+
+// An acknowledged fork record is a baseline the operator accepted, not a
+// run observed to its end (#313 review): the report says so, and which
+// run's record it replaced.
+func TestAnAcknowledgedRecordIsAnAcceptedBaselineNotAnObservation(t *testing.T) {
+	bin, g := box(t)
+	w, err := g.Watch(t.Context(), t.TempDir(), "run-9", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe(t, filepath.Join(bin, "git"), "the operator's own upgrade")
+	if _, err := w.Finish(t.Context(), ports.OutcomeFailed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Ack(t.Context(), ""); err != nil {
+		t.Fatal(err)
+	}
+	rec := onlyRecord(t, g)
+	if rec.Acknowledged.IsZero() || rec.ReplacedRun != "run-9" || !rec.Finished.IsZero() {
+		t.Errorf("record = acknowledged %v, replaced %q, finished %v; want the acceptance and run-9, and no finish",
+			rec.Acknowledged, rec.ReplacedRun, rec.Finished)
+	}
+	r := reportOf(t, g)
+	if r.Observation != BaselineAccepted || r.ReplacedRun != "run-9" || r.RunID != "" || r.Outcome != "" {
+		t.Errorf("report = %+v, want a baseline the operator accepted, replacing run-9", r)
+	}
+	if strings.Contains(r.Note, "compared") || !strings.Contains(r.Note, "accepted by the operator") || !strings.Contains(r.Note, "run-9") {
+		t.Errorf("note = %q", r.Note)
+	}
+}
+
+// After an acknowledgement, a new change is placed against the accepted
+// baseline, in the refusal and the report: never "after that run
+// finished", since no run is behind the baseline.
+func TestAChangeAfterAnAcknowledgementIsAfterTheAcceptedBaseline(t *testing.T) {
+	bin, g := box(t)
+	watchAndFinish(t, g, func() { exe(t, filepath.Join(bin, "git"), "an upgrade during the run") })
+	if _, err := g.Ack(t.Context(), ""); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(10 * time.Millisecond)
+	docker := filepath.Join(bin, "docker")
+	exe(t, docker, "planted after the acknowledgement")
+
+	err := g.Verify(t.Context())
+	if !errors.Is(err, ports.ErrToolTampered) {
+		t.Fatalf("Verify = %v, want the new change to refuse", err)
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "after the baseline was accepted") || strings.Contains(msg, "after that run finished") ||
+		!strings.Contains(msg, "accepted by the operator") {
+		t.Errorf("refusal = %q, want the change placed after the accepted baseline", msg)
+	}
+	r := reportOf(t, g)
+	if len(r.Refused) != 1 || r.Refused[0].Path != docker || !strings.Contains(r.Refused[0].When, "after the baseline was accepted") {
+		t.Errorf("refused = %+v", r.Refused)
+	}
+}
+
+// A record acknowledged before records said so has no run and a finish
+// equal to its start, as the old acknowledgement wrote it. The report says
+// it looks like an accepted baseline, and that the record does not say so
+// itself; it claims nothing more.
+func TestAnOldAcknowledgedRecordLooksAcceptedAndSaysSoCarefully(t *testing.T) {
+	bin, g := box(t)
+	git := filepath.Join(bin, "git")
+	fp, ok, err := fingerprintOf(git)
+	if err != nil || !ok {
+		t.Fatal(err)
+	}
+	at := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+	old := map[string]any{"repo": "/boxes/netrun", "started": at, "finished": at, "lasting": true,
+		"dirs": []string{bin}, "files": map[string]fingerprint{git: fp}}
+	raw, _ := json.Marshal(old)
+	if err := os.WriteFile(filepath.Join(g.StateDir, "old.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	exe(t, filepath.Join(bin, "docker"), "a later change")
+	refuses(t, g, filepath.Join(bin, "docker"))
+	r := reportOf(t, g)
+	if r.Observation != LooksAccepted || !strings.Contains(r.Note, "does not say so itself") {
+		t.Errorf("report = %q (%q), want it to look like an accepted baseline, carefully", r.Observation, r.Note)
+	}
+	if strings.Contains(r.Note, "compared") {
+		t.Errorf("note claims a comparison: %q", r.Note)
+	}
+}
+
+// A record from before #179 with a finish but no run was observed to its
+// end, and the report says the run is not recorded.
+func TestAnObservedRecordWithoutARunSaysTheRunIsUnknown(t *testing.T) {
+	bin, g := box(t)
+	git := filepath.Join(bin, "git")
+	fp, ok, err := fingerprintOf(git)
+	if err != nil || !ok {
+		t.Fatal(err)
+	}
+	started := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+	old := map[string]any{"repo": "/boxes/netrun", "started": started, "finished": started.Add(4 * time.Minute),
+		"lasting": true, "dirs": []string{bin}, "files": map[string]fingerprint{git: fp}}
+	raw, _ := json.Marshal(old)
+	if err := os.WriteFile(filepath.Join(g.StateDir, "observed.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	exe(t, git, "planted")
+	r := reportOf(t, g)
+	if r.Observation != ObservedToTheEnd || !strings.Contains(r.Note, "which run took it is not recorded") {
+		t.Errorf("report = %q (%q), want observed, with the run unknown", r.Observation, r.Note)
 	}
 }
