@@ -20,7 +20,10 @@ type ToolGuard interface {
 	// the record after the run, as the baseline trusted runs are checked
 	// against; any other run's record goes when it finishes clean, since a
 	// same-repo author can push to the repository anyway.
-	Watch(ctx context.Context, repoDir string, untrustedHead bool) (ToolWatch, error)
+	//
+	// runID names the run in the record, so a later refusal or report can
+	// say which run it was (#179).
+	Watch(ctx context.Context, repoDir, runID string, untrustedHead bool) (ToolWatch, error)
 	// Verify returns ErrToolTampered when anything recorded at the start of
 	// an untrusted run, on this box or another of the same user, has since
 	// appeared or changed. A trusted run calls it first and refuses to start
@@ -36,5 +39,21 @@ type ToolWatch interface {
 	// the operator acknowledges it (kiln box ack-tools).
 	// ctx bounds the check; the engine passes one that is not cancelled
 	// with the run, so a cancelled run still finishes its watch.
-	Finish(ctx context.Context) ([]string, error)
+	//
+	// outcome is how the run ended, recorded with the observation (#179).
+	Finish(ctx context.Context, outcome RunOutcome) ([]string, error)
 }
+
+// RunOutcome is how a watched run ended: a fixed label, never the run's
+// output (#56).
+type RunOutcome string
+
+// The outcomes a tool watch records (#179). An inconclusive gate says why
+// it was inconclusive: the machine, not the commit.
+const (
+	OutcomeSucceeded      RunOutcome = "succeeded"
+	OutcomeFailed         RunOutcome = "failed"
+	OutcomeOversubscribed RunOutcome = "inconclusive: the machine was oversubscribed"
+	OutcomeHostFailed     RunOutcome = "inconclusive: the build host failed"
+	OutcomeCancelled      RunOutcome = "cancelled"
+)

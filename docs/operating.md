@@ -1438,6 +1438,79 @@ like that, or any other result in between, starts the count again. Kiln
 reads the CPU of everything it ran, not only the gate. One build slot per
 machine (`KILN_MAX_PARALLEL=1`) keeps that to the gate.
 
+## Refused: a binary on PATH changed (tool guard)
+
+A trusted run refuses to start, with "a binary a trusted run would execute
+was planted or changed", while any box's tool guard record shows an entry of
+a user-writable `PATH` directory that is new or different since an untrusted
+run recorded it. Nothing in kiln accepts such a change by itself; only
+`kiln box ack-tools` does, and only after you decide to.
+
+**First, look; it changes nothing.** `kiln box tools-report` (`--box NAME`,
+or `--all` for every box; `--json` for the same as data; the MCP tool
+`kiln_tools_report`) reads the records and reports, for each:
+
+- which run took it (its run ID) and how that run ended: succeeded, failed,
+  cancelled, or inconclusive because the machine was oversubscribed or the
+  build host failed;
+- how far the run was observed:
+  - **observed to the run's end**: the guard compared when the run ended;
+  - **the run ended, but its end could not be compared**: the comparison
+    failed, and the record says why;
+  - **never observed to the run's end**: kiln was stopped (killed, crashed,
+    restarted) before it compared, or the run is still going;
+  - **a legacy record**: taken before records named their run (#179), so
+    which run took it and how it ended are unknown. It still refuses. One
+    that has a finish was observed to its end, and the report says its run
+    is not recorded;
+  - **a baseline the operator accepted**: `kiln box ack-tools` re-took a
+    fork's record. No run was observed there; the report says when it was
+    accepted and which run's record it replaced (through an earlier
+    accepted baseline, if it replaced one), and a later change is
+    "after the baseline was accepted";
+  - **looks like a baseline the operator accepted**: a record from an
+    acknowledgement made before acknowledgements were recorded (no run,
+    and a finish equal to its start). The record does not say so itself.
+- each path it refuses: whether it is new, when the kernel last saw it
+  change (during the run, after its end, or unknown when no end was
+  observed), the file it ran when recorded and the file it runs now, and
+  whether the recorded file is still there **as recorded** (the same
+  device, inode, size, mtime and ctime), **not as recorded**, **gone**, or
+  **unknown** (the record does not pin the file: no inode or change time);
+- apart from those, what the guard lets through: vendor updates it accepts
+  (ADR 0014) and relinks (ADR 0007).
+
+The report says what changed and when, never who changed it. A change time
+after the run's end means another process wrote the path later, which can be
+your `brew upgrade`, a self-updater, or something the run left behind. The
+report cannot tell those apart, and neither can a signature.
+
+**Keep the evidence before you decide.** `ack-tools` replaces a fork's
+record with a new baseline and removes any other, so save both first:
+
+```sh
+kiln box tools-report --all --json > toolguard-report.json
+cp -p <each record the report names> <somewhere the box user cannot write>
+```
+
+**Then decide, path by path:**
+
+- **You can account for every refused path yourself** (you ran the upgrade
+  or the install that wrote it, at that time): acknowledge with
+  `kiln box ack-tools --box NAME`, or `--all` after an upgrade every box
+  sees. It names every path it accepts.
+- **You cannot account for one:** do not acknowledge. Treat the box as
+  compromised. Stop it, and rotate the credentials it holds (its GitHub
+  token or App key, registry credentials, its signing identity). Recover
+  through a clean signing runner: build and sign what has to ship on a
+  runner that never ran this box's untrusted gates, such as another
+  machine, or a fresh box user whose `PATH` has no user-writable
+  directories. Keep the saved records and report with the incident. They
+  are the guard's only evidence; kiln keeps no copy of a binary.
+
+A box whose `PATH` has no directory its user can write (as
+`kiln box install --user` captures it, ADR 0017) is never refused this way.
+
 ## Provenance not published
 
 **`Kiln / Prove` fails with "gate passed, provenance not published"** — the

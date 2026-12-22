@@ -41,12 +41,12 @@ func watchAndFinish(t *testing.T, g *Guard, during func()) []string {
 
 func watchRun(t *testing.T, g *Guard, repo string, untrustedHead bool, during func()) []string {
 	t.Helper()
-	w, err := g.Watch(t.Context(), repo, untrustedHead)
+	w, err := g.Watch(t.Context(), repo, "", untrustedHead)
 	if err != nil {
 		t.Fatalf("Watch: %v", err)
 	}
 	during()
-	changed, err := w.Finish(t.Context())
+	changed, err := w.Finish(t.Context(), ports.OutcomeSucceeded)
 	if err != nil {
 		t.Fatalf("Finish: %v", err)
 	}
@@ -160,7 +160,7 @@ func TestAPlantedOrChangedBinaryRefusesTrustedRuns(t *testing.T) {
 			// The record outlives the run: the refusal holds until the
 			// operator deletes it, and so does a new untrusted run's.
 			refuses(t, g, planted)
-			if _, err := g.Watch(t.Context(), t.TempDir(), true); !errors.Is(err, ports.ErrToolTampered) {
+			if _, err := g.Watch(t.Context(), t.TempDir(), "", true); !errors.Is(err, ports.ErrToolTampered) {
 				t.Errorf("Watch on a pending change = %v, want ErrToolTampered", err)
 			}
 		})

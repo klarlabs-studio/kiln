@@ -74,6 +74,10 @@ type (
 		Box   string `json:"box,omitempty" jsonschema:"description=The box, by name, or auto for the box watching this repository; omit for this repository's own box log"`
 		Lines int    `json:"lines,omitempty" jsonschema:"description=How many of the last lines (default 200, at most 2000)"`
 	}
+	// ToolsReportInput is kiln_tools_report.
+	ToolsReportInput struct {
+		Box string `json:"box,omitempty" jsonschema:"description=The box, by name, or auto for the box watching this repository; omit for every box's records"`
+	}
 	// VerifyInput is kiln_verify.
 	VerifyInput struct {
 		Reference   string `json:"reference" jsonschema:"required,description=Image reference to verify, e.g. ghcr.io/acme/app@sha256:..."`
@@ -124,6 +128,13 @@ func runsArgs(in RunsInput) []string {
 func boxLogArgs(in BoxLogInput) []string {
 	args := []string{"box", "log", "--lines=" + strconv.Itoa(bounded(in.Lines, 200, 2000))}
 	return flag(args, "box", in.Box)
+}
+
+func toolsReportArgs(in ToolsReportInput) []string {
+	if in.Box == "" {
+		return []string{"box", "tools-report", "--json", "--all"}
+	}
+	return flag([]string{"box", "tools-report", "--json"}, "box", in.Box)
 }
 
 func verifyArgs(in VerifyInput) []string {

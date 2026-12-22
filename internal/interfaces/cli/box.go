@@ -40,9 +40,9 @@ func runBox(ctx context.Context, args []string, io IO) error {
 	// was silently ignored, defaults applied, and nothing said so.
 	keepSSH := fs.Bool("keep-ssh", false,
 		"install: leave a github.com SSH remote on SSH (its key must need no passphrase or agent)")
-	asJSON := fs.Bool("json", false, "list: emit the boxes as JSON")
-	box := fs.String("box", "", "log, ack-tools: the box, by name, or auto for the box watching --dir")
-	all := fs.Bool("all", false, "ack-tools: acknowledge for every box")
+	asJSON := fs.Bool("json", false, "list, tools-report: emit JSON")
+	box := fs.String("box", "", "log, ack-tools, tools-report: the box, by name, or auto for the box watching --dir")
+	all := fs.Bool("all", false, "ack-tools, tools-report: every box's records")
 	lines := fs.Int("lines", 200, "log: how many of the last lines to print")
 	runAs := fs.String("user", "",
 		"install: run the box as this dedicated user (ADR 0015), or auto for the box's own, "+
@@ -88,6 +88,8 @@ func runBox(ctx context.Context, args []string, io IO) error {
 		return tailBoxLog(io, repo, *lines)
 	case "ack-tools":
 		return ackTools(ctx, io, repo, *box, *all)
+	case "tools-report":
+		return toolsReport(ctx, io, repo, *box, *all, *asJSON)
 	}
 
 	agent, err := newAgent(repo, *every, *branchesOnly)
@@ -132,12 +134,12 @@ func runBox(ctx context.Context, args []string, io IO) error {
 	case "uninstall":
 		return agent.uninstall(ctx, io)
 	default:
-		return failWith(ExitUsage, "usage: kiln box install|status|uninstall [--every 5m] [--keep-ssh] [--kubeconfig file] [--trust-vendor-team TEAMID] [--user name [--script file]] | list [--json] | log [--box name|auto] [--lines N] | ack-tools [--box name|auto | --all]")
+		return failWith(ExitUsage, "usage: kiln box install|status|uninstall [--every 5m] [--keep-ssh] [--kubeconfig file] [--trust-vendor-team TEAMID] [--user name [--script file]] | list [--json] | log [--box name|auto] [--lines N] | ack-tools [--box name|auto | --all] | tools-report [--box name|auto | --all] [--json]")
 	}
 }
 
 // boxActions are the verbs of `kiln box`, for the MCP parity test.
-var boxActions = []string{"install", "status", "uninstall", "list", "log", "ack-tools"}
+var boxActions = []string{"install", "status", "uninstall", "list", "log", "ack-tools", "tools-report"}
 
 // splitAction separates the verb from the flags, wherever the verb appears.
 func splitAction(args []string) (string, []string) {
