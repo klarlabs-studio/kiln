@@ -327,6 +327,14 @@ All notable changes to kiln are documented here. The format follows
 
 ### Security
 
+- **Accepted residual: repository names are visible between boxes (#288).**
+  A box on the same machine (a `_kiln` member) can learn which repositories
+  the other boxes build: it can confirm a guessed name through the salted
+  queue, read repository URLs in other boxes' `git` process arguments, and
+  see the commit ids places wait for. That exposes names, never contents or
+  credentials. The owner accepted it (2026-12-22), and the threat model's
+  B2-D2 row now records it.
+
 - **The prove and publish checks no longer quote what a command printed
   (#307).** The gate-failed, oversubscribed, could-not-run and
   provenance-unpublished branches of `Kiln / Prove`, and a failed
