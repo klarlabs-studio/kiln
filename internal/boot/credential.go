@@ -22,6 +22,11 @@ const credentialAdvice = "set it without a user name or password (an https URL a
 // takes the URL, and its https helper gets it again, as command-line
 // arguments, which every user on the machine can read. The refusal names
 // where the URL is set and never prints it.
+//
+// The pinned URL itself needs no insteadOf check: remoteref asks it with no
+// system, global or clone configuration (askEnv: GIT_CONFIG_NOSYSTEM,
+// GIT_CONFIG_GLOBAL=/dev/null, and no repository), so no rewrite rule can
+// add a credential to it (#324 review).
 func refuseRemoteCredentials(ctx context.Context, runner execx.Runner, dir, name string, env envconfig.Env, fleet bool) error {
 	if name == "" {
 		name = "origin"

@@ -3,6 +3,8 @@ package daemon
 import (
 	"os"
 	"testing"
+
+	"go.klarlabs.de/kiln/internal/testpath"
 )
 
 // TestMain keeps every server these tests boot off the machine's real build
@@ -18,6 +20,16 @@ func TestMain(m *testing.M) {
 		if err := os.Setenv(k, v); err != nil {
 			panic(err)
 		}
+	}
+	// Nor the PATH of the user running the suite (#325): the tool guard
+	// refuses a run when a tool on it changed, and that user's tools may
+	// update while the suite runs.
+	path, err := testpath.Fixed(dir, testpath.Tools{Required: []string{"git"}})
+	if err != nil {
+		panic(err)
+	}
+	if err := os.Setenv("PATH", path); err != nil {
+		panic(err)
 	}
 	code := m.Run()
 	_ = os.RemoveAll(dir)
