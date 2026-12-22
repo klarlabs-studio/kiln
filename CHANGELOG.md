@@ -8,6 +8,19 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **The tree key reads the forge's push history past its first page, and
+  says when it measures from history instead (#282).** kiln read only the
+  first 100 entries of GitHub's repository activity for the push that
+  brought a commit to its ref. A push older than that fell back to a base
+  from history, as near as the commit's first parent, without a word. kiln
+  now follows the activity's next pages, up to 10 (the ref's latest 1000
+  changes), and only to pages on the API it was configured with, since each
+  request carries its token. Past the cap it stops and measures from
+  history, as when the forge cannot be asked. Every such fallback (no forge,
+  no ref, the forge erring, no such push, past the cap) is now logged at
+  Info with why; before, an error was logged at Debug and the rest not at
+  all.
+
 - **The keychain timeout tests no longer depend on how fast the machine is
   (#309, #296).** Two tests failed the pre-push gate under load with nothing
   wrong in the code. One timed a hung keychain read against its 5 s deadline
