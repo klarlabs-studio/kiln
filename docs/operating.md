@@ -1460,7 +1460,16 @@ or `--all` for every box; `--json` for the same as data; the MCP tool
   - **never observed to the run's end**: kiln was stopped (killed, crashed,
     restarted) before it compared, or the run is still going;
   - **a legacy record**: taken before records named their run (#179), so
-    which run took it and how it ended are unknown. It still refuses.
+    which run took it and how it ended are unknown. It still refuses. One
+    that has a finish was observed to its end, and the report says its run
+    is not recorded;
+  - **a baseline the operator accepted**: `kiln box ack-tools` re-took a
+    fork's record. No run was observed there; the report says when it was
+    accepted and which run's record it replaced, and a later change is
+    "after the baseline was accepted";
+  - **looks like a baseline the operator accepted**: a record from an
+    acknowledgement made before acknowledgements were recorded (no run,
+    and a finish equal to its start). The record does not say so itself.
 - each path it refuses: whether it is new, when the kernel last saw it
   change (during the run, after its end, or unknown when no end was
   observed), the file it ran when recorded and the file it runs now, and
