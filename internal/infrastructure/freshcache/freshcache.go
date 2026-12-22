@@ -111,18 +111,8 @@ func (s *Set) Close() error { return RemoveTree(s.Root) }
 // itself, and what it points to is never made writable, entered or removed.
 // A path that is itself a link is removed as the link.
 func RemoveTree(path string) error {
-	fi, err := os.Lstat(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if !fi.IsDir() {
-		return os.Remove(path)
-	}
-	// WalkDir does not follow links: a link to a directory is an entry, not
-	// a directory to enter.
+	// WalkDir does not follow links, the root included: a link to a
+	// directory is an entry, not a directory to enter.
 	_ = filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
 		if err == nil && d.IsDir() {
 			_ = writableDir(p)
