@@ -34,8 +34,12 @@ The run ledger can't carry that word. It lives in the clone (#279), which every 
    - It was requested within the last 7 days, and not in the future.
 
    Anything else is skipped and logged, never acted on.
-4. **What a request does:** it retries a failure, and nothing else (#322 review). For the box's next tick, a discovered job whose commit is the request's, and whose latest run on that ref failed, runs now instead of waiting (a commit in backoff, settled, stopped, exhausted, or waiting to republish).
-   - **A commit whose latest run on that ref succeeded is not run again:** nothing is published twice (no second image digest under a version tag, no second signature or provenance, no move of `:latest`). The request is used up, and the box logs once "already succeeded on this ref; nothing to retry". A commit that never ran is treated the same way: it runs as usual, and the request is used up.
+4. **What a request does:** it retries a failure, and nothing else (#322 review). A request names a commit, and one commit can be several of the tick's jobs, one per ref: a release tag usually sits on the tracked branch's head. Before any job runs, the box looks at every job of the tick with the request's commit:
+   - **The request goes to a job whose latest run on its own ref failed** (in backoff, settled, stopped, exhausted, waiting to republish, or due its retry now). That job runs now instead of waiting.
+   - **If several did, the first in the tick's job order takes it:** the tracked branch, then tags, then pull requests. The others keep waiting for their own scheduled retry. To retry a second failed ref of the same commit now, write a second request: several requests for one commit go to its failed jobs one each, oldest request first, in the same tick. No `--ref` is needed for that, so a request carries none.
+   - **A ref whose latest run succeeded is not run again, and doesn't use the request up:** nothing is published twice (no second image digest under a version tag, no second signature or provenance, no move of `:latest`). A succeeded main beside a failed tag leaves the request to the tag.
+   - **Only when no job with the commit failed** is the request used up, and the box logs once "the commit has no failed run to retry on any ref this box builds it as". A commit that never ran is treated the same way: it runs as usual.
+   - **A claimed request is used up when its run starts.** If the run is deferred (no build slot, machine load, docker), the request stays for the next tick, where it is decided again the same way.
    - **So a request only moves forward a retry the box would make anyway.** If the failed run had published some artifacts before failing, the requested run does what the scheduled retry does: it publishes every artifact again from the first (`publishAll`).
    - **It overrides only when.** The job still goes through everything:
      - the queue and the machine's load;

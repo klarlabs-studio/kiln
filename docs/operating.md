@@ -140,10 +140,18 @@ kiln retry --box NAME --sha <full commit id> --reason "the disk was full"
 ```
 
 - **What it asks.** One commit of the box's repository, by its full id, run
-  once, **if its latest run on that ref failed**. It retries a failure and
-  nothing else: a commit that succeeded is not run again, so nothing is
-  published twice, and the request is used up ("already succeeded on this
-  ref; nothing to retry" in the box log). If the failed run had published
+  once **on a ref where its latest run failed**. It retries a failure and
+  nothing else. The box builds one commit as several jobs when it sits on
+  several refs, such as a release tag on main's head. The request goes to the
+  job whose latest run on its own ref failed: if main succeeded and the tag
+  failed at publish, only the tag runs, and main publishes nothing more. If
+  more than one ref failed, the first in the box's job order takes it (the
+  tracked branch, then tags, then pull requests); to retry another failed ref
+  of the same commit now, run `kiln retry` again for the same commit: each
+  request takes one failed ref. If no ref of the commit failed, nothing runs,
+  nothing is published twice, and the request is used up ("the commit has no
+  failed run to retry on any ref this box builds it as" in the box log). A
+  run deferred for want of a slot keeps its request for the next tick. If the failed run had published
   some artifacts before failing, the requested run publishes them all again
   from the first, as the scheduled retry would. The run is recorded with the trigger `requested`, the request's id,
   your reason, its time and the uid that owns the request file.
