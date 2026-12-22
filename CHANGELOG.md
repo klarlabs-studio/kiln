@@ -138,13 +138,17 @@ All notable changes to kiln are documented here. The format follows
 - **The pre-push gate checks the coverage floors CI enforces (#316).** A
   push the gate passed could still fail CI on coverage (#313: `mcpsrv` at
   74.2% against its 75% floor), because only CI measured the floors. A new
-  `coverfloor` step takes the floored packages a push touches from warden's
+  `coverfloor` step takes the floored packages a push changes from warden's
   change set, runs the tests of every package that imports one with
-  `-coverpkg` set to those floors, and compares each with `.coverctl.yaml`.
-  It measures as CI does: on the same profile its figures equal coverctl's
-  for every domain. A push that touches no floored package exits at once; a
-  change to `.coverctl.yaml`, `go.mod` or `go.sum` checks every floor. It
-  is in the repository, so a box's gate needs no new tool on PATH.
+  `-coverpkg` set to those floors, and compares each with `.coverctl.yaml`,
+  measuring as CI does. When those tests fail it shows their output. Two
+  cases still fail only in CI: a change outside a floored package that
+  lowers it, and a figure that differs on Linux because of build-tagged
+  files. A push that touches no floored package exits at once, and an empty
+  change set (a box gating main) measures nothing; a change to
+  `.coverctl.yaml`, `go.mod` or `go.sum` checks every floor. It needs no new
+  tool on PATH. It is commit-scoped for warden, so kiln's own proofs are no
+  longer reusable by tree (`KILN_PROOF_KEY=tree`, which no box sets).
 
 - **Why each run ran, and the status post's time (#192).** Every run now
   records its trigger apart from its outcome: the first attempt, a retry

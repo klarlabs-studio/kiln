@@ -32,11 +32,15 @@ those a box is missing.
 `make release-check` runs the lot. CI runs the same gate.
 
 The pre-push gate (`.warden.yaml`) runs vet, the tests with `-race`, lint
-and `coverfloor`. `coverfloor` measures the floored packages a push touches
+and `coverfloor`. `coverfloor` measures the floored packages a push changes
 as CI does (with `-coverpkg`, over the tests of every package that imports
-one), so a push the gate passes does not fail CI on coverage (#316). A push
+one), so a push that lowers the floor of a package it changes fails at the
+gate, not in CI (#316). Two cases still fail only in CI: a change outside a
+floored package that lowers it (deleting the test elsewhere that covers it),
+and a figure that differs on Linux because of build-tagged files. A push
 that touches no floored package costs a few seconds; one that touches a
-floored package reruns the tests that reach it, alongside the test step.
+floored package reruns the tests that reach it (4 to 6 minutes here),
+alongside the test step. When its tests fail, it shows their output.
 
 ## What tests are for here
 

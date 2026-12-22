@@ -1,22 +1,33 @@
 // Command coverfloor checks, at the pre-push gate, the coverage floors CI
-// enforces (.coverctl.yaml, #316), for only the floored packages a push
-// touches.
+// enforces (.coverctl.yaml, #316), for the floored packages a push touches.
 //
 // CI measures each floor with -coverpkg over every package's tests, so a
 // package's figure counts what any test reaches. coverfloor measures the
-// same thing for the floors a push touches: it runs the tests of every
-// package that imports one (directly or from its tests) with -coverpkg set
-// to those floors, merges the blocks the way a -coverpkg profile needs, and
-// compares each with its minimum. A test that cannot reach a package cannot
-// cover it, so the figure is CI's, not a lower bound.
+// floors a push touches the same way: it runs the tests of every package
+// that imports one (directly or from its tests) with -coverpkg set to those
+// floors, merges the blocks the way a -coverpkg profile needs, and compares
+// each with its minimum. On the same tree and the same OS that is CI's
+// figure for those floors.
+//
+// It narrows the gap between the gate and CI; it does not close it:
+//   - a floor is measured only when the push changes a Go file in it (or
+//     .coverctl.yaml, go.mod, go.sum). A change elsewhere that lowers it,
+//     such as deleting the CLI test that is what covers mcpsrv, is not
+//     measured here; CI catches it.
+//   - CI measures on Linux. Build-tagged files (_linux.go, _darwin.go) make
+//     a floor's figure on macOS differ from CI's, either way.
 //
 // The changed paths come from warden (WARDEN_CHANGED_FILES, one per line);
-// without them it refuses, rather than pass a push nothing was measured for.
-// A push that touches no floored package exits at once, running nothing. A
-// change to .coverctl.yaml, go.mod or go.sum measures every floor.
+// without the variable it refuses, rather than pass a push nothing was
+// measured for. An empty change set (the gate of a commit already on its
+// branch, such as a box gating main) measures nothing, says so, and passes:
+// CI still enforces the floors. A push that touches no floored package exits
+// at once.
 //
 // It is in this repository, not coverctl, so a box's gate needs no new tool
-// on PATH (the tool guard watches every binary a gate runs).
+// on PATH (the tool guard watches every binary a gate runs). It reads
+// WARDEN_CHANGED_FILES, so it is commit-scoped for warden (ADR 0010 §5: and
+// `go run` is opaque); it must never be declared tree_safe.
 package main
 
 import (
@@ -68,6 +79,11 @@ func run(out, errOut io.Writer) int {
 	if !set {
 		return say(errOut, 2, "WARDEN_CHANGED_FILES is not set: run it from the warden gate")
 	}
+	if strings.TrimSpace(changed) == "" {
+		// The gate of a commit already on its branch: warden measures from
+		// the merge base with it, which is the commit itself.
+		return say(out, 0, "the change set is empty: nothing measured (CI enforces the floors)")
+	}
 	check := touched(floors, strings.Split(changed, "\n"))
 	if len(check) == 0 {
 		return say(out, 0, "the push touches no floored package")
@@ -98,9 +114,13 @@ func run(out, errOut io.Writer) int {
 	args := append([]string{"test", "-count=1", "-coverpkg=" + strings.Join(coverpkg, ","),
 		"-coverprofile=" + profile.Name()}, pkgs...)
 	cmd := exec.Command("go", args...)
-	cmd.Stdout, cmd.Stderr = io.Discard, errOut
+	var testOut bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &testOut, &testOut
 	if err := cmd.Run(); err != nil {
-		return say(errOut, 1, "the tests that measure %s failed (%v); the test step says why", names(check), err)
+		// The test step is a separate run: a test that fails here and
+		// passes there must still say why, so the output is shown.
+		_, _ = errOut.Write(tail(testOut.Bytes(), maxTestOutput))
+		return say(errOut, 1, "the tests that measure %s failed (%v); their output is above", names(check), err)
 	}
 	raw, err := os.ReadFile(profile.Name())
 	if err != nil {
@@ -118,6 +138,22 @@ func run(out, errOut io.Writer) int {
 		return say(errOut, 1, "below the floor CI enforces (.coverctl.yaml); add tests, don't lower the floor")
 	}
 	return 0
+}
+
+// maxTestOutput bounds the test output a failed measurement shows: without
+// -v, go test prints only the failing tests and a line per package.
+const maxTestOutput = 64 << 10
+
+// tail is the last max bytes of b, from a line start, marked as cut.
+func tail(b []byte, max int) []byte {
+	if len(b) <= max {
+		return b
+	}
+	b = b[len(b)-max:]
+	if i := bytes.IndexByte(b, '\n'); i >= 0 {
+		b = b[i+1:]
+	}
+	return append([]byte("[earlier output cut]\n"), b...)
 }
 
 // say writes one "coverfloor: " line to w and returns code, the exit status

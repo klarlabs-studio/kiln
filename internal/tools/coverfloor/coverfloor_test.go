@@ -174,3 +174,85 @@ func TestRunWithoutTheFloorsFails(t *testing.T) {
 		t.Errorf("exit %d, err %q", code, errOut.String())
 	}
 }
+
+// module writes a throwaway Go module with a floor on package a, whose test
+// passes or fails, and makes it the working directory.
+func module(t *testing.T, testBody string) {
+	t.Helper()
+	dir := t.TempDir()
+	files := map[string]string{
+		"go.mod":         "module example.test/m\n\ngo 1.26\n",
+		".coverctl.yaml": "version: 1\npolicy:\n  domains:\n    - name: a\n      match: [\"./a\", \"./a/...\"]\n      min: 50\n",
+		"a/a.go":         "package a\n\nfunc Double(n int) int { return 2 * n }\n",
+		"a/a_test.go":    "package a\n\nimport \"testing\"\n\nfunc TestDouble(t *testing.T) {\n" + testBody + "}\n",
+	}
+	for name, body := range files {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(dir)
+	t.Setenv("GOFLAGS", "-mod=mod")
+}
+
+// A measurement whose tests fail says why itself: the test step is a
+// separate run, and a test that fails here (under load, say) and passes
+// there would otherwise leave nothing to read (#318 review).
+func TestAFailedMeasurementShowsTheTestOutput(t *testing.T) {
+	module(t, "\tif Double(2) != 5 {\n\t\tt.Errorf(\"the measured test failed: Double(2) = %d\", Double(2))\n\t}\n")
+	t.Setenv("WARDEN_CHANGED_FILES", "a/a.go")
+	var out, errOut strings.Builder
+	code := run(&out, &errOut)
+	if code != 1 {
+		t.Fatalf("exit %d, want 1\n%s", code, errOut.String())
+	}
+	for _, want := range []string{
+		"--- FAIL: TestDouble",
+		"the measured test failed: Double(2) = 4",
+		"coverfloor: the tests that measure a failed",
+	} {
+		if !strings.Contains(errOut.String(), want) {
+			t.Errorf("the failure does not show %q:\n%s", want, errOut.String())
+		}
+	}
+}
+
+// End to end on a module of its own: the floor touched is measured and
+// holds.
+func TestAMeasuredFloorHolds(t *testing.T) {
+	module(t, "\tif Double(2) != 4 {\n\t\tt.Error(\"wrong\")\n\t}\n")
+	t.Setenv("WARDEN_CHANGED_FILES", "a/a.go")
+	var out, errOut strings.Builder
+	if code := run(&out, &errOut); code != 0 || out.String() != "a  100.0% ≥ 50% ok\n" {
+		t.Errorf("exit %d, out %q, err %q", code, out.String(), errOut.String())
+	}
+}
+
+// The gate of a commit already on its branch (a box gating main) can hand
+// the step an empty change set: it measures nothing, says so, and passes;
+// CI still enforces the floors.
+func TestAnEmptyChangeSetMeasuresNothingAndSaysSo(t *testing.T) {
+	t.Chdir(filepath.Join("..", "..", ".."))
+	t.Setenv("WARDEN_CHANGED_FILES", "")
+	var out, errOut strings.Builder
+	if code := run(&out, &errOut); code != 0 ||
+		out.String() != "coverfloor: the change set is empty: nothing measured (CI enforces the floors)\n" {
+		t.Errorf("exit %d, out %q, err %q", code, out.String(), errOut.String())
+	}
+}
+
+// A long failure keeps its end, where go test's verdict is, cut at a line
+// start and marked.
+func TestTailKeepsTheEndOfALongOutput(t *testing.T) {
+	if got := string(tail([]byte("short\n"), 64)); got != "short\n" {
+		t.Errorf("short output = %q", got)
+	}
+	got := string(tail([]byte("first line\nsecond line\nFAIL\tpkg\n"), 15))
+	if got != "[earlier output cut]\nFAIL\tpkg\n" {
+		t.Errorf("tail = %q", got)
+	}
+}
