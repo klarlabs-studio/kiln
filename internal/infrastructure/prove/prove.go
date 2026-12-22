@@ -161,7 +161,7 @@ func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, dir string
 	gateOut, gateTail := teeTail(req.Output)
 	gateStarted := time.Now()
 	gateStdout, gateStderr := &symptoms{}, &symptoms{}
-	_, err := w.Runner.Run(ctx, execx.Cmd{
+	gateRes, err := w.Runner.Run(ctx, execx.Cmd{
 		Name: w.WardenBin,
 		// --attest-only is not optional, and it is not a tuning knob.
 		//
@@ -188,6 +188,11 @@ func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, dir string
 	// Whatever the verdict: a failing gate's timings are the useful ones,
 	// and reading them never changes the result.
 	w.recordTimings(timingsPath, time.Since(gateStarted), req, phases, err)
+	if phases != nil {
+		// The kernel's figure, whatever the verdict: a gate that fails or is
+		// killed for its memory is the one worth knowing about (#192).
+		phases.PeakRSS, phases.PeakRSSUntrusted = gateRes.PeakRSS, !req.Policy.Secrets && gateRes.PeakRSS > 0
+	}
 	if err != nil {
 		if _, killed := execx.KilledBy(err); killed {
 			return fmt.Errorf("%w: %s", ports.ErrGateKilled, killedSummary(err))
