@@ -1465,7 +1465,8 @@ or `--all` for every box; `--json` for the same as data; the MCP tool
     is not recorded;
   - **a baseline the operator accepted**: `kiln box ack-tools` re-took a
     fork's record. No run was observed there; the report says when it was
-    accepted and which run's record it replaced, and a later change is
+    accepted and which run's record it replaced (through an earlier
+    accepted baseline, if it replaced one), and a later change is
     "after the baseline was accepted";
   - **looks like a baseline the operator accepted**: a record from an
     acknowledgement made before acknowledgements were recorded (no run,
@@ -1474,7 +1475,8 @@ or `--all` for every box; `--json` for the same as data; the MCP tool
   change (during the run, after its end, or unknown when no end was
   observed), the file it ran when recorded and the file it runs now, and
   whether the recorded file is still there **as recorded** (the same
-  device, inode, size, mtime and ctime), **not as recorded**, or **gone**;
+  device, inode, size, mtime and ctime), **not as recorded**, **gone**, or
+  **unknown** (the record does not pin the file: no inode or change time);
 - apart from those, what the guard lets through: vendor updates it accepts
   (ADR 0014) and relinks (ADR 0007).
 
