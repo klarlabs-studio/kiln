@@ -101,3 +101,28 @@ func TestAPassedGateBeforeAFailedPublishRecordsAPassedGate(t *testing.T) {
 		t.Errorf("a passed gate before a failed publish counted as a failed gate: %+v", s)
 	}
 }
+
+// The gate's peak memory reaches the run, a failing gate's too, and a run
+// without secrets keeps its mark (#192).
+func TestTheGatesPeakMemoryReachesTheRun(t *testing.T) {
+	for name, c := range map[string]struct {
+		err       error
+		untrusted bool
+	}{
+		"passed":    {},
+		"failed":    {err: ports.ErrGateFailed},
+		"untrusted": {untrusted: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			h.engine.Prover = ports.ProveFunc(func(_ context.Context, req ports.ProveRequest) error {
+				*req.Phases = ports.ProvePhases{Warden: time.Second, PeakRSS: 3 << 30, PeakRSSUntrusted: c.untrusted}
+				return c.err
+			})
+			r, _ := h.engine.Execute(t.Context(), req(t, isolation.EventPush, false, "refs/heads/main"))
+			if r.Timing == nil || r.Timing.PeakRSS != 3<<30 || r.Timing.PeakRSSUntrusted != c.untrusted {
+				t.Errorf("timing %+v, want the peak 3 GiB, untrusted %v", r.Timing, c.untrusted)
+			}
+		})
+	}
+}

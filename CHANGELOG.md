@@ -143,6 +143,13 @@ All notable changes to kiln are documented here. The format follows
 
 ### Added
 
+- **The gate's peak memory (#192).** Each run records the peak resident memory
+  of the gate's largest process: warden or a process it waited for, from the
+  kernel's accounting. `kiln status` shows it for a run, and
+  `kiln status --stats` gives p50, p90 and max, with untrusted runs apart and
+  runs without a figure counted. It isn't the tree's sum and leaves out
+  containers, and the output says so.
+
 - **`KILN_RETIRED_KEYS` on the commit key too (#330).** The commit key's
   provenance skip and the source summary (`warden attest`) now pass each
   retired key as `--retired-key`, when the box's warden takes it there

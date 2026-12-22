@@ -67,6 +67,11 @@ type ProvePhases struct {
 	// StepsGate is the gate's verdict as warden's exit gave it: passed,
 	// failed or inconclusive (run.Timing.StepsGate).
 	StepsGate string
+	// PeakRSS is warden's peak resident memory in bytes, the largest of it
+	// and the descendants it waited for (execx.Result.PeakRSS, #192); zero
+	// when unknown. PeakRSSUntrusted: a run without secrets reported it.
+	PeakRSS          int64
+	PeakRSSUntrusted bool
 }
 
 // Prover gates a commit.

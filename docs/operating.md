@@ -1306,6 +1306,25 @@ environment or credentials is read.
 A run still in `proving` hours later shows as `proving (abandoned)`. `kiln run`
 is a one-shot process, so a non-terminal phase means the process died.
 
+**Peak memory.** Each gate records the peak resident memory of its largest
+process (#192). `kiln status` shows it for a run, and `--stats` gives p50, p90
+and max over the window. Know what the figure is before you read it:
+- **It's the kernel's own figure**, from waiting for warden: the largest of
+  warden and every process it waited for, at that process's peak. It's taken
+  whatever the verdict, so a failing gate, or one killed for its memory
+  (#332), keeps it.
+- **It's not the sum of the tree.** Two 2 GiB test processes running side by
+  side show as 2 GiB, not 4.
+- **Containers aren't in it.** The Docker daemon runs them, not the gate, so
+  a container build's memory doesn't show here.
+- **Neither is prove.setup's**, nor any task's.
+- **Untrusted runs (a fork's) are on a line of their own**, because a fork's
+  gate chooses how much memory it uses.
+- **Runs without a figure are counted**, not read as zero: runs from an older
+  kiln, or from a platform that reports none.
+- **It costs nothing extra:** it's one number from a call kiln already makes,
+  and one field in the ledger.
+
 ## Logs
 
 Bolt JSON on **stderr**, always. Stdout belongs to command output and, under

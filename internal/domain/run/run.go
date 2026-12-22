@@ -231,6 +231,14 @@ type Timing struct {
 	// is not it: a gate that passed before a failed build is a failed run
 	// and a passed gate (#331 review).
 	StepsGate string `json:"steps_gate,omitempty"`
+	// PeakRSS is the gate's peak resident memory in bytes (#192): the
+	// largest of warden and the processes it waited for, as the kernel
+	// accounted it, not the sum of the tree, and without containers a
+	// daemon ran. Zero when unknown, as for runs from before it was kept.
+	PeakRSS int64 `json:"peak_rss,omitempty"`
+	// PeakRSSUntrusted marks a figure from a run without secrets (a fork's):
+	// its gate chose how much memory to use, so the statistics keep it apart.
+	PeakRSSUntrusted bool `json:"peak_rss_untrusted,omitempty"`
 }
 
 // StepTiming is one gate step as warden timed it (#192).

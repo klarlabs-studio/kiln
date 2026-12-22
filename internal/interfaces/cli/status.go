@@ -175,6 +175,13 @@ func printStatus(io IO, r *run.Run) {
 	if r.Error != "" {
 		io.printf("error   %s\n", r.Error)
 	}
+	if r.Timing != nil && r.Timing.PeakRSS > 0 {
+		whose := "the gate's largest process"
+		if r.Timing.PeakRSSUntrusted {
+			whose += "; a run without secrets"
+		}
+		io.printf("memory  peak %s (%s)\n", sizeOf(r.Timing.PeakRSS), whose)
+	}
 	if r.Load != nil {
 		whose := "other work on the machine"
 		if r.Load.GateDriven {
