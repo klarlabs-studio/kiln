@@ -20,6 +20,10 @@ func TestToolsReportArgs(t *testing.T) {
 		"auto":      {ToolsReportInput{Box: "auto"}, []string{"box", "tools-report", "--json", "--box=auto"}},
 		"a flag as a name": {ToolsReportInput{Box: "--all"},
 			[]string{"box", "tools-report", "--json", "--box=--all"}},
+		"every box's archive": {ToolsReportInput{Acknowledged: true},
+			[]string{"box", "tools-report", "--json", "--acknowledged", "--all"}},
+		"one box's archive": {ToolsReportInput{Box: "app", Acknowledged: true},
+			[]string{"box", "tools-report", "--json", "--acknowledged", "--box=app"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got := toolsReportArgs(c.in); !slices.Equal(got, c.want) {
@@ -53,6 +57,8 @@ func TestToolsReportIsARegisteredReadOnlyTool(t *testing.T) {
 	}{
 		"every box": {map[string]any{}, []string{"box", "tools-report", "--json", "--all"}},
 		"one box":   {map[string]any{"box": "app"}, []string{"box", "tools-report", "--json", "--box=app"}},
+		"the archive": {map[string]any{"acknowledged": true},
+			[]string{"box", "tools-report", "--json", "--acknowledged", "--all"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := &fake{exec: CommandResult{Stdout: `[]`}}

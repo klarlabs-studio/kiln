@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"time"
 
 	"go.klarlabs.de/kiln/internal/infrastructure/toolguard"
@@ -15,10 +16,13 @@ import (
 // still there as it was. It says what changed and when, never who: a
 // timestamp or a signature does not name an actor. It acknowledges nothing;
 // `kiln box ack-tools` does, after a decision.
-func toolsReport(ctx context.Context, io IO, dir, box string, all, asJSON bool) error {
+func toolsReport(ctx context.Context, io IO, dir, box string, all, asJSON, acknowledged bool) error {
 	repo, guard, err := toolGuardFor(ctx, "tools-report", dir, box, all)
 	if err != nil {
 		return err
+	}
+	if acknowledged {
+		return listAcknowledged(io, guard, repo, asJSON)
 	}
 	reports, err := guard.Report(ctx, repo)
 	if err != nil {
@@ -91,4 +95,64 @@ func printToolReport(io IO, r toolguard.Report) {
 	for _, l := range r.Relinks {
 		io.printf("  lets through %s: a link re-created pointing at the same, unchanged file\n", l)
 	}
+}
+
+// listAcknowledged is `kiln box tools-report --acknowledged`: the records
+// acknowledgements replaced, as kept beside the records (#314), one box's
+// (repo) or every box's (empty). A file that cannot be read is listed with
+// its problem, for every box only: it names no box clone. It reads the
+// archive and nothing else, and writes nothing.
+func listAcknowledged(io IO, guard *toolguard.Guard, repo string, asJSON bool) error {
+	list, err := guard.Acknowledged()
+	if err != nil {
+		return wrapExit(ExitError, err)
+	}
+	if repo != "" {
+		abs, err := filepath.Abs(repo)
+		if err != nil {
+			return wrapExit(ExitError, err)
+		}
+		var mine []toolguard.Archived
+		for _, a := range list {
+			if a.Problem == "" && a.Repo == abs {
+				mine = append(mine, a)
+			}
+		}
+		list = mine
+	}
+	if asJSON {
+		if list == nil {
+			list = []toolguard.Archived{}
+		}
+		raw, err := json.MarshalIndent(list, "", "  ")
+		if err != nil {
+			return wrapExit(ExitError, err)
+		}
+		io.printf("%s\n", raw)
+		return nil
+	}
+	if len(list) == 0 {
+		if repo != "" {
+			io.print("no acknowledgement has replaced a record of this box\n")
+		} else {
+			io.print("no acknowledgement has replaced a record\n")
+		}
+		return nil
+	}
+	for _, a := range list {
+		if a.Problem != "" {
+			io.printf("kept %s: %s\n", a.File, a.Problem)
+			continue
+		}
+		run, outcome := a.RunID, string(a.Outcome)
+		if run == "" {
+			run = "unknown"
+		}
+		if outcome == "" {
+			outcome = "not recorded"
+		}
+		io.printf("kept %s\n", a.File)
+		io.printf("  box clone %s: run %s, ended %s, replaced %s\n", a.Repo, run, outcome, a.Replaced.Format(time.RFC3339))
+	}
+	return nil
 }

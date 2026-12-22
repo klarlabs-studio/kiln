@@ -77,6 +77,9 @@ type (
 	// ToolsReportInput is kiln_tools_report.
 	ToolsReportInput struct {
 		Box string `json:"box,omitempty" jsonschema:"description=The box, by name, or auto for the box watching this repository; omit for every box's records"`
+		// Acknowledged lists the records acknowledgements replaced, as kept
+		// (#314), instead of the live records.
+		Acknowledged bool `json:"acknowledged,omitempty" jsonschema:"description=List the records acknowledgements replaced, as kept, instead of the live records"`
 	}
 	// VerifyInput is kiln_verify.
 	VerifyInput struct {
@@ -131,10 +134,14 @@ func boxLogArgs(in BoxLogInput) []string {
 }
 
 func toolsReportArgs(in ToolsReportInput) []string {
-	if in.Box == "" {
-		return []string{"box", "tools-report", "--json", "--all"}
+	args := []string{"box", "tools-report", "--json"}
+	if in.Acknowledged {
+		args = append(args, "--acknowledged")
 	}
-	return flag([]string{"box", "tools-report", "--json"}, "box", in.Box)
+	if in.Box == "" {
+		return append(args, "--all")
+	}
+	return flag(args, "box", in.Box)
 }
 
 func verifyArgs(in VerifyInput) []string {

@@ -150,6 +150,17 @@ All notable changes to kiln are documented here. The format follows
   tool on PATH. It is commit-scoped for warden, so kiln's own proofs are no
   longer reusable by tree (`KILN_PROOF_KEY=tree`, which no box sets).
 
+- **`kiln box ack-tools` keeps the record it replaces (#314).** Accepting a
+  change used to lose the record's evidence: the run that took it, how it
+  ended, and what it fingerprinted. Before it takes a fork's record again or
+  removes a run's, `ack-tools` now keeps the record byte for byte in
+  `acknowledged/` beside the records (mode 0600, the newest 20 per record),
+  under the record's lock. If it cannot keep it, it replaces nothing and the
+  refusal stands. `kiln box tools-report --acknowledged` (MCP
+  `kiln_tools_report` with `acknowledged`) lists them. Evidence only:
+  nothing that decides a refusal reads the archive, and what is trusted is
+  unchanged.
+
 - **Why each run ran, and the status post's time (#192).** Every run now
   records its trigger apart from its outcome: the first attempt, a retry
   after the commit's own failure, the box's or a publication's, a change of
