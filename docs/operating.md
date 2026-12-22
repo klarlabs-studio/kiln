@@ -1195,7 +1195,8 @@ twelve hours; Go only trims entries unused for five days, so nothing kept up.
 Kiln now gives its builds a cache of their own, one per box. The base is
 `<user cache>/kiln/go-build` (`~/Library/Caches/kiln/go-build` on a Mac,
 `~/.cache/kiln/go-build` on Linux). Each box's gate, tasks and goreleaser
-release run with `GOCACHE` pointed at `<base>/<key>`, where the key is a hash
+release (on Linux; on macOS a release has its own, see *A publish builds
+with its own caches*) run with `GOCACHE` pointed at `<base>/<key>`, where the key is a hash
 of the clone's path, so it stays the same across restarts. A run without
 secrets (a fork's gate, a same-repo pull request, a scrubbed task) gets the
 sibling `<key>-untrusted` instead.
@@ -1237,6 +1238,41 @@ its directory the trimmer touches only Go's two-hex-digit shard directories,
 never the README, `trim.txt` or the marker. The operator's own cache is never
 written by a box build and never read by the trimmer — the external script that
 used to trim it can go.
+
+
+### A publish builds with its own caches
+
+Every build a publish starts (`goreleaser release`, `docker build`,
+`docker buildx build`) gets caches of its own, made after the gate passed and
+removed when the publish ends, failed or cancelled:
+- **What's fresh:** Go's module cache, Cargo's home, npm's cache, and on
+  macOS Go's build cache. On Linux a release keeps the box's trusted Go build
+  cache.
+- **Checked on download:** each tool downloads what the build needs and checks
+  it against the commit's lockfile (`go.sum` and the checksum database,
+  `Cargo.lock`, `package-lock.json`'s `integrity`).
+- **No fallback:** a publish that can't make its caches fails before building;
+  it never falls back to the shared ones.
+- **Killed publishes:** a publish killed before it could clean up leaves a
+  `kiln-fresh-*` directory in the temporary directory. The worktree collector
+  removes it after a day.
+
+The cost is a cold download and, on macOS, a cold compile per release. Measured
+on one machine: a few seconds and a few hundred MB for the modules of a
+mid-sized Go or Rust project, and tens of seconds per Go target on two cores.
+
+**The tools' per-user configuration isn't read by these builds.** That covers
+Go's user env file (`go env -w`, under `GOENV`), Cargo's `config.toml` and
+`credentials.toml` in `CARGO_HOME`, and npm's user and global `npmrc`. A
+release that took a private registry, a proxy or a token from them now fails
+to fetch. Give them through the box's environment (its unit), which passes
+through:
+
+| Tool | Set it with |
+|---|---|
+| Go | `GOPRIVATE`, `GOPROXY`, `GONOSUMDB`, `GOAUTH` (and `GOFLAGS`, as before) |
+| Cargo | `CARGO_REGISTRIES_<NAME>_INDEX`, `CARGO_REGISTRIES_<NAME>_TOKEN`, `CARGO_REGISTRY_TOKEN`; or the repository's own `.cargo/config.toml`, which is the commit's |
+| npm | `npm_config_registry`, or the project's own `.npmrc` with `${VAR}` references (for example `//npm.example/:_authToken=${NPM_TOKEN}`), which npm expands from the environment |
 
 ## The ledger
 

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
+	"go.klarlabs.de/kiln/internal/infrastructure/freshcache"
 	"go.klarlabs.de/kiln/internal/infrastructure/lock"
 )
 
@@ -288,6 +289,17 @@ func Reap(ctx context.Context, r execx.Runner, repoDir string, olderThan time.Du
 	var firstErr error
 
 	for _, e := range entries {
+		if e.IsDir() && strings.HasPrefix(e.Name(), freshcache.Prefix) {
+			// A publish's own caches, left by a publish that was killed
+			// before it could remove them. No lock or git entry marks one
+			// as live, so age alone decides, as for a tree nobody owns.
+			if n, err := reapFresh(e, cutoff); err != nil && firstErr == nil {
+				firstErr = err
+			} else {
+				removed += n
+			}
+			continue
+		}
 		if !e.IsDir() || !strings.HasPrefix(e.Name(), TempPrefix) {
 			continue
 		}
@@ -366,4 +378,18 @@ func resolve(path string) string {
 		return resolved
 	}
 	return path
+}
+
+// reapFresh removes a publish's fresh caches older than cutoff, read-only
+// module directories included, never following a link out of them.
+func reapFresh(e os.DirEntry, cutoff time.Time) (int, error) {
+	info, err := e.Info()
+	if err != nil || info.ModTime().After(cutoff) {
+		return 0, nil //nolint:nilerr // gone or unreadable: not ours to judge this pass
+	}
+	path := filepath.Join(os.TempDir(), e.Name())
+	if err := freshcache.RemoveTree(path); err != nil {
+		return 0, fmt.Errorf("worktree: remove %s: %w", path, err)
+	}
+	return 1, nil
 }
