@@ -135,6 +135,15 @@ All notable changes to kiln are documented here. The format follows
 
 ### Added
 
+- **`KILN_RETIRED_KEYS` on the commit key too (#330).** The commit key's
+  provenance skip and the source summary (`warden attest`) now pass each
+  retired key as `--retired-key`, when the box's warden takes it there
+  (warden#510, the release after v0.49.0). kiln reads that from warden's help:
+  for verify, the flag's description saying it applies to the commit key too;
+  for attest, the flag itself. An older warden isn't given it, and the box says
+  so once per use. `kiln doctor` says where the retired keys are used, and
+  warns only when nothing takes them.
+
 - **Per-step gate timing: `kiln status --stats --steps` (#192).** With warden
   v0.49.0 or later, each run records warden's own timing of the gate's steps
   and batches (`warden run --timings-json`); kiln asks only a warden whose

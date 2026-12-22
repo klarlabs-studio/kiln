@@ -1098,14 +1098,16 @@ KILN_RETIRED_KEYS=SHA256:abc…@3f2c…(40 or 64 hex)
   dropped, because a dropped entry would look like reuse that silently
   stopped.
 - **Each entry reaches warden as `--retired-key`** on the tree and
-  equivalent verifies. warden then lends a proof the retired key signed only
-  from its `last_signed` or an ancestor of it.
-- **It needs warden v0.49.0 or later.** An older warden isn't given the flag:
-  the box logs once that it can't use the setting, and proves the work again
-  as before.
-- **Not yet for the commit key:** the provenance skip (`KILN_TRUSTED_KEYS`
-  with the commit's own note) and the source summary still refuse the retired
-  key's notes until warden#503 ships.
+  equivalent verifies, and on the commit key's provenance skip
+  (`KILN_TRUSTED_KEYS` with the commit's own note) and the source summary
+  (`warden attest`). warden then trusts a note, or lends a proof, the retired
+  key signed only on its `last_signed` or an ancestor of it.
+- **Tree and equivalent need warden v0.49.0 or later; the commit key and the
+  source summary need a warden with warden#510** (the release after v0.49.0).
+  kiln reads which uses the box's warden takes from its help. A warden without
+  one isn't given the flag there: the box logs once that it can't use the
+  setting for that use, and proves the work again as before. `kiln doctor`
+  says where the retired keys are used, and warns when nothing takes them.
 
 ## Disk
 
