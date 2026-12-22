@@ -332,7 +332,9 @@ All notable changes to kiln are documented here. The format follows
   the other boxes build: it can confirm a guessed name through the salted
   queue, read repository URLs in other boxes' `git` process arguments, and
   see the commit ids places wait for. That exposes names, never contents or
-  credentials. The owner accepted it (2026-12-22), and the threat model's
+  credentials: a remote URL that carries a credential, which would reach
+  git's argv, is refused at boot (#324). The owner accepted it
+  (2026-12-22), and the threat model's
   B2-D2 row now records it.
 
 - **The prove and publish checks no longer quote what a command printed
