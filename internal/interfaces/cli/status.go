@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"go.klarlabs.de/kiln/internal/application/engine"
@@ -126,8 +127,12 @@ func printList(io IO, ledger *store.File, limit int, asJSON bool) error {
 	}
 
 	for _, r := range runs {
-		io.printf("%-10s %-9s %-12s %-24s %s\n",
-			run.ShortSHA(r.SHA), r.Event, phaseLabel(r), truncateRef(r.Ref), r.StartedAt.Format(time.RFC3339))
+		phase := phaseLabel(r)
+		if r.Phase == run.PhaseFailed && r.Cause != "" {
+			phase += " (" + string(r.Cause) + ")"
+		}
+		io.printf("%-10s %-9s %-20s %-24s %s\n",
+			run.ShortSHA(r.SHA), r.Event, phase, truncateRef(r.Ref), r.StartedAt.Format(time.RFC3339))
 	}
 	return nil
 }
@@ -146,6 +151,9 @@ func printStatus(io IO, r *run.Run) {
 		io.print(" (fork)")
 	}
 	io.printf("\nphase   %s\n", phaseLabel(r))
+	if r.Phase == run.PhaseFailed {
+		io.printf("cause   %s\n", causeLabel(r))
+	}
 
 	switch {
 	case r.ProvenBy != "":
@@ -179,6 +187,48 @@ func printStatus(io IO, r *run.Run) {
 	io.printf("started %s\n", r.StartedAt.Format(time.RFC3339))
 	if !r.FinishedAt.IsZero() {
 		io.printf("took    %s\n", r.Duration().Round(time.Millisecond))
+	}
+}
+
+// causeLabel says whose failure r was, and so how the watch loop retries it
+// (#194). The times and limits are engine.Decide's own constants, so the
+// text cannot drift from the code.
+func causeLabel(r *run.Run) string {
+	backoff := "the box's backoff, " + span(engine.RetryBase) + " doubling to " + span(engine.RetryCap)
+	switch r.Cause {
+	case run.CauseCommit:
+		return "the commit's: the gate or a task rejected it; retried when the inputs (kiln, its tools, " +
+			"the pipeline) change, else after " + span(engine.SettledRetry)
+	case run.CauseEnvironment:
+		return fmt.Sprintf("the box's (the host, the machine's load, a missing tool): retried on %s; "+
+			"after %d in a row, every %s; after %d in a row whose load the gate drove itself, "+
+			"not retried until the inputs change or %s passes",
+			backoff, engine.EnvironmentRetryLimit, span(engine.SettledRetry),
+			engine.SelfOversubscribedLimit, span(engine.SettledRetry))
+	case run.CauseProvenance:
+		if r.RepublishRefused != "" {
+			return "publication only: the gate passed and its proof was not published; republishing it was " +
+				"refused, so the gate runs again on " + backoff
+		}
+		return "publication only: the gate passed and its proof was not published; republished without a " +
+			"gate when the box's note is a trusted proof under the same inputs, else the gate runs again on " +
+			backoff
+	case run.CauseSuperseded:
+		return "superseded: its pull request head moved on; nothing was learnt about the commit"
+	default:
+		return "not recorded (a run from before kiln recorded causes): retried on " + backoff
+	}
+}
+
+// span writes d as a whole number of hours or minutes when it is one.
+func span(d time.Duration) string {
+	switch {
+	case d%time.Hour == 0:
+		return strconv.Itoa(int(d/time.Hour)) + "h"
+	case d%time.Minute == 0:
+		return strconv.Itoa(int(d/time.Minute)) + "m"
+	default:
+		return d.String()
 	}
 }
 
