@@ -215,6 +215,37 @@ type Timing struct {
 	// Status is posting the prove check's result: the required status a
 	// result is measured to, apart from the note (#192).
 	Status string `json:"status,omitempty"`
+	// Steps and Batches are warden's own timing of the gate's steps and
+	// scheduled batches (warden.timings/v1, #192), as kiln accepted them:
+	// names that are plain words, durations within the Warden phase. Empty
+	// when warden recorded none or kiln dropped the document.
+	Steps   []StepTiming  `json:"steps,omitempty"`
+	Batches []BatchTiming `json:"batches,omitempty"`
+	// StepsUntrusted marks Steps reported by a run without secrets (a
+	// fork's): its gate could have written any figures, so the default step
+	// statistics leave it out (#192 review).
+	StepsUntrusted bool `json:"steps_untrusted,omitempty"`
+}
+
+// StepTiming is one gate step as warden timed it (#192).
+type StepTiming struct {
+	Step  string `json:"step"`
+	Batch int    `json:"batch"`
+	// Status is pass, fail, needs_approval, not_run or error.
+	Status string `json:"status"`
+	// Outcome is executed, cached, predicted or skipped; empty for a step
+	// that did not run.
+	Outcome string `json:"outcome,omitempty"`
+	// DurationMS is nil for a step that did not run; zero is a real
+	// measurement (a cache hit).
+	DurationMS *int64 `json:"duration_ms,omitempty"`
+}
+
+// BatchTiming is one scheduled batch's span, its setup included (#192).
+type BatchTiming struct {
+	Index      int   `json:"index"`
+	Parallel   bool  `json:"parallel,omitempty"`
+	DurationMS int64 `json:"duration_ms"`
 }
 
 // Trigger is why a run ran (#192).

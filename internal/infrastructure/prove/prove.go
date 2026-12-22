@@ -19,7 +19,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
@@ -41,6 +43,11 @@ type Warden struct {
 	GoCache string
 	// Filters are the filter drivers its checkout may run (#238).
 	Filters worktree.Filters
+
+	// timings says, once per process, whether this warden writes step
+	// timings (warden run --timings-json, #192).
+	timingsOnce sync.Once
+	timings     bool
 }
 
 // NewWarden builds a prover.
@@ -101,7 +108,7 @@ func (w *Warden) Prove(ctx context.Context, req ports.ProveRequest) error {
 			}
 		}
 		mark = time.Now()
-		err := w.runGate(ctx, req, dir)
+		err := w.runGate(ctx, req, dir, phases)
 		phases.Warden = time.Since(mark)
 		return err
 	})
@@ -114,9 +121,24 @@ func (w *Warden) Prove(ctx context.Context, req ports.ProveRequest) error {
 	return err
 }
 
-func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, dir string) error {
+func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, dir string, phases *ports.ProvePhases) error {
 	env := w.env(req)
 	confine := w.confinement(req, dir)
+	args := gateArgs(req)
+	timingsPath := ""
+	if w.writesTimings(ctx) {
+		// A directory of this run's own, outside the worktree: the only
+		// path an untrusted gate is given beyond what it had (#192 review).
+		timingsDir, err := os.MkdirTemp("", "kiln-timings-")
+		if err == nil {
+			defer func() { _ = os.RemoveAll(timingsDir) }()
+			timingsPath = filepath.Join(timingsDir, "timings.json")
+			args = append(args, "--timings-json", timingsPath)
+			if confine != nil {
+				confine.Writable = append(confine.Writable, timingsDir)
+			}
+		}
+	}
 	if !req.Policy.Skip {
 		// An untrusted head (a fork's) is never signed with the box's key
 		// (warden ADR 0010 §6). Tree reuse refuses a fork's proof only because
@@ -135,8 +157,9 @@ func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, dir string
 	}
 
 	gateOut, gateTail := teeTail(req.Output)
+	gateStarted := time.Now()
 	gateStdout, gateStderr := &symptoms{}, &symptoms{}
-	if _, err := w.Runner.Run(ctx, execx.Cmd{
+	_, err := w.Runner.Run(ctx, execx.Cmd{
 		Name: w.WardenBin,
 		// --attest-only is not optional, and it is not a tuning knob.
 		//
@@ -153,13 +176,17 @@ func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, dir string
 		// the next human push and fail on a stale ref."
 		//
 		// Kiln proves commits. It does not move refs.
-		Args:    gateArgs(req),
+		Args:    args,
 		Dir:     dir,
 		Env:     env,
 		Stdout:  io.MultiWriter(gateOut, gateStdout),
 		Stderr:  io.MultiWriter(gateOut, gateStderr),
 		Confine: confine,
-	}); err != nil {
+	})
+	// Whatever the verdict: a failing gate's timings are the useful ones,
+	// and reading them never changes the result.
+	w.recordTimings(timingsPath, time.Since(gateStarted), req, phases)
+	if err != nil {
 		if code, isExit := execx.ExitCode(err); isExit {
 			if code == wardenEnvironment && strings.TrimSpace(req.Setup) == "" {
 				return fmt.Errorf("%w: %w (kiln gates a fresh worktree, so dependencies the gate "+
@@ -341,4 +368,29 @@ func wardenVerdict(code int) error {
 	default:
 		return ports.ErrGateFailed
 	}
+}
+
+// writesTimings says whether this warden takes --timings-json (warden
+// v0.49.0): asked once, by the argument check warden makes before it does
+// anything else, for either hook, in a directory with no repository. The
+// pre-commit hook, so the probe is never mistaken for the gate.
+func (w *Warden) writesTimings(ctx context.Context) bool {
+	w.timingsOnce.Do(func() {
+		res, _ := w.Runner.Run(ctx, execx.Cmd{
+			Name: w.WardenBin, Args: []string{"run", "pre-commit", "--timings-json"}, Dir: os.TempDir(),
+		})
+		w.timings = strings.Contains(res.Stdout+res.Stderr, "[--timings-json PATH]")
+	})
+	return w.timings
+}
+
+// recordTimings reads the gate's timings into phases. It has no result to
+// give: timings never change the gate's.
+func (w *Warden) recordTimings(path string, took time.Duration, req ports.ProveRequest, phases *ports.ProvePhases) {
+	if path == "" || phases == nil {
+		return
+	}
+	got := readTimings(path, took)
+	phases.Steps, phases.Batches, phases.StepsDropped = got.Steps, got.Batches, got.Dropped
+	phases.StepsUntrusted = !req.Policy.Secrets
 }

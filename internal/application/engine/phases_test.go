@@ -7,6 +7,7 @@ import (
 
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/domain/isolation"
+	"go.klarlabs.de/kiln/internal/domain/run"
 )
 
 // The ledger records the gate's phases as the prover timed them (#192):
@@ -37,5 +38,38 @@ func TestTheLedgerRecordsTheGatesPhases(t *testing.T) {
 	}
 	if tm.Gate == "" {
 		t.Error("the gate's total is no longer recorded")
+	}
+}
+
+// warden's step timings reach the ledger with the run (#192), a failing
+// gate's included: those are the useful ones. An untrusted run's are
+// marked as such.
+func TestTheLedgerRecordsWardensStepTimings(t *testing.T) {
+	ms := int64(1500)
+	for name, c := range map[string]struct {
+		fail      bool
+		untrusted bool
+	}{"passing gate": {}, "failing gate": {fail: true}, "untrusted run": {untrusted: true}} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			h.engine.Prover = ports.ProveFunc(func(_ context.Context, req ports.ProveRequest) error {
+				*req.Phases = ports.ProvePhases{
+					Warden:         2 * time.Second,
+					Steps:          []run.StepTiming{{Step: "lint", Batch: 1, Status: "pass", Outcome: "executed", DurationMS: &ms}},
+					Batches:        []run.BatchTiming{{Index: 1, DurationMS: 1600}},
+					StepsUntrusted: c.untrusted,
+				}
+				if c.fail {
+					return ports.ErrGateFailed
+				}
+				return nil
+			})
+			r, _ := h.engine.Execute(t.Context(), req(t, isolation.EventPush, false, "refs/heads/main"))
+			tm := r.Timing
+			if tm == nil || len(tm.Steps) != 1 || tm.Steps[0].Step != "lint" || *tm.Steps[0].DurationMS != 1500 ||
+				len(tm.Batches) != 1 || tm.StepsUntrusted != c.untrusted {
+				t.Fatalf("timing = %+v", tm)
+			}
+		})
 	}
 }

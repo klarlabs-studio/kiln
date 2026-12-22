@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"go.klarlabs.de/kiln/internal/domain/isolation"
+	"go.klarlabs.de/kiln/internal/domain/run"
 )
 
 // ProveRequest is one prove invocation.
@@ -54,6 +55,15 @@ type ProvePhases struct {
 	Warden time.Duration
 	// Cleanup is removing the worktree.
 	Cleanup time.Duration
+	// Steps and Batches are warden's own timing of the gate (#192), as
+	// kiln accepted it; empty when warden recorded none or kiln dropped
+	// it, which StepsDropped then says, in kiln's words. They never
+	// change the gate's result.
+	Steps        []run.StepTiming
+	Batches      []run.BatchTiming
+	StepsDropped string
+	// StepsUntrusted: a run without secrets reported them (#192 review).
+	StepsUntrusted bool
 }
 
 // Prover gates a commit.
