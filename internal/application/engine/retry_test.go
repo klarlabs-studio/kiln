@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"testing"
@@ -22,6 +23,8 @@ func TestAFailureIsAttributedToItsCause(t *testing.T) {
 		{"a task exited non-zero", fmt.Errorf("%w: build", ports.ErrTaskFailed), run.CauseCommit},
 		{"the toolchain is missing", ports.ErrToolMissing, run.CauseEnvironment},
 		{"another process held the lock", ports.ErrGateUnavailable, run.CauseEnvironment},
+		// A warden killed by a signal reached no verdict (#332).
+		{"warden was killed by a signal", fmt.Errorf("%w: warden: killed by signal 9 (killed)", ports.ErrGateKilled), run.CauseEnvironment},
 		{"the host failed under the gate (#298)", fmt.Errorf("%w: %w", ports.ErrHostFailed, ports.ErrGateFailed), run.CauseEnvironment},
 		{"the gate failed on an oversubscribed machine", fmt.Errorf("%w: %w", ports.ErrOversubscribed, ports.ErrGateFailed), run.CauseEnvironment},
 		// A timeout wraps whatever the phase was doing when it ran out. A
@@ -303,5 +306,29 @@ func TestABoxFailureBelowTheLimitKeepsTheHourlyRetry(t *testing.T) {
 
 	if verdict, _ := Decide(s, sha, ref, last.Add(RetryCap+time.Minute), "inputs-b"); verdict != Build {
 		t.Errorf("Decide = %v after %d box failures, want Build", verdict, EnvironmentRetryLimit-1)
+	}
+}
+
+// A warden killed every time (a gate that runs the machine out of memory,
+// or a fork's gate that kills its own warden) is a box failure, run by run,
+// and so falls back to the daily retry after EnvironmentRetryLimit in a row
+// (#332): it never loops, and never counts as a pass or the commit's fault.
+func TestAWardenKilledEveryTimeFallsBackToTheDailyRetry(t *testing.T) {
+	h := newHarness(t)
+	h.engine.Prover = ports.ProveFunc(func(context.Context, ports.ProveRequest) error {
+		return fmt.Errorf("%w: warden: killed by signal 9 (killed)", ports.ErrGateKilled)
+	})
+	rq := req(t, isolation.EventPullRequest, true, "refs/pull/7/head")
+	var last *run.Run
+	for range EnvironmentRetryLimit {
+		r, err := h.engine.Execute(t.Context(), rq)
+		if err == nil || r.Phase != run.PhaseFailed || r.Cause != run.CauseEnvironment {
+			t.Fatalf("run %+v, err %v: want a failed run, the box's cause", r, err)
+		}
+		last = r
+	}
+	verdict, _ := Decide(h.store, rq.SHA, rq.Ref, last.FinishedAt.Add(RetryCap+time.Minute), last.Inputs)
+	if verdict != Exhausted {
+		t.Errorf("Decide after %d killed wardens = %v, want Exhausted (the daily retry)", EnvironmentRetryLimit, verdict)
 	}
 }

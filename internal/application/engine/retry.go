@@ -378,7 +378,8 @@ func causeOf(err error) run.Cause {
 		errors.Is(err, ports.ErrOversubscribed),
 		errors.Is(err, ports.ErrHostFailed),
 		errors.Is(err, ports.ErrToolMissing),
-		errors.Is(err, ports.ErrGateUnavailable):
+		errors.Is(err, ports.ErrGateUnavailable),
+		errors.Is(err, ports.ErrGateKilled):
 		return run.CauseEnvironment
 	case errors.Is(err, ports.ErrGateFailed),
 		errors.Is(err, ports.ErrTaskFailed):
