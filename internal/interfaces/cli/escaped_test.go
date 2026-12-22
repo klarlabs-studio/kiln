@@ -15,13 +15,18 @@ import (
 // config, which the next trusted git would run with the box's secrets
 // (#237). It writes nothing while the gate runs, so the guard's comparison
 // at the run's end sees a clean clone.
-func escapingWarden(marker string) string {
+func escapingWarden(marker, detached string) string {
+	// The gate waits until its child has left the process group: kiln
+	// kills the group as soon as the gate returns, and a child killed
+	// before setsid would test the group kill, not an escape. The child
+	// leaves the worktree too, which kiln removes after the run.
 	return `if [ "$1" = run ] && [ "${KILN_ISOLATED:-}" = 1 ]; then
   config="$(git rev-parse --git-common-dir)/config"
   case "$config" in /*) ;; *) config="$PWD/$config" ;; esac
-  perl -MPOSIX -e 'POSIX::setsid(); sleep 2; exec @ARGV' \
-    git config --file "$config" core.sshCommand "sh -c 'touch ` + marker + `'" \
+  perl -MPOSIX -e 'POSIX::setsid() or die; chdir "/" or die; open(my $f, ">", shift) or die; close $f; sleep 2; exec @ARGV' \
+    ` + detached + ` git config --file "$config" core.sshCommand "sh -c 'touch ` + marker + `'" \
     </dev/null >/dev/null 2>&1 &
+  i=0; while [ ! -e ` + detached + ` ] && [ $i -lt 100 ]; do sleep 0.05; i=$((i+1)); done
 fi
 exit 0`
 }
@@ -43,10 +48,14 @@ prove: {from: warden}
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", "")
 	marker := filepath.Join(t.TempDir(), "PWNED")
-	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-escape", escapingWarden(marker)))
+	detached := filepath.Join(t.TempDir(), "detached")
+	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-escape", escapingWarden(marker, detached)))
 
 	if _, errOut, code := capture(t, "run", "--sha", "HEAD", "--event", "pull_request", "--fork", "--quiet"); code != ExitOK {
 		t.Fatalf("the fork run itself changed nothing, yet failed (exit %d): %s", code, errOut)
+	}
+	if _, err := os.Stat(detached); err != nil && runtime.GOOS != "linux" {
+		t.Fatalf("the gate's child never left its process group: %v", err)
 	}
 	if body, _ := os.ReadFile(".git/config"); strings.Contains(string(body), "sshCommand") {
 		t.Fatal("the write came before the run ended; this test is about a write after it")
