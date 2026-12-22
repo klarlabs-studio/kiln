@@ -1,0 +1,85 @@
+package cli
+
+import (
+	"encoding/json"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"go.klarlabs.de/kiln/internal/domain/run"
+	"go.klarlabs.de/kiln/internal/infrastructure/store"
+)
+
+// `kiln status --stats --steps` shows warden's per-step timing (#192):
+// per step p50/p90, how often it did not execute and how many of the runs
+// failed; untrusted runs on a line of their own, out of the main figures.
+func TestStatusStatsStepsShowsWardensStepTiming(t *testing.T) {
+	repo := repoWith(t, "")
+	ledger := store.NewFile(filepath.Join(repo.Dir, ".kiln", "state.json"))
+	now := time.Now().UTC().Truncate(time.Second)
+	d := func(v int64) *int64 { return &v }
+	save := func(id string, phase run.Phase, untrusted bool, lint, test *int64, testOutcome string) {
+		t.Helper()
+		r := &run.Run{
+			ID: id, SHA: id, Ref: "refs/heads/main", Repo: "o/r", Event: "push", Phase: phase,
+			StartedAt: now.Add(-20 * time.Minute), FinishedAt: now.Add(-10 * time.Minute),
+			Timing: &run.Timing{Warden: "2s", StepsUntrusted: untrusted,
+				Batches: []run.BatchTiming{{Index: 1, DurationMS: 1500}},
+				Steps: []run.StepTiming{
+					{Step: "lint", Batch: 1, Status: "pass", Outcome: "executed", DurationMS: lint},
+					{Step: "test", Batch: 1, Status: "pass", Outcome: testOutcome, DurationMS: test},
+				}},
+		}
+		if phase == run.PhaseFailed {
+			r.Cause = run.CauseCommit
+		}
+		if err := ledger.Save(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save("a", run.PhaseSucceeded, false, d(100), d(900), "executed")
+	save("b", run.PhaseFailed, false, d(300), d(0), "cached")
+	save("f", run.PhaseSucceeded, true, d(5), d(5), "executed")
+
+	text, errOut, code := capture(t, "status", "--stats", "--steps", "--window", "4h")
+	if code != ExitOK {
+		t.Fatalf("code %d: %s", code, errOut)
+	}
+	for _, want := range []string{
+		"steps      2 runs with warden's step timings (1 failed); batches 75% of the Warden phase",
+		"    test   p50 0s, p90 900ms; 2 runs: 1 executed, 1 cached, predicted or skipped, 0 not reached; 1 in a failed run",
+		"    lint   p50 100ms, p90 300ms; 2 runs: 2 executed, 0 cached, predicted or skipped, 0 not reached; 1 in a failed run",
+		"  untrusted runs, apart (their gates report their own figures): 1 run",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q:\n%s", want, text)
+		}
+	}
+
+	out, _, _ := capture(t, "status", "--stats", "--steps", "--window", "4h", "--json")
+	var got struct {
+		Steps struct {
+			Runs       int
+			FailedRuns int     `json:"failed_runs"`
+			BatchShare float64 `json:"batch_share"`
+			Steps      []struct {
+				Step     string
+				P50, P90 string
+			}
+		} `json:"steps"`
+		Untrusted struct{ Runs int } `json:"untrusted_steps"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("not JSON: %v\n%s", err, out)
+	}
+	if got.Steps.Runs != 2 || got.Steps.FailedRuns != 1 || got.Steps.BatchShare != 0.75 || len(got.Steps.Steps) != 2 ||
+		got.Steps.Steps[0].Step != "test" || got.Steps.Steps[0].P90 != "900ms" || got.Untrusted.Runs != 1 {
+		t.Errorf("%+v\n%s", got, out)
+	}
+
+	// Without --steps, nothing of it.
+	if plain, _, _ := capture(t, "status", "--stats", "--window", "4h"); strings.Contains(plain, "step timings") {
+		t.Errorf("--stats alone shows step timings:\n%s", plain)
+	}
+}

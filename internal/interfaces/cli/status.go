@@ -29,11 +29,16 @@ func runStatus(ctx context.Context, args []string, io IO) error {
 	stats := fs.Bool("stats", false, "summarise the ledger over --window: results, verified per hour, "+
 		"p50/p90 from discovery to a verified result, runner minutes per result, retries")
 	window := fs.Duration("window", 24*time.Hour, "the window --stats summarises, ending now")
+	steps := fs.Bool("steps", false, "with --stats, warden's per-step timing: p50/p90 per step, how often it "+
+		"did not execute, and how many of the runs failed; untrusted runs apart")
 	if err := fs.Parse(args); err != nil {
 		return wrapExit(ExitUsage, err)
 	}
+	if *steps && !*stats {
+		return failWith(ExitUsage, "--steps is a part of --stats: use kiln status --stats --steps")
+	}
 	if *stats {
-		return runStats(ctx, io, *dir, *box, *window, *asJSON)
+		return runStats(ctx, io, *dir, *box, statsOptions{window: *window, asJSON: *asJSON, steps: *steps})
 	}
 
 	ledger, err := ledgerFor(ctx, *dir, *box)
