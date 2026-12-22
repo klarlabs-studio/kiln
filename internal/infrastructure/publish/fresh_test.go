@@ -224,3 +224,21 @@ func keepTrustedGoBuild(t *testing.T) {
 	freshGoBuild = false
 	t.Cleanup(func() { freshGoBuild = old })
 }
+
+// The fresh caches come on top of what the build inherits, never instead of
+// it: an image build without build secrets keeps PATH, HOME, DOCKER_HOST,
+// DOCKER_CONFIG and the registry login (#338 local review, bug 1).
+func TestEveryBuildKeepsTheEnvironmentItInherits(t *testing.T) {
+	t.Setenv("KILN_TEST_INHERITED", "marker")
+	for _, c := range publishAll(t, t.TempDir()) {
+		line := c.String() + " "
+		for _, b := range []string{"goreleaser release ", "docker build ", "docker buildx build "} {
+			if !strings.HasPrefix(line, b) {
+				continue
+			}
+			if !slices.Contains(c.Env, "PATH="+os.Getenv("PATH")) || !slices.Contains(c.Env, "KILN_TEST_INHERITED=marker") {
+				t.Errorf("%s lost the inherited environment (PATH or the marker)", strings.TrimSpace(b))
+			}
+		}
+	}
+}

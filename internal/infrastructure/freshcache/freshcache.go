@@ -18,6 +18,10 @@ import (
 	"strings"
 )
 
+// Prefix begins the name of every set's directory, for the collector of
+// sets a killed publish left behind (worktree.Reap).
+const Prefix = "kiln-fresh-"
+
 // Set is one run's caches, under Root.
 type Set struct {
 	Root string
@@ -42,7 +46,7 @@ var layout = []struct {
 // New makes a set in a new directory under parent (the system's temporary
 // directory when empty), readable and writable by the box user alone.
 func New(parent string) (*Set, error) {
-	root, err := os.MkdirTemp(parent, "kiln-fresh-")
+	root, err := os.MkdirTemp(parent, Prefix)
 	if err != nil {
 		return nil, err
 	}
@@ -65,7 +69,17 @@ func New(parent string) (*Set, error) {
 // user env file off, and npm's user and global config pointed at empty
 // files. Values are replaced, not added: a tool reading the first match
 // would otherwise keep the old one. npm reads its variables in any case.
+//
+// A nil env is the process's own, as it is to execx: the set comes on top
+// of what the run inherits, never instead of it. Everything else passes
+// through, so settings a release needs from a private registry or proxy
+// come from the box's environment (GOPRIVATE, GOPROXY, GONOSUMDB, GOAUTH;
+// CARGO_REGISTRIES_<NAME>_INDEX and _TOKEN, CARGO_REGISTRY_TOKEN;
+// npm_config_registry, or the project's .npmrc with ${VAR} references).
 func (s *Set) Env(env []string) []string {
+	if env == nil {
+		env = os.Environ()
+	}
 	drop := map[string]bool{"goenv": true}
 	for _, l := range layout {
 		if l.name != "GOCACHE" || s.GoBuild {
@@ -88,14 +102,33 @@ func (s *Set) Env(env []string) []string {
 	return append(out, "GOENV=off")
 }
 
-// Close removes the set. Go writes its module cache read-only, so write
-// permission is restored on the way down first.
-func (s *Set) Close() error {
-	_ = filepath.WalkDir(s.Root, func(p string, d fs.DirEntry, err error) error {
+// Close removes the set (RemoveTree).
+func (s *Set) Close() error { return RemoveTree(s.Root) }
+
+// RemoveTree removes path and everything under it, a tree build steps wrote.
+// Go writes its module cache read-only, so each directory is made writable
+// on the way down first, without following a link: a link is removed
+// itself, and what it points to is never made writable, entered or removed.
+// A path that is itself a link is removed as the link.
+func RemoveTree(path string) error {
+	fi, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return os.Remove(path)
+	}
+	// WalkDir does not follow links: a link to a directory is an entry, not
+	// a directory to enter.
+	_ = filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
 		if err == nil && d.IsDir() {
-			_ = os.Chmod(p, 0o700) //nolint:gosec // the set's own directory, removed next
+			_ = writableDir(p)
 		}
 		return nil
 	})
-	return os.RemoveAll(s.Root)
+	// RemoveAll removes links as links, never what they point to.
+	return os.RemoveAll(path)
 }
