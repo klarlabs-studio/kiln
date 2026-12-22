@@ -187,10 +187,13 @@ type record struct {
 	Acknowledged time.Time `json:"acknowledged,omitzero"`
 	// ReplacedRun is the run whose record the acknowledgement replaced;
 	// empty when that record named none.
-	ReplacedRun string                 `json:"replaced_run,omitempty"`
-	Dirs        []string               `json:"dirs"`
-	Tools       []string               `json:"tools,omitempty"`
-	Files       map[string]fingerprint `json:"files"`
+	ReplacedRun string `json:"replaced_run,omitempty"`
+	// ReplacedBaseline marks an acknowledgement that replaced an earlier
+	// accepted baseline; ReplacedRun then carries that baseline's.
+	ReplacedBaseline bool                   `json:"replaced_baseline,omitempty"`
+	Dirs             []string               `json:"dirs"`
+	Tools            []string               `json:"tools,omitempty"`
+	Files            map[string]fingerprint `json:"files"`
 }
 
 // Watch implements ports.ToolGuard.
@@ -426,10 +429,16 @@ func (r record) origin() string {
 
 // replacing names the run whose record an acknowledgement replaced.
 func (r record) replacing() string {
-	if r.ReplacedRun == "" {
+	switch {
+	case r.ReplacedBaseline && r.ReplacedRun != "":
+		return "replacing an earlier accepted baseline, which replaced run " + r.ReplacedRun + "'s record"
+	case r.ReplacedBaseline:
+		return "replacing an earlier accepted baseline"
+	case r.ReplacedRun == "":
 		return "replacing a record that named no run"
+	default:
+		return "replacing run " + r.ReplacedRun + "'s record"
 	}
-	return "replacing run " + r.ReplacedRun + "'s record"
 }
 
 // looksAccepted reports a record acknowledged before acknowledgements were
@@ -577,6 +586,10 @@ func settle(ctx context.Context, rec record, path string, signers bool) error {
 	// (#179). The comparison does not read either.
 	fresh.Acknowledged = fresh.Started
 	fresh.ReplacedRun = rec.RunID
+	if !rec.Acknowledged.IsZero() {
+		// An earlier accepted baseline: keep the run it replaced.
+		fresh.ReplacedBaseline, fresh.ReplacedRun = true, rec.ReplacedRun
+	}
 	return fresh.write(path)
 }
 

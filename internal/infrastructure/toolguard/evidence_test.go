@@ -367,3 +367,33 @@ func TestAnObservedRecordWithoutARunSaysTheRunIsUnknown(t *testing.T) {
 		t.Errorf("report = %q (%q), want observed, with the run unknown", r.Observation, r.Note)
 	}
 }
+
+// Acknowledging an accepted baseline again keeps the run the first one
+// replaced, and says the record it replaced was itself a baseline (#313
+// re-review): the original run is not lost.
+func TestAcknowledgingAnAcceptedBaselineAgainKeepsTheOriginalRun(t *testing.T) {
+	bin, g := box(t)
+	w, err := g.Watch(t.Context(), t.TempDir(), "run-9", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe(t, filepath.Join(bin, "git"), "an upgrade")
+	if _, err := w.Finish(t.Context(), ports.OutcomeFailed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Ack(t.Context(), ""); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(10 * time.Millisecond)
+	exe(t, filepath.Join(bin, "docker"), "another upgrade")
+	if _, err := g.Ack(t.Context(), ""); err != nil {
+		t.Fatal(err)
+	}
+	rec := onlyRecord(t, g)
+	if rec.ReplacedRun != "run-9" || !rec.ReplacedBaseline {
+		t.Errorf("record = replaced %q, baseline %v; want run-9 kept and the earlier baseline named", rec.ReplacedRun, rec.ReplacedBaseline)
+	}
+	if r := reportOf(t, g); !strings.Contains(r.Note, "earlier accepted baseline") || !strings.Contains(r.Note, "run-9") {
+		t.Errorf("note = %q", r.Note)
+	}
+}

@@ -26,9 +26,15 @@ const (
 	NeverObserved Observation = "never observed to the run's end"
 	// Legacy: a record taken before records named their run, with no end
 	// recorded. Which run took it, and how it ended, are unknown.
-	Legacy           Observation = "a legacy record: which run took it, and how it ended, are unknown"
-	BaselineAccepted Observation = "x"
-	LooksAccepted    Observation = "y"
+	Legacy Observation = "a legacy record: which run took it, and how it ended, are unknown"
+	// BaselineAccepted: the operator accepted the files as they were
+	// (kiln box ack-tools re-took a fork's record); no run was observed.
+	// The record says when, and which run's record it replaced.
+	BaselineAccepted Observation = "a baseline the operator accepted, not a run observed"
+	// LooksAccepted: no run, and a finish equal to its start, as kiln box
+	// ack-tools wrote a baseline before acknowledgements were recorded. The
+	// record does not say so itself.
+	LooksAccepted Observation = "looks like a baseline the operator accepted"
 )
 
 // Backing is whether the file a refused path ran when it was recorded is
