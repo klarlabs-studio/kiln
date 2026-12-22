@@ -3,7 +3,6 @@
 package retryreq
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -21,13 +20,8 @@ func trustedDir(path string, uid int) error {
 	if err := unix.Lstat(path, &st); err != nil {
 		return err
 	}
-	switch {
-	case st.Mode&unix.S_IFMT != unix.S_IFDIR:
-		return errors.New("not a directory (a link is not followed)")
-	case int(st.Uid) != uid:
-		return fmt.Errorf("owned by uid %d, not the operator's %d", st.Uid, uid)
-	case st.Mode&0o022 != 0:
-		return fmt.Errorf("mode %o: writable by group or others", st.Mode&0o7777)
+	if err := judgeDir(st.Mode&unix.S_IFMT == unix.S_IFDIR, int(st.Uid), uint32(st.Mode), uid); err != nil {
+		return err
 	}
 	real, err := filepath.EvalSymlinks(filepath.Dir(path))
 	if err != nil {
@@ -37,13 +31,8 @@ func trustedDir(path string, uid int) error {
 		if err := unix.Stat(dir, &st); err != nil {
 			return err
 		}
-		root := st.Uid == 0
-		rootSticky := root && st.Mode&unix.S_ISVTX != 0
-		switch {
-		case !root && int(st.Uid) != uid:
-			return fmt.Errorf("%s is owned by uid %d", dir, st.Uid)
-		case st.Mode&0o022 != 0 && !rootSticky:
-			return fmt.Errorf("%s (mode %o) is writable by group or others", dir, st.Mode&0o7777)
+		if err := judgeAncestor(int(st.Uid), uint32(st.Mode), uid); err != nil {
+			return fmt.Errorf("%s %w", dir, err)
 		}
 		if parent := filepath.Dir(dir); parent == dir {
 			return nil
@@ -65,17 +54,8 @@ func openTrusted(path string, uid int) ([]byte, int, error) {
 	if err := unix.Fstat(fd, &st); err != nil {
 		return nil, 0, err
 	}
-	switch {
-	case st.Mode&unix.S_IFMT != unix.S_IFREG:
-		return nil, 0, errors.New("not a regular file")
-	case st.Nlink != 1:
-		return nil, 0, fmt.Errorf("%d links", st.Nlink)
-	case int(st.Uid) != uid:
-		return nil, 0, fmt.Errorf("owned by uid %d, not the operator's %d", st.Uid, uid)
-	case st.Mode&0o022 != 0:
-		return nil, 0, fmt.Errorf("mode %o: writable by group or others", st.Mode&0o7777)
-	case st.Size > MaxSize:
-		return nil, 0, fmt.Errorf("%d bytes, over %d", st.Size, MaxSize)
+	if err := judgeFile(st.Mode&unix.S_IFMT == unix.S_IFREG, uint64(st.Nlink), int(st.Uid), uint32(st.Mode), st.Size, uid); err != nil {
+		return nil, 0, err
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, MaxSize+1))
 	if err != nil {
