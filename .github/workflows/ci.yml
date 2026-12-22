@@ -179,21 +179,55 @@ jobs:
           # log as an entry type the log refuses ("invalid type, must be
           # hashedrekord"), so the box side failed before anything was verified.
           cosign-release: v3.1.4
-      - name: Install warden, verified
+      - name: Install warden, verified and pinned
         env:
           GH_TOKEN: ${{ github.token }}
-          WARDEN_VERSION: v0.47.1
         run: |
-          mkdir -p "$RUNNER_TEMP/warden" && cd "$RUNNER_TEMP/warden"
-          gh release download "$WARDEN_VERSION" --repo klarlabs-studio/warden \
-            -p checksums.txt -p checksums.txt.bundle -p "warden_${WARDEN_VERSION#v}_linux_amd64.tar.gz"
-          cosign verify-blob --bundle checksums.txt.bundle \
-            --certificate-identity "https://github.com/klarlabs-studio/warden/.github/workflows/release.yml@refs/tags/$WARDEN_VERSION" \
-            --certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt
-          sha256sum --check --ignore-missing checksums.txt
-          tar -xzf "warden_${WARDEN_VERSION#v}_linux_amd64.tar.gz" warden
-          install -m 0755 warden /usr/local/bin/warden
+          # The one warden pin, shared with the real-warden job below: bump
+          # both together, in one reviewed diff (#329).
+          scripts/ci-install-warden.sh v0.49.0 \
+            d99efb81ae8c4972c754eafeda2af2dd7ec2ecdbbe1d381f60cfdd0b4ad9930f "$RUNNER_TEMP/warden"
+          install -m 0755 "$RUNNER_TEMP/warden/warden" /usr/local/bin/warden
       - name: kiln verify from a clean machine
         env:
           KILN_E2E_REQUIRE: "1"
         run: ./scripts/e2e-verify-chain.sh 10
+
+  real-warden:
+    name: Real warden (pinned release)
+    runs-on: ubuntu-latest
+    # The opt-in tests that run kiln against a real warden binary (#329):
+    # the fakes prove "given warden says X, kiln does Y", these prove warden
+    # says X. scripts/real-warden-tests.txt lists them, and the job fails if
+    # one skips (a renamed variable, a missing binary) or did not run, so it
+    # cannot turn green by not testing.
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.4
+      - name: Install the pinned warden and one from before merge-result proofs, verified
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The same pin as the verify-chain job above.
+          scripts/ci-install-warden.sh v0.49.0 \
+            d99efb81ae8c4972c754eafeda2af2dd7ec2ecdbbe1d381f60cfdd0b4ad9930f "$RUNNER_TEMP/warden"
+          # TestARealWardenWithoutMergeResultsIsTooOld: the last release
+          # before merge-result proofs (warden#446, in v0.49.0).
+          scripts/ci-install-warden.sh v0.48.2 \
+            0cc353bb004eca1e4e5fc0b87bf3da92b64b4a7852daacab07ef7eb1342e21dc "$RUNNER_TEMP/warden-old"
+      - name: Run the real-warden tests
+        run: |
+          KILN_TEST_WARDEN="$RUNNER_TEMP/warden/warden" \
+          KILN_TEST_OLD_WARDEN="$RUNNER_TEMP/warden-old/warden" \
+            scripts/real-warden-tests.sh
