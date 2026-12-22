@@ -185,7 +185,7 @@ func TestClient_AuthenticatesWithTheTokenSource(t *testing.T) {
 	if !c.Enabled() {
 		t.Fatal("a client with a token source reported itself disabled")
 	}
-	if _, err := c.once(t.Context(), http.MethodGet, "/repos/o/r", nil); err != nil {
+	if _, err := c.exchange(t.Context(), http.MethodGet, "/repos/o/r", nil); err != nil {
 		t.Fatalf("request: %v", err)
 	}
 	if got != "Bearer ghs_live" {

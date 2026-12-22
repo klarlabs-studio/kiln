@@ -166,7 +166,7 @@ func (c *Client) noteInvisible(ctx context.Context, path string, err error) {
 	if probed {
 		return
 	}
-	_, perr := c.once(ctx, http.MethodGet, repoPath, nil)
+	_, perr := c.exchange(ctx, http.MethodGet, repoPath, nil)
 	if errors.As(perr, &apiErr) && apiErr.Status == http.StatusNotFound {
 		c.goBlind(fmt.Errorf("%w: %s", ErrRepoNotVisible, c.visibilityHint()))
 	}
@@ -494,18 +494,25 @@ func (c *Client) path(suffix string) string {
 
 // do performs a request with retries, decoding a JSON response into out.
 func (c *Client) do(ctx context.Context, method, path string, body, out any) error {
+	_, err := c.call(ctx, method, path, body, out)
+	return err
+}
+
+// call is do, also returning the response's headers: a paged list says where
+// its next page is in Link.
+func (c *Client) call(ctx context.Context, method, path string, body, out any) (http.Header, error) {
 	if blind := c.Blind(); blind != nil {
-		return blind
+		return nil, blind
 	}
 	if !c.Enabled() {
-		return errors.New("github: no token or repository configured")
+		return nil, errors.New("github: no token or repository configured")
 	}
 
 	var encoded []byte
 	if body != nil {
 		var err error
 		if encoded, err = json.Marshal(body); err != nil {
-			return fmt.Errorf("github: encode %s %s: %w", method, path, err)
+			return nil, fmt.Errorf("github: encode %s %s: %w", method, path, err)
 		}
 	}
 
@@ -513,7 +520,7 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 	if attempts <= 0 {
 		attempts = 3
 	}
-	r := retry.New[[]byte](retry.Config{
+	r := retry.New[reply](retry.Config{
 		MaxAttempts:   attempts,
 		InitialDelay:  time.Second,
 		MaxDelay:      15 * time.Second,
@@ -526,37 +533,44 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 		},
 	})
 
-	data, err := r.Execute(ctx, func(ctx context.Context) ([]byte, error) {
-		return c.once(ctx, method, path, encoded)
+	got, err := r.Execute(ctx, func(ctx context.Context) (reply, error) {
+		return c.exchange(ctx, method, path, encoded)
 	})
 	if err != nil {
 		c.noteInvisible(ctx, path, err)
 		if blind := c.Blind(); blind != nil {
-			return blind
+			return nil, blind
 		}
-		return err
+		return nil, err
 	}
-	if out == nil || len(data) == 0 {
-		return nil
+	if out == nil || len(got.data) == 0 {
+		return got.header, nil
 	}
-	if err := json.Unmarshal(data, out); err != nil {
-		return fmt.Errorf("github: decode %s %s: %w", method, path, err)
+	if err := json.Unmarshal(got.data, out); err != nil {
+		return nil, fmt.Errorf("github: decode %s %s: %w", method, path, err)
 	}
-	return nil
+	return got.header, nil
 }
 
-func (c *Client) once(ctx context.Context, method, path string, body []byte) ([]byte, error) {
+// reply is a successful response: its body and headers.
+type reply struct {
+	data   []byte
+	header http.Header
+}
+
+// exchange makes one request, without retries.
+func (c *Client) exchange(ctx context.Context, method, path string, body []byte) (reply, error) {
 	var reader io.Reader
 	if body != nil {
 		reader = bytes.NewReader(body)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL()+path, reader)
 	if err != nil {
-		return nil, fmt.Errorf("github: build request: %w", err)
+		return reply{}, fmt.Errorf("github: build request: %w", err)
 	}
 	token, err := c.bearer(ctx)
 	if err != nil {
-		return nil, err
+		return reply{}, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/vnd.github+json")
@@ -568,18 +582,18 @@ func (c *Client) once(ctx context.Context, method, path string, body []byte) ([]
 
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("github: %s %s: %w", method, path, err)
+		return reply{}, fmt.Errorf("github: %s %s: %w", method, path, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
-		return nil, fmt.Errorf("github: read %s %s: %w", method, path, err)
+		return reply{}, fmt.Errorf("github: read %s %s: %w", method, path, err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return nil, &APIError{Status: resp.StatusCode, Method: method, Path: path, Body: string(data)}
+		return reply{}, &APIError{Status: resp.StatusCode, Method: method, Path: path, Body: string(data)}
 	}
-	return data, nil
+	return reply{data: data, header: resp.Header}, nil
 }
 
 func (c *Client) baseURL() string {
