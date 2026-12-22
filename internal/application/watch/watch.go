@@ -303,14 +303,14 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 			}
 		}()
 	}
-	requested := w.retryRequests()
-	defer w.reportUnmatched(requested)
-	for _, job := range jobs {
+	claimed := w.claimRequests(jobs, dryRun)
+	for i, job := range jobs {
 		verdict, wait := w.coverage(job)
-		asked := requested[job.SHA]
+		asked := claimed[i]
 		if asked != nil {
-			delete(requested, job.SHA)
-			verdict, wait, asked = w.answer(job, asked, verdict, wait, dryRun)
+			w.logger().Info("running on the operator's retry request", "ref", job.Ref,
+				"sha", run.ShortSHA(job.SHA), "request", asked.ID, "reason", asked.Reason)
+			verdict, wait = engine.Build, 0
 		}
 		if verdict == engine.Republish && !dryRun {
 			// A proof that only failed to publish is published without the
@@ -429,11 +429,76 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 	return result, nil
 }
 
+// claimRequests decides, before any job runs, which of the tick's jobs the
+// operator's retry requests run (ADR 0018). A request names a commit, and a
+// commit can be several jobs: a release tag usually sits on the tracked
+// branch's head. It retries a failure and nothing else, so among the jobs
+// with its commit it goes to one whose latest run on its ref failed, the
+// first in the tick's job order (the tracked branch, then tags, then pull
+// requests). Several requests for one commit go to its failed jobs one each,
+// oldest request first. A request no failed job takes is used up and said
+// once: the commit succeeded, or never ran, on every ref the box builds it
+// as, and nothing is published twice. A request whose commit is no job of
+// this tick waits. The map is by job index; a claimed request is used up
+// only when its run starts, so a run deferred keeps it for the next tick.
+func (w *Watcher) claimRequests(jobs []Job, dryRun bool) map[int]*run.RetryRequest {
+	claimed := map[int]*run.RetryRequest{}
+	requested := w.retryRequests()
+	if len(requested) == 0 {
+		return claimed
+	}
+	matched := map[string]bool{}
+	for i, job := range jobs {
+		queue := requested[job.SHA]
+		if len(queue) == 0 && !matched[job.SHA] {
+			continue
+		}
+		matched[job.SHA] = true
+		if len(queue) == 0 || !w.failedLast(job) {
+			continue
+		}
+		claimed[i] = &queue[0]
+		requested[job.SHA] = queue[1:]
+	}
+	log := w.logger()
+	for commit, queue := range requested {
+		for _, r := range queue {
+			if !matched[commit] {
+				log.Info("retry request waits: its commit is no head this box builds now", "request", r.ID,
+					"sha", run.ShortSHA(commit))
+				continue
+			}
+			log.Info("retry request used up: the commit has no failed run to retry on any ref this box builds it as",
+				"request", r.ID, "sha", run.ShortSHA(commit))
+			if dryRun {
+				continue
+			}
+			if err := w.Retries.Consume(r.ID, w.now()); err != nil {
+				log.Warn("retry request could not be used up", "request", r.ID, "err", err)
+			}
+		}
+	}
+	return claimed
+}
+
+// failedLast says whether job's latest run on its ref failed: waiting for
+// its retry, or due one now.
+func (w *Watcher) failedLast(job Job) bool {
+	verdict, _ := engine.Decide(w.Store, job.SHA, job.Ref, w.now(), w.Engine.Inputs(w.Pipeline))
+	switch verdict {
+	case engine.Backoff, engine.Settled, engine.Stopped, engine.Exhausted, engine.Republish:
+		return true
+	case engine.Build:
+		return engine.LatestFailed(w.Store, job.SHA, job.Ref)
+	}
+	return false
+}
+
 // retryRequests are the operator's pending requests for this repository,
-// by commit, the oldest for each (ADR 0018). A directory the box cannot
-// trust is logged and read as none: a request never makes a tick fail.
-func (w *Watcher) retryRequests() map[string]*run.RetryRequest {
-	out := map[string]*run.RetryRequest{}
+// by commit, oldest first (ADR 0018). A directory the box cannot trust is
+// logged and read as none: a request never makes a tick fail.
+func (w *Watcher) retryRequests() map[string][]run.RetryRequest {
+	out := map[string][]run.RetryRequest{}
 	if w.Retries == nil {
 		return out
 	}
@@ -442,49 +507,10 @@ func (w *Watcher) retryRequests() map[string]*run.RetryRequest {
 		w.logger().Warn("not reading retry requests", "err", err)
 		return out
 	}
-	for i := range pending {
-		if _, seen := out[pending[i].Commit]; !seen {
-			out[pending[i].Commit] = &pending[i]
-		}
+	for _, r := range pending {
+		out[r.Commit] = append(out[r.Commit], r)
 	}
 	return out
-}
-
-// answer decides what the operator's retry request does for job (ADR 0018,
-// #322 review). It retries a failure and nothing else: a commit whose latest
-// run on this ref failed, waiting for its retry (or due one now), runs now
-// with the request; one that succeeded, or never ran, has nothing to retry,
-// so nothing is published twice, and the request is used up, said once.
-func (w *Watcher) answer(job Job, asked *run.RetryRequest, verdict engine.Verdict, wait time.Duration,
-	dryRun bool) (engine.Verdict, time.Duration, *run.RetryRequest) {
-	log := w.logger()
-	if verdict == engine.Backoff || verdict == engine.Settled || verdict == engine.Stopped ||
-		verdict == engine.Exhausted || verdict == engine.Republish ||
-		verdict == engine.Build && engine.LatestFailed(w.Store, job.SHA, job.Ref) {
-		log.Info("running on the operator's retry request", "ref", job.Ref, "sha", run.ShortSHA(job.SHA),
-			"request", asked.ID, "reason", asked.Reason)
-		return engine.Build, 0, asked
-	}
-	why := "already succeeded on this ref; nothing to retry"
-	if verdict == engine.Build {
-		why = "has not failed on this ref; it runs as usual, nothing to retry"
-	}
-	log.Info("retry request used up: "+why, "ref", job.Ref, "sha", run.ShortSHA(job.SHA), "request", asked.ID)
-	if !dryRun {
-		if err := w.Retries.Consume(asked.ID, w.now()); err != nil {
-			log.Warn("retry request could not be used up", "request", asked.ID, "err", err)
-		}
-	}
-	return verdict, wait, nil
-}
-
-// reportUnmatched says which requests no job of the tick took: a commit the
-// box does not watch as a head is never built for a request.
-func (w *Watcher) reportUnmatched(requested map[string]*run.RetryRequest) {
-	for commit, r := range requested {
-		w.logger().Info("retry request waits: its commit is no head this box builds now", "request", r.ID,
-			"sha", run.ShortSHA(commit))
-	}
 }
 
 // coverage asks the ledger whether this job needs a run now.
