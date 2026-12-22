@@ -60,5 +60,6 @@ The run ledger can't carry that word. It lives in the clone (#279), which every 
 
 ## Consequences
 
+- A box with no `KILN_RETRY_DIR` reads the default directory only when it runs as a login account (uid 500 and up on macOS, 1000 and up on Linux), which means as the operator. A box user's box installed before this reads none: its own runs could write a default directory under its home.
 - New unit variables `KILN_RETRY_DIR` and `KILN_RETRY_UID` for `--user` boxes. A box installed before this has neither, and on its own user reads no requests until it is installed again. `kiln retry` says so, rather than writing a request nobody reads.
 - The threat model gains a row for forging a retry request.
