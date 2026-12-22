@@ -123,8 +123,12 @@ type Runner interface {
 
 // ExitError reports a command that ran and failed.
 type ExitError struct {
-	Cmd      string
-	Code     int
+	Cmd  string
+	Code int
+	// Signal is the signal that ended the command, when one did (Code is
+	// then -1): one kiln did not send, since a command kiln cancels or times
+	// out is reported as its context's error (#332). Zero otherwise.
+	Signal   int
 	Stderr   string
 	Combined string
 }
@@ -144,7 +148,20 @@ func (e *ExitError) Error() string {
 // it. Summary exists for everywhere that text is KEPT rather than shown —
 // see Summarize and the run ledger.
 func (e *ExitError) Summary() string {
+	if e.Signal != 0 {
+		return fmt.Sprintf("%s: killed by signal %d (%s)", e.Cmd, e.Signal, signalName(e.Signal))
+	}
 	return fmt.Sprintf("%s: exit %d", e.Cmd, e.Code)
+}
+
+// KilledBy reports the signal that ended the command err describes, when a
+// signal did: the command reached no verdict of its own (#332).
+func KilledBy(err error) (int, bool) {
+	var ee *ExitError
+	if errors.As(err, &ee) && ee.Signal != 0 {
+		return ee.Signal, true
+	}
+	return 0, false
 }
 
 // ExitCode extracts a subprocess exit code from err, reporting ok=false if err
@@ -309,6 +326,7 @@ func (s System) Run(ctx context.Context, c Cmd) (Result, error) {
 		return res, &ExitError{
 			Cmd:      shown.String(),
 			Code:     res.ExitCode,
+			Signal:   signalOf(ee),
 			Stderr:   res.Stderr,
 			Combined: res.Stdout + res.Stderr,
 		}
