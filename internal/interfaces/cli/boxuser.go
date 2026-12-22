@@ -92,6 +92,16 @@ func sharedSlotDir(goos string) string {
 	return "/Library/Kiln/slots"
 }
 
+// retryDir is where the operator's retry requests for boxes on their own
+// users go (kiln retry, ADR 0018): the operator's, 0755, under ancestors
+// only root can write, so no box user can put a request there.
+func retryDir(goos string) string {
+	if goos == "linux" {
+		return "/var/lib/kiln/retry"
+	}
+	return "/Library/Kiln/retry"
+}
+
 var (
 	boxUserName  = regexp.MustCompile(`^[_a-z][a-z0-9_-]{0,30}$`)
 	operatorName = regexp.MustCompile(`^[A-Za-z0-9._][A-Za-z0-9._-]{0,63}$`)
@@ -253,6 +263,10 @@ func newBoxUserPlan(a *agent, o boxUserOptions) (*boxUserPlan, error) {
 		daemon.env["KILN_SLOT_DIR"] = sharedSlotDir(p.goos)
 		p.sharedSlots = true
 	}
+	// The operator's retry requests (ADR 0018): always kiln's directory,
+	// whatever the agent's unit said, since only it is made the operator's.
+	daemon.env["KILN_RETRY_DIR"] = retryDir(p.goos)
+	daemon.env["KILN_RETRY_UID"] = strconv.Itoa(o.OperatorUID)
 	p.daemon = &daemon
 	p.path = p.boxPath(in.path)
 
@@ -534,9 +548,9 @@ func (p *boxUserPlan) script() string {
 		w("AGENT_SERVICE=%s\nDAEMON_TIMER=%s\n", sq(strings.TrimSuffix(agentUnit, ".timer")+".service"),
 			sq(strings.TrimSuffix(p.unitPath(), ".service")+".timer"))
 	}
-	w("APP_ID=%s\nAPP_KEY=%s\nDOCKER_SOCKET=%s\nTRUSTED_KEYS=%s\nSLOT_DIR=%s\n\n",
+	w("APP_ID=%s\nAPP_KEY=%s\nDOCKER_SOCKET=%s\nTRUSTED_KEYS=%s\nSLOT_DIR=%s\nRETRY_DIR=%s\n\n",
 		sq(p.daemon.env["KILN_GITHUB_APP_ID"]), sq(p.daemon.env["KILN_GITHUB_APP_KEY_FILE"]), sq(p.dockerSocket()),
-		sq(p.daemon.env["KILN_TRUSTED_KEYS"]), sq(p.daemon.env["KILN_SLOT_DIR"]))
+		sq(p.daemon.env["KILN_TRUSTED_KEYS"]), sq(p.daemon.env["KILN_SLOT_DIR"]), sq(p.daemon.env["KILN_RETRY_DIR"]))
 
 	w("die() { echo \"kiln migrate: $*\" >&2; exit 1; }\n")
 	w("warn() { echo \"kiln migrate: WARNING: $*\" >&2; }\n")
@@ -567,6 +581,7 @@ func (p *boxUserPlan) script() string {
 	if p.sharedSlots {
 		p.slotSteps(w, t)
 	}
+	p.retrySteps(w, t)
 	p.closeHomeSteps(w, t)
 	p.boundarySteps(w, t)
 	p.credentialSteps(w, t)
@@ -732,6 +747,29 @@ func (p *boxUserPlan) boxHomeSteps(w func(string, ...any), t tools) {
 	} else {
 		w("/usr/sbin/dseditgroup -o edit -a \"$OPERATOR\" -t user \"$BOX_USER\"\n\n")
 	}
+}
+
+// retrySteps make the operator's retry directory (ADR 0018): the
+// operator's, 0755, so the box reads requests and only the operator writes
+// them. Every ancestor must be root's and not writable by others, so no box
+// user can plant the name; the box itself never creates it.
+func (p *boxUserPlan) retrySteps(w func(string, ...any), t tools) {
+	w("# 2c. The operator's retry requests (kiln retry, ADR 0018): $OPERATOR's directory, 0755.\n")
+	w("d=$(%s \"$RETRY_DIR\")\n", t.dirname)
+	w("while :; do\n")
+	w("  [ ! -L \"$d\" ] || die \"$d, above the retry requests, is a symlink\"\n")
+	w("  if [ -d \"$d\" ]; then\n")
+	w("    [ \"$(%s \"$d\")\" = 0 ] || die \"$d, above the retry requests, is not owned by root\"\n", t.statOwner)
+	w("    if [ -n \"$(%s \"$d\" -maxdepth 0 -perm %s)\" ]; then die \"$d, above the retry requests, is writable by others\"; fi\n", t.find, t.permAny)
+	w("  fi\n")
+	w("  [ \"$d\" = / ] && break\n")
+	w("  d=$(%s \"$d\")\n", t.dirname)
+	w("done\n")
+	w("%s -p -m 755 \"$(%s \"$RETRY_DIR\")\"\n", t.mkdir, t.dirname)
+	w("[ ! -L \"$RETRY_DIR\" ] || die \"$RETRY_DIR is a symlink\"\n")
+	w("if [ ! -d \"$RETRY_DIR\" ]; then %s -m 700 \"$RETRY_DIR\"; fi\n", t.mkdir)
+	w("%s \"$OPERATOR\" \"$RETRY_DIR\"\n", t.chown)
+	w("%s 755 \"$RETRY_DIR\"\n\n", t.chmod)
 }
 
 // slotSteps make the shared build slots (ADR 0017, change 2): the _kiln

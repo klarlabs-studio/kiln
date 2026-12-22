@@ -60,6 +60,17 @@ type Request struct {
 	// ByHand marks a run asked for directly (kiln run, kiln_run), not by a
 	// watch's retry policy; the run records it as its trigger (#192).
 	ByHand bool
+	// Retry is the operator's retry request this run answers (kiln retry,
+	// ADR 0018). It changes only that the gate runs: no provenance skip,
+	// no reuse. Every isolation rule applies as to any run.
+	Retry *run.RetryRequest
+}
+
+// requestedGate is the provenance verdict of a run the operator asked for
+// (ADR 0018): the gate runs, whatever proof exists.
+func requestedGate(asked *run.RetryRequest) ports.ProvenanceResult {
+	return ports.ProvenanceResult{Decision: ports.DecisionReprove,
+		Reason: "the operator's retry request runs the gate (" + asked.ID + ")"}
 }
 
 // recordPhases writes the gate's phases into t, to the millisecond (#192).
@@ -93,6 +104,9 @@ func (e *Engine) triggerOf(req Request, inputs string) (run.Trigger, int) {
 		}
 	}
 	attempt := len(earlier) + 1
+	if req.Retry != nil {
+		return run.TriggerRequested, attempt
+	}
 	if req.ByHand {
 		return run.TriggerByHand, attempt
 	}
@@ -302,6 +316,7 @@ func (e *Engine) Execute(ctx context.Context, req Request) (*run.Run, error) {
 	}
 
 	r.Trigger, r.Attempt = e.triggerOf(req, r.Inputs)
+	r.Retry = req.Retry
 
 	if err := validate(req); err != nil {
 		return e.failed(r, err, log)
@@ -592,6 +607,11 @@ func (e *Engine) doProve(
 		prior = e.readPriorNote(ctx, req)
 	}
 	verdict := e.Provenance.Verify(ctx, req.Dir, req.SHA, policy)
+	if req.Retry != nil {
+		// The operator asked for the gate again (ADR 0018): no note, tree
+		// or merge-result proof stands in for it.
+		verdict = requestedGate(req.Retry)
+	}
 	// A note only this box holds is no reason to skip: nobody else can verify
 	// it, and skipping keeps warden from running again to publish it and post
 	// its status. Asked before the skip rather than after, so the run that
@@ -611,6 +631,11 @@ func (e *Engine) doProve(
 		verdict, treeRunner = e.treeKey(ctx, req, policy, verdict, log)
 		if !verdict.Skip() {
 			verdict = e.equivalentKey(ctx, req, policy, verdict, log)
+		}
+		if verdict.Skip() && req.Retry != nil {
+			// What a key would lend is refused too; the tree runner stays,
+			// so this run's own gate records its tree-scoped proof.
+			verdict = requestedGate(req.Retry)
 		}
 		if verdict.Skip() {
 			// The proven commit's note was confirmed on the remote before

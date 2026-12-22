@@ -30,6 +30,8 @@ var mcpParity = map[string]parity{
 	"watch":   {Exempt: "a long-running loop that fetches, builds and publishes: the boxes' job"},
 	"poll":    {Exempt: "a long-running loop that fetches, builds and publishes: the boxes' job"},
 	"status":  {Tool: "kiln_status"},
+	"retry": {Exempt: "the operator's own request to re-run a commit (ADR 0018): an agent that could make it " +
+		"would make a box run work nobody asked for"},
 	"attest":  {Tool: "kiln_attest"},
 	"verify":  {Tool: "kiln_verify"},
 	"prune":   {Exempt: "deletes docker build cache and kiln's caches on the machine"},

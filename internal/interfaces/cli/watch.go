@@ -261,7 +261,7 @@ func watchOne(ctx context.Context, io IO, dir string, opts watchOptions) error {
 // newWatcher builds a watcher from the assembled graph, so the single-repo and
 // fleet paths cannot drift in what they wire.
 func newWatcher(deps *boot.Deps, branchesOnly bool) *watch.Watcher {
-	return &watch.Watcher{
+	w := &watch.Watcher{
 		Engine:       deps.Engine,
 		Store:        deps.Store,
 		Git:          &gitcli.Git{Runner: deps.GitRunner, Remote: deps.Remote},
@@ -292,6 +292,16 @@ func newWatcher(deps *boot.Deps, branchesOnly bool) *watch.Watcher {
 		MinFree:    deps.Env.MinFree,
 		PlanImages: deps.Dry(),
 	}
+	// The operator's retry requests (kiln retry, ADR 0018).
+	retries, err := boxRetries(deps.Env, filepath.Dir(deps.Store.Path()), func(msg string, args ...any) {
+		deps.Log.Info(msg, args...)
+	})
+	if err != nil {
+		deps.Log.Warn("not reading retry requests", "err", err)
+	} else if retries != nil {
+		w.Retries = retries
+	}
+	return w
 }
 
 // goCacheTrimmer trims the cache boot claimed, and nothing else: an empty
