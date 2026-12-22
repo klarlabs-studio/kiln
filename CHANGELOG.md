@@ -140,7 +140,8 @@ All notable changes to kiln are documented here. The format follows
   and batches (`warden run --timings-json`); kiln asks only a warden whose
   argument check names the flag. `--steps` shows, per step, p50/p90, how often
   it executed, didn't (cached, predicted, skipped) or was never reached, and
-  how many of those runs failed, with the batches' share of the Warden phase.
+  in how many of those runs the gate failed or was inconclusive (the gate's
+  own verdict, not the run's), with the batches' share of the Warden phase.
   Untrusted runs appear apart. kiln reads the document as hostile input: a
   directory of the run's own, `O_NOFOLLOW|O_NONBLOCK`, a regular file of the
   gate's user only, 256 KiB, every duration within the Warden phase kiln timed,

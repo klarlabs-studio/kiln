@@ -41,7 +41,8 @@ func TestStepTimingsWithARealWarden(t *testing.T) {
 	for _, s := range phases.Steps {
 		names[s.Step] = s.Status
 	}
-	if names["lint"] != "pass" || names["vet"] != "pass" || !phases.StepsUntrusted || len(phases.Batches) == 0 {
+	if names["lint"] != "pass" || names["vet"] != "pass" || !phases.StepsUntrusted || len(phases.Batches) == 0 ||
+		phases.StepsGate != "passed" {
 		t.Errorf("phases = %+v, want lint and vet passed, marked untrusted, with batches", phases)
 	}
 }

@@ -1266,8 +1266,11 @@ an older one records none, as before. `--steps` shows, for each step:
 - p50 and p90 of its duration;
 - how often it executed, didn't (cached, predicted or skipped), or was never
   reached;
-- how many of those runs failed. A failing gate's timings are kept: they show
-  where the time went before it failed.
+- in how many of those runs the gate failed, or reached no verdict
+  (inconclusive: a held lock, a missing tool, a cancelled or timed-out run).
+  That's the gate's own verdict, from warden's exit, not the run's: a gate that
+  passed before a failed build or publish is counted as passed. A failing
+  gate's timings are kept: they show where the time went before it failed.
 
 It also shows the batches' share of the Warden phase. What's left over is
 warden's own work between batches, and the scanner after it.
