@@ -135,6 +135,19 @@ All notable changes to kiln are documented here. The format follows
 
 ### Added
 
+- **The gate's time, split by phase (#192).** Each run now records, apart
+  from `timing.gate`, how long the gate's phases took:
+  - `timing.checkout`: making the disposable worktree at the commit;
+  - `timing.materialize`: carrying the clone's dependencies in;
+  - `timing.setup`: `prove.setup`;
+  - `timing.warden`: warden itself, and nox after it;
+  - `timing.cleanup`: removing the worktree.
+
+  A phase that did not run is left out, so it does not read as instant. A
+  slow checkout or cleanup is no longer read as a slow gate. The watch
+  loop's fetch is not recorded per run: one fetch serves every run a tick
+  finds.
+
 - **`kiln box ack-tools` keeps the record it replaces (#314).** Accepting a
   change used to lose the record's evidence: the run that took it, how it
   ended, and what it fingerprinted. Before it takes a fork's record again or

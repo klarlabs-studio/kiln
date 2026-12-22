@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"time"
 
 	"go.klarlabs.de/kiln/internal/domain/isolation"
 )
@@ -36,6 +37,23 @@ type ProveRequest struct {
 	// to this runner identity (#191). Honoured only for a trusted head: a
 	// fork's run never records one, whatever the request says.
 	TreeRunner string
+	// Phases, when set, receives how long each phase of the prove took
+	// (#192). A phase that did not run stays zero.
+	Phases *ProvePhases
+}
+
+// ProvePhases splits a prove's time by where it went (#192).
+type ProvePhases struct {
+	// Checkout is making the disposable worktree at the commit.
+	Checkout time.Duration
+	// Materialize is carrying the clone's gitignored dependencies in.
+	Materialize time.Duration
+	// Setup is prove.setup.
+	Setup time.Duration
+	// Warden is the gate itself, and the scanner after it when enabled.
+	Warden time.Duration
+	// Cleanup is removing the worktree.
+	Cleanup time.Duration
 }
 
 // Prover gates a commit.

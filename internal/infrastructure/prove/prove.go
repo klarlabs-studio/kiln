@@ -20,6 +20,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/domain/isolation"
@@ -74,15 +75,43 @@ func (w *Warden) Prove(ctx context.Context, req ports.ProveRequest) error {
 		}
 	}
 
-	return worktree.WithFiltered(ctx, w.Runner, req.RepoDir, req.SHA, w.Filters, func(dir string) error {
+	phases := req.Phases
+	if phases == nil {
+		phases = &ports.ProvePhases{}
+	}
+	started := time.Now()
+	var entered, left time.Time
+	err := worktree.WithFiltered(ctx, w.Runner, req.RepoDir, req.SHA, w.Filters, func(dir string) error {
+		entered = time.Now()
+		phases.Checkout = entered.Sub(started)
+		defer func() { left = time.Now() }()
+		mark := time.Now()
 		if err := materialize(req.RepoDir, dir, req.Materialize, req.Policy); err != nil {
 			return err
 		}
-		if err := w.runSetup(ctx, req, dir); err != nil {
-			return err
+		if len(req.Materialize) > 0 {
+			phases.Materialize = time.Since(mark)
 		}
-		return w.runGate(ctx, req, dir)
+		if strings.TrimSpace(req.Setup) != "" {
+			mark = time.Now()
+			err := w.runSetup(ctx, req, dir)
+			phases.Setup = time.Since(mark)
+			if err != nil {
+				return err
+			}
+		}
+		mark = time.Now()
+		err := w.runGate(ctx, req, dir)
+		phases.Warden = time.Since(mark)
+		return err
 	})
+	if entered.IsZero() {
+		// The checkout itself failed: all of it was the checkout.
+		phases.Checkout = time.Since(started)
+	} else {
+		phases.Cleanup = time.Since(left)
+	}
+	return err
 }
 
 func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, dir string) error {
