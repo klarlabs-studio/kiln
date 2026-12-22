@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -65,20 +66,25 @@ prove: {from: warden}
 	}
 }
 
-// snapshotDir is every file in dir with its bytes, as one string.
+// snapshotDir is every file under dir with its bytes, as one string: the
+// archive of acknowledged records included.
 func snapshotDir(t *testing.T, dir string) string {
 	t.Helper()
-	entries, err := os.ReadDir(dir)
+	var b strings.Builder
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		raw, err := os.ReadFile(path) //nolint:gosec // test state
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, path)
+		b.WriteString(rel + "=" + string(raw) + ";")
+		return nil
+	})
 	if err != nil {
 		t.Fatal(err)
-	}
-	var b strings.Builder
-	for _, e := range entries {
-		raw, err := os.ReadFile(filepath.Join(dir, e.Name())) //nolint:gosec // test state
-		if err != nil {
-			t.Fatal(err)
-		}
-		b.WriteString(e.Name() + "=" + string(raw) + ";")
 	}
 	return b.String()
 }

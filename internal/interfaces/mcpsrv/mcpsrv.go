@@ -233,7 +233,8 @@ func NewServer(f Facade, version string) *mcp.Server {
 	srv.Tool("kiln_tools_report").
 		Description("The tool guard's records, read only: which run took each, how far it was observed, " +
 			"the paths it refuses and whether the file each ran when recorded is still as recorded " +
-			"(kiln box tools-report --json). Accepts nothing; acknowledging is the operator's.").
+			"(kiln box tools-report --json). With acknowledged, the records acknowledgements replaced, " +
+			"as kept. Accepts nothing; acknowledging is the operator's.").
 		ReadOnly().
 		Handler(func(ctx context.Context, in ToolsReportInput) (CommandOutput, error) {
 			return execTool(ctx, f, toolsReportArgs(in))

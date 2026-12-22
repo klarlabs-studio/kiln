@@ -1485,12 +1485,23 @@ after the run's end means another process wrote the path later, which can be
 your `brew upgrade`, a self-updater, or something the run left behind. The
 report cannot tell those apart, and neither can a signature.
 
-**Keep the evidence before you decide.** `ack-tools` replaces a fork's
-record with a new baseline and removes any other, so save both first:
+**The evidence is kept.** `ack-tools` replaces a fork's record with a new
+baseline and removes any other, and before it does, it keeps the record as
+it was, byte for byte, in `acknowledged/` beside the records
+(`<record>-<time>.json`, mode 0600). If it cannot keep it, it replaces
+nothing and the refusal stands. Each record keeps its newest 20 copies.
+`kiln box tools-report --acknowledged` (`--box NAME`, `--all`, `--json`;
+MCP `kiln_tools_report` with `acknowledged`) lists them: which box clone's,
+which run took each, how it ended, and when it was replaced. The archive is
+evidence only: nothing that decides a refusal reads it (#314).
+
+It sits where the box user can write, like the records themselves, so a
+gate could rewrite it. If you may treat the box as compromised, copy the
+evidence somewhere the box user cannot write before you decide:
 
 ```sh
 kiln box tools-report --all --json > toolguard-report.json
-cp -p <each record the report names> <somewhere the box user cannot write>
+cp -Rp ~/Library/Caches/kiln/toolguard <somewhere the box user cannot write>
 ```
 
 **Then decide, path by path:**

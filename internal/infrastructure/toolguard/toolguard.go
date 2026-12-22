@@ -571,26 +571,49 @@ func (g *Guard) Ack(ctx context.Context, repoDir string) ([]Acked, error) {
 	return out, nil
 }
 
+// settle replaces the record at path after an acknowledgement: a fork's is
+// taken again, any other removed. The record as it was is kept first, under
+// the record's lock, so what is archived is what is replaced (#314); if it
+// cannot be kept, nothing is replaced.
 func settle(ctx context.Context, rec record, path string, signers bool) error {
+	var fresh record
+	if rec.Lasting {
+		var err error
+		fresh, err = snapshot(ctx, rec.Repo, true, rec.Dirs, rec.Tools, signers)
+		if err != nil {
+			return err
+		}
+		// An accepted baseline, not a run observed to its end: no Finished
+		// (#179). The comparison does not read either.
+		fresh.Acknowledged = fresh.Started
+		fresh.ReplacedRun = rec.RunID
+		if !rec.Acknowledged.IsZero() {
+			// An earlier accepted baseline: keep the run it replaced.
+			fresh.ReplacedBaseline, fresh.ReplacedRun = true, rec.ReplacedRun
+		}
+	}
+	unlock, err := lockRecord(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	raw, err := os.ReadFile(path) //nolint:gosec // kiln's own state
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil // gone since it was read: nothing to replace
+	}
+	if err != nil {
+		return fmt.Errorf("toolguard: %w", err)
+	}
+	if err := archive(path, raw, time.Now()); err != nil {
+		return err
+	}
 	if !rec.Lasting {
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("toolguard: %w", err)
 		}
 		return nil
 	}
-	fresh, err := snapshot(ctx, rec.Repo, true, rec.Dirs, rec.Tools, signers)
-	if err != nil {
-		return err
-	}
-	// An accepted baseline, not a run observed to its end: no Finished
-	// (#179). The comparison does not read either.
-	fresh.Acknowledged = fresh.Started
-	fresh.ReplacedRun = rec.RunID
-	if !rec.Acknowledged.IsZero() {
-		// An earlier accepted baseline: keep the run it replaced.
-		fresh.ReplacedBaseline, fresh.ReplacedRun = true, rec.ReplacedRun
-	}
-	return fresh.write(path)
+	return fresh.writeLocked(path)
 }
 
 // snapshot records every entry of dirs and every tool; with signers, also
