@@ -709,3 +709,37 @@ func assetURL(template, name string) (string, error) {
 	}
 	return base + "?name=" + url.QueryEscape(name), nil
 }
+
+// CommitStatus is the latest state under statusContext for sha, as branch
+// protection reads it: from the commit's combined status, which holds the
+// latest status per context (#343). found is false when there is none.
+//
+// One page of 100 contexts is read. When the commit has more and the
+// context is not on that page, the answer is an error: kiln did not see
+// all of it, and that is not "none".
+func (c *Client) CommitStatus(ctx context.Context, sha, statusContext string) (string, bool, error) {
+	if err := c.need(ctx, "statuses", "read", "reading a commit's statuses"); err != nil {
+		return "", false, err
+	}
+	var out struct {
+		TotalCount int `json:"total_count"`
+		Statuses   []struct {
+			Context string `json:"context"`
+			State   string `json:"state"`
+		} `json:"statuses"`
+	}
+	path := fmt.Sprintf("/repos/%s/%s/commits/%s/status?per_page=100", c.Repo.Owner, c.Repo.Name, url.PathEscape(sha))
+	if err := c.do(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return "", false, fmt.Errorf("github: read the statuses of %s: %w", sha, err)
+	}
+	for _, s := range out.Statuses {
+		if s.Context == statusContext {
+			return s.State, true, nil
+		}
+	}
+	if out.TotalCount > len(out.Statuses) {
+		return "", false, fmt.Errorf("github: %s has %d status contexts, more than the %d read, and %q is not among them",
+			sha, out.TotalCount, len(out.Statuses), statusContext)
+	}
+	return "", false, nil
+}
