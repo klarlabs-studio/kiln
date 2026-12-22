@@ -105,6 +105,15 @@ func (d *Dir) WriteMode(repository, commit, reason string, at time.Time, perm os
 	return id, nil
 }
 
+// Check says whether the box would trust the directory: kiln retry asks
+// before it writes, rather than leave a request nobody reads.
+func (d *Dir) Check() error {
+	if err := trustedDir(d.Path, d.UID); err != nil {
+		return fmt.Errorf("retry: %s: %w", d.Path, err)
+	}
+	return nil
+}
+
 // Pending are the requests for repository the box may act on now, oldest
 // first. A directory that does not exist holds none. A directory it cannot
 // trust is an error, and nothing in it is read.
