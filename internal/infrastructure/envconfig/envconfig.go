@@ -76,6 +76,12 @@ type Env struct {
 	// TrustedKeys are the signer keys a warden note must match before Kiln will
 	// skip a re-prove. Operator-pinned; never sourced from a PR head.
 	TrustedKeys []string
+	// RetiredKeys are signer keys retired by a rotation, each
+	// fingerprint@<full commit id of its last_signed> (KILN_RETIRED_KEYS,
+	// #323): a proof one signed is lent only from that commit or an
+	// ancestor. Operator-pinned like TrustedKeys; never sourced from a PR
+	// head or a checkout.
+	RetiredKeys []string
 	// CosignKey is the signing key for publish (KILN_COSIGN_KEY). Empty selects
 	// keyless signing, which mints an ephemeral key against an OIDC identity.
 	//
@@ -258,6 +264,7 @@ func Load() Env {
 		Nox:         firstNonEmpty(os.Getenv("KILN_NOX"), DefaultNox),
 		Goreleaser:  firstNonEmpty(os.Getenv("KILN_GORELEASER"), DefaultGoreleaser),
 		TrustedKeys: splitList(os.Getenv("KILN_TRUSTED_KEYS")),
+		RetiredKeys: splitList(os.Getenv("KILN_RETIRED_KEYS")),
 		CosignKey:   strings.TrimSpace(os.Getenv("KILN_COSIGN_KEY")),
 
 		SigningIdentity:       strings.TrimSpace(os.Getenv(VarSigningIdentity)),

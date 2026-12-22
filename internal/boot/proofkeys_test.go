@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"go.klarlabs.de/kiln/internal/gittest"
+	"go.klarlabs.de/kiln/internal/infrastructure/obs"
 )
 
 // fakeWardenHelp is what warden#465 prints for verify -h, in part: the
@@ -72,5 +73,64 @@ func TestTheProofKeysArePinnedToTheBootsRemote(t *testing.T) {
 		if !strings.Contains(line, "--trusted-anchor "+tip) {
 			t.Errorf("a verify not pinned to the remote's tip %s: %s", tip[:7], line)
 		}
+	}
+}
+
+// The operator's retired keys (KILN_RETIRED_KEYS, #323) reach both proof
+// keys' verifies as --retired-key, once per entry, when warden takes it.
+func TestTheRetiredKeysReachBothProofKeys(t *testing.T) {
+	upstream := gittest.New(t)
+	upstream.Commit("first", "app.txt", "one\n")
+	box := upstream.Clone(t)
+
+	calls := filepath.Join(t.TempDir(), "calls")
+	warden := filepath.Join(t.TempDir(), "warden")
+	help := fakeWardenHelp + "  -retired-key value\n    \twith --proof-key tree or equivalent: a retired signer, repeatable\n"
+	script := "#!/bin/sh\n" +
+		"if [ \"$2\" = \"-h\" ]; then cat >&2 <<'EOF'\n" + help + "EOF\nexit 2; fi\n" +
+		"echo \"$*\" >> " + calls + "\necho '{}'\n"
+	if err := os.WriteFile(warden, []byte(script), 0o755); err != nil { //nolint:gosec // test fixture
+		t.Fatal(err)
+	}
+	retired := "SHA256:old@" + strings.Repeat("c3", 20)
+	e := env(t)
+	e.Warden = warden
+	e.ProofKey = "tree,equivalent"
+	e.TrustedKeys = []string{"KEY1"}
+	e.RetiredKeys = []string{retired}
+	e.RemoteURL = upstream.Dir
+	deps := build(t, box.Dir, e)
+
+	head := box.Head()
+	deps.Engine.TreeProofs.Verify(t.Context(), box.Dir, head, "kiln-runner-v1:sha256:x", nil, "", "origin", "main", "")
+	deps.Engine.EquivalentProofs.Verify(t.Context(), box.Dir, head, nil, "", "origin", "main")
+	raw, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatalf("warden was never asked to verify: %v", err)
+	}
+	verifies := 0
+	for line := range strings.SplitSeq(strings.TrimSpace(string(raw)), "\n") {
+		if !strings.HasPrefix(line, "verify ") {
+			continue
+		}
+		verifies++
+		if strings.Count(line, "--retired-key "+retired) != 1 {
+			t.Errorf("a verify without the retired key once: %s", line)
+		}
+	}
+	if verifies != 2 {
+		t.Errorf("%d verifies, want one per key", verifies)
+	}
+}
+
+// A malformed entry stops boot, naming the setting.
+func TestAMalformedRetiredKeyStopsBoot(t *testing.T) {
+	repo := gittest.New(t)
+	repo.Commit("first", "app.txt", "one\n")
+	e := env(t)
+	e.RetiredKeys = []string{"SHA256:old@c3c3c3c"}
+	if _, err := Build(t.Context(), Options{Dir: repo.Dir, Env: &e, Log: obs.Discard()}); err == nil ||
+		!strings.Contains(err.Error(), "KILN_RETIRED_KEYS") {
+		t.Errorf("Build = %v, want the setting refused", err)
 	}
 }
