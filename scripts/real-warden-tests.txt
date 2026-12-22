@@ -1,5 +1,5 @@
 # The tests that run against a real warden binary (#329), one per line:
-#   <package> <test> [needs-510 | known-linux-gap-345]
+#   <package> <test> [needs-510]
 # They read KILN_TEST_WARDEN (or KILN_TEST_OLD_WARDEN) and skip without it.
 # internal/arch/realwarden_test.go keeps this list equal to those tests.
 #
@@ -7,17 +7,13 @@
 # which no release has yet: against the pinned v0.49.0 it must skip, saying
 # so, and scripts/real-warden-tests.sh fails if it does not. Remove the
 # marker when the pin moves to a release with warden#510.
-#
-# known-linux-gap-345: the gate of a run without secrets fails on Linux,
-# because Landlock keeps .git read-only and warden registers its worktree
-# there (#345). It must fail with exactly that error, and the script fails
-# if it passes: remove the marker with the fix.
-./internal/infrastructure/prove TestStepTimingsWithARealWarden known-linux-gap-345
+./internal/infrastructure/prove TestStepTimingsWithARealWarden
+./internal/infrastructure/prove TestAnUntrustedGateLeavesTheClonesGitUnchangedWithARealWarden
 ./internal/infrastructure/provenance TestMergeResultProofsWithARealWarden
 ./internal/infrastructure/provenance TestARealWardenWithoutMergeResultsIsTooOld
 ./internal/infrastructure/provenance TestARiskyTipDoesNotBorrowALowRiskProofOfItsTree
 ./internal/infrastructure/provenance TestRetiredKeysWithARealWarden
 ./internal/infrastructure/provenance TestCommitKeyRetiredKeysWithARealWarden needs-510
 ./internal/infrastructure/provenance TestARetiredKeysBoundWithARealWarden needs-510
-./internal/infrastructure/provenance TestTreeProofsWithARealWarden known-linux-gap-345
+./internal/infrastructure/provenance TestTreeProofsWithARealWarden
 ./internal/interfaces/cli TestDoctorReadsAnInheritedSignerWithARealWarden

@@ -163,6 +163,10 @@ func TestAPrivateTreeHasWhatAGateReads(t *testing.T) {
 	if err != nil || string(raw) != "change\n" {
 		t.Errorf("app.txt = %q, %v", raw, err)
 	}
+	// warden's note is a commit: the clone's identity is the run's.
+	if got := gitIn(t, tree.Path, "config", "--get", "user.email"); got != "kiln@test.local" {
+		t.Errorf("user.email = %q, want the clone's", got)
+	}
 	if got := tree.SharedObjects; got != filepath.Join(resolve(clone.Dir), ".git", "objects") {
 		t.Errorf("SharedObjects = %q", got)
 	}
@@ -175,12 +179,13 @@ func TestAPrivateTreeCarriesNoCredentials(t *testing.T) {
 	for name, c := range map[string]struct {
 		url, want string
 	}{
-		"a token in the URL":     {"https://x-access-token:ghs_secret@github.com/o/r.git", "https://github.com/o/r.git"},
-		"a user in the URL":      {"https://someone@github.com/o/r.git", "https://github.com/o/r.git"},
-		"a plain https URL":      {"https://github.com/o/r.git", "https://github.com/o/r.git"},
-		"ssh, scp form":          {"git@github.com:o/r.git", "git@github.com:o/r.git"},
-		"a query":                {"https://github.com/o/r.git?token=ghs_secret", ""},
-		"not a URL kiln can say": {"ext::sh -c evil", ""},
+		"a token in the URL":                  {"https://x-access-token:ghs_secret@github.com/o/r.git", "https://github.com/o/r.git"},
+		"a user in the URL":                   {"https://someone@github.com/o/r.git", "https://github.com/o/r.git"},
+		"a plain https URL":                   {"https://github.com/o/r.git", "https://github.com/o/r.git"},
+		"ssh, scp form":                       {"git@github.com:o/r.git", "git@github.com:o/r.git"},
+		"a query":                             {"https://github.com/o/r.git?token=ghs_secret", ""},
+		"not a URL kiln can say":              {"ext::sh -c evil", ""},
+		"a transport kiln names no remote by": {"file://server/srv/repo.git", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			clone, _, head := box(t)

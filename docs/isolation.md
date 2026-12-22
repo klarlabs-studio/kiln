@@ -105,13 +105,31 @@ and tasks) with Landlock. The confined command:
 
 - writes only its worktree, a fresh scratch directory that becomes its `HOME`
   and `TMPDIR` (removed after the command), the untrusted Go build cache, and
-  the worktree's own index in the clone's `.git`;
+  (for tasks) the worktree's own index in the clone's `.git`;
 - reads the system directories (`/usr`, `/etc`, `/opt`, …), the directories on
-  `PATH`, `GOROOT`, `KILN_CONFINE_READ` and the clone's `.git`;
+  `PATH`, `GOROOT`, `KILN_CONFINE_READ` and the clone's `.git` (the gate: only
+  its object store);
 - cannot read the box user's home: `~/.aws`, `~/.docker/config.json`, an App
   key, a cosign key, kiln's token file, or another process's environment
   through `/proc`. No grant may contain the home directory, even through
   `PATH`.
+
+**The gate (setup, warden, nox) works in a repository of its own** (#345),
+not in a worktree registered in the clone. warden makes worktrees of its own,
+and git registers a worktree in the repository's `.git`, which the clone's is
+not to the run. The run's repository holds:
+- the commit's objects, in a store whose ids git recomputed from the bytes,
+  so a prune in the clone can't take them away;
+- the rest of the history, through `objects/info/alternates` on the clone's
+  object store, which the confinement grants read only;
+- HEAD detached at the commit, and the clone's remote-tracking refs, tags and
+  warden notes, copied as object ids;
+- the clone's `user.name` and `user.email` and its remote's URL without
+  credentials, and no other configuration of the clone's.
+
+Everything the run writes there is removed with it, and no trusted run reads
+it; the clone's `.git` is unchanged. macOS keeps the registered worktree for
+now (ADR 0020 decides its path).
 
 It does not limit the network, `connect(2)` to an existing socket (the docker
 socket among them), or CPU, memory and process counts. It is not a sandbox;

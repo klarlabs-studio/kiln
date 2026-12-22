@@ -24,6 +24,16 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **On Linux, the gate of a run without secrets works again (#345).** Since
+  0.14.0, Landlock keeps the clone's `.git` read-only for these runs, and
+  warden registers its validation worktree there: every such gate failed,
+  closed (nothing passed that shouldn't, and the confinement held). Their
+  gate now works in a repository of its own: the commit's verified objects,
+  the clone's object store read only through alternates, the refs and notes
+  a gate reads copied in, and no credentials. The clone's `.git` is unchanged
+  by the run. A gate whose git is refused a worktree under `.git` is now the
+  box's failure, not the commit's. macOS is unchanged.
+
 - **`keep:` copies only regular files, and no longer stalls on a named pipe.**
   A named pipe matched by a `keep:` pattern made the copy wait for a writer
   that never came. Kept files are now opened without waiting and without

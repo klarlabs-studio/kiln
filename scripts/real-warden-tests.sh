@@ -33,10 +33,7 @@ while read -r pkg name marker; do
 	said=$(jq -r --arg p "$path" --arg t "$name" \
 		'select(.Package == $p and .Test == $t and .Action == "output") | .Output' "$out")
 	want=pass
-	case "$marker" in
-	needs-510) want=skip ;;
-	known-linux-gap-345) want=fail ;;
-	esac
+	[ "$marker" = needs-510 ] && want=skip
 	if [ "$action" != "$want" ]; then
 		echo "FAIL $name: ${action:-did not run}, want $want" >&2
 		printf '%s\n' "$said" >&2
@@ -49,23 +46,14 @@ while read -r pkg name marker; do
 		failed=1
 		continue
 	fi
-	if [ "$want" = fail ] && ! grep -q "could not create directory of '.*/\.git/worktrees/warden-wt-.*': Permission denied" <<<"$said"; then
-		echo "FAIL $name: failed, but not with #345's error:" >&2
-		printf '%s\n' "$said" >&2
-		failed=1
-		continue
-	fi
 	echo "ok   $name ($action)"
 done <"$list"
 
-# A failure outside the listed tests (a package that did not build, a
-# subtest of an unmarked test) fails the job too. The known-gap tests'
-# own failures, and the package failures they cause, are accounted for above.
-known=$(grep -v '^#' "$list" | awk '$3 == "known-linux-gap-345" { print $2 }' | paste -sd '|' -)
-others=$(jq -r --arg k "^(${known:-^$})(/|$)" \
-	'select(.Action == "fail" and .Test != null and (.Test | test($k) | not)) | "\(.Package) \(.Test)"' "$out")
-if [ -n "$others" ]; then
-	echo "FAIL: go test reported failures outside the listed tests:" >&2
+# A failure outside the listed tests (a subtest, a package that did not
+# build) fails the job too.
+others=$(jq -r 'select(.Action == "fail" and .Test != null) | "\(.Package) \(.Test)"' "$out")
+if [ -n "$others" ] && [ "$failed" = 0 ]; then
+	echo "FAIL: go test reported failures:" >&2
 	echo "$others" >&2
 	failed=1
 fi

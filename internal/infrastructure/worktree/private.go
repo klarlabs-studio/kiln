@@ -33,9 +33,10 @@ import (
 //   - refs: HEAD detached at sha; the clone's remote-tracking refs, tags and
 //     warden notes, copied as object ids, for the base a gate diffs against
 //     and the notes it reads;
-//   - config: git's defaults, the checkout's filter settings, and the
-//     remote's URL without credentials (sanitizedRemote); nothing else of
-//     the clone's (no credential helper, header, insteadOf or hook path).
+//   - config: git's defaults, the checkout's filter settings, the clone's
+//     user.name and user.email (warden's note is a commit), and the remote's
+//     URL without credentials (sanitizedRemote); nothing else of the
+//     clone's (no credential helper, header, insteadOf or hook path).
 //
 // What the run writes in it is never read by a trusted run: the whole
 // directory is removed with the tree. The clone's own .git is unchanged.
@@ -125,6 +126,18 @@ func privateRepository(ctx context.Context, r execx.Runner, repoDir, outer, targ
 	}
 	if _, err := git("--git-dir="+gitDir, "update-ref", "--no-deref", "HEAD", sha); err != nil {
 		return "", err
+	}
+	// The identity git writes a commit with: warden's note is one. Who,
+	// never a credential; the clone's own setting, as a registered
+	// worktree would read it.
+	for _, key := range []string{"user.name", "user.email"} {
+		value, err := git("--git-dir="+common, "config", "--get", key)
+		if value = strings.TrimSpace(value); err != nil || value == "" || strings.ContainsAny(value, "\n\x00") {
+			continue
+		}
+		if _, err := git("config", "--file", filepath.Join(gitDir, "config"), key, value); err != nil {
+			return "", err
+		}
 	}
 	if remote, err := git("--git-dir="+common, "config", "--get", "remote.origin.url"); err == nil {
 		if clean := sanitizedRemote(strings.TrimSpace(remote)); clean != "" {
