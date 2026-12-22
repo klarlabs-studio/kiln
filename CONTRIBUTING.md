@@ -25,10 +25,18 @@ those a box is missing.
 | lint | `make lint` | golangci-lint |
 | tests | `make test` / `make race` | unit tests, with `-race` |
 | coverage | `make cover` | per-package coverage |
+| coverage floors | the `coverfloor` step of `warden run pre-push` | the `.coverctl.yaml` floors CI enforces, for the floored packages the push touches |
 | examples | `make examples-check` | the shipped example configs still parse and plan |
 | release config | `make dist-check` | `goreleaser check` |
 
 `make release-check` runs the lot. CI runs the same gate.
+
+The pre-push gate (`.warden.yaml`) runs vet, the tests with `-race`, lint
+and `coverfloor`. `coverfloor` measures the floored packages a push touches
+as CI does (with `-coverpkg`, over the tests of every package that imports
+one), so a push the gate passes does not fail CI on coverage (#316). A push
+that touches no floored package costs a few seconds; one that touches a
+floored package reruns the tests that reach it, alongside the test step.
 
 ## What tests are for here
 

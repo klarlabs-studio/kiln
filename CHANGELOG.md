@@ -135,6 +135,17 @@ All notable changes to kiln are documented here. The format follows
 
 ### Added
 
+- **The pre-push gate checks the coverage floors CI enforces (#316).** A
+  push the gate passed could still fail CI on coverage (#313: `mcpsrv` at
+  74.2% against its 75% floor), because only CI measured the floors. A new
+  `coverfloor` step takes the floored packages a push touches from warden's
+  change set, runs the tests of every package that imports one with
+  `-coverpkg` set to those floors, and compares each with `.coverctl.yaml`.
+  It measures as CI does: on the same profile its figures equal coverctl's
+  for every domain. A push that touches no floored package exits at once; a
+  change to `.coverctl.yaml`, `go.mod` or `go.sum` checks every floor. It
+  is in the repository, so a box's gate needs no new tool on PATH.
+
 - **Why each run ran, and the status post's time (#192).** Every run now
   records its trigger apart from its outcome: the first attempt, a retry
   after the commit's own failure, the box's or a publication's, a change of
@@ -145,7 +156,11 @@ All notable changes to kiln are documented here. The format follows
   attempts by trigger ("unrecorded" for older runs), and splits the results
   that stood on an existing proof into `reused_note`, `reused_tree` and
   `republished` (all verified). Older ledgers load as before. Read-only:
-  nothing about admission, retries or the gate changes.
+  nothing about admission, retries or the gate changes. **For scripts:**
+  `by_outcome.reused` in `kiln status --stats --json` is now
+  `by_outcome.reused_note`. Trigger and attempt are read from the ledger,
+  which keeps the newest 500 runs: a commit whose earlier runs were trimmed
+  reads as `first`, with a low attempt number.
 
 - **`kiln box tools-report`: the tool guard's evidence, read only (#179).**
   A Homebrew upgrade during a gate left a refusal that mixed the operator's

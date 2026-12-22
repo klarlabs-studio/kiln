@@ -140,9 +140,12 @@ type Run struct {
 
 	// Trigger is why this attempt ran, apart from how it ended (#192): a
 	// commit can fail again on a retry that was meant to fix it. Empty in
-	// ledgers from before it was recorded.
+	// ledgers from before it was recorded. It is read from the ledger, which
+	// keeps the newest store.MaxRuns runs: a commit whose earlier runs were
+	// trimmed reads as TriggerFirst.
 	Trigger Trigger `json:"trigger,omitempty"`
-	// Attempt counts this commit's attempts on this ref, this one included.
+	// Attempt counts this commit's attempts on this ref, this one included,
+	// among the runs the ledger still holds: after trimming it is low.
 	Attempt int `json:"attempt,omitempty"`
 
 	// Inputs fingerprints everything outside the commit that shaped the
