@@ -34,7 +34,9 @@ The run ledger can't carry that word. It lives in the clone (#279), which every 
    - It was requested within the last 7 days, and not in the future.
 
    Anything else is skipped and logged, never acted on.
-4. **What a request does:** for the box's next tick, a discovered job whose commit is the request's runs now instead of waiting.
+4. **What a request does:** it retries a failure, and nothing else (#322 review). For the box's next tick, a discovered job whose commit is the request's, and whose latest run on that ref failed, runs now instead of waiting (a commit in backoff, settled, stopped, exhausted, or waiting to republish).
+   - **A commit whose latest run on that ref succeeded is not run again:** nothing is published twice (no second image digest under a version tag, no second signature or provenance, no move of `:latest`). The request is used up, and the box logs once "already succeeded on this ref; nothing to retry". A commit that never ran is treated the same way: it runs as usual, and the request is used up.
+   - **So a request only moves forward a retry the box would make anyway.** If the failed run had published some artifacts before failing, the requested run does what the scheduled retry does: it publishes every artifact again from the first (`publishAll`).
    - **It overrides only when.** The job still goes through everything:
      - the queue and the machine's load;
      - docker;
@@ -50,8 +52,10 @@ The run ledger can't carry that word. It lives in the clone (#279), which every 
 ## What it holds, and what it does not
 
 - **On a box with its own user**, only the operator's uid can write the directory, so only the operator can make the box re-run a commit.
-- **On a box that still runs as the operator**, a gate runs as that same uid. It could write a request too, or delete the consumed-id record. What it gains is a re-run of a commit the box already watches, through every check, and nothing else: no skipped gate, no fork approval, no other commit, no credential. That's availability (an extra run), the same class as B2-D1.
-- **The consumed-id record** is in the box's state, which a run of the box can write (as #279 found for the ledger). Deleting it makes a request run once more, within its 7 days: again a re-run and nothing else.
+- **On a box that still runs as the operator**, a gate runs as that same uid. It could write a request too, or delete the consumed-id record. What it gains is an earlier retry of a commit whose latest run failed, which the box would retry anyway, through every check, and nothing else: no run of a commit that succeeded, so nothing published twice; no skipped gate, no fork approval, no other commit, no credential. That's availability (a run moved earlier), the same class as B2-D1.
+- **The reason is free text a gate may have written** on such a box. `kiln retry` refuses one that is not a single line of at most 200 characters without control characters, and the box reads any reason as such a line, replacing every control or format character (terminal escapes, newlines, bidi overrides). No check or attestation carries it; `kiln status` shows it only in `--json`, escaped.
+- **A request that can't be used up** (its record unwritable, which a run of the box can cause) is logged and not acted on, and the tick goes on.
+- **The consumed-id record** is in the box's state, which a run of the box can write (as #279 found for the ledger). Deleting it makes a request act once more, within its 7 days, and only on a commit whose latest run failed: again an earlier retry and nothing else.
 
 ## Options considered
 

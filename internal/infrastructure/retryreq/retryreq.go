@@ -18,7 +18,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strings"
 	"time"
+	"unicode"
 
 	"go.klarlabs.de/kiln/internal/domain/run"
 )
@@ -29,6 +31,8 @@ const (
 	MaxAge = 7 * 24 * time.Hour
 	// MaxSize bounds a request file.
 	MaxSize = 4 << 10
+	// MaxReason bounds a request's reason, in characters.
+	MaxReason = 200
 	// skew allows a request dated a little ahead of the box's clock.
 	skew = 5 * time.Minute
 )
@@ -70,6 +74,9 @@ func (d *Dir) Write(repository, commit, reason string, at time.Time) (string, er
 func (d *Dir) WriteMode(repository, commit, reason string, at time.Time, perm os.FileMode) (string, error) {
 	if repository == "" {
 		return "", errors.New("retry: no repository")
+	}
+	if Reason(reason) != reason {
+		return "", fmt.Errorf("retry: the reason must be one line of at most %d characters, with no control characters", MaxReason)
 	}
 	if !commitPattern.MatchString(commit) {
 		return "", fmt.Errorf("retry: %q is not a full commit id (40 or 64 lower-case hex digits)", commit)
@@ -181,7 +188,7 @@ func (d *Dir) read(name string) (run.RetryRequest, string) {
 	case err != nil:
 		return run.RetryRequest{}, "no time"
 	}
-	return run.RetryRequest{ID: req.ID, Repository: req.Repository, Commit: req.Commit, Reason: req.Reason,
+	return run.RetryRequest{ID: req.ID, Repository: req.Repository, Commit: req.Commit, Reason: Reason(req.Reason),
 		RequestedAt: at, UID: uid}, ""
 }
 
@@ -253,4 +260,24 @@ func cutSuffix(s, suffix string) (string, bool) {
 		return s, false
 	}
 	return s[:len(s)-len(suffix)], true
+}
+
+// Reason is a request's reason as kiln keeps and shows it: one line, every
+// control or format character (a terminal escape, a newline, a bidi
+// override) replaced, at most MaxReason characters. A gate may have written
+// the file on a box that runs as the operator (#322 review).
+func Reason(s string) string {
+	var b strings.Builder
+	n := 0
+	for _, r := range s {
+		if n == MaxReason {
+			break
+		}
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			r = '\uFFFD'
+		}
+		b.WriteRune(r)
+		n++
+	}
+	return b.String()
 }

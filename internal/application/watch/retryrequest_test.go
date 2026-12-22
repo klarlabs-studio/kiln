@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
+	"go.klarlabs.de/kiln/internal/domain/config"
 	"go.klarlabs.de/kiln/internal/domain/run"
 )
 
@@ -111,8 +112,10 @@ func TestARetryRequestForACommitTheBoxDoesNotWatchDoesNothing(t *testing.T) {
 	}
 }
 
-// A built commit runs again on request, through the gate.
-func TestARetryRequestRunsABuiltCommitThroughTheGate(t *testing.T) {
+// A request retries a failure, never a success (#322 review): a commit whose
+// latest run on its ref succeeded is not run again, so nothing is published
+// twice. The request is used up, and says so once.
+func TestARetryRequestForASucceededCommitRunsNothing(t *testing.T) {
 	f := newFixture(t)
 	gated := 0
 	eng := *f.watcher.Engine
@@ -129,14 +132,107 @@ func TestARetryRequestRunsABuiltCommitThroughTheGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Executed) != 1 || gated != before+1 {
-		t.Errorf("executed %d, gated %d more: a requested built commit must run its gate", len(res.Executed), gated-before)
+	if len(res.Executed) != 0 || gated != before {
+		t.Errorf("executed %d, gated %d more: a request ran a commit that had succeeded", len(res.Executed), gated-before)
+	}
+	if len(q.consumed) != 1 {
+		t.Errorf("consumed %q, want the request used up", q.consumed)
 	}
 }
+
+// A push job and a tag job that published: a request for either publishes
+// nothing again, so no version tag gets a second digest, signature or
+// provenance, and :latest does not move.
+func TestARetryRequestPublishesNothingTwice(t *testing.T) {
+	f := newFixture(t)
+	published := 0
+	eng := *f.watcher.Engine
+	eng.Publisher = ports.PublishFunc(func(context.Context, ports.PublishRequest) (ports.PublishResult, error) {
+		published++
+		return ports.PublishResult{Digest: "sha256:abc", Tags: []string{"ghcr.io/x/y:1.0.0"}, Signed: true}, nil
+	})
+	f.watcher.Engine = &eng
+	f.watcher.Pipeline = publishingPipeline(t)
+	q := &requests{}
+	f.watcher.Retries = q
+	if _, err := f.watcher.Once(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	// After the first tick, or the baseline would keep the box from
+	// building a tag that predates it.
+	f.upstream.Tag("v1.0.0")
+	if _, err := f.watcher.Once(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	if published != 2 {
+		t.Fatalf("published %d times, want the push and the tag once each", published)
+	}
+	q.pending = []run.RetryRequest{
+		{ID: "0123456789abcdef0123456789abcdef", Repository: "klarlabs-studio/kiln", Commit: head(t, f)},
+	}
+	res, err := f.watcher.Once(t.Context(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if published != 2 || len(res.Executed) != 0 {
+		t.Errorf("published %d times, executed %d: a request re-published", published, len(res.Executed))
+	}
+}
+
+func publishingPipeline(t *testing.T) config.Pipeline {
+	t.Helper()
+	p, err := config.Parse(strings.NewReader(`
+apiVersion: kiln.klarlabs.de/v1
+kind: Pipeline
+on:
+  push: [prove, publish]
+  tag: [prove, publish]
+publish:
+  - image: ghcr.io/klarlabs-studio/kiln
+watch:
+  remote: origin
+  ref: main
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// A request that cannot be used up is not acted on, and the tick goes on
+// (#322 review): a run of the box can make the record unwritable, and a
+// request that cannot be consumed must not repeat for ever, nor stop the
+// box's other jobs.
+func TestARequestThatCannotBeUsedUpIsNotActedOn(t *testing.T) {
+	f := newFixture(t)
+	failing := *f.watcher.Engine
+	failing.Prover = ports.ProveFunc(func(context.Context, ports.ProveRequest) error { return errors.New("gate failed") })
+	f.watcher.Engine = &failing
+	q := &stuckRequests{}
+	f.watcher.Retries = q
+	if _, err := f.watcher.Once(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	q.pending = []run.RetryRequest{{ID: "0123456789abcdef0123456789abcdef", Repository: "klarlabs-studio/kiln", Commit: head(t, f)}}
+	res, err := f.watcher.Once(t.Context(), false)
+	if err != nil {
+		t.Fatalf("the tick failed on a request it could not use up: %v", err)
+	}
+	if len(res.Executed) != 0 || len(res.Waiting) != 1 {
+		t.Errorf("executed %d, waiting %d: want the commit waiting as it would without a request", len(res.Executed), len(res.Waiting))
+	}
+}
+
+type stuckRequests struct{ requests }
+
+func (q *stuckRequests) Consume(string, time.Time) error { return errors.New("record not writable") }
 
 // A dry run shows what a request would do and uses nothing up.
 func TestADryRunUsesNoRequest(t *testing.T) {
 	f := newFixture(t)
+	failing := *f.watcher.Engine
+	failing.Prover = ports.ProveFunc(func(context.Context, ports.ProveRequest) error { return errors.New("gate failed") })
+	f.watcher.Engine = &failing
 	q := &requests{}
 	f.watcher.Retries = q
 	if _, err := f.watcher.Once(t.Context(), false); err != nil {

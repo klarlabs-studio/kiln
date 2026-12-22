@@ -65,7 +65,7 @@ func runRetry(ctx context.Context, args []string, io IO) error {
 	io.printf("requested: box %s runs %s again at its next tick, through every check (request %s, valid %d days)\n",
 		b.Name, *sha, id, int(retryreq.MaxAge/(24*time.Hour)))
 	if b.User == "" {
-		io.print("note: this box runs as you, so a run of it could write a request too; that only ever gains a re-run (ADR 0018)\n")
+		io.print("note: this box runs as you, so a run of it could write a request too; that only ever moves a retry of a failed commit earlier (ADR 0018)\n")
 	}
 	return nil
 }

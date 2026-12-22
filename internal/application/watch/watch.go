@@ -308,13 +308,9 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 	for _, job := range jobs {
 		verdict, wait := w.coverage(job)
 		asked := requested[job.SHA]
-		if asked != nil && verdict != engine.Build {
-			// The operator asked for this commit now (ADR 0018): it skips
-			// the wait, and nothing else; the gate runs whatever proof
-			// exists, and every check below still applies.
-			w.logger().Info("running on the operator's retry request", "ref", job.Ref,
-				"sha", run.ShortSHA(job.SHA), "request", asked.ID, "reason", asked.Reason)
-			verdict, wait = engine.Build, 0
+		if asked != nil {
+			delete(requested, job.SHA)
+			verdict, wait, asked = w.answer(job, asked, verdict, wait, dryRun)
 		}
 		if verdict == engine.Republish && !dryRun {
 			// A proof that only failed to publish is published without the
@@ -402,11 +398,15 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 
 		if asked != nil {
 			// Used once, from the moment its run starts: a run deferred
-			// above keeps the request for the next tick.
-			delete(requested, job.SHA)
+			// above keeps the request for the next tick. One that cannot be
+			// used up is not acted on, or it would run on every tick; the
+			// job waits as it would have, and the tick goes on.
 			if err := w.Retries.Consume(asked.ID, w.now()); err != nil {
 				_ = slot.Release()
-				return result, fmt.Errorf("retry request %s: %w", asked.ID, err)
+				w.logger().Warn("retry request not acted on: it could not be used up", "request", asked.ID,
+					"ref", job.Ref, "sha", run.ShortSHA(job.SHA), "err", err)
+				result.Waiting = append(result.Waiting, Wait{Job: job, Retry: wait})
+				continue
 			}
 		}
 		outcome, superseded := w.executeWatched(ctx, job,
@@ -448,6 +448,34 @@ func (w *Watcher) retryRequests() map[string]*run.RetryRequest {
 		}
 	}
 	return out
+}
+
+// answer decides what the operator's retry request does for job (ADR 0018,
+// #322 review). It retries a failure and nothing else: a commit whose latest
+// run on this ref failed, waiting for its retry (or due one now), runs now
+// with the request; one that succeeded, or never ran, has nothing to retry,
+// so nothing is published twice, and the request is used up, said once.
+func (w *Watcher) answer(job Job, asked *run.RetryRequest, verdict engine.Verdict, wait time.Duration,
+	dryRun bool) (engine.Verdict, time.Duration, *run.RetryRequest) {
+	log := w.logger()
+	if verdict == engine.Backoff || verdict == engine.Settled || verdict == engine.Stopped ||
+		verdict == engine.Exhausted || verdict == engine.Republish ||
+		verdict == engine.Build && engine.LatestFailed(w.Store, job.SHA, job.Ref) {
+		log.Info("running on the operator's retry request", "ref", job.Ref, "sha", run.ShortSHA(job.SHA),
+			"request", asked.ID, "reason", asked.Reason)
+		return engine.Build, 0, asked
+	}
+	why := "already succeeded on this ref; nothing to retry"
+	if verdict == engine.Build {
+		why = "has not failed on this ref; it runs as usual, nothing to retry"
+	}
+	log.Info("retry request used up: "+why, "ref", job.Ref, "sha", run.ShortSHA(job.SHA), "request", asked.ID)
+	if !dryRun {
+		if err := w.Retries.Consume(asked.ID, w.now()); err != nil {
+			log.Warn("retry request could not be used up", "request", asked.ID, "err", err)
+		}
+	}
+	return verdict, wait, nil
 }
 
 // reportUnmatched says which requests no job of the tick took: a commit the

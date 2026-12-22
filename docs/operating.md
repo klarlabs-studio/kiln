@@ -140,7 +140,12 @@ kiln retry --box NAME --sha <full commit id> --reason "the disk was full"
 ```
 
 - **What it asks.** One commit of the box's repository, by its full id, run
-  once. The run is recorded with the trigger `requested`, the request's id,
+  once, **if its latest run on that ref failed**. It retries a failure and
+  nothing else: a commit that succeeded is not run again, so nothing is
+  published twice, and the request is used up ("already succeeded on this
+  ref; nothing to retry" in the box log). If the failed run had published
+  some artifacts before failing, the requested run publishes them all again
+  from the first, as the scheduled retry would. The run is recorded with the trigger `requested`, the request's id,
   your reason, its time and the uid that owns the request file.
 - **What it does not skip.** It skips only the wait for a retry. The run goes
   through the queue, the machine's load, the head check and every guard, and
@@ -167,9 +172,11 @@ kiln retry --box NAME --sha <full commit id> --reason "the disk was full"
 **This only fully holds once the box runs as its own user.** On a box that
 still runs as you, a gate runs as you too, so it could write a request as
 well, or delete the box's record of the requests it acted on. What it would
-gain is a re-run of a commit the box already builds, through every check, and
-nothing else: no skipped gate, no fork approval, no other commit, no
-credential. `kiln retry` says so when it writes a request for such a box.
+gain is an earlier retry of a commit whose latest run failed, which the box
+would retry anyway, through every check, and nothing else: no run of a
+commit that succeeded, no skipped gate, no fork approval, no other commit, no
+credential. The reason it gives is shown as one line with every control
+character replaced, and only in `kiln status --json`. `kiln retry` says so when it writes a request for such a box.
 
 ### What a new box does not do
 

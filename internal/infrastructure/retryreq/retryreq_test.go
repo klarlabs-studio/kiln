@@ -263,3 +263,30 @@ func TestConsumedIdsAreForgottenAfterTheyExpire(t *testing.T) {
 		t.Errorf("consumed = %s", raw)
 	}
 }
+
+// The reason is free text, and on a box that runs as the operator a gate may
+// have written the file (#322 review). kiln retry refuses one that is not a
+// short single line, and the box reads any as one, with no control or
+// format character, so no log, status line or terminal gets it raw.
+func TestTheReasonIsOneCleanLine(t *testing.T) {
+	d := box(t)
+	for _, bad := range []string{"\x1b[31mred\x1b[0m", "two\nlines", "a\rb", "bell\a", "rtl\u202eoverride",
+		strings.Repeat("x", MaxReason+1)} {
+		if _, err := d.Write(repo, commit, bad, now); err == nil {
+			t.Errorf("Write accepted the reason %q", bad)
+		}
+	}
+	id := strings.Repeat("d", 32)
+	planted := `{"id":"` + id + `","repository":"` + repo + `","commit":"` + commit +
+		`","reason":"\u001b]0;pwned\u0007ok\nsecond line \u202e","requested_at":"` + now.Format(time.RFC3339) + `"}`
+	if err := os.WriteFile(filepath.Join(d.Path, id+".json"), []byte(planted), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := d.Pending(repo, now)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("Pending = %+v, %v", got, err)
+	}
+	if r := got[0].Reason; strings.ContainsAny(r, "\x1b\a\n\r\u202e") || !strings.Contains(r, "ok") {
+		t.Errorf("reason read as %q", r)
+	}
+}

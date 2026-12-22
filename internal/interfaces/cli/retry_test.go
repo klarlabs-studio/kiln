@@ -2,12 +2,15 @@ package cli
 
 import (
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"go.klarlabs.de/kiln/internal/domain/run"
 	"go.klarlabs.de/kiln/internal/infrastructure/envconfig"
+	"go.klarlabs.de/kiln/internal/infrastructure/store"
 )
 
 const fullSHA = "0123456789abcdef0123456789abcdef01234567"
@@ -89,5 +92,24 @@ func TestRetryTarget(t *testing.T) {
 	d, perm, err = retryTarget(boxInfo{Name: "app"}, map[string]string{}, "/home/op/.config/kiln/retry")
 	if err != nil || d.Path != "/home/op/.config/kiln/retry" || d.UID != me || perm != 0o600 {
 		t.Errorf("as the operator: %+v, %o, %v", d, perm, err)
+	}
+}
+
+// A reason that reached the ledger raw (the ledger is in the clone, which a
+// run can write) is never printed raw: kiln status shows no reason in text,
+// and --json escapes it.
+func TestStatusNeverPrintsARawRetryReason(t *testing.T) {
+	repo := repoWith(t, "")
+	ledger := store.NewFile(filepath.Join(repo.Dir, ".kiln", "state.json"))
+	if err := ledger.Save(&run.Run{ID: "r1", SHA: fullSHA, Ref: "refs/heads/main", Event: "push",
+		Phase: run.PhaseFailed, Cause: run.CauseEnvironment, Trigger: run.TriggerRequested,
+		Retry: &run.RetryRequest{ID: "0123456789abcdef0123456789abcdef", Reason: "\x1b]0;pwned\a\x1b[31mred\nline"}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"status"}, {"status", "--json"}, {"status", "--list"}} {
+		out, errOut, _ := capture(t, args...)
+		if strings.ContainsAny(out+errOut, "\x1b\a") {
+			t.Errorf("kiln %s printed a raw control character:\n%q", strings.Join(args, " "), out+errOut)
+		}
 	}
 }
