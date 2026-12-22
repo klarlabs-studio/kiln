@@ -99,3 +99,27 @@ func TestCIEnforcesTheCoverageFloors(t *testing.T) {
 		t.Errorf("ci.yml: coverage is %v; the floors are only enforced with coverage: true", ci.With["coverage"])
 	}
 }
+
+// The pre-push gate checks the same floors, for the packages a push touches
+// (#316): a push the gate passes must not fail CI on coverage.
+func TestThePrePushGateChecksTheCoverageFloors(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", ".warden.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Commands map[string]string `yaml:"commands"`
+		Steps    struct {
+			PrePush []string `yaml:"pre_push"`
+		} `yaml:"steps"`
+	}
+	if err := yaml.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range cfg.Steps.PrePush {
+		if cfg.Commands[step] == "go run ./internal/tools/coverfloor" {
+			return
+		}
+	}
+	t.Errorf(".warden.yaml: no pre_push step runs ./internal/tools/coverfloor (steps %q)", cfg.Steps.PrePush)
+}

@@ -14,7 +14,13 @@ commands:
   lint: "golangci-lint run --allow-parallel-runners --timeout=15m ./..."
   test: "go test -race ./..."
   vet: "go vet ./..."
+  # The coverage floors CI enforces (.coverctl.yaml), for only the floored
+  # packages this push touches (#316): a push the gate passes no longer
+  # fails CI on coverage. Measured as CI measures (-coverpkg over every test
+  # that reaches the package), without a new tool on PATH; a push that
+  # touches no floored package exits at once. internal/tools/coverfloor.
+  coverfloor: "go run ./internal/tools/coverfloor"
 steps:
   pre_commit: [lint]
-  pre_push: [vet, test, lint]
+  pre_push: [vet, test, lint, coverfloor]
 parallel: true
