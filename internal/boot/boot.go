@@ -214,6 +214,10 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 	// The token runner is built before the repository is known: the pin
 	// below picks it for an https URL, and buildClient needs the repository.
 	deps.GitRunner = gitcred.WithToken(runner, gitToken(env, app))
+	// Before anything hands a remote URL to git (#288 review).
+	if err := refuseRemoteCredentials(ctx, runner, dir, pipeline.Watch.Remote, env, opts.Fleet); err != nil {
+		return nil, err
+	}
 	deps.Remote = pinRemote(runner, deps.GitRunner, dir, pipeline.Watch.Remote, env, opts.Fleet)
 	if deps.Remote.Err != nil {
 		log.Warn("no remote URL pinned: push and tag claims are refused and :latest does not move",

@@ -270,7 +270,7 @@ func TestANonGitHubRemoteStillNamesTheSource(t *testing.T) {
 	repo := gittest.New(t)
 	repo.Commit("first", "app.txt", "one\n")
 	e := env(t)
-	e.RemoteURL = "https://oauth2:SECRETVALUE@gitlab.example.com/team/app.git"
+	e.RemoteURL = "https://gitlab.example.com/team/app.git"
 
 	deps := build(t, repo.Dir, e)
 

@@ -327,6 +327,17 @@ All notable changes to kiln are documented here. The format follows
 
 ### Security
 
+- **A remote URL that carries a credential is refused (#288 review).** kiln
+  hands a remote's URL to git, and git to its https helper, as command-line
+  arguments, which every user on the machine can read. Boot now refuses a URL
+  with a password, or with any user name over https (GitHub accepts a token
+  there), in `KILN_REMOTE_URLS`, `KILN_REMOTE_URL` and the clone's fetch
+  remote (its URL, push URL, and what `insteadOf` rewrites them to). The
+  refusal names the setting and never prints the URL. `kiln doctor`,
+  `kiln status` and every other command that boots report it. ssh user names
+  (`ssh://git@host`, `git@host:path`) stay allowed. The box authenticates with
+  its token or GitHub App, never with a URL.
+
 - **Accepted residual: repository names are visible between boxes (#288).**
   A box on the same machine (a `_kiln` member) can learn which repositories
   the other boxes build: it can confirm a guessed name through the salted
@@ -334,8 +345,7 @@ All notable changes to kiln are documented here. The format follows
   see the commit ids places wait for. That exposes names, never contents or
   credentials: a remote URL that carries a credential, which would reach
   git's argv, is refused at boot (#324). The owner accepted it
-  (2026-12-22), and the threat model's
-  B2-D2 row now records it.
+  (2026-12-22), and the threat model's B2-D2 row now records it.
 
 - **The prove and publish checks no longer quote what a command printed
   (#307).** The gate-failed, oversubscribed, could-not-run and
