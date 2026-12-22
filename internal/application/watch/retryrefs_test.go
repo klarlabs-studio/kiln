@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/domain/run"
@@ -167,5 +168,43 @@ func TestARetryRequestForACommitThatSucceededEverywhereRunsNothing(t *testing.T)
 	}
 	if !slices.Equal(q.consumed, []string{firstID}) {
 		t.Errorf("consumed %v, want the request used up once", q.consumed)
+	}
+}
+
+// A failed ref whose wait is over is due a retry now, and still takes the
+// request: its run is the requested one, recorded as such.
+func TestARetryRequestTakesAFailedRefWhoseWaitIsOver(t *testing.T) {
+	f, q, _ := twoRefs(t, map[string]bool{tagRef: true})
+	later := time.Now().Add(2 * time.Hour)
+	f.watcher.Now = func() time.Time { return later }
+	res := ask(t, f, q, firstID)
+	if got := executedRefs(res); !slices.Equal(got, []string{tagRef}) {
+		t.Fatalf("executed %v, want the tag", got)
+	}
+	runs, err := f.store.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var requested bool
+	for _, r := range runs {
+		if r.Ref == tagRef && r.Trigger == run.TriggerRequested && r.Retry != nil && r.Retry.ID == firstID {
+			requested = true
+		}
+	}
+	if !requested || !slices.Equal(q.consumed, []string{firstID}) {
+		t.Errorf("requested run recorded %v, consumed %v: want the tag's run to be the requested one", requested, q.consumed)
+	}
+}
+
+// A dry run says what a request would do and uses none up, also a request
+// for a commit that succeeded everywhere.
+func TestADryRunUsesUpNoRequestForASucceededCommit(t *testing.T) {
+	f, q, _ := twoRefs(t, map[string]bool{})
+	q.pending = []run.RetryRequest{{ID: firstID, Repository: "klarlabs-studio/kiln", Commit: head(t, f)}}
+	if _, err := f.watcher.Once(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+	if len(q.consumed) != 0 {
+		t.Errorf("a dry run used up %v", q.consumed)
 	}
 }
