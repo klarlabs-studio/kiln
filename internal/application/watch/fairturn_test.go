@@ -42,6 +42,12 @@ func (r *sharedRunner) gate(wait time.Duration) admission.Gate {
 	}
 }
 
+// untilFreed is the wait of a box the test lets into a slot it frees itself.
+// Longer than any test run, so the test ends the wait, not a clock: under
+// load a minute ran out while the next box was still being set up, and the
+// box that should have been waiting had deferred (#223).
+const untilFreed = 24 * time.Hour
+
 func (r *sharedRunner) order() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -175,7 +181,7 @@ func TestADeferredRevisionKeepsItsPlaceAcrossTicksAndGetsTheSlot(t *testing.T) {
 	}
 
 	// A waits again; a new watcher, C, arrives at the handoff.
-	long := r.gate(time.Minute)
+	long := r.gate(untilFreed)
 	var wg sync.WaitGroup
 	tick := func(f *fixture) <-chan struct{} {
 		ended := make(chan struct{})
@@ -254,7 +260,7 @@ func TestAStaleHeadWaitingInLineIsSuperseded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	long := r.gate(time.Minute)
+	long := r.gate(untilFreed)
 
 	// The old box fetched the first head and waits for it; then the
 	// branch moves on, and the other box fetches the second.
@@ -304,7 +310,7 @@ func TestTheSameHeadFromTwoCheckoutsSupersedesNeither(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	long := r.gate(time.Minute)
+	long := r.gate(untilFreed)
 	results := make([]Result, 2)
 	var wg sync.WaitGroup
 	for i, f := range []*fixture{one, two} {
@@ -343,7 +349,7 @@ func TestABoxArrivingAtTheReleaseDoesNotTakeTheSlotFromTheOneWaiting(t *testing.
 		t.Fatal(err)
 	}
 	// A looks rarely, so C, arriving at the release, looks first.
-	slow := r.gate(time.Minute)
+	slow := r.gate(untilFreed)
 	slow.Poll = 300 * time.Millisecond
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -354,7 +360,7 @@ func TestABoxArrivingAtTheReleaseDoesNotTakeTheSlotFromTheOneWaiting(t *testing.
 	waitForLog(t, alog, "waiting for a build slot")
 
 	_ = outside.Release()
-	tickWith(t, c, r.gate(time.Minute))
+	tickWith(t, c, r.gate(untilFreed))
 	wg.Wait()
 
 	if got := r.order(); len(got) != 2 || got[0] != "org/a" || got[1] != "org/c" {

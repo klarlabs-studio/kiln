@@ -8,6 +8,20 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **The fair-turn tests in `watch` no longer depend on how fast the machine
+  is (#223).** `TestADeferredRevisionKeepsItsPlaceAcrossTicksAndGetsTheSlot`
+  failed once in CI with the builds in the wrong order. That was the test,
+  not the line: it took a's "waiting for a build slot" from an earlier tick
+  as this tick's, so c joined while a was still fetching. a's kept place was
+  then a reservation, which holds nobody up (#180), so c built first. a's
+  place was not lost; it built next. Two clocks were left after the wait
+  for this tick's line: the wait polled the log against 10 s, and the box
+  meant to be waiting gave up after a 1-minute slot wait. Under load either
+  could run out before the next box joined. The wait now wakes on the log's
+  writes and fails when the box's tick returned without the line. A box the
+  test lets into a slot it frees itself waits until the test frees it.
+  Production code is unchanged.
+
 - **The keychain timeout tests no longer depend on how fast the machine is
   (#309, #296).** Two tests failed the pre-push gate under load with nothing
   wrong in the code. One timed a hung keychain read against its 5 s deadline
