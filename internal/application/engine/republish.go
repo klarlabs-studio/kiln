@@ -69,6 +69,8 @@ func (e *Engine) Republish(ctx context.Context, req Request) (*run.Run, error) {
 	r := run.New(req.SHA, req.Ref, req.Event.String(), req.Fork, req.Repo)
 	r.Inputs = e.Inputs(req.Pipeline)
 	r.Skipped, r.Republished, r.Note = true, true, failed.Note
+	_, r.Attempt = e.triggerOf(req, r.Inputs)
+	r.Trigger = run.TriggerRepublish
 	log := e.Log.With("run", r.ID, "sha", run.ShortSHA(req.SHA), "event", req.Event.String())
 
 	// warden verify and git run with the box's credentials from here on, so

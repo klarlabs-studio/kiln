@@ -21,9 +21,14 @@ type Outcome string
 const (
 	// Passed is a gate that ran and passed.
 	Passed Outcome = "passed"
-	// Reused is a result that stood on an existing proof: the commit's own
-	// note, a tree-keyed reuse, or a republished note.
-	Reused Outcome = "reused"
+	// Reused is a result that stood on the commit's own existing note.
+	Reused Outcome = "reused_note"
+	// ReusedTree is a result that stood on the proof of another commit with
+	// an identical tree (tree-keyed reuse, #191).
+	ReusedTree Outcome = "reused_tree"
+	// Republished is a proof the gate made earlier, published without a
+	// gate after its publication failed (#188).
+	Republished Outcome = "republished"
 	// Failed is a commit its gate or a task rejected.
 	Failed Outcome = "failed"
 	// Inconclusive is a gate on an oversubscribed machine.
@@ -39,7 +44,12 @@ const (
 // OutcomeOf classes a finished attempt.
 func OutcomeOf(r *run.Run) Outcome {
 	if r.Phase == run.PhaseSucceeded {
-		if r.Skipped {
+		switch {
+		case r.Republished:
+			return Republished
+		case r.ProvenBy != "":
+			return ReusedTree
+		case r.Skipped:
 			return Reused
 		}
 		return Passed
@@ -59,7 +69,9 @@ func OutcomeOf(r *run.Run) Outcome {
 }
 
 // Verified reports whether an outcome is a result the commit can stand on.
-func (o Outcome) Verified() bool { return o == Passed || o == Reused }
+func (o Outcome) Verified() bool {
+	return o == Passed || o == Reused || o == ReusedTree || o == Republished
+}
 
 // Summary is a window's numbers.
 type Summary struct {
@@ -87,13 +99,17 @@ type Summary struct {
 	InconclusiveRate float64
 	// ByOutcome counts results by their outcome.
 	ByOutcome map[Outcome]int
+	// Triggers counts the attempts behind the results and the superseded
+	// commits by why each ran (run.Trigger); "unrecorded" for attempts from
+	// before triggers were recorded (#192).
+	Triggers map[string]int
 }
 
 type key struct{ repo, ref, sha string }
 
 // Summarize computes the window [from, to).
 func Summarize(runs []*run.Run, from, to time.Time) Summary {
-	s := Summary{From: from, To: to, ByOutcome: map[Outcome]int{}}
+	s := Summary{From: from, To: to, ByOutcome: map[Outcome]int{}, Triggers: map[string]int{}}
 	groups := map[key][]*run.Run{}
 	for _, r := range runs {
 		if r == nil || r.FinishedAt.IsZero() || (r.Phase != run.PhaseSucceeded && r.Phase != run.PhaseFailed) {
@@ -125,6 +141,11 @@ func Summarize(runs []*run.Run, from, to time.Time) Summary {
 			if OutcomeOf(a) == Inconclusive {
 				inconclusive++
 			}
+			trigger := string(a.Trigger)
+			if trigger == "" {
+				trigger = "unrecorded"
+			}
+			s.Triggers[trigger]++
 		}
 		if outcome.Verified() {
 			s.Verified++

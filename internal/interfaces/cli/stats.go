@@ -28,6 +28,7 @@ type statsJSON struct {
 	Retries          int            `json:"retries"`
 	InconclusiveRate float64        `json:"inconclusive_rate"`
 	ByOutcome        map[string]int `json:"by_outcome"`
+	Triggers         map[string]int `json:"triggers"`
 }
 
 func toStatsJSON(box string, s runstats.Summary) statsJSON {
@@ -40,7 +41,7 @@ func toStatsJSON(box string, s runstats.Summary) statsJSON {
 		Superseded: s.Superseded,
 		PerHour:    s.PerHour, P50: s.P50.String(), P90: s.P90.String(),
 		RunnerPerResult: s.RunnerMinutesPerResult, Attempts: s.Attempts, Retries: s.Retries,
-		InconclusiveRate: s.InconclusiveRate, ByOutcome: by,
+		InconclusiveRate: s.InconclusiveRate, ByOutcome: by, Triggers: s.Triggers,
 	}
 }
 
@@ -119,5 +120,13 @@ func printStats(io IO, name string, s runstats.Summary) {
 		}
 		sort.Strings(parts)
 		io.printf("  outcomes   %s\n", strings.Join(parts, ", "))
+	}
+	if len(s.Triggers) > 0 {
+		var parts []string
+		for t, n := range s.Triggers {
+			parts = append(parts, fmt.Sprintf("%s %d", t, n))
+		}
+		sort.Strings(parts)
+		io.printf("  triggers   %s (why each attempt ran)\n", strings.Join(parts, ", "))
 	}
 }

@@ -57,6 +57,56 @@ type Request struct {
 	// SlotWait then split Queued by what it waited for (#192).
 	Admitted           bool
 	LoadWait, SlotWait time.Duration
+	// ByHand marks a run asked for directly (kiln run, kiln_run), not by a
+	// watch's retry policy; the run records it as its trigger (#192).
+	ByHand bool
+}
+
+// triggerOf is why this run of req ran, from the ledger's earlier attempts
+// of the commit on its ref, and which attempt it is (#192). inputs is this
+// run's fingerprint, against which a failure the commit caused is judged.
+func (e *Engine) triggerOf(req Request, inputs string) (run.Trigger, int) {
+	var earlier []*run.Run
+	if e.Store != nil {
+		if runs, err := e.Store.List(); err == nil {
+			for _, r := range runs {
+				if r != nil && r.SHA == req.SHA && r.Ref == req.Ref && r.Phase.Terminal() {
+					earlier = append(earlier, r)
+				}
+			}
+		}
+	}
+	attempt := len(earlier) + 1
+	if req.ByHand {
+		return run.TriggerByHand, attempt
+	}
+	if len(earlier) == 0 {
+		return run.TriggerFirst, attempt
+	}
+	last := earlier[0]
+	for _, r := range earlier[1:] {
+		if finished(r).After(finished(last)) {
+			last = r
+		}
+	}
+	if last.Phase == run.PhaseSucceeded {
+		return run.TriggerAgain, attempt
+	}
+	switch last.Cause {
+	case run.CauseCommit:
+		if last.Inputs != "" && last.Inputs != inputs {
+			return run.TriggerInputsChanged, attempt
+		}
+		return run.TriggerRetryCommit, attempt
+	case run.CauseEnvironment:
+		return run.TriggerRetryEnvironment, attempt
+	case run.CauseProvenance:
+		return run.TriggerRetryProvenance, attempt
+	case run.CauseSuperseded:
+		return run.TriggerAfterSuperseded, attempt
+	default:
+		return run.TriggerRetry, attempt
+	}
 }
 
 // SourceAttester produces the source gate's own attestation for a commit.
@@ -234,6 +284,8 @@ func (e *Engine) Execute(ctx context.Context, req Request) (*run.Run, error) {
 		timing(r).LoadWait = req.LoadWait.Round(time.Millisecond).String()
 		timing(r).SlotWait = req.SlotWait.Round(time.Millisecond).String()
 	}
+
+	r.Trigger, r.Attempt = e.triggerOf(req, r.Inputs)
 
 	if err := validate(req); err != nil {
 		return e.failed(r, err, log)
@@ -580,9 +632,11 @@ func (e *Engine) doProve(
 	if r.ProvenBy != "" && err == nil {
 		title = ports.ReusedProofTitle(r.ProvenBy)
 	}
+	posted := time.Now()
 	e.report(ctx, func() error {
 		return e.complete(ctx, ports.NameProve, req.SHA, conclusion, title, summary)
 	}, log, ports.NameProve)
+	timing(r).Status = time.Since(posted).Round(time.Millisecond).String()
 
 	if err != nil {
 		log.Error("prove failed", "err", err)
@@ -1155,6 +1209,7 @@ func (e *Engine) RunScheduled(ctx context.Context, req Request, tasks []config.N
 	// so this path decides its policy with scheduledPolicy, not isolation.For.
 	req.Event = isolation.Event(config.ScheduleEvent)
 	r := run.New(req.SHA, req.Ref, config.ScheduleEvent, false, req.Repo)
+	r.Trigger = run.TriggerScheduled
 	log := e.Log.With("run", r.ID, "sha", run.ShortSHA(req.SHA), "event", config.ScheduleEvent)
 
 	if e.Tasks == nil || len(tasks) == 0 {

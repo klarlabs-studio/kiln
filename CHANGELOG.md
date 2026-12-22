@@ -129,6 +129,18 @@ All notable changes to kiln are documented here. The format follows
 
 ### Added
 
+- **Why each run ran, and the status post's time (#192).** Every run now
+  records its trigger apart from its outcome: the first attempt, a retry
+  after the commit's own failure, the box's or a publication's, a change of
+  inputs, a head that came back, again after a success, by hand (`kiln run`,
+  `kiln_run`), a republish, or a scheduled task. It also records which
+  attempt it is. Posting the prove check's result is timed apart from the
+  note's publication (`timing.status`). `kiln status --stats` counts
+  attempts by trigger ("unrecorded" for older runs), and splits the results
+  that stood on an existing proof into `reused_note`, `reused_tree` and
+  `republished` (all verified). Older ledgers load as before. Read-only:
+  nothing about admission, retries or the gate changes.
+
 - **Boxes on their own users share the machine's build slots (ADR 0017,
   change 2).** The `kiln box install --user` script makes a `_kiln` group,
   adds the box user and you to it, and makes `/Library/Kiln/slots`
