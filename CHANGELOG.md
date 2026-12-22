@@ -116,6 +116,23 @@ All notable changes to kiln are documented here. The format follows
 
 ### Added
 
+- **`kiln box tools-report`: the tool guard's evidence, read only (#179).**
+  A Homebrew upgrade during a gate left a refusal that mixed the operator's
+  upgrade with whatever else had changed, and the record could not say which
+  run it was or whether that run's end was ever observed. Each record now
+  names its run and how it ended (succeeded, failed, cancelled, or
+  inconclusive because the machine was oversubscribed or the build host
+  failed). A comparison at the run's end that fails is recorded with why,
+  instead of leaving the record as it was at the start. The new command (and
+  MCP tool `kiln_tools_report`) reads every record without writing: which run
+  took it, how far it was observed (to the end, end not compared, never
+  observed, or a legacy record), each refused path, and whether the file each
+  path ran when recorded is still as recorded, not, or gone. It names no
+  actor, acknowledges nothing, and the refusal now points to it.
+  docs/operating.md says how to keep the evidence and how to recover through
+  a clean signing runner instead of acknowledging. Nothing that refused
+  before passes now.
+
 - **Boxes on their own users share the machine's build slots (ADR 0017,
   change 2).** The `kiln box install --user` script makes a `_kiln` group,
   adds the box user and you to it, and makes `/Library/Kiln/slots`

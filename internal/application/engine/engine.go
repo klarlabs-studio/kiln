@@ -276,7 +276,7 @@ func (e *Engine) guarded(ctx context.Context, req Request, r *run.Run, policy is
 	}
 	var tools ports.ToolWatch
 	if e.ToolGuard != nil {
-		w, err := e.ToolGuard.Watch(ctx, req.Dir, req.Fork)
+		w, err := e.ToolGuard.Watch(ctx, req.Dir, r.ID, req.Fork)
 		if err != nil {
 			return err
 		}
@@ -316,7 +316,7 @@ func (e *Engine) guarded(ctx context.Context, req Request, r *run.Run, policy is
 	if tools != nil {
 		// Not cancelled with the run: a cancelled run must still finish
 		// its watch. The guard bounds its own checks.
-		planted, err := tools.Finish(context.WithoutCancel(ctx))
+		planted, err := tools.Finish(context.WithoutCancel(ctx), outcomeOf(ctx, runErr))
 		finishErrs = append(finishErrs, err)
 		if len(planted) > 0 {
 			log.Error("an untrusted run planted or changed a binary on PATH that a trusted run would execute; "+
@@ -332,6 +332,24 @@ func (e *Engine) guarded(ctx context.Context, req Request, r *run.Run, policy is
 		return runErr
 	}
 	return errors.Join(finishErrs...)
+}
+
+// outcomeOf is how a watched run ended, as the tool guard records it: a fixed
+// label, never the run's error text (#56, #179). A gate the machine made
+// inconclusive is recorded as that, not as the commit's failure.
+func outcomeOf(ctx context.Context, err error) ports.RunOutcome {
+	switch {
+	case ctx.Err() != nil || errors.Is(err, context.Canceled):
+		return ports.OutcomeCancelled
+	case errors.Is(err, ports.ErrOversubscribed):
+		return ports.OutcomeOversubscribed
+	case errors.Is(err, ports.ErrHostFailed):
+		return ports.OutcomeHostFailed
+	case err != nil:
+		return ports.OutcomeFailed
+	default:
+		return ports.OutcomeSucceeded
+	}
 }
 
 // beginSweep starts the sweep of a run without secrets (#237). A box that

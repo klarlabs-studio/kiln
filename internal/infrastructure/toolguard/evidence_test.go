@@ -1,0 +1,258 @@
+package toolguard
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"go.klarlabs.de/kiln/internal/application/ports"
+)
+
+// onlyRecord is the one record in g's state directory.
+func onlyRecord(t *testing.T, g *Guard) record {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(g.StateDir, "*.json"))
+	if err != nil || len(paths) != 1 {
+		t.Fatalf("records = %q, %v", paths, err)
+	}
+	rec, err := load(paths[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rec
+}
+
+// stateBytes is every file in the state directory, for a check that a
+// report wrote nothing.
+func stateBytes(t *testing.T, dir string) map[string][]byte {
+	t.Helper()
+	out := map[string][]byte{}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		b, err := os.ReadFile(filepath.Join(dir, e.Name())) //nolint:gosec // test state
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[e.Name()] = b
+	}
+	return out
+}
+
+func reportOf(t *testing.T, g *Guard) Report {
+	t.Helper()
+	before := stateBytes(t, g.StateDir)
+	reports, err := g.Report(t.Context(), "")
+	if err != nil {
+		t.Fatalf("Report: %v", err)
+	}
+	after := stateBytes(t, g.StateDir)
+	if len(before) != len(after) {
+		t.Fatalf("the report changed the state directory: %d files before, %d after", len(before), len(after))
+	}
+	for name, b := range before {
+		if !bytes.Equal(after[name], b) {
+			t.Fatalf("the report rewrote %s", name)
+		}
+	}
+	if len(reports) != 1 {
+		t.Fatalf("reports = %d, want 1: %+v", len(reports), reports)
+	}
+	return reports[0]
+}
+
+func refused(r Report) []string {
+	var out []string
+	for _, p := range r.Refused {
+		out = append(out, p.Path)
+	}
+	return out
+}
+
+// The record names the run it watched and how it ended, and the time its
+// end was observed (#179): an inconclusive gate on a loaded machine is
+// recorded as that, not as a failure or a pass.
+func TestARecordSaysWhichRunItWatchedAndHowItEnded(t *testing.T) {
+	bin, g := box(t)
+	w, err := g.Watch(t.Context(), t.TempDir(), "20261221T214900Z-abc", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe(t, filepath.Join(bin, "git"), "planted git")
+	if _, err := w.Finish(t.Context(), ports.OutcomeOversubscribed); err != nil {
+		t.Fatal(err)
+	}
+	rec := onlyRecord(t, g)
+	if rec.RunID != "20261221T214900Z-abc" || rec.Outcome != ports.OutcomeOversubscribed || rec.Finished.IsZero() {
+		t.Errorf("record = run %q, outcome %q, finished %v; want the run, inconclusive, and its end",
+			rec.RunID, rec.Outcome, rec.Finished)
+	}
+	r := reportOf(t, g)
+	if r.Observation != ObservedToTheEnd || r.RunID != rec.RunID || r.Outcome != ports.OutcomeOversubscribed {
+		t.Errorf("report = %+v", r)
+	}
+}
+
+// A comparison at the run's end that cannot be made leaves the record as
+// evidence that the end was not observed, with why, and still refuses:
+// before, the record was left as it was at the start, indistinguishable
+// from a run still going (#179).
+func TestAnEndThatCouldNotBeComparedIsRecordedAndStillRefuses(t *testing.T) {
+	bin, g := box(t)
+	w, err := g.Watch(t.Context(), t.TempDir(), "run-1", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe(t, filepath.Join(bin, "git"), "planted git")
+	if err := os.Chmod(bin, 0); err != nil {
+		t.Fatal(err)
+	}
+	_, ferr := w.Finish(t.Context(), ports.OutcomeFailed)
+	if err := os.Chmod(bin, 0o700); err != nil { //nolint:gosec // test fixture
+		t.Fatal(err)
+	}
+	if ferr == nil {
+		t.Fatal("Finish could not read the directory and said nothing")
+	}
+	rec := onlyRecord(t, g)
+	if rec.Unobserved == "" || !rec.Finished.IsZero() || rec.RunID != "run-1" || rec.Outcome != ports.OutcomeFailed {
+		t.Errorf("record = unobserved %q, finished %v, run %q, outcome %q", rec.Unobserved, rec.Finished, rec.RunID, rec.Outcome)
+	}
+	refuses(t, g, filepath.Join(bin, "git"))
+	if r := reportOf(t, g); r.Observation != EndNotCompared || r.Note == "" {
+		t.Errorf("report observation = %q (%q), want the end not compared, with why", r.Observation, r.Note)
+	}
+}
+
+// kiln stopped before the run's end was compared (killed, crashed): the
+// record has the run but no end, and says so; it refuses like any other.
+func TestARunNeverObservedToItsEndSaysSo(t *testing.T) {
+	bin, g := box(t)
+	if _, err := g.Watch(t.Context(), t.TempDir(), "run-2", true); err != nil {
+		t.Fatal(err)
+	}
+	exe(t, filepath.Join(bin, "git"), "planted git")
+	refuses(t, g, filepath.Join(bin, "git"))
+	if r := reportOf(t, g); r.Observation != NeverObserved || r.RunID != "run-2" || r.Outcome != "" {
+		t.Errorf("report = %+v, want a run never observed to its end", r)
+	}
+}
+
+// A record taken before #179 names no run and, before #173, no finish. Its
+// provenance is unresolved: it still refuses, and the report says it is
+// a legacy record rather than guessing.
+func TestALegacyRecordStillRefusesAndIsNamedLegacy(t *testing.T) {
+	bin, g := box(t)
+	git := filepath.Join(bin, "git")
+	fp, ok, err := fingerprintOf(git)
+	if err != nil || !ok {
+		t.Fatal(err)
+	}
+	legacy := map[string]any{
+		"repo": "/boxes/netrun", "started": time.Now().Add(-time.Hour).UTC(), "lasting": true,
+		"dirs": []string{bin}, "files": map[string]fingerprint{git: fp},
+	}
+	raw, _ := json.Marshal(legacy)
+	if err := os.WriteFile(filepath.Join(g.StateDir, "legacy.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	exe(t, git, "planted git")
+	refuses(t, g, git)
+	r := reportOf(t, g)
+	if r.Observation != Legacy || r.RunID != "" || !slices.Equal(refused(r), []string{git}) {
+		t.Errorf("report = %+v, want a legacy record refusing %s", r, git)
+	}
+}
+
+// The fault, then a signed vendor update after it: the update is no change,
+// the fault still refuses, and the report keeps them apart. The report is
+// read-only: the update it would accept is not written to the record.
+func TestASignedUpgradeAfterTheFaultIsKeptApartFromIt(t *testing.T) {
+	c := newClaudeBox(t)
+	git := filepath.Join(c.bin, "git")
+	w, err := c.g.Watch(t.Context(), t.TempDir(), "run-3", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe(t, git, "planted git")
+	if changed, err := w.Finish(t.Context(), ports.OutcomeFailed); err != nil || !slices.Equal(changed, []string{git}) {
+		t.Fatalf("Finish = %q, %v; want the plant", changed, err)
+	}
+	c.update(t, claudeFixture("2.1.350"), &claudeCode)
+
+	r := reportOf(t, c.g)
+	if !slices.Equal(refused(r), []string{git}) || !slices.Equal(r.Updates, []string{c.link}) {
+		t.Errorf("report refused %q and would accept %q; want only %s refused, %s an update", refused(r), r.Updates, git, c.link)
+	}
+	err = c.g.Verify(t.Context())
+	if !errors.Is(err, ports.ErrToolTampered) {
+		t.Fatalf("Verify = %v, want the fault to refuse", err)
+	}
+	if bytes.Contains([]byte(err.Error()), []byte(c.link)) {
+		t.Errorf("the refusal names the vendor update %s: %v", c.link, err)
+	}
+}
+
+// For a refused link, the report says whether the file it ran when recorded
+// is still there as recorded. That is a fact about the file, not about who
+// changed the link: the report names no actor.
+func TestTheReportSaysWhetherTheRecordedFileStillMatches(t *testing.T) {
+	for name, c := range map[string]struct {
+		after func(t *testing.T, x *codexBox)
+		want  Backing
+	}{
+		"relinked to a new file; the old one untouched": {func(t *testing.T, x *codexBox) {
+			next := filepath.Join(x.root, "releases", "2", "bin", "codex")
+			exe(t, next, "codex 2")
+			relink(t, next, x.link)
+		}, BackingMatches},
+		"the recorded file rewritten in place": {func(t *testing.T, x *codexBox) {
+			time.Sleep(5 * time.Millisecond)
+			exe(t, x.release, "codex 1, rewritten")
+		}, BackingChanged},
+		"the recorded file gone": {func(t *testing.T, x *codexBox) {
+			next := filepath.Join(x.root, "releases", "2", "bin", "codex")
+			exe(t, next, "codex 2")
+			relink(t, next, x.link)
+			if err := os.RemoveAll(filepath.Join(x.root, "releases", "1")); err != nil {
+				t.Fatal(err)
+			}
+		}, BackingGone},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := newCodexBox(t)
+			watchAndFinish(t, x.g, func() {})
+			c.after(t, x)
+			r := reportOf(t, x.g)
+			if len(r.Refused) != 1 || r.Refused[0].Path != x.link {
+				t.Fatalf("refused = %+v, want %s", r.Refused, x.link)
+			}
+			p := r.Refused[0]
+			if p.Backing != c.want {
+				t.Errorf("backing = %q, want %q (recorded %s, now %s)", p.Backing, c.want, p.Recorded, p.Now)
+			}
+			if p.Recorded == "" || p.New {
+				t.Errorf("the recorded file is not named: %+v", p)
+			}
+		})
+	}
+}
+
+// A path that was not there when the record was taken has no recorded file
+// to compare.
+func TestANewPathHasNoRecordedFile(t *testing.T) {
+	bin, g := box(t)
+	watchAndFinish(t, g, func() {})
+	exe(t, filepath.Join(bin, "docker"), "planted docker")
+	r := reportOf(t, g)
+	if len(r.Refused) != 1 || !r.Refused[0].New || r.Refused[0].Backing != BackingNone {
+		t.Errorf("refused = %+v, want one new path with no recorded file", r.Refused)
+	}
+}

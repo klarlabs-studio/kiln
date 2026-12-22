@@ -69,7 +69,7 @@ func scratchGuard(g *Guard, _ string) *Guard {
 func TestABoxCheckDuringARunOutsideABoxRefusesItsPlant(t *testing.T) {
 	bin, boxGuard := box(t)
 	scratch := t.TempDir()
-	w, err := scratchGuard(boxGuard, scratch).Watch(t.Context(), scratch, true)
+	w, err := scratchGuard(boxGuard, scratch).Watch(t.Context(), scratch, "", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestABoxCheckDuringARunOutsideABoxRefusesItsPlant(t *testing.T) {
 	exe(t, planted, "planted, longer than the operator's")
 	refuses(t, boxGuard, planted)
 	refuses(t, boxGuard, scratch)
-	if changed, err := w.Finish(t.Context()); err != nil || len(changed) != 1 {
+	if changed, err := w.Finish(t.Context(), ports.OutcomeSucceeded); err != nil || len(changed) != 1 {
 		t.Errorf("Finish = %q, %v", changed, err)
 	}
 }
@@ -89,7 +89,7 @@ func TestARunThatNeverFinishesStillBlocks(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			bin, boxGuard := box(t)
 			scratch := t.TempDir()
-			if _, err := scratchGuard(boxGuard, scratch).Watch(t.Context(), scratch, untrusted); err != nil {
+			if _, err := scratchGuard(boxGuard, scratch).Watch(t.Context(), scratch, "", untrusted); err != nil {
 				t.Fatal(err)
 			}
 			// Killed here: no Finish.

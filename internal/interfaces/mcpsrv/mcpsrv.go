@@ -230,6 +230,15 @@ func NewServer(f Facade, version string) *mcp.Server {
 			return execTool(ctx, f, boxLogArgs(in))
 		})
 
+	srv.Tool("kiln_tools_report").
+		Description("The tool guard's records, read only: which run took each, how far it was observed, " +
+			"the paths it refuses and whether the file each ran when recorded is still as recorded " +
+			"(kiln box tools-report --json). Accepts nothing; acknowledging is the operator's.").
+		ReadOnly().
+		Handler(func(ctx context.Context, in ToolsReportInput) (CommandOutput, error) {
+			return execTool(ctx, f, toolsReportArgs(in))
+		})
+
 	srv.Tool("kiln_verify").
 		Description("Verify an image's signature, provenance and source gate end to end " +
 			"(kiln verify --json). exit_code 2 means the chain is incomplete.").

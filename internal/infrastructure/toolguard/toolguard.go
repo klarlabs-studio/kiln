@@ -176,14 +176,17 @@ type record struct {
 	Finished time.Time `json:"finished,omitzero"`
 	// Lasting marks the record of a run whose head was untrusted: it stays
 	// after the run, as the baseline trusted runs are checked against.
-	Lasting bool                   `json:"lasting"`
-	Dirs    []string               `json:"dirs"`
-	Tools   []string               `json:"tools,omitempty"`
-	Files   map[string]fingerprint `json:"files"`
+	Lasting    bool                   `json:"lasting"`
+	RunID      string                 `json:"run_id,omitempty"`
+	Outcome    ports.RunOutcome       `json:"outcome,omitempty"`
+	Unobserved string                 `json:"unobserved,omitempty"`
+	Dirs       []string               `json:"dirs"`
+	Tools      []string               `json:"tools,omitempty"`
+	Files      map[string]fingerprint `json:"files"`
 }
 
 // Watch implements ports.ToolGuard.
-func (g *Guard) Watch(ctx context.Context, repoDir string, untrustedHead bool) (ports.ToolWatch, error) {
+func (g *Guard) Watch(ctx context.Context, repoDir, runID string, untrustedHead bool) (ports.ToolWatch, error) {
 	if err := g.Verify(ctx); err != nil {
 		return nil, err
 	}
@@ -205,6 +208,7 @@ func (g *Guard) Watch(ctx context.Context, repoDir string, untrustedHead bool) (
 	if err != nil {
 		return nil, err
 	}
+	rec.RunID = runID
 	if err := rec.write(path); err != nil {
 		return nil, err
 	}
@@ -387,8 +391,9 @@ func refusal(held []heldRecord) error {
 		for _, c := range h.changes {
 			parts = append(parts, c.path+" ("+h.rec.when(c.at)+")")
 		}
-		fmt.Fprintf(&b, "; changed: %s. Accept it with `kiln box ack-tools --dir %s`.",
-			strings.Join(parts, ", "), h.rec.Repo)
+		fmt.Fprintf(&b, "; changed: %s. See exactly what changed, accepting nothing, with "+
+			"`kiln box tools-report --dir %s`; accept it with `kiln box ack-tools --dir %s`.",
+			strings.Join(parts, ", "), h.rec.Repo, h.rec.Repo)
 	}
 	b.WriteString(" If you put it there yourself (brew upgrade, go install, cargo install, a self-updater), " +
 		"acknowledge it so (or with --all, after an upgrade every box sees). " +
@@ -425,9 +430,19 @@ type watch struct {
 //
 // A vendor update during the run is no change: it is recorded, and the run
 // is not failed for it.
-func (w *watch) Finish(ctx context.Context) ([]string, error) {
+//
+// The record keeps how the run ended. A comparison that cannot be made
+// leaves the record, with why, as evidence that the end was not observed:
+// it refuses as before, and is no longer indistinguishable from a run still
+// going (#179).
+func (w *watch) Finish(ctx context.Context, outcome ports.RunOutcome) ([]string, error) {
+	w.rec.Outcome = outcome
 	d, err := w.rec.changed(ctx, w.g)
 	if err != nil {
+		w.rec.Unobserved = "the comparison at the run's end failed: " + err.Error()
+		if werr := w.rec.write(w.path); werr != nil {
+			return nil, errors.Join(err, werr)
+		}
 		return nil, err
 	}
 	logRelinks(w.g.log(), w.rec, w.path, d.relinks)
