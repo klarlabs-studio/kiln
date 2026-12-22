@@ -353,6 +353,13 @@ what warden's tree reuse relies on to refuse a fork's proof. On a host without
 confinement (macOS) a fork's code can still read files the box user can,
 warden's key file included; that is the gap confinement closes, not this.
 
+With warden v0.49.0 or later, a gate also gets one more directory of its own
+for warden's step timings (`--timings-json`, #192), made fresh for each run
+outside the worktree and removed after it. On Linux it is the one path a
+confined gate may write beyond the worktree, its scratch, the untrusted Go
+cache and the throwaway key's directory. kiln reads the file as hostile input
+(`docs/operating.md`, step timings).
+
 The ledger records the reuse as `proven_by: <commit>` beside `skipped`, and the
 `Kiln / Prove` check names the proven commit.
 

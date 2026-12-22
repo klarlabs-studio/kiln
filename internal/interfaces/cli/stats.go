@@ -29,6 +29,67 @@ type statsJSON struct {
 	InconclusiveRate float64        `json:"inconclusive_rate"`
 	ByOutcome        map[string]int `json:"by_outcome"`
 	Triggers         map[string]int `json:"triggers"`
+	// Steps and UntrustedSteps are --steps (#192): warden's per-step
+	// timing, trusted runs and untrusted ones apart.
+	Steps          *stepsJSON `json:"steps,omitempty"`
+	UntrustedSteps *stepsJSON `json:"untrusted_steps,omitempty"`
+}
+
+type stepsJSON struct {
+	Runs             int        `json:"runs"`
+	GateFailed       int        `json:"gate_failed"`
+	GateInconclusive int        `json:"gate_inconclusive"`
+	BatchShare       float64    `json:"batch_share"`
+	Steps            []stepJSON `json:"steps"`
+}
+
+type stepJSON struct {
+	Step             string `json:"step"`
+	Runs             int    `json:"runs"`
+	Executed         int    `json:"executed"`
+	NotExecuted      int    `json:"not_executed"`
+	NotReached       int    `json:"not_reached"`
+	GateFailed       int    `json:"gate_failed"`
+	GateInconclusive int    `json:"gate_inconclusive"`
+	P50              string `json:"p50"`
+	P90              string `json:"p90"`
+}
+
+func toStepsJSON(s runstats.StepSummary) *stepsJSON {
+	out := &stepsJSON{Runs: s.Runs, GateFailed: s.GateFailed, GateInconclusive: s.GateInconclusive,
+		BatchShare: s.BatchShare, Steps: []stepJSON{}}
+	for _, st := range s.Steps {
+		out.Steps = append(out.Steps, stepJSON{Step: st.Step, Runs: st.Runs, Executed: st.Executed,
+			NotExecuted: st.NotExecuted, NotReached: st.NotReached, GateFailed: st.GateFailed,
+			GateInconclusive: st.GateInconclusive,
+			P50:              st.P50.String(), P90: st.P90.String()})
+	}
+	return out
+}
+
+// statsOptions are kiln status --stats's flags.
+type statsOptions struct {
+	window time.Duration
+	asJSON bool
+	steps  bool
+}
+
+// summary is one ledger's figures, with its step timing when asked.
+func summary(runs []*run.Run, from, to time.Time, steps bool) (runstats.Summary, *runstats.StepSummary, *runstats.StepSummary) {
+	s := runstats.Summarize(runs, from, to)
+	if !steps {
+		return s, nil, nil
+	}
+	trusted, untrusted := runstats.SummarizeSteps(runs, from, to, false), runstats.SummarizeSteps(runs, from, to, true)
+	return s, &trusted, &untrusted
+}
+
+func toStatsJSONWith(box string, s runstats.Summary, trusted, untrusted *runstats.StepSummary) statsJSON {
+	out := toStatsJSON(box, s)
+	if trusted != nil {
+		out.Steps, out.UntrustedSteps = toStepsJSON(*trusted), toStepsJSON(*untrusted)
+	}
+	return out
 }
 
 func toStatsJSON(box string, s runstats.Summary) statsJSON {
@@ -47,7 +108,8 @@ func toStatsJSON(box string, s runstats.Summary) statsJSON {
 
 // runStats is `kiln status --stats` (#192): read-only arithmetic over one
 // ledger, or with --box all over every installed box's and the machine's.
-func runStats(ctx context.Context, io IO, dir, box string, window time.Duration, asJSON bool) error {
+func runStats(ctx context.Context, io IO, dir, box string, o statsOptions) error {
+	window, asJSON := o.window, o.asJSON
 	if window <= 0 {
 		return failWith(ExitUsage, "--window must be positive, got %s", window)
 	}
@@ -62,11 +124,12 @@ func runStats(ctx context.Context, io IO, dir, box string, window time.Duration,
 		if err != nil {
 			return wrapExit(ExitError, err)
 		}
-		s := runstats.Summarize(runs, from, to)
+		s, trusted, untrusted := summary(runs, from, to, o.steps)
 		if asJSON {
-			return writeJSON(io, toStatsJSON("", s))
+			return writeJSON(io, toStatsJSONWith("", s, trusted, untrusted))
 		}
 		printStats(io, "", s)
+		printSteps(io, trusted, untrusted)
 		return nil
 	}
 
@@ -83,21 +146,23 @@ func runStats(ctx context.Context, io IO, dir, box string, window time.Duration,
 			continue
 		}
 		all = append(all, runs...)
-		s := runstats.Summarize(runs, from, to)
+		s, trusted, untrusted := summary(runs, from, to, o.steps)
 		if asJSON {
-			out = append(out, toStatsJSON(b.Name, s))
+			out = append(out, toStatsJSONWith(b.Name, s, trusted, untrusted))
 		} else {
 			printStats(io, b.Name, s)
+			printSteps(io, trusted, untrusted)
 		}
 	}
-	machine := runstats.Summarize(all, from, to)
+	machine, trusted, untrusted := summary(all, from, to, o.steps)
 	if asJSON {
 		return writeJSON(io, struct {
 			Boxes   []statsJSON `json:"boxes"`
 			Machine statsJSON   `json:"machine"`
-		}{out, toStatsJSON("machine", machine)})
+		}{out, toStatsJSONWith("machine", machine, trusted, untrusted)})
 	}
 	printStats(io, "machine", machine)
+	printSteps(io, trusted, untrusted)
 	return nil
 }
 
@@ -129,4 +194,48 @@ func printStats(io IO, name string, s runstats.Summary) {
 		sort.Strings(parts)
 		io.printf("  triggers   %s (why each attempt ran)\n", strings.Join(parts, ", "))
 	}
+}
+
+// printSteps is --steps in text: trusted runs' figures, slowest step first,
+// then untrusted runs' on lines of their own (#192 review).
+func printSteps(io IO, trusted, untrusted *runstats.StepSummary) {
+	if trusted == nil {
+		return
+	}
+	if trusted.Runs == 0 {
+		io.printf("  steps      no runs with warden's step timings in the window (warden v0.49.0 records them)\n")
+	} else {
+		io.printf("  steps      %d runs with warden's step timings (the gate failed in %d, was inconclusive in %d); "+
+			"batches %.0f%% of the Warden phase\n",
+			trusted.Runs, trusted.GateFailed, trusted.GateInconclusive, 100*trusted.BatchShare)
+		printStepLines(io, trusted.Steps)
+	}
+	if untrusted.Runs > 0 {
+		io.printf("  untrusted runs, apart (their gates report their own figures): %d run%s (the gate failed in %d)\n",
+			untrusted.Runs, plural(untrusted.Runs), untrusted.GateFailed)
+		printStepLines(io, untrusted.Steps)
+	}
+}
+
+func printStepLines(io IO, steps []runstats.StepStat) {
+	width := 0
+	for _, st := range steps {
+		width = max(width, len(st.Step))
+	}
+	for _, st := range steps {
+		line := fmt.Sprintf("    %-*s   p50 %s, p90 %s; %d runs: %d executed, %d cached, predicted or skipped, %d not reached; "+
+			"the gate failed in %d", width, st.Step, st.P50, st.P90, st.Runs, st.Executed, st.NotExecuted, st.NotReached, st.GateFailed)
+		if st.GateInconclusive > 0 {
+			line += fmt.Sprintf(", was inconclusive in %d", st.GateInconclusive)
+		}
+		io.printf("%s\n", line)
+	}
+}
+
+// plural is "s" unless n is one.
+func plural(n int) string {
+	if n == 1 {
+		return ""
+	}
+	return "s"
 }

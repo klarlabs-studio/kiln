@@ -87,6 +87,11 @@ func recordPhases(t *run.Timing, p ports.ProvePhases) {
 			*ph.to = ph.d.Round(time.Millisecond).String()
 		}
 	}
+	// warden's own timing of the steps, as the prover accepted it (#192).
+	t.Steps, t.Batches, t.StepsUntrusted = p.Steps, p.Batches, p.StepsUntrusted && len(p.Steps) > 0
+	if len(p.Steps) > 0 {
+		t.StepsGate = p.StepsGate
+	}
 }
 
 // triggerOf is why this run of req ran, from the ledger's earlier attempts
@@ -671,6 +676,10 @@ func (e *Engine) doProve(
 		gateTook := time.Since(gateStarted)
 		timing(r).Gate = gateTook.Round(time.Second).String()
 		recordPhases(timing(r), phases)
+		if phases.StepsDropped != "" {
+			// kiln's own words: never the document's (#192).
+			log.Debug("no step timings recorded", "why", phases.StepsDropped)
+		}
 		reading := load.finish(e.Load)
 		reading.share, reading.shareSeen = cpu.share(gateTook)
 		r.Load, err = e.attributeLoad(err, reading)

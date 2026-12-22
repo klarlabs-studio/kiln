@@ -1256,7 +1256,40 @@ kiln status --json       # for scripting
 kiln status --box auto   # the ledger of the box watching this repository
 kiln status --stats --window 24h   # time to a verified result, p50/p90, per hour (#192)
 kiln status --stats --box all      # every installed box, and the machine
+kiln status --stats --steps        # warden's per-step timing, p50/p90 per step (#192)
 ```
+
+**Step timings (`--steps`).** With warden v0.49.0 or later, each gate records
+warden's own timing of its steps and batches (`warden run --timings-json`,
+warden ADR 0009). kiln asks only a warden whose argument check names the flag;
+an older one records none, as before. `--steps` shows, for each step:
+- p50 and p90 of its duration;
+- how often it executed, didn't (cached, predicted or skipped), or was never
+  reached;
+- in how many of those runs the gate failed, or reached no verdict
+  (inconclusive: a held lock, a missing tool, a cancelled or timed-out run).
+  That's the gate's own verdict, from warden's exit, not the run's: a gate that
+  passed before a failed build or publish is counted as passed. A failing
+  gate's timings are kept: they show where the time went before it failed.
+
+It also shows the batches' share of the Warden phase. What's left over is
+warden's own work between batches, and the scanner after it.
+
+**Untrusted runs (a fork's) appear on lines of their own**, never in the main
+figures. Their gate writes the document and could report any numbers.
+
+**kiln treats the document as hostile input, from any run:**
+- It's written into a directory of the run's own, outside the worktree, and
+  removed after the run.
+- It's opened without following a link or blocking on a FIFO, and accepted
+  only as a regular file of the gate's user with one link, up to 256 KiB.
+- It's dropped whole unless its schema, statuses and counts check out, and
+  every step and batch, and the batches together, fit in the Warden phase that
+  kiln timed itself.
+- A step name that isn't a plain word is recorded as `step-<n>`.
+
+Missing or dropped timings never change a run's result; `KILN_LOG_LEVEL=debug`
+shows why they were dropped.
 
 A box records runs in its own clone (`kiln box install --dir`), so `kiln
 status` in another checkout of the same repository, an agent's worktree for
