@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"go.klarlabs.de/kiln/internal/application/engine"
@@ -126,8 +127,12 @@ func printList(io IO, ledger *store.File, limit int, asJSON bool) error {
 	}
 
 	for _, r := range runs {
-		io.printf("%-10s %-9s %-12s %-24s %s\n",
-			run.ShortSHA(r.SHA), r.Event, phaseLabel(r), truncateRef(r.Ref), r.StartedAt.Format(time.RFC3339))
+		phase := phaseLabel(r)
+		if r.Phase == run.PhaseFailed && r.Cause != "" {
+			phase += " (" + string(r.Cause) + ")"
+		}
+		io.printf("%-10s %-9s %-20s %-24s %s\n",
+			run.ShortSHA(r.SHA), r.Event, phase, truncateRef(r.Ref), r.StartedAt.Format(time.RFC3339))
 	}
 	return nil
 }
@@ -146,6 +151,9 @@ func printStatus(io IO, r *run.Run) {
 		io.print(" (fork)")
 	}
 	io.printf("\nphase   %s\n", phaseLabel(r))
+	if r.Phase == run.PhaseFailed {
+		io.printf("cause   %s\n", causeLabel(r.Cause))
+	}
 
 	switch {
 	case r.ProvenBy != "":
@@ -179,6 +187,24 @@ func printStatus(io IO, r *run.Run) {
 	io.printf("started %s\n", r.StartedAt.Format(time.RFC3339))
 	if !r.FinishedAt.IsZero() {
 		io.printf("took    %s\n", r.Duration().Round(time.Millisecond))
+	}
+}
+
+// causeLabel says whose failure a run was, and so how the watch loop
+// retries it (#194, engine.Decide).
+func causeLabel(c run.Cause) string {
+	switch c {
+	case run.CauseCommit:
+		return "the commit's: the gate rejected it; retried when its inputs change, else after 24 h"
+	case run.CauseEnvironment:
+		return "the box's (the host, the machine's load, a missing tool): retried on the box's backoff, " +
+			"15 minutes doubling to hourly, then daily after " + strconv.Itoa(engine.EnvironmentRetryLimit) + " in a row"
+	case run.CauseProvenance:
+		return "publication only: the gate passed and its proof was not published; republished without a gate"
+	case run.CauseSuperseded:
+		return "superseded: its pull request head moved on; nothing was learnt about the commit"
+	default:
+		return "not recorded (a run from before kiln recorded causes): retried on the box's backoff"
 	}
 }
 
