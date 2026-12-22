@@ -94,6 +94,7 @@ func executeRun(
 		Dir:      deps.Dir,
 		Pipeline: deps.Pipeline,
 		Output:   deps.Output(),
+		ByHand:   true,
 	})
 
 	printRun(io, r)

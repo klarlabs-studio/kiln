@@ -89,3 +89,78 @@ func TestStatusStatsCoversEveryBoxAndTheMachine(t *testing.T) {
 		t.Errorf("%+v", got)
 	}
 }
+
+// The stats say why attempts ran and split the results that stood on an
+// existing proof by which proof (#192): written out, in the text and the
+// JSON, so a placeholder cannot pass.
+func TestStatusStatsNamesTriggersAndReuseInWords(t *testing.T) {
+	repo := repoWith(t, "")
+	ledger := store.NewFile(filepath.Join(repo.Dir, ".kiln", "state.json"))
+	now := time.Now().UTC().Truncate(time.Second)
+	save := func(id, sha string, trigger run.Trigger, phase run.Phase, mod func(*run.Run)) {
+		t.Helper()
+		r := &run.Run{ID: id, SHA: sha, Ref: "refs/heads/main", Repo: "o/r", Event: "push", Phase: phase,
+			Trigger: trigger, StartedAt: now.Add(-30 * time.Minute), FinishedAt: now.Add(-20 * time.Minute)}
+		if mod != nil {
+			mod(r)
+		}
+		if err := ledger.Save(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save("a1", "aaa", "first", run.PhaseFailed, func(r *run.Run) {
+		r.Cause = run.CauseEnvironment
+		r.FinishedAt = now.Add(-25 * time.Minute)
+	})
+	save("a2", "aaa", "retry_environment", run.PhaseSucceeded, nil)
+	save("b", "bbb", "first", run.PhaseSucceeded, func(r *run.Run) { r.Skipped, r.ProvenBy = true, "ccc" })
+	save("c", "ccc", "republish", run.PhaseSucceeded, func(r *run.Run) { r.Skipped, r.Republished = true, true })
+	save("d", "ddd", "", run.PhaseSucceeded, func(r *run.Run) { r.Skipped = true })
+
+	text, errOut, code := capture(t, "status", "--stats", "--window", "4h")
+	if code != ExitOK {
+		t.Fatalf("code %d: %s", code, errOut)
+	}
+	for _, want := range []string{"first 2", "retry_environment 1", "republish 1", "unrecorded 1",
+		"passed 1", "reused_tree 1", "republished 1", "reused_note 1"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the stats never say %q:\n%s", want, text)
+		}
+	}
+	out, _, _ := capture(t, "status", "--stats", "--window", "4h", "--json")
+	var got struct {
+		ByOutcome map[string]int `json:"by_outcome"`
+		Triggers  map[string]int `json:"triggers"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("not JSON: %v\n%s", err, out)
+	}
+	if got.Triggers["first"] != 2 || got.Triggers["retry_environment"] != 1 || got.Triggers["unrecorded"] != 1 ||
+		got.ByOutcome["reused_tree"] != 1 || got.ByOutcome["republished"] != 1 || got.ByOutcome["reused_note"] != 1 {
+		t.Errorf("json = %+v", got)
+	}
+}
+
+// `kiln run` is a run by hand, whatever the ledger held before: its trigger
+// says so, written out (#192).
+func TestARunByHandRecordsItsTrigger(t *testing.T) {
+	repo := repoWith(t, `apiVersion: kiln.klarlabs.de/v1
+kind: Pipeline
+on:
+  pull_request: [prove]
+prove: {from: warden}
+`)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("KILN_TOOLGUARD_DIR", t.TempDir())
+	if _, errOut, code := capture(t, "run", "--sha", "HEAD", "--event", "pull_request", "--fork", "--quiet"); code != ExitOK {
+		t.Fatalf("run: exit %d: %s", code, errOut)
+	}
+	r, err := store.NewFile(filepath.Join(repo.Dir, ".kiln", "state.json")).Latest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(r.Trigger) != "by_hand" || r.Attempt != 1 {
+		t.Errorf("trigger %q, attempt %d; want \"by_hand\", 1", r.Trigger, r.Attempt)
+	}
+}
