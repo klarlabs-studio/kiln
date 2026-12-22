@@ -24,6 +24,14 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **`keep:` copies only regular files, and no longer stalls on a named pipe.**
+  A named pipe matched by a `keep:` pattern made the copy wait for a writer
+  that never came. Kept files are now opened without waiting and without
+  following a link, and anything that is not a regular file is reported by
+  name and skipped; the other matches are still kept. Files with more than one
+  link, such as the binaries cargo puts in `target/release/`, are kept as
+  before.
+
 - **A warden killed by a signal is no longer a failed gate (#332).** When the
   out-of-memory killer, jetsam, an operator or a step of the gate kills warden
   itself, kiln recorded a failed gate. It now records that no verdict was

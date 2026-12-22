@@ -108,17 +108,34 @@ func matchWithin(worktree, pattern string) ([]string, error) {
 	return out, nil
 }
 
-// copyOut copies one file, creating the directories under it.
+// copyOut copies one regular file, creating the directories under it.
+//
+// What it copies is decided on the open descriptor, not on the path
+// matchWithin saw: a named pipe or a device is refused, and so is a link put
+// in the file's place since (see openSource).
+//
+// A file with more than one link is copied. Builds produce them on purpose:
+// cargo puts target/release/<bin> in place as a hard link to its copy under
+// deps/. A hard link cannot reach anything the build could not already read,
+// and the escape check is matchWithin's, on the path.
 func copyOut(from, to string) (int64, error) {
-	if err := os.MkdirAll(filepath.Dir(to), 0o750); err != nil {
-		return 0, fmt.Errorf("create %s: %w", filepath.Dir(to), err)
-	}
-
-	src, err := os.Open(filepath.Clean(from))
+	src, err := openSource(filepath.Clean(from))
 	if err != nil {
 		return 0, fmt.Errorf("read %s: %w", filepath.Base(from), err)
 	}
 	defer func() { _ = src.Close() }()
+
+	info, err := src.Stat()
+	if err != nil {
+		return 0, fmt.Errorf("read %s: %w", filepath.Base(from), err)
+	}
+	if !info.Mode().IsRegular() {
+		return 0, fmt.Errorf("%s is not a regular file", filepath.Base(from))
+	}
+
+	if err := os.MkdirAll(filepath.Dir(to), 0o750); err != nil {
+		return 0, fmt.Errorf("create %s: %w", filepath.Dir(to), err)
+	}
 
 	dst, err := os.OpenFile(filepath.Clean(to), os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
