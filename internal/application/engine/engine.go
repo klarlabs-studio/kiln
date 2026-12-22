@@ -62,6 +62,22 @@ type Request struct {
 	ByHand bool
 }
 
+// recordPhases writes the gate's phases into t, to the millisecond (#192).
+// A phase that did not run stays empty rather than reading as instant.
+func recordPhases(t *run.Timing, p ports.ProvePhases) {
+	for _, ph := range []struct {
+		to *string
+		d  time.Duration
+	}{
+		{&t.Checkout, p.Checkout}, {&t.Materialize, p.Materialize}, {&t.Setup, p.Setup},
+		{&t.Warden, p.Warden}, {&t.Cleanup, p.Cleanup},
+	} {
+		if ph.d > 0 {
+			*ph.to = ph.d.Round(time.Millisecond).String()
+		}
+	}
+}
+
 // triggerOf is why this run of req ran, from the ledger's earlier attempts
 // of the commit on its ref, and which attempt it is (#192). inputs is this
 // run's fingerprint, against which a failure the commit caused is judged.
@@ -612,6 +628,7 @@ func (e *Engine) doProve(
 		load := e.watchLoad(ctx)
 		cpu := e.startGateCPU()
 		gateStarted := time.Now()
+		var phases ports.ProvePhases
 		err = e.withPhaseTimeout(ctx, "prove", func(ctx context.Context) error {
 			return e.Prover.Prove(ctx, ports.ProveRequest{
 				RepoDir:     req.Dir,
@@ -623,10 +640,12 @@ func (e *Engine) doProve(
 				Output:      req.Output,
 				ServiceEnv:  req.ServiceEnv,
 				TreeRunner:  treeRunner,
+				Phases:      &phases,
 			})
 		})
 		gateTook := time.Since(gateStarted)
 		timing(r).Gate = gateTook.Round(time.Second).String()
+		recordPhases(timing(r), phases)
 		reading := load.finish(e.Load)
 		reading.share, reading.shareSeen = cpu.share(gateTook)
 		r.Load, err = e.attributeLoad(err, reading)

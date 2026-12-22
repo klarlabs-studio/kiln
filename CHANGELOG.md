@@ -135,6 +135,19 @@ All notable changes to kiln are documented here. The format follows
 
 ### Added
 
+- **The gate's time, split by phase (#192).** Each run now records, apart
+  from `timing.gate`, how long the gate's phases took:
+  - `timing.checkout`: making the disposable worktree at the commit;
+  - `timing.materialize`: carrying the clone's dependencies in;
+  - `timing.setup`: `prove.setup`;
+  - `timing.warden`: warden itself, and nox after it;
+  - `timing.cleanup`: removing the worktree.
+
+  A phase that did not run is left out, so it does not read as instant. A
+  slow checkout or cleanup is no longer read as a slow gate. The watch
+  loop's fetch is not recorded per run: one fetch serves every run a tick
+  finds.
+
 - **The pre-push gate checks the coverage floors CI enforces (#316).** A
   push the gate passed could still fail CI on coverage (#313: `mcpsrv` at
   74.2% against its 75% floor), because only CI measured the floors. A new

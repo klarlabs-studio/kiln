@@ -194,8 +194,19 @@ type Timing struct {
 	// load, and to a build slot and the builds ahead in line (#182, #192).
 	LoadWait string `json:"load_wait,omitempty"`
 	SlotWait string `json:"slot_wait,omitempty"`
-	// Gate is the gate itself.
+	// Gate is the gate itself: all of the phases below, from the checkout
+	// to the worktree's removal.
 	Gate string `json:"gate,omitempty"`
+	// Checkout, Materialize, Setup, Warden and Cleanup split Gate (#192):
+	// making the worktree at the commit, carrying dependencies into it,
+	// prove.setup, warden itself (and the scanner after it), and removing
+	// the worktree. A phase that did not run is empty, as are runs from
+	// before they were recorded.
+	Checkout    string `json:"checkout,omitempty"`
+	Materialize string `json:"materialize,omitempty"`
+	Setup       string `json:"setup,omitempty"`
+	Warden      string `json:"warden,omitempty"`
+	Cleanup     string `json:"cleanup,omitempty"`
 	// Publication is pushing the proof note and confirming it on the remote.
 	Publication string `json:"publication,omitempty"`
 	// Status is posting the prove check's result: the required status a
