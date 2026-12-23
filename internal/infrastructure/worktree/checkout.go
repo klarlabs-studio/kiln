@@ -59,21 +59,44 @@ type Warner interface {
 // whose index git's index-pack computes from the bytes (verifiedObjects).
 // A substituted object comes out under another id, the commit's own is
 // missing, and the checkout fails rather than build it.
-func checkout(ctx context.Context, r execx.Runner, outer, target, sha string, filters Filters) error {
+func checkout(ctx context.Context, r execx.Runner, outer, target, sha string, filters Filters) (gitDirs, error) {
 	res, err := r.Run(ctx, execx.Cmd{
 		Name: "git",
-		Args: []string{"rev-parse", "--path-format=absolute", "--git-common-dir", "--git-path", "index", "--show-object-format"},
+		Args: []string{"rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir", "--git-path", "index", "--show-object-format"},
 		Dir:  target,
 	})
 	if err != nil {
-		return err
+		return gitDirs{}, err
 	}
 	// One path per line: a path may hold spaces.
 	lines := strings.Split(strings.TrimRight(res.Stdout, "\n"), "\n")
-	if len(lines) != 3 {
-		return fmt.Errorf("unexpected rev-parse output %q", res.Stdout)
+	if len(lines) != 4 {
+		return gitDirs{}, fmt.Errorf("unexpected rev-parse output %q", res.Stdout)
 	}
-	common, index, format := lines[0], lines[1], lines[2]
+	common, gitDir, index, format := lines[0], lines[1], lines[2], lines[3]
+	git, err := registered(common, gitDir)
+	if err != nil {
+		return gitDirs{}, err
+	}
+	return git, populate(ctx, r, outer, target, sha, filters, common, index, format)
+}
+
+// gitDirs are a registered worktree's git directories (Tree.GitCommon,
+// Tree.GitPrivate).
+type gitDirs struct{ common, private string }
+
+// registered checks what git said of a worktree it has just added: its own
+// directory is one of the common directory's worktrees.
+func registered(common, gitDir string) (gitDirs, error) {
+	common, private := filepath.Clean(common), filepath.Clean(gitDir)
+	if !filepath.IsAbs(common) || filepath.Dir(private) != filepath.Join(common, "worktrees") {
+		return gitDirs{}, fmt.Errorf("unexpected git directories %q, %q", common, gitDir)
+	}
+	return gitDirs{common: common, private: private}, nil
+}
+
+// populate writes sha's files into target (checkout).
+func populate(ctx context.Context, r execx.Runner, outer, target, sha string, filters Filters, common, index, format string) error {
 
 	scratch := filepath.Join(outer, "checkout.git")
 	defer func() { _ = os.RemoveAll(scratch) }()

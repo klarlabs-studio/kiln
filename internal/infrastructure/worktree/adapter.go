@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 )
 
@@ -21,8 +22,10 @@ type Trees struct {
 // NewTrees returns a Worktrees backed by git.
 func NewTrees(r execx.Runner) *Trees { return &Trees{Runner: r} }
 
-func (t *Trees) With(ctx context.Context, repoDir, sha string, fn func(dir string) error) error {
-	return WithFiltered(ctx, t.Runner, repoDir, sha, t.Filters, fn)
+func (t *Trees) With(ctx context.Context, repoDir, sha string, fn func(ports.Checkout) error) error {
+	return WithTree(ctx, t.Runner, repoDir, sha, t.Filters, func(tree *Tree) error {
+		return fn(ports.Checkout{Dir: tree.Path, Git: ports.GitDirs{Common: tree.GitCommon, Private: tree.GitPrivate}})
+	})
 }
 
 func (t *Trees) Reap(ctx context.Context, repoDir string, olderThan time.Duration) (int, error) {

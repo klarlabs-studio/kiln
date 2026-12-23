@@ -619,6 +619,9 @@ func (e *Engine) doProve(
 	// verifies, and the one a gate that writes no note of its own leaves
 	// behind (#199, #206).
 	expects := e.expectsPublishedNote(policy)
+	// This gate's own note, besides: none from a gate in a repository of
+	// its own, whose note stays there (#350).
+	expectsGateNote := expects && !e.ownRepository(policy)
 	var prior priorNote
 	if expects {
 		prior = e.readPriorNote(ctx, req)
@@ -705,7 +708,7 @@ func (e *Engine) doProve(
 		log.Warn("gate passed but warden could not publish its note", "err", err)
 		err = nil
 	}
-	if err == nil && !confirmed && expects {
+	if err == nil && !confirmed && expectsGateNote {
 		started := time.Now()
 		err = e.confirmGateNote(ctx, req, r, policy, prior, log)
 		timing(r).Publication = time.Since(started).Round(time.Millisecond).String()
@@ -978,6 +981,20 @@ func (e *Engine) expectsPublishedNote(policy isolation.Policy) bool {
 	// policy.Skip alone: no fork is granted a skip, and a run that is
 	// granted one has its note confirmed, whatever else it claims.
 	return e.Notes != nil && policy.Skip
+}
+
+// ownRepository says whether this run's gate works in a repository of its
+// own: the prover's decision (ports.OwnRepositories), never a second one
+// here. No note is expected from such a gate (#350). Confined, it cannot
+// read the box's warden key, and its note verifies against no key the box
+// trusts. Unconfined (KILN_CONFINE=off, or a kernel without Landlock), it
+// may sign with that key and push its note itself; kiln takes nothing from
+// the repository it ran in either way. Its check
+// rests on the verdict alone, and the merge's push runs the gate again. A
+// skip such a run takes still rests on a note confirmed on the remote.
+func (e *Engine) ownRepository(policy isolation.Policy) bool {
+	own, ok := e.Prover.(ports.OwnRepositories)
+	return ok && own.OwnRepository(policy)
 }
 
 // confirmSkip decides whether a trusted note may still stand in for the gate,
@@ -1320,8 +1337,8 @@ func (e *Engine) RunScheduled(ctx context.Context, req Request, tasks []config.N
 	if e.Worktrees == nil {
 		return r, fmt.Errorf("engine: no worktree provider configured")
 	}
-	err := e.Worktrees.With(ctx, req.Dir, req.SHA, func(dir string) error {
-		return e.runTasks(ctx, req, r, scheduledPolicy, tasks, dir, log)
+	err := e.Worktrees.With(ctx, req.Dir, req.SHA, func(tree ports.Checkout) error {
+		return e.runTasks(ctx, req, r, scheduledPolicy, tasks, tree, log)
 	})
 	if err != nil {
 		return e.failed(r, err, log)
@@ -1396,8 +1413,8 @@ func (e *Engine) doTasks(
 	// The task runner's own execer, rather than a second one on the engine:
 	// there is exactly one subprocess seam in this path and duplicating it
 	// would mean a test could stub one and not the other.
-	return e.Worktrees.With(ctx, req.Dir, req.SHA, func(dir string) error {
-		return e.runTasks(ctx, req, r, func(config.NamedTask) isolation.Policy { return policy }, wanted, dir, log)
+	return e.Worktrees.With(ctx, req.Dir, req.SHA, func(tree ports.Checkout) error {
+		return e.runTasks(ctx, req, r, func(config.NamedTask) isolation.Policy { return policy }, wanted, tree, log)
 	})
 }
 
@@ -1405,8 +1422,9 @@ func (e *Engine) doTasks(
 func (e *Engine) runTasks(
 	ctx context.Context, req Request, r *run.Run,
 	policyFor func(config.NamedTask) isolation.Policy,
-	wanted []config.NamedTask, dir string, log ports.Logger,
+	wanted []config.NamedTask, tree ports.Checkout, log ports.Logger,
 ) error {
+	dir := tree.Dir
 	var failed []string
 	for _, nt := range wanted {
 		policy := policyFor(nt)
@@ -1419,7 +1437,7 @@ func (e *Engine) runTasks(
 		err := e.withPhaseTimeout(ctx, "task "+nt.Name, func(ctx context.Context) error {
 			result = e.Tasks.Run(ctx, ports.TaskRequest{
 				Name: nt.Name, Task: nt.Task,
-				Dir: dir, SHA: req.SHA, Ref: req.Ref, Event: req.Event.String(),
+				Dir: dir, Git: tree.Git, SHA: req.SHA, Ref: req.Ref, Event: req.Event.String(),
 				Watched: req.Pipeline.Watch.Ref,
 				Policy:  policy, ServiceEnv: req.ServiceEnv,
 				// Tee: the operator watching a terminal sees it live, and the
@@ -1459,7 +1477,7 @@ func (e *Engine) runTasks(
 		// half-applied fix, which is worse than no pull request.
 		if spec := nt.Task.PullRequest; spec != nil && result.Err == nil {
 			proposal, perr := e.Tasks.Propose(ctx, ports.TaskRequest{
-				Name: nt.Name, Task: nt.Task, Dir: dir, SHA: req.SHA,
+				Name: nt.Name, Task: nt.Task, Dir: dir, Git: tree.Git, SHA: req.SHA,
 				Ref: req.Ref, Event: req.Event.String(), Policy: policy,
 				Watched: req.Pipeline.Watch.Ref,
 			}, *spec, e.Proposer)

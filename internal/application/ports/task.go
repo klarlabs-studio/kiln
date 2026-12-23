@@ -20,6 +20,8 @@ type TaskRequest struct {
 	// Dir is the checked-out worktree. Tasks never run in the operator's
 	// working copy, for the same reason builds do not.
 	Dir string
+	// Git is Dir's git directories, as its checkout found them.
+	Git GitDirs
 	// SHA is the commit being worked on, exported to the command.
 	SHA string
 	// Ref and Event describe why this run happened.

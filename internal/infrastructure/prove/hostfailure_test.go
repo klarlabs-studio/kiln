@@ -29,6 +29,11 @@ func TestAGateTheHostFailedIsInconclusive(t *testing.T) {
 			"/var/lib/desktop-containerd/daemon/io.containerd.metadata.v1.bolt/meta.db: read-only file system\n",
 		"the disk full":          "go: writing build cache: write /tmp/go-build123/x: no space left on device\n",
 		"the docker daemon gone": "docker: Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?\n",
+		// #345: git refused the gate's own worktree under the clone's .git,
+		// which the box's confinement keeps read-only: the box's, not the
+		// commit's.
+		"git refused a worktree under .git": "Preparing worktree (detached HEAD 2dedf38)\n" +
+			"fatal: could not create directory of '/srv/box/.git/worktrees/warden-wt-3959522768': Permission denied\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := NewWarden(wardenSays(out), "warden", "nox").Prove(t.Context(), ports.ProveRequest{
@@ -48,6 +53,9 @@ func TestAGateRejectionNamingNoHostFailureStaysTheCommits(t *testing.T) {
 	for name, out := range map[string]string{
 		"a read-only path of the test's own": "--- FAIL: TestWrite\n    open /repo/testdata/out: read-only file system\n",
 		"lint":                               "lint failed\n",
+		// A test of the commit's own that cannot write some directory: not
+		// git's worktree registry.
+		"a directory of the test's own": "--- FAIL: TestCache\n    could not create directory of '/repo/cache': Permission denied\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := NewWarden(wardenSays(out), "warden", "nox").Prove(t.Context(), ports.ProveRequest{

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/gittest"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 )
@@ -106,8 +107,8 @@ func TestACheckoutRunsNoFilterDriverTheCloneNames(t *testing.T) {
 			tc.plant(t, repo, marker)
 
 			var content string
-			err := NewTrees(execx.NewSystem()).With(t.Context(), repo.Dir, sha, func(dir string) error {
-				raw, err := os.ReadFile(filepath.Join(dir, "app.txt")) //nolint:gosec // test
+			err := NewTrees(execx.NewSystem()).With(t.Context(), repo.Dir, sha, func(tree ports.Checkout) error {
+				raw, err := os.ReadFile(filepath.Join(tree.Dir, "app.txt")) //nolint:gosec // test
 				content = string(raw)
 				return err
 			})
@@ -131,7 +132,8 @@ func TestACheckoutIsACleanWorktreeAtTheCommit(t *testing.T) {
 	repo.Write(".gitattributes", "*.txt filter=x\n")
 	repo.Commit("attrs", "sub/dir/b.txt", "b\n")
 	sha := repo.Commit("first", "app.txt", "one\n")
-	err := NewTrees(execx.NewSystem()).With(t.Context(), repo.Dir, sha, func(dir string) error {
+	err := NewTrees(execx.NewSystem()).With(t.Context(), repo.Dir, sha, func(tree ports.Checkout) error {
+		dir := tree.Dir
 		if got := strings.TrimSpace(repo.Git("-C", dir, "rev-parse", "HEAD")); got != sha {
 			t.Errorf("HEAD = %s, want %s", got, sha)
 		}
@@ -162,7 +164,8 @@ func TestAnLFSPathStaysAPointerUnlessLFSIsAllowed(t *testing.T) {
 	repo.Git("config", "filter.lfs.smudge", "touch "+marker+"; cat")
 	repo.Git("config", "filter.lfs.required", "true")
 
-	err := NewTrees(execx.NewSystem()).With(t.Context(), repo.Dir, sha, func(dir string) error {
+	err := NewTrees(execx.NewSystem()).With(t.Context(), repo.Dir, sha, func(tree ports.Checkout) error {
+		dir := tree.Dir
 		raw, err := os.ReadFile(filepath.Join(dir, "big.bin")) //nolint:gosec // test
 		if err == nil && string(raw) != lfsPointer {
 			t.Errorf("big.bin = %q, want the pointer", raw)
@@ -203,7 +206,8 @@ func TestAnAllowedLFSRunsThePinnedBinaryAgainstThePinnedRemote(t *testing.T) {
 	trees := NewTrees(execx.NewSystem())
 	trees.Filters = Filters{LFS: pinned, RemoteURL: "https://github.com/klarlabs-studio/kiln.git"}
 
-	err = trees.With(t.Context(), repo.Dir, sha, func(dir string) error {
+	err = trees.With(t.Context(), repo.Dir, sha, func(tree ports.Checkout) error {
+		dir := tree.Dir
 		raw, err := os.ReadFile(filepath.Join(dir, "big.bin")) //nolint:gosec // test
 		if err == nil && string(raw) != "not a pointer\n" {
 			t.Errorf("big.bin = %q", raw)
@@ -237,7 +241,8 @@ func TestTheRealGitLFSRunsAsThePinnedDriver(t *testing.T) {
 	sha := repo.Commit("first", "plain.bin", "not a pointer\n")
 	trees := NewTrees(execx.NewSystem())
 	trees.Filters = Filters{LFS: lfs}
-	err = trees.With(t.Context(), repo.Dir, sha, func(dir string) error {
+	err = trees.With(t.Context(), repo.Dir, sha, func(tree ports.Checkout) error {
+		dir := tree.Dir
 		raw, err := os.ReadFile(filepath.Join(dir, "plain.bin")) //nolint:gosec // test
 		if err == nil && string(raw) != "not a pointer\n" {
 			t.Errorf("plain.bin = %q", raw)
@@ -271,7 +276,8 @@ func TestACheckoutOfARepositoryWhosePathHasASpace(t *testing.T) {
 	if out, err := exec.Command("git", "clone", "-q", src.Dir, dir).CombinedOutput(); err != nil { //nolint:gosec // test
 		t.Fatalf("%v: %s", err, out)
 	}
-	err := NewTrees(execx.NewSystem()).With(t.Context(), dir, sha, func(tree string) error {
+	err := NewTrees(execx.NewSystem()).With(t.Context(), dir, sha, func(co ports.Checkout) error {
+		tree := co.Dir
 		raw, err := os.ReadFile(filepath.Join(tree, "app.txt")) //nolint:gosec // test
 		if err == nil && string(raw) != "one\n" {
 			t.Errorf("app.txt = %q", raw)
@@ -304,7 +310,7 @@ func TestAnLFSRepositoryCheckedOutAsPointersIsSaid(t *testing.T) {
 		want     int
 	}{{repo.Dir, sha, 1}, {plain.Dir, plainSHA, 0}} {
 		said.said = nil
-		if err := trees.With(t.Context(), c.dir, c.sha, func(string) error { return nil }); err != nil {
+		if err := trees.With(t.Context(), c.dir, c.sha, func(ports.Checkout) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
 		if len(said.said) != c.want {
@@ -313,7 +319,7 @@ func TestAnLFSRepositoryCheckedOutAsPointersIsSaid(t *testing.T) {
 	}
 	trees.Filters.LFS = "/nonexistent/git-lfs"
 	said.said = nil
-	_ = trees.With(t.Context(), plain.Dir, plainSHA, func(string) error { return nil })
+	_ = trees.With(t.Context(), plain.Dir, plainSHA, func(ports.Checkout) error { return nil })
 	if len(said.said) != 0 {
 		t.Errorf("warned with LFS allowed: %q", said.said)
 	}
