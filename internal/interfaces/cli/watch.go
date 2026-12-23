@@ -67,11 +67,11 @@ func runWatch(ctx context.Context, args []string, io IO, branchesOnly bool) erro
 		})
 	}
 
-	deps, err := boot.Build(ctx, boot.Options{
+	deps, err := bootWatch(ctx, io, boot.Options{
 		Dir:          *dir,
 		PipelinePath: *pipelinePath,
 		Output:       quietOr(*quiet, os.Stderr),
-	})
+	}, branchesOnly, *dryRun)
 	if err != nil {
 		return wrapExit(ExitConfig, err)
 	}
@@ -230,14 +230,14 @@ func fleetTick(ctx context.Context, io IO, dirs []string, opts watchOptions) err
 // lock. Booting per repository rather than reusing one graph is the point:
 // two repositories share nothing but the binary.
 func watchOne(ctx context.Context, io IO, dir string, opts watchOptions) error {
-	deps, err := boot.Build(ctx, boot.Options{
+	deps, err := bootWatch(ctx, io, boot.Options{
 		Dir:          dir,
 		PipelinePath: opts.pipelinePath,
 		Output:       quietOr(opts.quiet, os.Stderr),
 		// Each repository's remote comes from its own KILN_REMOTE_URLS
 		// entry, never from one URL for all of them (#220).
 		Fleet: true,
-	})
+	}, opts.branchesOnly, opts.dryRun)
 	if err != nil {
 		return err
 	}
@@ -415,3 +415,23 @@ func digestSuffix(o watch.Outcome) string {
 // The box's GitHub client must answer fork approval, or every fork waits
 // forever under the default watch.forks: approved (ADR 0006).
 var _ watch.ForkApprover = (*github.Client)(nil)
+
+// bootWatch boots a watch tick. A boot a guard refuses still says so where
+// people look (#351): on the forge, on the commits this tick would have
+// built, and in the box's record for kiln box list and doctor. The tick
+// then fails as before. A dry run writes nothing, so it tells nobody.
+func bootWatch(ctx context.Context, io IO, opts boot.Options, branchesOnly, dryRun bool) (*boot.Deps, error) {
+	deps, err := boot.Build(ctx, opts)
+	if err == nil {
+		return deps, nil
+	}
+	refusal, ok := ports.RefusalOf(err)
+	if !ok || dryRun {
+		return nil, err
+	}
+	io.printf("refused  this box refuses to build: %s; %s\n", refusal.Reason, refusal.Clear)
+	if rerr := boot.ReportRefusal(ctx, opts, branchesOnly, err); rerr != nil {
+		io.printf("refused  not every commit was told: %v\n", rerr)
+	}
+	return nil, err
+}

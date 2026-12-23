@@ -1732,6 +1732,28 @@ cp -Rp ~/Library/Caches/kiln/toolguard <somewhere the box user cannot write>
 A box whose `PATH` has no directory its user can write (as
 `kiln box install --user` captures it, ADR 0017) is never refused this way.
 
+**How a refusal shows (#351).** A box a guard refuses keeps refusing (its
+tick exits 3), and says so where people look:
+
+- **On the commits it would have built:** the watched branch's head, and
+  the open pull requests' heads it admits (forks as `watch.forks` says).
+  `Kiln / Prove` fails there with the reason in general terms (no local
+  paths) and what clears it. Where the commit's own warden config turns
+  warden's status on (`status.enabled: true`) and nothing is posted under
+  its context yet, that status waits as `pending`. Never over a status that
+  exists. Each commit is told once per refusal. It all goes through
+  GitHub's API, because the tools on the machine may be what changed.
+- **In `kiln box list`:** under the box, since when and what clears it; a
+  refusal every box shares is said once, with `kiln box ack-tools --all`.
+- **In `kiln doctor`:** the same line, before the guard's own message,
+  which names the files.
+
+Nothing is acknowledged for you. Once you have, the box builds the
+commits on its next retry (`kiln retry` asks for one at once), and those
+runs' checks and warden's status replace the refusal's. A box whose own
+user keeps its directory from you shows no refusal in your `box list`;
+read `kiln box log --box NAME`.
+
 ## Provenance not published
 
 **`Kiln / Prove` fails with "gate passed, provenance not published"** — the

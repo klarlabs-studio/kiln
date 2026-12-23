@@ -188,7 +188,7 @@ const defaultStatusContext = "warden/gate"
 // commit has none.
 func (n *Notes) wardenConfig(ctx context.Context, repoDir, sha string) ([]byte, bool, error) {
 	store := gitobj.Store{Runner: n.Runner, Dir: repoDir}
-	for _, name := range []string{".warden.yaml", ".warden.yml"} {
+	for _, name := range WardenConfigNames {
 		body, found, err := store.File(ctx, sha, name)
 		if err != nil {
 			return nil, false, err
@@ -213,6 +213,15 @@ func (n *Notes) WardenStatusContext(ctx context.Context, repoDir, sha string) (s
 	if err != nil || !found {
 		return defaultStatusContext, false, err
 	}
+	return WardenStatusOf(body)
+}
+
+// WardenStatusOf reads a warden config's own commit status: the context
+// it posts under (status.context, default warden/gate), and whether it is
+// on. Only an explicit status.enabled: true is on; see WardenStatusContext.
+// A box that refuses to build reads the same file over the forge's API
+// (#351), so both read it alike.
+func WardenStatusOf(body []byte) (string, bool, error) {
 	var cfg wardenStatusConfig
 	if err := yaml.Unmarshal(body, &cfg); err != nil {
 		return "", false, fmt.Errorf("read the commit's warden config: %w", err)
@@ -223,3 +232,6 @@ func (n *Notes) WardenStatusContext(ctx context.Context, repoDir, sha string) (s
 	}
 	return statusContext, cfg.Status.Enabled != nil && *cfg.Status.Enabled, nil
 }
+
+// WardenConfigNames are the names warden reads its config under, in order.
+var WardenConfigNames = []string{".warden.yaml", ".warden.yml"}

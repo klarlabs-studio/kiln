@@ -38,6 +38,7 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/prove"
 	"go.klarlabs.de/kiln/internal/infrastructure/provenance"
 	"go.klarlabs.de/kiln/internal/infrastructure/publish"
+	"go.klarlabs.de/kiln/internal/infrastructure/refusal"
 	"go.klarlabs.de/kiln/internal/infrastructure/remoteref"
 	"go.klarlabs.de/kiln/internal/infrastructure/runnerid"
 	"go.klarlabs.de/kiln/internal/infrastructure/service"
@@ -166,6 +167,11 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 	if err := tools.Verify(ctx); err != nil {
 		return nil, err
 	}
+	// The tools passed: a refusal of theirs on record has ended (#351).
+	// Another guard's ends with the first trusted run its guards let start.
+	if err := refusal.EndIf(refusal.PathFor(resolveDB(env.DB, dir)), ports.RefusalTools.Kind); err != nil {
+		log.Warn("could not end the box's refusal record", "err", err)
+	}
 	// The docker engine a run can reach: the one kiln box install pinned in
 	// the unit, never the current context, which a run can switch before
 	// it forces a restart (#262).
@@ -236,6 +242,11 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 	deps.Checkout.Log = log
 	notes := provenance.NewNotes(deps.GitRunner)
 	deps.Checks = buildReporter(deps.GitHub, log)
+	// A trusted run its guards refuse says so on its commit (#351).
+	refusals := &refusal.Notice{Checks: deps.Checks, Path: refusal.PathFor(resolveDB(env.DB, dir))}
+	if deps.ChecksEnabled() {
+		refusals.Forge = deps.GitHub
+	}
 
 	// One warden binding serves both roles: deciding whether a re-prove can be
 	// skipped, and carrying warden's verdict onto the artifact.
@@ -298,6 +309,7 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		// The same runs are watched for a binary planted on PATH, which a
 		// trusted run would execute with its secrets (#167).
 		ToolGuard: tools,
+		Refusals:  refusals,
 		// A container such a run left on the box's docker engine is out of
 		// the sweep's reach: trusted runs wait while one can write what
 		// they read (#262).

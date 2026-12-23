@@ -10,6 +10,7 @@ package github
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -742,4 +743,62 @@ func (c *Client) CommitStatus(ctx context.Context, sha, statusContext string) (s
 			sha, out.TotalCount, len(out.Statuses), statusContext)
 	}
 	return "", false, nil
+}
+
+// BranchHead is the commit branch points at, from the API: a box that
+// refuses to build runs no git, since its tools may be what changed (#351).
+func (c *Client) BranchHead(ctx context.Context, branch string) (string, error) {
+	if err := c.need(ctx, "contents", "read", "reading a branch head"); err != nil {
+		return "", err
+	}
+	var out struct {
+		Object struct {
+			SHA string `json:"sha"`
+		} `json:"object"`
+	}
+	if err := c.do(ctx, http.MethodGet, c.path("git/ref/heads/"+escapeRef(branch)), nil, &out); err != nil {
+		return "", fmt.Errorf("github: read the head of %s: %w", branch, err)
+	}
+	if !isObjectID(out.Object.SHA) {
+		return "", fmt.Errorf("github: the head of %s is not a commit id: %q", branch, out.Object.SHA)
+	}
+	return out.Object.SHA, nil
+}
+
+// FileAt is the file at path in commit sha, from the API (#351); found is
+// false when the commit has no such file.
+func (c *Client) FileAt(ctx context.Context, sha, path string) ([]byte, bool, error) {
+	if err := c.need(ctx, "contents", "read", "reading a file of a commit"); err != nil {
+		return nil, false, err
+	}
+	var out struct {
+		Type     string `json:"type"`
+		Encoding string `json:"encoding"`
+		Content  string `json:"content"`
+	}
+	err := c.do(ctx, http.MethodGet, c.path("contents/"+escapeRef(path)+"?ref="+url.QueryEscape(sha)), nil, &out)
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound && c.Blind() == nil {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("github: read %s at %s: %w", path, sha, err)
+	}
+	if out.Type != "file" || out.Encoding != "base64" {
+		return nil, false, fmt.Errorf("github: %s at %s is a %s in %q encoding, not a file", path, sha, out.Type, out.Encoding)
+	}
+	body, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(out.Content, "\n", ""))
+	if err != nil {
+		return nil, false, fmt.Errorf("github: read %s at %s: %w", path, sha, err)
+	}
+	return body, true, nil
+}
+
+// escapeRef escapes each segment of a slash-separated name for a path.
+func escapeRef(name string) string {
+	parts := strings.Split(name, "/")
+	for i, p := range parts {
+		parts[i] = url.PathEscape(p)
+	}
+	return strings.Join(parts, "/")
 }
