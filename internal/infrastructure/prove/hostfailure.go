@@ -48,8 +48,9 @@ func teeTail(out io.Writer) (io.Writer, *tail) {
 // gate failed, or "" (#298): a fixed label, never the line itself, because
 // the line is the gate's own output and can carry a secret, a registry URL
 // with its token, into the run ledger and the check (#56). Only what a commit's own code does not
-// cause: the disk full, the docker daemon unreachable, and a read-only file
-// system reported by the container runtime. A read-only path a test hit on
+// cause: the disk full, the docker daemon unreachable, a read-only file
+// system reported by the container runtime, and git refused a worktree
+// under a .git the box keeps read-only. A read-only path a test hit on
 // its own, in its sandbox or its fixture, is the commit's failure.
 //
 // A commit can print one of these lines itself. That buys it nothing but
@@ -66,6 +67,12 @@ func hostFailure(output string) string {
 			return causeDockerGone
 		case runtime && strings.Contains(l, "read-only file system"):
 			return causeRuntimeReadOnly
+		case strings.Contains(l, "could not create directory of") && strings.Contains(l, "/.git/worktrees/") &&
+			strings.Contains(l, "permission denied"):
+			// git refused to register a worktree in a .git the box keeps
+			// read-only (Landlock, for a run without secrets): the box's
+			// layout, nothing the commit did (#345).
+			return causeWorktreeRefused
 		}
 	}
 	return ""
@@ -76,6 +83,7 @@ const (
 	causeDiskFull        = "the disk was full"
 	causeDockerGone      = "the docker daemon could not be reached"
 	causeRuntimeReadOnly = "the container runtime's disk was read-only"
+	causeWorktreeRefused = "git could not register a worktree under the repository's .git"
 )
 
 // blameHost turns a gate rejection whose output names a host failure into

@@ -105,13 +105,69 @@ and tasks) with Landlock. The confined command:
 
 - writes only its worktree, a fresh scratch directory that becomes its `HOME`
   and `TMPDIR` (removed after the command), the untrusted Go build cache, and
-  the worktree's own index in the clone's `.git`;
+  (for tasks) the worktree's own index in the clone's `.git`;
 - reads the system directories (`/usr`, `/etc`, `/opt`, …), the directories on
-  `PATH`, `GOROOT`, `KILN_CONFINE_READ` and the clone's `.git`;
+  `PATH`, `GOROOT`, `KILN_CONFINE_READ` and the clone's `.git` (the gate: only
+  its object store);
 - cannot read the box user's home: `~/.aws`, `~/.docker/config.json`, an App
   key, a cosign key, kiln's token file, or another process's environment
   through `/proc`. No grant may contain the home directory, even through
   `PATH`.
+
+**The gate (setup, warden, nox) works in a repository of its own** (#345),
+not in a worktree registered in the clone. warden makes worktrees of its own,
+and git registers a worktree in the repository's `.git`, which the clone's is
+not to the run. The run's repository holds:
+- the commit's objects, in a store whose ids git recomputed from the bytes,
+  so a prune in the clone can't take them away;
+- the rest of the history, through `objects/info/alternates` on the clone's
+  object store, which the confinement grants read only. It is joined only
+  after the checkout, which reads the verified store alone; history and
+  base come from the clone's store, as in a worktree of the clone;
+- HEAD detached at the commit, and the clone's branches, remote-tracking
+  refs, tags and warden notes, copied as object ids, and its shallow
+  boundary if it has one;
+- the clone's `user.name` and `user.email` and its remote's URL without
+  credentials, and no other configuration of the clone's.
+
+Everything the run writes there is removed with it, and nothing leaves it:
+no ref, object or note. The clone's `.git` is unchanged. macOS keeps the
+registered worktree for now (ADR 0020 decides its path).
+
+**On Linux, a pull request from the same repository gets kiln's check, but
+no signed note and no `warden/gate`** (#350). Its gate runs in a repository
+of its own, and kiln takes nothing from that repository, its note
+included. Confined like a fork's, the gate cannot read the box's signing
+key anyway: the note warden writes is unsigned, or signed by a key warden
+makes up for the run, and no key the box trusts verifies it. With
+`KILN_CONFINE=off`, or on a kernel without Landlock, nothing is confined:
+warden may sign with the box's key and push its note itself, over the box
+user's SSH, and post `warden/gate`; kiln still neither expects nor reads
+that note. Either way kiln expects no note from it:
+- `Kiln / Prove` reports the gate's verdict, and that is the whole result;
+- kiln publishes no note, and a confined gate cannot, so warden posts no
+  `warden/gate` status on the pull request's head. Where a ruleset
+  requires `warden/gate` on pull requests, such a pull request cannot
+  merge on a Linux box whose runs are confined; require `Kiln / Prove` for
+  pull requests there instead;
+- no proof is lent to the merge: when the pull request is merged, the push
+  runs the gate again, as a trusted run whose note the box's key signs.
+
+On macOS nothing changes: the same pull request's gate runs in a worktree of
+the clone, unconfined, signs with the box's key, and its note is published
+and posts `warden/gate` as before. ADR 0020 will confine it there too, with
+the same consequence.
+
+**The gate gates HEAD, so after `prove.setup` kiln checks that HEAD is still
+the commit** (#350). warden is not told which commit to gate: it gates what
+HEAD is. A setup that moves HEAD (a `git checkout` in an install script is
+enough) would have the verdict be for another commit than the one kiln
+reports. So once the setup has run, a git in the run's confinement reads
+HEAD, and anything but the commit kiln checked out fails the run before
+the gate. This catches accidents. It is not a defence against the pull
+request's author: the author writes the gate's steps too, and can make
+them pass whatever they check. The verdict on a pull request is never
+proof against its author; a signed note from a trusted run is.
 
 It does not limit the network, `connect(2)` to an existing socket (the docker
 socket among them), or CPU, memory and process counts. It is not a sandbox;

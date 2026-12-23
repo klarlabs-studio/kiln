@@ -120,3 +120,14 @@ var ErrGateUnavailable = errors.New("gate could not run: another process holds t
 // results without a verdict it is never a pass and never the commit's: the
 // box retries it as a box failure, under the same bound.
 var ErrGateKilled = errors.New("gate inconclusive: warden was killed before it reached a verdict")
+
+// OwnRepositories is a Prover that says which runs' gates work in a
+// repository of their own rather than in a worktree of the box's clone
+// (#345). The engine expects no note from such a gate (#350): confined, it
+// cannot read the box's warden key; unconfined (KILN_CONFINE=off, a kernel
+// without Landlock), warden may push its note itself, and kiln still takes
+// nothing from that repository. A Prover without it gates every run in a worktree of the
+// clone.
+type OwnRepositories interface {
+	OwnRepository(isolation.Policy) bool
+}

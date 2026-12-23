@@ -24,6 +24,28 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **`prove.nox: true` scans after a gate whose note could not be
+  published (#350).** When warden passed the gate but could not push its
+  note, the nox scan did not run and the prove passed without it. The scan
+  now runs, and a finding fails the prove.
+- **On Linux, the gate of a run without secrets works again (#345).** Since
+  0.14.0, Landlock keeps the clone's `.git` read-only for these runs, and
+  warden registers its validation worktree there: every such gate failed,
+  closed (nothing passed that shouldn't, and the confinement held). Their
+  gate now works in a repository of its own: the commit's verified objects,
+  the clone's object store read only through alternates, the refs and notes
+  a gate reads copied in, and no credentials. The checkout reads the verified
+  objects alone, and kiln takes nothing from that repository, its note
+  included, so a confined same-repository pull request on Linux gets kiln's
+  own check but no signed note and no `warden/gate`, and its merge's push
+  runs the gate again (see docs/isolation.md). A setup that moves HEAD away from the
+  commit fails the run before the gate. A symbolic ref such as
+  `refs/remotes/origin/HEAD` is copied as a symbolic ref. The git
+  directories a confined command may use are the ones its checkout found,
+  for the gate, setup, nox and tasks alike. The clone's `.git` is unchanged
+  by the run. A gate whose git is refused a worktree under `.git` is now the
+  box's failure, not the commit's. macOS is unchanged.
+
 - **`keep:` copies only regular files, and no longer stalls on a named pipe.**
   A named pipe matched by a `keep:` pattern made the copy wait for a writer
   that never came. Kept files are now opened without waiting and without

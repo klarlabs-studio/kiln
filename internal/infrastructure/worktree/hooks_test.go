@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/gittest"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 )
@@ -23,7 +24,8 @@ func TestAHookPlantedByAnUntrustedWorktreeNeverRuns(t *testing.T) {
 
 	// The untrusted run: plant a hook and an fsmonitor command in the
 	// common git directory, the way gate code could.
-	err := trees.With(t.Context(), repo.Dir, sha, func(dir string) error {
+	err := trees.With(t.Context(), repo.Dir, sha, func(tree ports.Checkout) error {
+		dir := tree.Dir
 		common := strings.TrimSpace(repo.Git("-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir"))
 		script := "#!/bin/sh\ntouch " + marker + "\n"
 		for _, hook := range []string{"post-checkout", "reference-transaction", "pre-push"} {
@@ -44,7 +46,7 @@ func TestAHookPlantedByAnUntrustedWorktreeNeverRuns(t *testing.T) {
 	}
 
 	// The next run, trusted.
-	if err := trees.With(t.Context(), repo.Dir, sha, func(string) error { return nil }); err != nil {
+	if err := trees.With(t.Context(), repo.Dir, sha, func(ports.Checkout) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(marker); err == nil {

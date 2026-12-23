@@ -30,8 +30,14 @@ var (
 // from (#241), as the real one does.
 func fakeRepo() *execx.Fake {
 	return execx.NewFake().On("git rev-parse --path-format=absolute --git-common-dir", execx.Response{
-		Stdout: "/repo/.git\n/repo/.git/worktrees/tree/index\nsha1\n",
-	}).On("git --git-dir=/repo/.git pack-objects", execx.Response{Fn: func(c execx.Cmd) (execx.Result, error) {
+		Stdout: "/repo/.git\n/repo/.git/worktrees/tree\n/repo/.git/worktrees/tree/index\nsha1\n",
+	}).On("git --git-dir=", execx.Response{Fn: func(c execx.Cmd) (execx.Result, error) {
+		// Where HEAD is after a setup (headIsTheCommit): the commit.
+		if slices.Contains(c.Args, "rev-parse") && slices.Contains(c.Args, "HEAD") {
+			return execx.Result{Stdout: "abc123\n"}, nil
+		}
+		return execx.Result{}, nil
+	}}).On("git --git-dir=/repo/.git pack-objects", execx.Response{Fn: func(c execx.Cmd) (execx.Result, error) {
 		return execx.Result{}, os.WriteFile(c.Args[len(c.Args)-1]+"-0.pack", nil, 0o600)
 	}})
 }
@@ -527,5 +533,111 @@ func TestATrustedRunIsNotConfined(t *testing.T) {
 		if c.Confine != nil {
 			t.Errorf("%s: a trusted run was confined", c.String())
 		}
+	}
+}
+
+// A gate that passed but could not publish its note (warden exit 4) still
+// gets its scanner: a nox finding fails the prove, and only a clean scan
+// leaves the unpublished note as the result. For every kind of run.
+func TestAPassingGateWhoseNoteWasNotPublishedStillRunsTheScanner(t *testing.T) {
+	for name, run := range map[string]struct {
+		policy  isolation.Policy
+		private bool
+	}{
+		"a private tree": {policy: sameRepositoryPR, private: true},
+		"a fork":         {policy: untrusted},
+		"a trusted run":  {policy: trusted},
+	} {
+		for scan, finding := range map[string]bool{"a nox finding": true, "a clean scan": false} {
+			t.Run(name+", "+scan, func(t *testing.T) {
+				fake := fakeRepo().On("warden run pre-push", execx.Response{ExitCode: 4})
+				if finding {
+					fake.On("nox scan", execx.Response{ExitCode: 1, Stderr: "1 critical finding"})
+				}
+				w := NewWarden(fake, "warden", "nox")
+				w.OwnRepositories = func(isolation.Policy) bool { return run.private }
+
+				err := w.Prove(t.Context(), ports.ProveRequest{
+					RepoDir: "/repo", SHA: "abc123", Policy: run.policy, Nox: true,
+				})
+
+				if !fake.Ran("nox scan") {
+					t.Fatalf("the scanner never ran:\n%s", fake.Transcript())
+				}
+				switch {
+				case finding && !errors.Is(err, ports.ErrGateFailed):
+					t.Errorf("err = %v, want the scanner's finding to fail the prove", err)
+				case finding && errors.Is(err, ports.ErrGatePassedUnpublished):
+					t.Errorf("err = %v: a finding reported as a passing gate", err)
+				case !finding && !errors.Is(err, ports.ErrGatePassedUnpublished):
+					t.Errorf("err = %v, want the unpublished note, as without a scanner", err)
+				}
+			})
+		}
+	}
+}
+
+// sameRepositoryPR is a pull request from the repository itself: confined,
+// and its note trusted where one is expected.
+var sameRepositoryPR = isolation.For(isolation.EventPullRequest, false)
+
+// Reading HEAD after the setup blames the commit only for what the commit
+// did: a HEAD that moved, or a git that answered and refused. A run that
+// was cancelled, or a git that was killed or never started, is the
+// machine's, as a failed setup is (#350 review).
+func TestReadingHEADAfterTheSetupBlamesTheCommitOnlyForItsOwnDoing(t *testing.T) {
+	for name, c := range map[string]struct {
+		answer  func(cancel context.CancelFunc) (execx.Result, error)
+		commits bool  // the commit's failure (ErrGateFailed)
+		machine error // the error it must be instead
+	}{
+		"HEAD moved": {
+			answer:  func(context.CancelFunc) (execx.Result, error) { return execx.Result{Stdout: "def456\n"}, nil },
+			commits: true,
+		},
+		"git refused": {
+			answer: func(context.CancelFunc) (execx.Result, error) {
+				return execx.Result{ExitCode: 128}, &execx.ExitError{Cmd: "git rev-parse", Code: 128}
+			},
+			commits: true,
+		},
+		"the run was cancelled": {
+			answer: func(cancel context.CancelFunc) (execx.Result, error) {
+				cancel()
+				return execx.Result{}, context.Canceled
+			},
+			machine: context.Canceled,
+		},
+		"git could not start": {
+			answer: func(context.CancelFunc) (execx.Result, error) {
+				return execx.Result{}, errors.New("fork/exec git: resource temporarily unavailable")
+			},
+			machine: ports.ErrToolMissing,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			fake := fakeRepo().On("git --git-dir=", execx.Response{Fn: func(cmd execx.Cmd) (execx.Result, error) {
+				if slices.Contains(cmd.Args, "rev-parse") && slices.Contains(cmd.Args, "HEAD") {
+					return c.answer(cancel)
+				}
+				return execx.Result{}, nil
+			}})
+
+			err := NewWarden(fake, "warden", "nox").Prove(ctx, ports.ProveRequest{
+				RepoDir: "/repo", SHA: "abc123", Policy: trusted, Setup: "true",
+			})
+
+			if fake.Ran("warden run pre-push") {
+				t.Error("the gate ran")
+			}
+			if got := errors.Is(err, ports.ErrGateFailed); got != c.commits {
+				t.Errorf("err = %v: the commit's failure %v, want %v", err, got, c.commits)
+			}
+			if c.machine != nil && !errors.Is(err, c.machine) {
+				t.Errorf("err = %v, want %v", err, c.machine)
+			}
+		})
 	}
 }

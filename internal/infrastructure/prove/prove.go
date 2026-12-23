@@ -20,6 +20,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -43,6 +44,9 @@ type Warden struct {
 	GoCache string
 	// Filters are the filter drivers its checkout may run (#238).
 	Filters worktree.Filters
+	// OwnRepositories, when set, replaces the platform's answer to
+	// OwnRepository: for a test that needs the other platform's.
+	OwnRepositories func(isolation.Policy) bool
 
 	// timings says whether this warden writes step timings (warden run
 	// --timings-json, #192), once warden itself has answered
@@ -90,7 +94,8 @@ func (w *Warden) Prove(ctx context.Context, req ports.ProveRequest) error {
 	}
 	started := time.Now()
 	var entered, left time.Time
-	err := worktree.WithFiltered(ctx, w.Runner, req.RepoDir, req.SHA, w.Filters, func(dir string) error {
+	inTree := func(tree *worktree.Tree) error {
+		dir := tree.Path
 		entered = time.Now()
 		phases.Checkout = entered.Sub(started)
 		defer func() { left = time.Now() }()
@@ -103,17 +108,28 @@ func (w *Warden) Prove(ctx context.Context, req ports.ProveRequest) error {
 		}
 		if strings.TrimSpace(req.Setup) != "" {
 			mark = time.Now()
-			err := w.runSetup(ctx, req, dir)
+			err := w.runSetup(ctx, req, tree)
 			phases.Setup = time.Since(mark)
 			if err != nil {
 				return err
 			}
+			if err := w.headIsTheCommit(ctx, req, tree); err != nil {
+				return err
+			}
 		}
 		mark = time.Now()
-		err := w.runGate(ctx, req, dir, phases)
+		err := w.runGate(ctx, req, tree, phases)
 		phases.Warden = time.Since(mark)
 		return err
-	})
+	}
+	var err error
+	if w.OwnRepository(req.Policy) {
+		// A confined run gets a repository of its own: its gate's git
+		// registers worktrees there, never in the clone's .git (#345).
+		err = worktree.WithPrivate(ctx, w.Runner, req.RepoDir, req.SHA, w.Filters, inTree)
+	} else {
+		err = worktree.WithTree(ctx, w.Runner, req.RepoDir, req.SHA, w.Filters, inTree)
+	}
 	if entered.IsZero() {
 		// The checkout itself failed: all of it was the checkout.
 		phases.Checkout = time.Since(started)
@@ -123,9 +139,10 @@ func (w *Warden) Prove(ctx context.Context, req ports.ProveRequest) error {
 	return err
 }
 
-func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, dir string, phases *ports.ProvePhases) error {
+func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, tree *worktree.Tree, phases *ports.ProvePhases) error {
+	dir := tree.Path
 	env := w.env(req)
-	confine := w.confinement(req, dir)
+	confine := w.confinement(req, tree)
 	args := gateArgs(req)
 	timingsPath := ""
 	if w.writesTimings(ctx) {
@@ -193,27 +210,34 @@ func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, dir string
 		// killed for its memory is the one worth knowing about (#192).
 		phases.PeakRSS, phases.PeakRSSUntrusted = gateRes.PeakRSS, !req.Policy.Secrets && gateRes.PeakRSS > 0
 	}
+	// A gate that passed but could not publish its note is still a passing
+	// gate: its scanner runs, and a finding comes first.
+	var unpublished error
 	if err != nil {
 		if _, killed := execx.KilledBy(err); killed {
 			return fmt.Errorf("%w: %s", ports.ErrGateKilled, killedSummary(err))
 		}
-		if code, isExit := execx.ExitCode(err); isExit {
-			if code == wardenEnvironment && strings.TrimSpace(req.Setup) == "" {
-				return fmt.Errorf("%w: %w (kiln gates a fresh worktree, so dependencies the gate "+
-					"needs are installed by prove.setup in .kiln.yaml, e.g. `setup: npm ci`)",
-					ports.ErrToolMissing, err)
-			}
-			verdict := wardenVerdict(code)
-			if errors.Is(verdict, ports.ErrGateFailed) {
-				return markNoTimeout(blameHost(fmt.Errorf("%w: %w", verdict, err), gateTail), gateStdout, gateStderr)
-			}
+		code, isExit := execx.ExitCode(err)
+		if !isExit {
+			return fmt.Errorf("prove: %w", err)
+		}
+		if code == wardenEnvironment && strings.TrimSpace(req.Setup) == "" {
+			return fmt.Errorf("%w: %w (kiln gates a fresh worktree, so dependencies the gate "+
+				"needs are installed by prove.setup in .kiln.yaml, e.g. `setup: npm ci`)",
+				ports.ErrToolMissing, err)
+		}
+		switch verdict := wardenVerdict(code); {
+		case errors.Is(verdict, ports.ErrGateFailed):
+			return markNoTimeout(blameHost(fmt.Errorf("%w: %w", verdict, err), gateTail), gateStdout, gateStderr)
+		case errors.Is(verdict, ports.ErrGatePassedUnpublished):
+			unpublished = fmt.Errorf("%w: %w", verdict, err)
+		default:
 			return fmt.Errorf("%w: %w", verdict, err)
 		}
-		return fmt.Errorf("prove: %w", err)
 	}
 
 	if !req.Nox {
-		return nil
+		return unpublished
 	}
 
 	// The scanner runs after the gate, not instead of it. Nox is a scanner
@@ -229,14 +253,14 @@ func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, dir string
 		Env:     env,
 		Stdout:  io.MultiWriter(orDiscard(req.Output), noxStdout),
 		Stderr:  io.MultiWriter(orDiscard(req.Output), noxStderr),
-		Confine: w.confinement(req, dir),
+		Confine: w.confinement(req, tree),
 	}); err != nil {
 		if _, isExit := execx.ExitCode(err); isExit {
 			return markNoTimeout(fmt.Errorf("%w: nox scan reported findings: %w", ports.ErrGateFailed, err), noxStdout, noxStderr)
 		}
 		return fmt.Errorf("prove: nox scan: %w", err)
 	}
-	return nil
+	return unpublished
 }
 
 // runSetup runs prove.setup in the worktree.
@@ -245,37 +269,133 @@ func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, dir string
 // it: an install that could not reach the registry has said nothing about the
 // change, and telling its author otherwise is the misreport the exit-code
 // split below exists to prevent.
-func (w *Warden) runSetup(ctx context.Context, req ports.ProveRequest, dir string) error {
+func (w *Warden) runSetup(ctx context.Context, req ports.ProveRequest, tree *worktree.Tree) error {
 	if strings.TrimSpace(req.Setup) == "" {
 		return nil
 	}
 	if _, err := w.Runner.Run(ctx, execx.Cmd{
 		Name:    "sh",
 		Args:    []string{"-c", req.Setup},
-		Dir:     dir,
+		Dir:     tree.Path,
 		Env:     w.env(req),
 		Stdout:  req.Output,
 		Stderr:  req.Output,
-		Confine: w.confinement(req, dir),
+		Confine: w.confinement(req, tree),
 	}); err != nil {
 		return fmt.Errorf("%w: prove.setup failed: %w", ports.ErrToolMissing, err)
 	}
 	return nil
 }
 
+// headIsTheCommit refuses a run whose setup moved HEAD (#350 review). The
+// gate names no commit: it gates HEAD, and a setup can move it (a git
+// checkout in an install script). Asked by a git in the run's confinement,
+// of the git directory the checkout found, so the tree's .git file is not
+// read; a private tree's .git must still be a directory. Bounded, so a
+// setup that left a pipe there holds up only its own run. The reason names
+// the commit kiln checked out, never what git printed.
+//
+// It catches an accident, not an author: a pull request's author writes the
+// gate's steps as well, so its verdict is never proof against its author.
+func (w *Warden) headIsTheCommit(ctx context.Context, req ports.ProveRequest, tree *worktree.Tree) error {
+	refuse := func(what string) error {
+		return fmt.Errorf("%w: %s after prove.setup: kiln gates only %s, the commit it checked out, "+
+			"and a setup must leave HEAD there", ports.ErrGateFailed, what, req.SHA)
+	}
+	gitDir := tree.GitPrivate
+	if gitDir == "" {
+		gitDir = filepath.Join(tree.Path, ".git")
+		if info, err := os.Lstat(gitDir); err != nil || !info.IsDir() {
+			return refuse("the checkout's .git is no longer a directory")
+		}
+	}
+	bounded, cancel := context.WithTimeout(ctx, headCheckTimeout)
+	defer cancel()
+	res, err := w.Runner.Run(bounded, execx.Cmd{
+		Name: "git", Args: []string{"--git-dir=" + gitDir, "rev-parse", "--verify", "-q", "HEAD"},
+		Dir: tree.Path, Env: w.env(req), Confine: w.confinement(req, tree),
+	})
+	if err != nil {
+		return headUnread(ctx, bounded, err, refuse)
+	}
+	if strings.TrimSuffix(res.Stdout, "\n") != req.SHA {
+		return refuse("HEAD moved")
+	}
+	return nil
+}
+
+// headUnread says whose a failed read of HEAD is. A git that ran and
+// refused is the commit's: its setup left HEAD unreadable. A run that was
+// cancelled keeps its context's error; a git that ran out of time, was
+// killed or never started is the machine's, as a failed setup is. Neither
+// carries what git printed.
+func headUnread(ctx, bounded context.Context, err error, refuse func(string) error) error {
+	if ctx.Err() != nil {
+		return fmt.Errorf("prove: reading HEAD after prove.setup: %w", context.Cause(ctx))
+	}
+	_, killed := execx.KilledBy(err)
+	if _, isExit := execx.ExitCode(err); isExit && !killed && bounded.Err() == nil {
+		return refuse("kiln could not read HEAD")
+	}
+	why := "git did not start"
+	switch {
+	case bounded.Err() != nil:
+		why = "git did not answer within " + headCheckTimeout.String()
+	case killed:
+		why = "git was killed"
+	}
+	return fmt.Errorf("%w: kiln could not read HEAD after prove.setup: %s; the machine's, not the commit's",
+		ports.ErrToolMissing, why)
+}
+
+// headCheckTimeout bounds headIsTheCommit's git: a rev-parse.
+const headCheckTimeout = time.Minute
+
 // confinement keeps an untrusted run's commands off the operator's disk: the
 // worktree and the untrusted Go cache are all they may write (#66 split 7).
 // A trusted run gets nil; its commands need the operator's credentials.
-func (w *Warden) confinement(req ports.ProveRequest, dir string) *execx.Confinement {
+//
+// The tree's git directories come from its checkout, never from its .git,
+// which the run writes: setup could point that anywhere.
+func (w *Warden) confinement(req ports.ProveRequest, tree *worktree.Tree) *execx.Confinement {
 	if !req.Policy.Confined() {
 		return nil
 	}
-	c := &execx.Confinement{Root: dir}
+	c := &execx.Confinement{Root: tree.Path, GitCommon: tree.GitCommon, GitPrivate: tree.GitPrivate}
+	if tree.SharedObjects != "" {
+		// A private tree reads the clone's objects through its
+		// alternates: granted read only (#345).
+		c.Readable = []string{tree.SharedObjects}
+	}
 	if cache := gocache.UntrustedDir(w.GoCache); cache != "" {
 		c.Writable = []string{cache}
 	}
 	return c
 }
+
+// OwnRepository says whether a run's gate gets a repository of its own
+// (worktree.AddPrivate) rather than a worktree registered in the clone
+// (#345). It is the one place this is decided: Prove checks the commit out
+// by it, and the engine asks it whether to expect the gate's note
+// (ports.OwnRepositories). No note is expected from a gate in a repository
+// of its own (#350). Confined, it cannot read the box's warden key, so its
+// note is signed by no key the box trusts. With KILN_CONFINE=off or on a
+// kernel without Landlock nothing is confined: it may sign with that key
+// and push its note itself, and kiln still takes nothing from that
+// repository.
+func (w *Warden) OwnRepository(p isolation.Policy) bool {
+	if w.OwnRepositories != nil {
+		return w.OwnRepositories(p)
+	}
+	return privateTree(p)
+}
+
+// privateTree is OwnRepository's answer on this platform: on Linux, where
+// Landlock keeps the clone's .git read-only for a confined run and a gate's
+// git could not register a worktree there. macOS keeps the registered
+// worktree, and its gate signs with the box's key, until ADR 0020 decides
+// its path.
+var privateTree = func(p isolation.Policy) bool { return runtime.GOOS == "linux" && p.Confined() }
 
 // env builds the child environment.
 //

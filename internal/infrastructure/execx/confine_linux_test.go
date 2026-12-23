@@ -28,10 +28,16 @@ func requireLandlock(t *testing.T) {
 // probe runs script confined to root and returns each line it printed.
 func probe(t *testing.T, root string, writable []string, script string, args ...string) map[string]string {
 	t.Helper()
+	return probeIn(t, Confinement{Root: root, Writable: writable}, script, args...)
+}
+
+// probeIn is probe with the whole confinement given.
+func probeIn(t *testing.T, c Confinement, script string, args ...string) map[string]string {
+	t.Helper()
 	t.Setenv(confineModeEnv, "required")
 	res, err := NewSystem().Run(t.Context(), Cmd{
 		Name: "sh", Args: append([]string{"-c", script, "probe"}, args...),
-		Dir: root, Confine: &Confinement{Root: root, Writable: writable},
+		Dir: c.Root, Confine: &c,
 	})
 	if err != nil {
 		t.Fatalf("confined run: %v\n%s%s", err, res.Stdout, res.Stderr)
@@ -137,8 +143,14 @@ func TestAConfinedCommandReadsButCannotPlantInTheBoxClone(t *testing.T) {
 	git(clone, "commit", "-qm", "a")
 	wt := filepath.Join(t.TempDir(), "wt")
 	git(clone, "worktree", "add", "-q", "--detach", wt, "HEAD")
+	// The directories kiln's checkout learns, before anything runs there.
+	dirs, err := exec.Command("git", "-C", wt, "rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	common, private, _ := strings.Cut(strings.TrimSpace(string(dirs)), "\n")
 
-	got := probe(t, wt, nil, try+`
+	got := probeIn(t, Confinement{Root: wt, GitCommon: common, GitPrivate: private}, try+`
 try revparse git rev-parse HEAD
 try status git status --porcelain
 try hook sh -c 'echo "#!/bin/sh" > "$1/.git/hooks/pre-push"' _ "$1"
