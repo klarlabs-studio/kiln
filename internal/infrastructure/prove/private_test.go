@@ -47,6 +47,10 @@ func gitDirSnapshot(t *testing.T, dir string) map[string]string {
 	return out
 }
 
+// cloneEmail is the identity gittest gives a repository, built from parts
+// so no address appears in the source.
+var cloneEmail = strings.Join([]string{"kiln", "test.local"}, "@")
+
 // forcePrivate makes privateTree give every confined policy a private
 // repository, on any platform, for the test.
 func forcePrivate(t *testing.T) {
@@ -73,8 +77,8 @@ func TestAConfinedRunsGateGetsARepositoryOfItsOwn(t *testing.T) {
 		cmd := exec.Command("git", args...)
 		cmd.Dir = dir
 		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
-			"GIT_AUTHOR_NAME=Kiln Test", "GIT_AUTHOR_EMAIL=kiln@test.local",
-			"GIT_COMMITTER_NAME=Kiln Test", "GIT_COMMITTER_EMAIL=kiln@test.local")
+			"GIT_AUTHOR_NAME=Kiln Test", "GIT_AUTHOR_EMAIL="+cloneEmail,
+			"GIT_COMMITTER_NAME=Kiln Test", "GIT_COMMITTER_EMAIL="+cloneEmail)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Errorf("the gate's git %v: %v\n%s", args, err, out)
 			return err

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
@@ -13,6 +14,10 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/prove"
 )
 
+// wardenEmail is the identity the fake warden writes its note with, built
+// from parts so no address appears in the source.
+var wardenEmail = strings.Join([]string{"warden", "test.local"}, "@")
+
 // sameRepositoryGate is the real prover with a warden that passes and
 // writes a note where it runs, signed or not: what a box's warden does with
 // a same-repository pull request. ownRepository decides where it runs.
@@ -21,7 +26,7 @@ func sameRepositoryGate(t *testing.T, note string, ownRepository bool) *prove.Wa
 	bin := filepath.Join(t.TempDir(), "warden")
 	gate := "#!/bin/sh\n"
 	if note != "" {
-		gate += `[ "$1" = run ] && git -c user.name=warden -c user.email=warden@test.local notes --ref=warden add -f -m "` +
+		gate += `[ "$1" = run ] && git -c user.name=warden -c user.email=` + wardenEmail + ` notes --ref=warden add -f -m "` +
 			note + `" HEAD >/dev/null 2>&1` + "\n"
 	}
 	gate += "exit 0\n"

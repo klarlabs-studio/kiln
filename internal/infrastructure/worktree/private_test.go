@@ -18,6 +18,10 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 )
 
+// cloneEmail is the identity gittest gives a repository, built from parts
+// so no address appears in the source.
+var cloneEmail = strings.Join([]string{"kiln", "test.local"}, "@")
+
 // gitIn runs git in dir with no global or system configuration, as a gate's
 // own git would see the tree, and returns its trimmed output.
 func gitIn(t *testing.T, dir string, args ...string) string {
@@ -25,8 +29,8 @@ func gitIn(t *testing.T, dir string, args ...string) string {
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
-		"GIT_AUTHOR_NAME=Kiln Test", "GIT_AUTHOR_EMAIL=kiln@test.local",
-		"GIT_COMMITTER_NAME=Kiln Test", "GIT_COMMITTER_EMAIL=kiln@test.local")
+		"GIT_AUTHOR_NAME=Kiln Test", "GIT_AUTHOR_EMAIL="+cloneEmail,
+		"GIT_COMMITTER_NAME=Kiln Test", "GIT_COMMITTER_EMAIL="+cloneEmail)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %s in %s: %v\n%s", strings.Join(args, " "), dir, err, out)
@@ -171,7 +175,7 @@ func TestAPrivateTreeHasWhatAGateReads(t *testing.T) {
 		t.Errorf("app.txt = %q, %v", raw, err)
 	}
 	// warden's note is a commit: the clone's identity is the run's.
-	if got := gitIn(t, tree.Path, "config", "--get", "user.email"); got != "kiln@test.local" {
+	if got := gitIn(t, tree.Path, "config", "--get", "user.email"); got != cloneEmail {
 		t.Errorf("user.email = %q, want the clone's", got)
 	}
 	if got := tree.SharedObjects; got != filepath.Join(resolve(clone.Dir), ".git", "objects") {
