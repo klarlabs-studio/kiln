@@ -821,14 +821,21 @@ your home as you. In order, the script:
 6. copies the checkout to `/Users/<box user>/boxes/<name>` (your clone stays).
    setuid bits are dropped, a symlink under `.kiln` is refused, and the
    remote moves to HTTPS;
-7. writes the LaunchDaemon without starting it;
-8. **preflights**. It refuses without the GitHub App, without a Docker
+7. has warden make the box user's own signing key (`warden key show`, run as
+   the box user in its checkout with only `HOME` and the box's `PATH`), reads
+   only its fingerprint, exactly 16 hex digits or it stops, and pins it in
+   the new unit's `KILN_TRUSTED_KEYS`, ahead of the keys the installed box
+   already trusts. The private key stays in the box user's home; the script
+   never reads it. Remove a key from the installed box's unit before
+   generating to stop the box trusting it;
+8. writes the LaunchDaemon without starting it;
+9. **preflights**. It refuses without the GitHub App, without a Docker
    socket the box user can write (unless `--without-docker`), or without a
-   kiln binary it can run. It warns about the warden key, the slots and
-   tool directories you can write;
-9. then, last, moves the LaunchAgent's plist to `~/Library/kiln-migrated/`
-   (out of launchd's reach), stops it while holding the box's lock so no
-   tick is cut short, and starts the LaunchDaemon.
+   kiln binary it can run. It warns about the slots and tool directories
+   you can write;
+10. then, last, moves the LaunchAgent's plist to `~/Library/kiln-migrated/`
+    (out of launchd's reach), stops it while holding the box's lock so no
+    tick is cut short, and starts the LaunchDaemon.
 
 Any failure puts back what changed: the old unit, and your home's recorded
 mode. A set-aside unit is never left in `LaunchAgents` or `LaunchDaemons`. The
@@ -861,8 +868,8 @@ What changes for the box:
   root-owned.
 - **Logs**: the unit names no output file. kiln opens `.kiln/box.log`
   itself as the box user, refusing a symlink (`KILN_BOX_LOG`).
-- **Warden**: the box user has its own warden key; add its public key to
-  `KILN_TRUSTED_KEYS`, or the box re-proves instead of skipping.
+- **Warden**: the box user has its own warden key, pinned by the script
+  (step 7) next to the keys the box trusted before.
 - **Slots and caches** live in the box user's cache directory. Move all boxes
   of a machine together, or point `KILN_SLOT_DIR` at a directory both users
   can write while some still run as you.
