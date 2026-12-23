@@ -26,13 +26,14 @@ const (
 )
 
 // fakeRefusalAPI is GitHub for a refused box of acme/app: main's head, one
-// open pull request, main's commit turning warden's status on, and every
-// write recorded.
+// open pull request whose own config names another check's context, main
+// turning warden's status on, and every write recorded.
 func fakeRefusalAPI(t *testing.T) (*httptest.Server, func() []string) {
 	t.Helper()
 	var mu sync.Mutex
 	var writes []string
 	wardenOn := base64.StdEncoding.EncodeToString([]byte("status:\n  enabled: true\n"))
+	pullOwn := base64.StdEncoding.EncodeToString([]byte("status:\n  enabled: true\n  context: ci / Test\n"))
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		const repo = "/repos/acme/app"
 		if r.Method != http.MethodGet {
@@ -55,8 +56,10 @@ func fakeRefusalAPI(t *testing.T) (*httptest.Server, func() []string) {
 			_, _ = w.Write([]byte(`{"object":{"sha":"` + refusedMain + `"}}`))
 		case path == repo+"/pulls":
 			_, _ = w.Write([]byte(`[{"number":1,"head":{"sha":"` + refusedPull + `","repo":{"full_name":"acme/app"}},"base":{"repo":{"full_name":"acme/app"}}}]`))
-		case path == repo+"/contents/.warden.yaml" && r.URL.Query().Get("ref") == refusedMain:
+		case path == repo+"/contents/.warden.yaml" && r.URL.Query().Get("ref") == "main":
 			_, _ = w.Write([]byte(`{"type":"file","encoding":"base64","content":"` + wardenOn + `"}`))
+		case path == repo+"/contents/.warden.yaml" && r.URL.Query().Get("ref") == refusedPull:
+			_, _ = w.Write([]byte(`{"type":"file","encoding":"base64","content":"` + pullOwn + `"}`))
 		case strings.HasPrefix(path, repo+"/commits/") && strings.HasSuffix(path, "/status"):
 			_, _ = w.Write([]byte(`{"total_count":0,"statuses":[]}`))
 		default:
@@ -100,8 +103,10 @@ func TestARefusedBootTellsItsCommitsThroughTheAPIAlone(t *testing.T) {
 
 	got := writes()
 	for _, want := range []string{
-		"POST /check-runs " + ports.NameProve, // main
+		"POST /check-runs " + ports.NameProve,
 		"POST /statuses/" + refusedMain + " pending warden/gate",
+		// Under main's context, not the one the pull request's own config names.
+		"POST /statuses/" + refusedPull + " pending warden/gate",
 	} {
 		if !slices.ContainsFunc(got, func(w string) bool { return strings.HasPrefix(w, want) }) {
 			t.Errorf("no %q among the writes %v", want, got)
@@ -110,8 +115,8 @@ func TestARefusedBootTellsItsCommitsThroughTheAPIAlone(t *testing.T) {
 	if n := len(slices.DeleteFunc(slices.Clone(got), func(w string) bool { return !strings.HasPrefix(w, "POST /check-runs") })); n != 2 {
 		t.Errorf("opened %d prove checks, want one for main and one for the pull request: %v", n, got)
 	}
-	if slices.ContainsFunc(got, func(w string) bool { return strings.Contains(w, "/statuses/"+refusedPull) }) {
-		t.Errorf("a warden status on a commit whose config turns none on: %v", got)
+	if slices.ContainsFunc(got, func(w string) bool { return strings.Contains(w, "ci / Test") }) {
+		t.Errorf("posted under the context a pull request's own config names: %v", got)
 	}
 	if _, err := os.Stat(marker); err == nil {
 		t.Error("the refused box ran the git first on PATH")

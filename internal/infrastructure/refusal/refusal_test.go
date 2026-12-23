@@ -30,17 +30,20 @@ func (f *fakeChecks) Complete(_ context.Context, name, sha string, c ports.Concl
 
 // fakeForge is the forge's statuses and the commits' warden configs.
 type fakeForge struct {
-	configs  map[string]string            // sha -> .warden.yaml
+	configs  map[string]string            // ref -> .warden.yaml
 	statuses map[string]map[string]string // sha -> context -> state
 	created  []string
 	asked    int
 }
 
-func (f *fakeForge) FileAt(_ context.Context, sha, path string) ([]byte, bool, error) {
+func (f *fakeForge) FileAt(_ context.Context, ref, path string) ([]byte, bool, error) {
 	if path != ".warden.yaml" {
 		return nil, false, nil
 	}
-	body, ok := f.configs[sha]
+	if ref == "" {
+		ref = "main" // as GitHub reads an empty ref: the default branch
+	}
+	body, ok := f.configs[ref]
 	return []byte(body), ok, nil
 }
 
@@ -60,8 +63,9 @@ func notice(t *testing.T, checks *fakeChecks, forge *fakeForge) *Notice {
 	now := time.Date(2026, 12, 22, 23, 17, 0, 0, time.UTC)
 	return &Notice{
 		Checks: checks, Forge: forge,
-		Path: filepath.Join(t.TempDir(), ".kiln", "refusal.json"),
-		Now:  func() time.Time { return now },
+		Path:       filepath.Join(t.TempDir(), ".kiln", "refusal.json"),
+		Now:        func() time.Time { return now },
+		StatusFrom: "main",
 	}
 }
 
@@ -90,29 +94,64 @@ func TestARefusedCommitsProveCheckFailsWithTheGeneralReason(t *testing.T) {
 	}
 }
 
-// Where the commit's own warden config turns warden's status on and no
-// status is posted under its context, that status waits as pending.
+// Where the watched branch's warden config turns warden's status on and
+// nothing is posted under its context on the commit, that status waits as
+// pending, under that context.
 func TestAWardenStatusWaitsAsPendingWhereNoneExists(t *testing.T) {
-	checks := &fakeChecks{}
-	forge := &fakeForge{configs: map[string]string{
-		"abc123": "status:\n  enabled: true\n",
-		"def456": "status:\n  enabled: true\n  context: gate/warden\n",
-	}}
-	n := notice(t, checks, forge)
+	for name, c := range map[string]struct{ config, context string }{
+		"the default context":  {"status:\n  enabled: true\n", "warden/gate"},
+		"a context of its own": {"status:\n  enabled: true\n  context: gate/warden\n", "gate/warden"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			forge := &fakeForge{configs: map[string]string{"main": c.config}}
+			n := notice(t, &fakeChecks{}, forge)
+			for _, sha := range []string{"abc123", "def456"} {
+				if err := n.Refused(t.Context(), sha, ports.RefusalTools); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := []string{"abc123|pending|" + c.context + "|", "def456|pending|" + c.context + "|"}
+			if len(forge.created) != len(want) {
+				t.Fatalf("created %v, want %v", forge.created, want)
+			}
+			for i, w := range want {
+				if !strings.HasPrefix(forge.created[i], w) {
+					t.Errorf("created %q, want it to start %q", forge.created[i], w)
+				}
+			}
+		})
+	}
+}
 
-	for _, sha := range []string{"abc123", "def456"} {
-		if err := n.Refused(t.Context(), sha, ports.RefusalTools); err != nil {
-			t.Fatal(err)
-		}
-	}
-	want := []string{"abc123|pending|warden/gate|", "def456|pending|gate/warden|"}
-	if len(forge.created) != len(want) {
-		t.Fatalf("created %v, want %v", forge.created, want)
-	}
-	for i, w := range want {
-		if !strings.HasPrefix(forge.created[i], w) {
-			t.Errorf("created %q, want it to start %q", forge.created[i], w)
-		}
+// The refused commit's own warden config decides nothing: a fork's pull
+// request writes it, and could name another required check's context, or
+// turn on a status the repository never did (warden ADR 0015 §2.6).
+func TestTheRefusedCommitsOwnWardenConfigDecidesNothing(t *testing.T) {
+	forks := "status:\n  enabled: true\n  context: ci / Test\n"
+	for name, c := range map[string]struct {
+		main string
+		want []string
+	}{
+		"the repository posts no status":   {"", nil},
+		"the repository posts warden/gate": {"status:\n  enabled: true\n", []string{"fork1|pending|warden/gate|"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			forge := &fakeForge{configs: map[string]string{"fork1": forks}}
+			if c.main != "" {
+				forge.configs["main"] = c.main
+			}
+			if err := notice(t, &fakeChecks{}, forge).Refused(t.Context(), "fork1", ports.RefusalTools); err != nil {
+				t.Fatal(err)
+			}
+			if len(forge.created) != len(c.want) {
+				t.Fatalf("created %v, want %v", forge.created, c.want)
+			}
+			for i, w := range c.want {
+				if !strings.HasPrefix(forge.created[i], w) {
+					t.Errorf("created %q, want it to start %q", forge.created[i], w)
+				}
+			}
+		})
 	}
 }
 
@@ -122,7 +161,7 @@ func TestAnExistingWardenStatusIsNeverOverwritten(t *testing.T) {
 	for _, state := range []string{"success", "failure", "error", "pending"} {
 		t.Run(state, func(t *testing.T) {
 			forge := &fakeForge{
-				configs:  map[string]string{"abc123": "status:\n  enabled: true\n"},
+				configs:  map[string]string{"main": "status:\n  enabled: true\n"},
 				statuses: map[string]map[string]string{"abc123": {"warden/gate": state}},
 			}
 			if err := notice(t, &fakeChecks{}, forge).Refused(t.Context(), "abc123", ports.RefusalTools); err != nil {
@@ -135,21 +174,34 @@ func TestAnExistingWardenStatusIsNeverOverwritten(t *testing.T) {
 	}
 }
 
-// A commit whose warden config does not turn the status on, or that has
-// none, gets no warden status: nothing would ever replace it.
+// Where the watched branch's config does not turn the status on, has
+// none, only extends another, or no branch is named, no warden status is
+// posted: nothing would ever replace it.
 func TestNoWardenStatusWhereWardenPostsNone(t *testing.T) {
-	forge := &fakeForge{configs: map[string]string{
-		"off":     "status:\n  enabled: false\n",
-		"extends": "extends: org/base\n",
-	}}
+	for name, main := range map[string]string{
+		"off": "status:\n  enabled: false\n", "extends": "extends: org/base\n", "none": "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			forge := &fakeForge{configs: map[string]string{}}
+			if main != "" {
+				forge.configs["main"] = main
+			}
+			if err := notice(t, &fakeChecks{}, forge).Refused(t.Context(), "abc123", ports.RefusalTools); err != nil {
+				t.Fatal(err)
+			}
+			if len(forge.created) != 0 {
+				t.Errorf("posted %v where warden posts no status", forge.created)
+			}
+		})
+	}
+	forge := &fakeForge{configs: map[string]string{"main": "status:\n  enabled: true\n"}}
 	n := notice(t, &fakeChecks{}, forge)
-	for _, sha := range []string{"off", "extends", "none"} {
-		if err := n.Refused(t.Context(), sha, ports.RefusalTools); err != nil {
-			t.Fatal(err)
-		}
+	n.StatusFrom = ""
+	if err := n.Refused(t.Context(), "abc123", ports.RefusalTools); err != nil {
+		t.Fatal(err)
 	}
 	if len(forge.created) != 0 {
-		t.Errorf("posted %v where warden posts no status", forge.created)
+		t.Errorf("posted %v with no trusted branch to read the config from", forge.created)
 	}
 }
 
@@ -157,7 +209,7 @@ func TestNoWardenStatusWhereWardenPostsNone(t *testing.T) {
 // is not told again. A different refusal is news.
 func TestACommitIsToldAboutARefusalOnce(t *testing.T) {
 	checks := &fakeChecks{}
-	forge := &fakeForge{configs: map[string]string{"abc123": "status:\n  enabled: true\n"}}
+	forge := &fakeForge{configs: map[string]string{"main": "status:\n  enabled: true\n"}}
 	n := notice(t, checks, forge)
 
 	for range 3 {

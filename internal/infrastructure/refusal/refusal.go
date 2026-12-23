@@ -6,8 +6,9 @@
 // on a machine exited on every tick for two hours, and a pull request
 // without a check looks like a slow queue. Here a refused commit gets kiln's
 // prove check, failed, with the reason in general terms, and its warden
-// status as pending where warden would post one and none is there yet;
-// and the box keeps a record its operator's commands read.
+// status as pending where the repository's warden config (on the box's
+// watched branch, never the commit's own) turns one on and none is there
+// yet; and the box keeps a record its operator's commands read.
 //
 // Everything goes through the forge's API: the tools on the machine may be
 // what changed, so a refused box runs none of them.
@@ -37,8 +38,9 @@ const maxTold = 256
 // Forge is what a refused box asks the forge: a commit's statuses and its
 // warden config, by API.
 type Forge interface {
-	// FileAt is the file at path in sha; found is false when it has none.
-	FileAt(ctx context.Context, sha, path string) ([]byte, bool, error)
+	// FileAt is the file at path in ref (a commit id or a branch); found
+	// is false when it has none.
+	FileAt(ctx context.Context, ref, path string) ([]byte, bool, error)
 	CommitStatus(ctx context.Context, sha, statusContext string) (string, bool, error)
 	CreateStatus(ctx context.Context, sha, state, statusContext, description string) error
 }
@@ -58,7 +60,15 @@ type Notice struct {
 	Forge  Forge
 	// Path is the record: FileName in the ledger's directory.
 	Path string
-	Now  func() time.Time
+	// StatusFrom is the trusted branch whose warden config, as it is now,
+	// decides whether warden posts a status and under which context: the
+	// box's watched branch. Never the refused commit's own config, which a
+	// fork's pull request writes: it could name another required check's
+	// context, or turn on a status the repository never did (as warden's
+	// ADR 0015 §2.6 reads it for warden status publish). Empty posts no
+	// warden status.
+	StatusFrom string
+	Now        func() time.Time
 }
 
 var _ ports.Refusals = (*Notice)(nil)
@@ -126,11 +136,14 @@ func (n *Notice) Refused(ctx context.Context, sha string, r ports.Refusal) error
 }
 
 // wardenPending posts warden's status as pending on sha, under the context
-// the commit's own config names, only where that config turns the status
-// on and nothing is posted under it: warden's run replaces it, and a
-// status warden never posts would wait for good.
+// the trusted branch's config names, only where that config turns the
+// status on and nothing is posted under it on sha: warden's run replaces
+// it, and a status warden never posts would wait for good.
 func (n *Notice) wardenPending(ctx context.Context, sha string) error {
-	statusContext, on, err := n.wardenStatus(ctx, sha)
+	if n.StatusFrom == "" {
+		return nil
+	}
+	statusContext, on, err := n.wardenStatus(ctx, n.StatusFrom)
 	if err != nil || !on {
 		return err
 	}
@@ -141,9 +154,9 @@ func (n *Notice) wardenPending(ctx context.Context, sha string) error {
 	return n.Forge.CreateStatus(ctx, sha, "pending", statusContext, statusDescription)
 }
 
-func (n *Notice) wardenStatus(ctx context.Context, sha string) (string, bool, error) {
+func (n *Notice) wardenStatus(ctx context.Context, ref string) (string, bool, error) {
 	for _, name := range provenance.WardenConfigNames {
-		body, found, err := n.Forge.FileAt(ctx, sha, name)
+		body, found, err := n.Forge.FileAt(ctx, ref, name)
 		if err != nil {
 			return "", false, err
 		}

@@ -1738,10 +1738,12 @@ tick exits 3), and says so where people look:
 - **On the commits it would have built:** the watched branch's head, and
   the open pull requests' heads it admits (forks as `watch.forks` says).
   `Kiln / Prove` fails there with the reason in general terms (no local
-  paths) and what clears it. Where the commit's own warden config turns
-  warden's status on (`status.enabled: true`) and nothing is posted under
-  its context yet, that status waits as `pending`. Never over a status that
-  exists. Each commit is told once per refusal. It all goes through
+  paths) and what clears it. Where the warden config on the box's watched
+  branch, as it is now, turns warden's status on (`status.enabled: true`)
+  and nothing is posted under its context on the commit yet, that status
+  waits as `pending`. Never over a status that exists, and never from the
+  refused commit's own config: a fork's pull request writes that, and
+  could name another check's context. Each commit is told once per refusal. It all goes through
   GitHub's API, because the tools on the machine may be what changed.
 - **In `kiln box list`:** under the box, since when and what clears it; a
   refusal every box shares is said once, with `kiln box ack-tools --all`.

@@ -243,7 +243,8 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 	notes := provenance.NewNotes(deps.GitRunner)
 	deps.Checks = buildReporter(deps.GitHub, log)
 	// A trusted run its guards refuse says so on its commit (#351).
-	refusals := &refusal.Notice{Checks: deps.Checks, Path: refusal.PathFor(resolveDB(env.DB, dir))}
+	refusals := &refusal.Notice{Checks: deps.Checks, Path: refusal.PathFor(resolveDB(env.DB, dir)),
+		StatusFrom: watchedBranch(pipeline)}
 	if deps.ChecksEnabled() {
 		refusals.Forge = deps.GitHub
 	}

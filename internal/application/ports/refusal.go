@@ -59,8 +59,9 @@ func RefusalOf(err error) (Refusal, bool) {
 type Refusals interface {
 	// Refused tells the forge that the box refuses to build sha: kiln's
 	// prove check fails with the refusal's reason, and the commit's warden
-	// status, where its own configuration turns one on and none is posted
-	// yet, waits as pending. Never over a status that exists. A commit
+	// status, where the repository's warden configuration (on the box's
+	// watched branch, never sha's own) turns one on and none is posted on
+	// sha yet, waits as pending. Never over a status that exists. A commit
 	// already told about the same refusal is not told again.
 	Refused(ctx context.Context, sha string, r Refusal) error
 	// MayRun records that the box's guards passed: a refusal on record

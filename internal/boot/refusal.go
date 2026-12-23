@@ -6,6 +6,7 @@ import (
 
 	"go.klarlabs.de/kiln/internal/application/ports"
 	apprefusal "go.klarlabs.de/kiln/internal/application/refusal"
+	"go.klarlabs.de/kiln/internal/domain/config"
 	"go.klarlabs.de/kiln/internal/infrastructure/checks"
 	"go.klarlabs.de/kiln/internal/infrastructure/credstore"
 	"go.klarlabs.de/kiln/internal/infrastructure/envconfig"
@@ -62,6 +63,7 @@ func reportRefusal(ctx context.Context, opts Options, branchesOnly bool, cause e
 		return err
 	}
 	notice.Checks, notice.Forge = checks.NewGitHub(client, log), client
+	notice.StatusFrom = watchedBranch(pipeline)
 	return apprefusal.Report(ctx, client, notice, pipeline, branchesOnly, r)
 }
 
@@ -106,4 +108,14 @@ func RefusalRecord(opts Options) (rec refusal.Record, dir string, ok bool, err e
 	}
 	rec, ok, err = refusal.Read(refusal.PathFor(resolveDB(env.DB, dir)))
 	return rec, dir, ok, err
+}
+
+// watchedBranch is the branch the box builds with its secrets, defaulting
+// as watch does: the trusted branch whose warden config decides a refused
+// commit's warden status (#351).
+func watchedBranch(p config.Pipeline) string {
+	if p.Watch.Ref == "" {
+		return "main"
+	}
+	return p.Watch.Ref
 }

@@ -30,8 +30,10 @@ All notable changes to kiln are documented here. The format follows
   the boxes' own logs said so: pull requests simply had no check. A
   refusing box now fails `Kiln / Prove` on every commit it would have
   built, with the reason in general terms and what clears it, and sets the
-  commit's warden status to `pending` where the commit's own warden config
-  turns it on and none is posted yet, never over one that is. All of it
+  commit's warden status to `pending` where the warden config on the box's
+  watched branch turns it on, under the context that config names, and
+  none is posted yet; never over one that is, and never as the refused
+  commit's own config asks, which a fork writes. All of it
   through GitHub's API: no tool on the machine runs. `kiln box list` and
   `kiln doctor` show the refusal and since when; one that every box shares
   is said once, with `kiln box ack-tools --all`. Nothing is acknowledged
