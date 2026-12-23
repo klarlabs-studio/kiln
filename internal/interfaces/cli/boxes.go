@@ -11,11 +11,14 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
+	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/boot"
 	"go.klarlabs.de/kiln/internal/infrastructure/envconfig"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 	"go.klarlabs.de/kiln/internal/infrastructure/github"
+	"go.klarlabs.de/kiln/internal/infrastructure/refusal"
 )
 
 // boxInfo is what kiln says about an installed box. Deliberately little: a
@@ -38,6 +41,43 @@ type boxInfo struct {
 	// User is who the box runs as: empty for you (a LaunchAgent or a
 	// systemd user unit), or the user its system unit names (ADR 0015).
 	User string `json:"user,omitempty"`
+	// Refusing is the box's refusal to build, while it lasts (#351): which
+	// guard, since when. Nil for a box that runs, or whose record this
+	// user cannot read (a box with a user of its own).
+	Refusing *boxRefusal `json:"refusing,omitempty"`
+}
+
+// boxRefusal is what box list says of a refusal: no commits it told, and
+// no words from the record: the reason is the fixed text for its kind.
+type boxRefusal struct {
+	Kind   string    `json:"kind"`
+	Reason string    `json:"reason"`
+	Since  time.Time `json:"since"`
+}
+
+// refusingOf reads the refusal of the box at dir, from the record beside
+// the tool guard's: under the KILN_TOOLGUARD_DIR the box's unit sets, else
+// this process's (the user's cache by default). An unreadable record, or
+// one of a kind kiln does not know, reads as none: box list shows what it
+// can see, and never a record's own words.
+func refusingOf(unit, dir string) *boxRefusal {
+	state := envconfig.Load().ToolGuardDir
+	if env, err := unitEnvironment(unit); err == nil && env["KILN_TOOLGUARD_DIR"] != "" {
+		state = env["KILN_TOOLGUARD_DIR"]
+	}
+	path, err := refusal.PathFor(state, dir)
+	if err != nil {
+		return nil
+	}
+	rec, ok, err := refusal.Read(path)
+	if err != nil || !ok {
+		return nil
+	}
+	r, known := ports.RefusalOfKind(rec.Kind)
+	if !known {
+		return nil
+	}
+	return &boxRefusal{Kind: r.Kind, Reason: r.Reason, Since: rec.Since}
 }
 
 const boxLabelPrefix = "de.klarlabs.kiln."
@@ -58,10 +98,12 @@ func discoverBoxes() ([]boxInfo, error) {
 		if err != nil || dir == "" {
 			return
 		}
+		ledger := filepath.Join(dir, envconfig.DefaultDB)
 		boxes = append(boxes, boxInfo{
 			Name: boxUnitName(unit), Dir: dir, Unit: unit, User: runAs,
 			Repository: unitRepository(unit, dir),
-			Ledger:     filepath.Join(dir, envconfig.DefaultDB),
+			Ledger:     ledger,
+			Refusing:   refusingOf(unit, dir),
 		})
 	}
 	for _, unit := range operatorUnits(home) {
@@ -200,15 +242,62 @@ func listBoxes(io IO, asJSON bool) error {
 		io.print("no boxes installed\n")
 		return nil
 	}
+	shared := sharedRefusal(boxes)
 	for _, b := range boxes {
 		runAs := b.User
 		if runAs == "" {
 			runAs = "(you)"
 		}
 		io.printf("%-20s %-28s %-10s %s\n", b.Name, b.Repository, runAs, b.Dir)
+		if r := b.Refusing; r != nil && shared == nil {
+			io.printf("  refuses to build since %s: %s\n    clear: %s\n", refusalTime(r.Since), r.Reason, clearCommand(r.Kind, "--box "+b.Name))
+		}
+	}
+	if shared != nil {
+		io.printf("\nevery box refuses to build since %s: %s\n  clear them all: %s\n",
+			refusalTime(shared.Since), shared.Reason, clearCommand(shared.Kind, "--all"))
 	}
 	return nil
 }
+
+// sharedRefusal is the refusal every box shares, of the same guard, with
+// the earliest start; nil unless there are two boxes or more and all of
+// them refuse alike. One cause on a machine is said once (#351).
+func sharedRefusal(boxes []boxInfo) *boxRefusal {
+	if len(boxes) < 2 {
+		return nil
+	}
+	var shared *boxRefusal
+	for _, b := range boxes {
+		r := b.Refusing
+		if r == nil || (shared != nil && r.Kind != shared.Kind) {
+			return nil
+		}
+		if shared == nil || r.Since.Before(shared.Since) {
+			copied := *r
+			shared = &copied
+		}
+	}
+	return shared
+}
+
+// clearCommand is what ends a refusal of kind: for the tools, the one
+// command, scoped by which (--box NAME, --dir DIR or --all); for the other
+// guards, what the operator reviews.
+func clearCommand(kind, which string) string {
+	if kind == ports.RefusalTools.Kind {
+		return "review the change, then `kiln box ack-tools " + which + "`"
+	}
+	for _, r := range []ports.Refusal{ports.RefusalGit, ports.RefusalContainers} {
+		if r.Kind == kind {
+			return r.Clear
+		}
+	}
+	return "see `kiln box log`"
+}
+
+// refusalTime is a refusal's start, to the minute, in UTC.
+func refusalTime(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") }
 
 // maxBoxLogLines bounds `kiln box log`: the log is rotated, but a tail is
 // what anyone reading it wants.

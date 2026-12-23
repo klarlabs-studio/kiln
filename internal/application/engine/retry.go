@@ -412,3 +412,44 @@ func (e *Engine) Inputs(p config.Pipeline) string {
 func DescribeBackoff(d time.Duration) string {
 	return fmt.Sprintf("retrying in %s", d.Round(time.Minute))
 }
+
+// AwaitsTheBox reports whether sha on ref is a commit a refusing box keeps
+// from being built (#351): one never built here, or whose latest run
+// failed for the box's reasons (the machine, the remote, a superseded
+// head), so its next build is the box's to give once it runs again. A
+// commit already built, or that failed on its own merits (its gate or
+// tasks, or a gate that drove the load itself), is not: its own check
+// stands, and a refusal's failed check would replace it for good, since
+// the box does not build it again. A run in progress counts as neither.
+//
+// A ledger that cannot be read is an error, never "never built": the
+// commit is then not told, and the next tick asks again.
+func AwaitsTheBox(s ports.Ledger, sha, ref string) (bool, error) {
+	if s == nil {
+		return true, nil
+	}
+	runs, err := s.List()
+	if err != nil {
+		return false, fmt.Errorf("read the ledger for %s on %s: %w", run.ShortSHA(sha), ref, err)
+	}
+	var latest *run.Run
+	for _, r := range runs {
+		if r == nil || r.SHA != sha || r.Ref != ref {
+			continue
+		}
+		if r.Phase == run.PhaseSucceeded {
+			return false, nil
+		}
+		if r.Phase == run.PhaseFailed && (latest == nil || finished(r).After(finished(latest))) {
+			latest = r
+		}
+	}
+	switch {
+	case latest == nil:
+		return true, nil
+	case latest.Cause == run.CauseCommit:
+		return false, nil
+	default:
+		return latest.Load == nil || !latest.Load.GateDriven, nil
+	}
+}

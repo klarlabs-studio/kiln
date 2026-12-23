@@ -38,6 +38,7 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/prove"
 	"go.klarlabs.de/kiln/internal/infrastructure/provenance"
 	"go.klarlabs.de/kiln/internal/infrastructure/publish"
+	"go.klarlabs.de/kiln/internal/infrastructure/refusal"
 	"go.klarlabs.de/kiln/internal/infrastructure/remoteref"
 	"go.klarlabs.de/kiln/internal/infrastructure/runnerid"
 	"go.klarlabs.de/kiln/internal/infrastructure/service"
@@ -62,6 +63,9 @@ type Options struct {
 	Fleet bool
 	// Env overrides the process environment, for tests.
 	Env *envconfig.Env
+	// ReadOnly is a process that writes nothing of the box's own: a dry
+	// run, doctor. It leaves a refusal record as it is (#351).
+	ReadOnly bool
 	// Log overrides the logger.
 	Log ports.Logger
 }
@@ -166,6 +170,17 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 	if err := tools.Verify(ctx); err != nil {
 		return nil, err
 	}
+	// The tools passed: a refusal of theirs on record has ended (#351).
+	// Another guard's ends with the first trusted run its guards let start.
+	refusalPath, err := refusal.PathFor(env.ToolGuardDir, dir)
+	if err != nil {
+		return nil, err
+	}
+	if !opts.ReadOnly {
+		if err := refusal.EndIf(refusalPath, ports.RefusalTools.Kind); err != nil {
+			log.Warn("could not end the box's refusal record", "err", err)
+		}
+	}
 	// The docker engine a run can reach: the one kiln box install pinned in
 	// the unit, never the current context, which a run can switch before
 	// it forces a restart (#262).
@@ -236,6 +251,13 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 	deps.Checkout.Log = log
 	notes := provenance.NewNotes(deps.GitRunner)
 	deps.Checks = buildReporter(deps.GitHub, log)
+	// A trusted run its guards refuse says so on its commit (#351).
+	// A box that cannot post records the refusal and tells no commit, so a
+	// box that gets a token later tells them.
+	refusals := &refusal.Notice{Path: refusalPath, Log: log}
+	if deps.ChecksEnabled() {
+		refusals.Checks = deps.Checks
+	}
 
 	// One warden binding serves both roles: deciding whether a re-prove can be
 	// skipped, and carrying warden's verdict onto the artifact.
@@ -298,6 +320,7 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		// The same runs are watched for a binary planted on PATH, which a
 		// trusted run would execute with its secrets (#167).
 		ToolGuard: tools,
+		Refusals:  refusals,
 		// A container such a run left on the box's docker engine is out of
 		// the sweep's reach: trusted runs wait while one can write what
 		// they read (#262).

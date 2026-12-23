@@ -60,10 +60,14 @@ func runDoctor(ctx context.Context, args []string, io IO) error {
 		return checkPolicy(io, *policyPath)
 	}
 
-	deps, err := boot.Build(ctx, boot.Options{Dir: *dir, PipelinePath: *pipelinePath})
+	// Doctor writes nothing of the box's: a refusal record stays as it is.
+	opts := boot.Options{Dir: *dir, PipelinePath: *pipelinePath, ReadOnly: true}
+	deps, err := boot.Build(ctx, opts)
 	if err != nil {
+		printRefusal(io, opts, err)
 		return wrapExit(ExitConfig, err)
 	}
+	printRecordedRefusal(io, opts)
 
 	report := doctorReport{configOnly: *configOnly}
 	report.collect(ctx, deps, *sha, *ref)
@@ -1054,3 +1058,39 @@ func gateSigner(ctx context.Context, deps *boot.Deps) (string, error) {
 // isSSHFingerprint says whether a warden signer fingerprint is an SSH key's
 // (ssh.FingerprintSHA256), not warden's own key's.
 func isSSHFingerprint(fp string) bool { return strings.HasPrefix(fp, "SHA256:") }
+
+// printRefusal says, before doctor fails on it, that a guard keeps this box
+// from building, since when its ticks have recorded it, and what clears it
+// (#351). The guard's own message, which follows, names the files.
+func printRefusal(io IO, opts boot.Options, err error) {
+	r, ok := ports.RefusalOf(err)
+	if !ok {
+		return
+	}
+	since := ""
+	rec, dir, recorded, rerr := boot.RefusalRecord(opts)
+	if rerr == nil && recorded && rec.Kind == r.Kind {
+		since = " since " + refusalTime(rec.Since)
+	}
+	if rerr != nil || dir == "" {
+		dir = "."
+	}
+	io.printf("refusing  this box refuses to build%s: %s\n  clear: %s\n\n", since, r.Reason, clearCommand(r.Kind, "--dir "+dir))
+}
+
+// printRecordedRefusal says, on a boot that passed, a refusal the box's
+// ticks recorded: the git or container guard refuses a trusted run, never a
+// boot (#351 review). A record of the tools' is not: this boot just
+// verified them, and the next tick ends it.
+func printRecordedRefusal(io IO, opts boot.Options) {
+	rec, dir, ok, err := boot.RefusalRecord(opts)
+	if err != nil || !ok || rec.Kind == ports.RefusalTools.Kind {
+		return
+	}
+	r, known := ports.RefusalOfKind(rec.Kind)
+	if !known {
+		return
+	}
+	io.printf("refusing  this box refuses trusted runs since %s: %s\n  clear: %s\n\n",
+		refusalTime(rec.Since), r.Reason, clearCommand(r.Kind, "--dir "+dir))
+}

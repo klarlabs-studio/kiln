@@ -743,3 +743,32 @@ func (c *Client) CommitStatus(ctx context.Context, sha, statusContext string) (s
 	}
 	return "", false, nil
 }
+
+// BranchHead is the commit branch points at, from the API: a box that
+// refuses to build runs no git, since its tools may be what changed (#351).
+func (c *Client) BranchHead(ctx context.Context, branch string) (string, error) {
+	if err := c.need(ctx, "contents", "read", "reading a branch head"); err != nil {
+		return "", err
+	}
+	var out struct {
+		Object struct {
+			SHA string `json:"sha"`
+		} `json:"object"`
+	}
+	if err := c.do(ctx, http.MethodGet, c.path("git/ref/heads/"+escapeRef(branch)), nil, &out); err != nil {
+		return "", fmt.Errorf("github: read the head of %s: %w", branch, err)
+	}
+	if !isObjectID(out.Object.SHA) {
+		return "", fmt.Errorf("github: the head of %s is not a commit id: %q", branch, out.Object.SHA)
+	}
+	return out.Object.SHA, nil
+}
+
+// escapeRef escapes each segment of a slash-separated name for a path.
+func escapeRef(name string) string {
+	parts := strings.Split(name, "/")
+	for i, p := range parts {
+		parts[i] = url.PathEscape(p)
+	}
+	return strings.Join(parts, "/")
+}
