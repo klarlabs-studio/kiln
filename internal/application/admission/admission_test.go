@@ -152,12 +152,16 @@ func (t *ticket) Leave() error {
 // eventually polls cond for up to a few seconds.
 func eventually(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	// The condition, not a wall-clock limit: on a loaded machine a build
+	// can take seconds to take its place, and a limit failed the test for
+	// the machine's load, not the code (#347). A build that never does is
+	// caught by go test's own -timeout, with every goroutine's stack.
 	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s", what)
+		select {
+		case <-t.Context().Done():
+			t.Fatalf("the test ended waiting for %s", what)
+		case <-time.After(time.Millisecond):
 		}
-		time.Sleep(time.Millisecond)
 	}
 }
 

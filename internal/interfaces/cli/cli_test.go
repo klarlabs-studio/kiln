@@ -1252,6 +1252,11 @@ func TestOneBadRepositoryDoesNotStopTheFleet(t *testing.T) {
 }
 
 func TestFleetSkipsABusyRepository(t *testing.T) {
+	// A docker of the test's own, which lists no containers at once: the
+	// container guard asked the host's Docker Desktop, and on a loaded
+	// machine its listing ran past the guard's deadline and failed the
+	// member that should have built (#347).
+	stubTool(t, "docker")
 	root, dirs := fleet(t, 2)
 	holdRepoLock(t, dirs[0])
 
