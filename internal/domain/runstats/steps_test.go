@@ -99,3 +99,25 @@ func gatePassed(id string, phase run.Phase, verdict string, steps ...run.StepTim
 	return &run.Run{ID: id, SHA: id, Ref: "refs/heads/main", Phase: phase, StartedAt: at(0), FinishedAt: at(10),
 		Timing: &run.Timing{Steps: steps, StepsGate: verdict}}
 }
+
+// #358: an advisory step (warden 0.51.0) is counted as advisory: neither
+// executed nor passed without its work, and never a failure of its own.
+func TestAnAdvisoryStepIsCountedApart(t *testing.T) {
+	runs := []*run.Run{
+		timed("r1", run.PhaseSucceeded, false, "1s", []int64{400},
+			step("lint", "pass", "executed", ms(100)), step("review", "advisory", "advisory", ms(300))),
+		timed("r2", run.PhaseSucceeded, false, "1s", []int64{400},
+			step("lint", "pass", "executed", ms(100)), step("review", "advisory", "advisory", ms(200))),
+	}
+	s := SummarizeSteps(runs, at(-1), at(100), false)
+	for _, st := range s.Steps {
+		if st.Step != "review" {
+			continue
+		}
+		if st.Advisory != 2 || st.Executed != 0 || st.NotExecuted != 0 || st.GateFailed != 0 {
+			t.Errorf("review = %+v, want 2 advisory and nothing else", st)
+		}
+		return
+	}
+	t.Fatal("no review step")
+}

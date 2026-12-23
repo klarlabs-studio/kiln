@@ -50,6 +50,13 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **A gate with an advisory step keeps its step timings (#358).** warden
+  0.51.0 writes `advisory` as the status and outcome of an advisory step,
+  and kiln dropped the whole timings document for the unknown word. kiln
+  now reads it, and `kiln status --stats --steps` counts the step as
+  advisory, never as executed, passed or failed. A status or outcome kiln
+  does not know loses only that word; the step's time and the other steps
+  are kept.
 - **A box that refuses to build says so (#351).** On 2026-12-22 every box
   on a machine refused trusted runs for two hours, rightly, after the
   operator installed a script on `PATH` during an untrusted run, and only
