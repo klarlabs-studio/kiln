@@ -53,7 +53,23 @@ type Gate struct {
 	Poll time.Duration
 	// Log says why a build is waiting. Nil discards.
 	Log ports.Logger
+	// Clock is what the waits are timed and charged by. Nil is the
+	// machine's clock; a test sets its own, so it measures the waits and
+	// not how fast a loaded machine runs everything around them.
+	Clock Clock
 }
+
+// Clock tells the time and waits.
+type Clock interface {
+	Now() time.Time
+	After(d time.Duration) <-chan time.Time
+}
+
+// systemClock is the machine's clock.
+type systemClock struct{}
+
+func (systemClock) Now() time.Time                         { return time.Now() }
+func (systemClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
 
 // Admit waits for entry's turn and returns a held build slot once the build
 // can start.
@@ -227,7 +243,8 @@ func (w *waiter) deferral(ticket ports.QueueTicket, err error) error {
 
 // wait looks until the build can start, the wait runs out, or ctx ends.
 func (w *waiter) wait(ctx context.Context, ticket ports.QueueTicket) (ports.BuildSlot, error) {
-	last := time.Now()
+	clock := w.gate.clock()
+	last := clock.Now()
 	for {
 		// Before every look, the first included: a cancelled call never
 		// takes a slot it would only have to give back.
@@ -241,10 +258,11 @@ func (w *waiter) wait(ctx context.Context, ticket ports.QueueTicket) (ports.Buil
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-time.After(w.gate.poll()):
+		case <-clock.After(w.gate.poll()):
 		}
-		w.spent(time.Since(last))
-		last = time.Now()
+		now := clock.Now()
+		w.spent(now.Sub(last))
+		last = now
 	}
 }
 
@@ -451,6 +469,13 @@ func (g Gate) join(ctx context.Context, entry ports.QueueEntry) (ports.QueueTick
 		return nil, fmt.Errorf("join the build queue: %w", err)
 	}
 	return t, nil
+}
+
+func (g Gate) clock() Clock {
+	if g.Clock == nil {
+		return systemClock{}
+	}
+	return g.Clock
 }
 
 func (g Gate) poll() time.Duration {
