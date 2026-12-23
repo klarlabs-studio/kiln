@@ -26,6 +26,11 @@ func (a *agent) pinDocker(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("cannot tell which docker engine the box reaches (%w); set DOCKER_HOST to it and install again", err)
 	}
+	if old, err := unitEnvironment(a.unit); err == nil {
+		if err := checkLeftEngine(ctx, old, map[string]string{"DOCKER_HOST": host}, a.repo); err != nil {
+			return err
+		}
+	}
 	delete(a.env, "DOCKER_CONTEXT")
 	if host == "" {
 		delete(a.env, "DOCKER_HOST")
@@ -56,4 +61,46 @@ func pinBoxUserDocker(env map[string]string, withoutDocker bool) {
 		env["DOCKER_HOST"] = containerguard.DefaultHost
 		env[containerguard.RecordVar] = containerguard.DefaultHost
 	}
+}
+
+// leftEngineClean is the container guard asked about an engine a box
+// leaves. A test stands its own in.
+var leftEngineClean = func(ctx context.Context, e containerguard.Engine, repo string) error {
+	return (&containerguard.Guard{Runner: execx.NewSystem(), Engine: e}).Clean(ctx, repo)
+}
+
+// checkLeftEngine asks the engine a box leaves, the one its installed
+// unit (oldEnv) reaches, when the new unit (newEnv) names another: once it
+// does, nothing checks that engine, and a container left there that can
+// write the box's files (repo, the guard's own test) keeps doing so. It
+// refuses while one runs, or while kiln cannot see into that engine. A
+// unit from before the pin (no record, no DOCKER_HOST) reached the
+// installing shell's current context, which is what docker resolves now.
+func checkLeftEngine(ctx context.Context, oldEnv, newEnv map[string]string, repo string) error {
+	left := oldEnv["DOCKER_HOST"]
+	switch rec := oldEnv[containerguard.RecordVar]; {
+	case rec == containerguard.NoEngine:
+		return nil
+	case rec == "" && left == "":
+		host, err := resolveDocker(ctx)
+		if err != nil {
+			return fmt.Errorf("cannot tell which docker engine the box leaves (%w)", err)
+		}
+		if host == "" {
+			return nil
+		}
+		left = host
+	case left == "":
+		left = rec
+	}
+	if left == newEnv["DOCKER_HOST"] {
+		return nil
+	}
+	e := containerguard.Engine{Host: left, Declared: left != containerguard.DefaultHost}
+	if err := leftEngineClean(ctx, e, repo); err != nil {
+		return fmt.Errorf("the box leaves the docker engine %s, which nothing checks once its unit names another: %w; "+
+			"stop and remove what runs there that can write the box's files, or start that engine so kiln can "+
+			"look into it, then install again", left, err)
+	}
+	return nil
 }

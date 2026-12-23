@@ -65,6 +65,9 @@ type boxUserPlan struct {
 	boxHome string
 	name    string
 	src     string // the operator's checkout, left in place
+	// leftEnv is the environment of the unit the box leaves: its engine
+	// is checked before the script is written (checkLeftEngine).
+	leftEnv map[string]string
 	dest    string // the box user's copy
 	daemon  *agent // the unit, rendered for the box user
 	path    string // PATH without entries the box user cannot reach
@@ -259,6 +262,7 @@ func newBoxUserPlan(a *agent, o boxUserOptions) (*boxUserPlan, error) {
 		p.notes = append(p.notes, fmt.Sprintf("--branches-only=%t replaces the installed box's %t", o.BranchesOnly, daemon.branchesOnly))
 		daemon.branchesOnly = o.BranchesOnly
 	}
+	p.leftEnv = in.env
 	daemon.env = p.boxEnv(in.env)
 	if len(p.refused) > 0 {
 		return nil, fmt.Errorf("the installed box refers to your own credentials, which its user must never get: %s; "+
@@ -1214,6 +1218,11 @@ func (a *agent) installAsUser(ctx context.Context, io IO, o boxUserOptions, scri
 		return wrapExit(ExitConfig, err)
 	}
 	if err := p.planRemote(ctx); err != nil {
+		return wrapExit(ExitConfig, err)
+	}
+	// The box leaves the operator's engine: a container there that can
+	// write its files must be gone before the script exists.
+	if err := checkLeftEngine(ctx, p.leftEnv, p.daemon.env, p.src); err != nil {
 		return wrapExit(ExitConfig, err)
 	}
 	script := p.script()
