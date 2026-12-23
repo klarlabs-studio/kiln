@@ -15,19 +15,31 @@ import (
 
 // escape is a gate step that leaves its process group the way #237
 // describes: it forks, the child calls setsid() and forks again, and the
-// grandchild writes a file two seconds after the step returned. The nonce
-// in its argv is what the test's sweep is scoped to.
+// grandchild writes a file once the test creates the go file, which the
+// test does only after the sweep: a sweep slower than any fixed sleep then
+// never looks like a write after it. Without the go file within a minute
+// the grandchild leaves without writing. The nonce in its argv is what the
+// test's sweep is scoped to.
 // The step itself waits half a second before it returns, so the child has
 // left the group by the time kiln kills it: the escape is the fixture, not a
 // race with the group kill. The grandchild closes its stdio as a daemon
 // does; holding the step's pipes would keep the step from returning.
-const escape = `use POSIX; if (fork) { select(undef, undef, undef, 0.5); exit 0 } POSIX::setsid(); exit 0 if fork; close STDIN; close STDOUT; close STDERR; sleep 2; open(F, ">", $ARGV[0]) or die; print F "planted"; close F`
+const escape = `use POSIX; if (fork) { select(undef, undef, undef, 0.5); exit 0 } POSIX::setsid(); exit 0 if fork; close STDIN; close STDOUT; close STDERR; for (1..1200) { last if -e $ARGV[1]; select(undef, undef, undef, 0.05) } exit 0 unless -e $ARGV[1]; open(F, ">", $ARGV[0]) or die; print F "planted"; close F`
 
-func runEscapee(t *testing.T, out, nonce string) {
+// runEscapee runs the step; the leftover writes out once goFile exists.
+func runEscapee(t *testing.T, out, goFile, nonce string) {
 	t.Helper()
-	_, err := execx.NewSystem().Run(t.Context(), execx.Cmd{Name: "perl", Args: []string{"-e", escape, out, nonce}})
+	_, err := execx.NewSystem().Run(t.Context(), execx.Cmd{Name: "perl", Args: []string{"-e", escape, out, goFile, nonce}})
 	if err != nil {
 		t.Fatalf("the step: %v", err)
+	}
+}
+
+// letGo tells the leftover to write now, if it still lives.
+func letGo(t *testing.T, goFile string) {
+	t.Helper()
+	if err := os.WriteFile(goFile, nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -45,16 +57,19 @@ func argvNames(nonce string) func(Proc) bool {
 // before it can.
 func TestALeftoverThatLeftItsGroupIsStoppedBeforeItWrites(t *testing.T) {
 	t.Run("without a sweep the leftover writes after the run", func(t *testing.T) {
-		out := filepath.Join(t.TempDir(), "planted")
+		dir := t.TempDir()
+		out, goFile := filepath.Join(dir, "planted"), filepath.Join(dir, "go")
 		nonce := fmt.Sprintf("kiln-237-control-%d", time.Now().UnixNano())
-		runEscapee(t, out, nonce)
+		runEscapee(t, out, goFile, nonce)
 		t.Cleanup(func() { sweepNow(t, nonce) })
-		if waitFor(out, 4*time.Second) != nil {
+		letGo(t, goFile)
+		if waitFor(out, 10*time.Second) != nil {
 			t.Fatal("fixture: the leftover never wrote, so this test proves nothing")
 		}
 	})
 	t.Run("the sweep stops it first", func(t *testing.T) {
-		out := filepath.Join(t.TempDir(), "planted")
+		dir := t.TempDir()
+		out, goFile := filepath.Join(dir, "planted"), filepath.Join(dir, "go")
 		nonce := fmt.Sprintf("kiln-237-sweep-%d", time.Now().UnixNano())
 		s := New(t.TempDir())
 		s.Scope = argvNames(nonce)
@@ -63,10 +78,14 @@ func TestALeftoverThatLeftItsGroupIsStoppedBeforeItWrites(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		runEscapee(t, out, nonce)
+		runEscapee(t, out, goFile, nonce)
+		t.Cleanup(func() { sweepNow(t, nonce) })
 		if err := sweep.Finish(t.Context()); err != nil {
 			t.Fatalf("Finish: %v", err)
 		}
+		// Only now may a leftover the sweep missed write; one it stopped
+		// never sees the go file.
+		letGo(t, goFile)
 		if waitFor(out, 4*time.Second) == nil {
 			t.Fatal("the leftover wrote after the sweep")
 		}
