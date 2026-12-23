@@ -543,7 +543,22 @@ signature:
 
 **Rotation** lists the old and the new key for the overlap; the report names
 the one that verified, so you know when nothing signed by the old key is still
-being checked. On the command line, `--key old.pub,new.pub`. **`trustedRoot`**
+being checked. On the command line, `--key old.pub,new.pub`.
+
+The gate's own key rotates too (warden), and there the old key gets a bound:
+
+```yaml
+source:
+  keys: ["<the gate's current key>"]
+  retiredKeys:
+    - key: "<the retired key, base64 ed25519>"
+      lastSigned: <the full id of the last commit it signed for>
+```
+
+A summary the retired key signed counts only for `lastSigned` or an ancestor
+of it, so one it signs after its retirement is refused. That needs the commit
+graph: pass `--dir <clone>`, and without it kiln refuses that summary and says
+so. The current key still needs no clone. **`trustedRoot`**
 is for artifacts a box signed into its own Rekor (`KILN_COSIGN_SIGNING_CONFIG`):
 without it cosign refuses the log entry, and kiln says that this is the fix
 rather than reporting a forgery.

@@ -18,6 +18,8 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"regexp"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -89,6 +91,10 @@ type Source struct {
 	// directly, so checking the source verdict needs neither a clone of the
 	// repository nor the gate's binary on the verifier's machine.
 	Keys []string `yaml:"keys,omitempty"`
+	// RetiredKeys are gate keys no longer current (#335). A summary one of
+	// them signed counts only for its last signed commit or an ancestor of
+	// it, which needs the commit graph: verify then asks a clone (--dir).
+	RetiredKeys []RetiredKey `yaml:"retiredKeys,omitempty"`
 	// Gates are the verifier IDs whose summary is acceptable.
 	Gates []string `yaml:"gates,omitempty"`
 	// Levels the summary must claim, e.g. WARDEN_SOURCE_SIGNED.
@@ -184,6 +190,19 @@ func (p Policy) validate() error {
 			return errors.New("policy: source.keys has an empty entry")
 		}
 	}
+	if len(p.Source.RetiredKeys) > 0 && len(p.Source.Keys) == 0 {
+		return errors.New("policy: source.retiredKeys needs source.keys, the gate's current key")
+	}
+	for _, r := range p.Source.RetiredKeys {
+		switch {
+		case strings.TrimSpace(r.Key) == "":
+			return errors.New("policy: source.retiredKeys has an entry without a key")
+		case !fullCommit.MatchString(r.LastSigned):
+			return fmt.Errorf("policy: source.retiredKeys: lastSigned %q is not a full commit id (40 lower-case hex digits)", r.LastSigned)
+		case slices.Contains(p.Source.Keys, r.Key):
+			return errors.New("policy: a key in source.retiredKeys is also in source.keys, where it is trusted without a bound")
+		}
+	}
 	for _, b := range p.Provenance.Builders {
 		if strings.TrimSpace(b) == "" {
 			return errors.New("policy: provenance.builders has an empty entry")
@@ -234,3 +253,13 @@ func (p Policy) Checks() []string {
 	}
 	return out
 }
+
+// RetiredKey is a retired gate key, in the form source.keys takes, and the
+// last commit, a full commit id, it signed a summary for.
+type RetiredKey struct {
+	Key        string `yaml:"key"`
+	LastSigned string `yaml:"lastSigned"`
+}
+
+// fullCommit is a full SHA-1 commit id, as warden records lastSigned.
+var fullCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
