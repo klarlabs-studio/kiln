@@ -3,7 +3,10 @@ package cli
 import (
 	"context"
 	"fmt"
+	"net"
 	"os"
+	"strings"
+	"time"
 
 	"go.klarlabs.de/kiln/internal/infrastructure/containerguard"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
@@ -27,7 +30,7 @@ func (a *agent) pinDocker(ctx context.Context) error {
 		return fmt.Errorf("cannot tell which docker engine the box reaches (%w); set DOCKER_HOST to it and install again", err)
 	}
 	if old, err := unitEnvironment(a.unit); err == nil {
-		if err := checkLeftEngine(ctx, old, map[string]string{"DOCKER_HOST": host}, a.repo); err != nil {
+		if err := checkLeftEngine(ctx, old, map[string]string{"DOCKER_HOST": host}, a.repo, a.leftEngineGone); err != nil {
 			return err
 		}
 	}
@@ -76,7 +79,11 @@ var leftEngineClean = func(ctx context.Context, e containerguard.Engine, repo st
 // refuses while one runs, or while kiln cannot see into that engine. A
 // unit from before the pin (no record, no DOCKER_HOST) reached the
 // installing shell's current context, which is what docker resolves now.
-func checkLeftEngine(ctx context.Context, oldEnv, newEnv map[string]string, repo string) error {
+//
+// gone is the operator's word that the engine is gone for good (Docker
+// Desktop removed, the VM deleted), so it can never be started to be
+// checked: it is taken only while nothing answers on the engine's socket.
+func checkLeftEngine(ctx context.Context, oldEnv, newEnv map[string]string, repo string, gone bool) error {
 	left := oldEnv["DOCKER_HOST"]
 	switch rec := oldEnv[containerguard.RecordVar]; {
 	case rec == containerguard.NoEngine:
@@ -96,11 +103,38 @@ func checkLeftEngine(ctx context.Context, oldEnv, newEnv map[string]string, repo
 	if left == newEnv["DOCKER_HOST"] {
 		return nil
 	}
+	if gone {
+		if engineAnswers(ctx, left) {
+			return fmt.Errorf("--left-engine-gone: the docker engine %s still answers, so it is not gone: "+
+				"install again without the flag, and kiln checks it", left)
+		}
+		return nil
+	}
 	e := containerguard.Engine{Host: left, Declared: left != containerguard.DefaultHost}
 	if err := leftEngineClean(ctx, e, repo); err != nil {
 		return fmt.Errorf("the box leaves the docker engine %s, which nothing checks once its unit names another: %w; "+
 			"stop and remove what runs there that can write the box's files, or start that engine so kiln can "+
-			"look into it, then install again", left, err)
+			"look into it, then install again. If that engine is gone for good (Docker Desktop removed, its VM "+
+			"deleted), install again with --left-engine-gone", left, err)
 	}
 	return nil
+}
+
+// engineAnswers reports whether anything accepts a connection on host's
+// socket or address, within a second.
+func engineAnswers(ctx context.Context, host string) bool {
+	network, addr := "unix", strings.TrimPrefix(host, "unix://")
+	if rest, ok := strings.CutPrefix(host, "tcp://"); ok {
+		network, addr = "tcp", rest
+	} else if !strings.HasPrefix(host, "unix://") {
+		return true // a scheme kiln cannot dial: never taken for gone
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
 }

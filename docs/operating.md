@@ -876,7 +876,10 @@ What changes for the box:
   install`, or moving to a box user, first asks the engine the box leaves,
   with the same check a trusted run makes: while a container there can
   write the box's files, or kiln cannot look into that engine, it refuses,
-  since nothing checks that engine once the unit names another. Your own
+  since nothing checks that engine once the unit names another. If that
+  engine is gone for good (Docker Desktop removed, its VM deleted), install
+  with `--left-engine-gone`, which kiln refuses while the engine still
+  answers. Your own
   containers that touch nothing of the box's do not stop it. To point a box
   that has moved at
   another engine later, `kiln box repin --docker-host <socket>|none` prints

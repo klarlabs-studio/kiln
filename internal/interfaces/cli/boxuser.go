@@ -54,6 +54,9 @@ type boxUserOptions struct {
 	// DockerHost is the engine the box user will start, pinned now: a
 	// unix socket in its home, or the default socket (ADR 0017).
 	DockerHost string
+	// LeftEngineGone says the engine the box leaves is gone for good, so
+	// it is not checked (checkLeftEngine); refused while it answers.
+	LeftEngineGone bool
 	// warns instead of refusing.
 	WithoutDocker bool
 }
@@ -1222,7 +1225,7 @@ func (a *agent) installAsUser(ctx context.Context, io IO, o boxUserOptions, scri
 	}
 	// The box leaves the operator's engine: a container there that can
 	// write its files must be gone before the script exists.
-	if err := checkLeftEngine(ctx, p.leftEnv, p.daemon.env, p.src); err != nil {
+	if err := checkLeftEngine(ctx, p.leftEnv, p.daemon.env, p.src, p.opts.LeftEngineGone); err != nil {
 		return wrapExit(ExitConfig, err)
 	}
 	script := p.script()

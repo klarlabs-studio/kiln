@@ -14,7 +14,8 @@ All notable changes to kiln are documented here. The format follows
   makes, and refuse while a container there can write the box's files or
   kiln cannot look into it: once the unit names another engine, nothing
   checks that one. Containers that touch nothing of the box's do not stop
-  it.
+  it. For an engine gone for good, `--left-engine-gone` skips the check,
+  and is refused while that engine still answers.
 - **A box that moves to its own user can name the engine that user will
   start (ADR 0017).** The move's preflight refused without a Docker socket
   the box user could write, and that user only exists once the script has
