@@ -10,12 +10,16 @@ All notable changes to kiln are documented here. The format follows
 
 - **`kiln box install --user` pins the box user's own warden key (ADR 0017).** The root script left pinning that key to the owner, by hand, in a
   root-owned unit, and until then the box re-proved every commit. The script
-  now has warden make the key as the box user, in its checkout with only
-  `HOME` and the box's `PATH`, reads only its fingerprint (exactly 16 hex
-  digits, or it stops before writing the unit), and pins it in the unit's
-  `KILN_TRUSTED_KEYS` ahead of the keys the installed box trusted. The
-  private key is never read. To stop a box trusting a key it trusted
-  before, remove that key from its unit before generating the script.
+  now finds warden once on the box's `PATH` as the box user, runs that file
+  to have it make the key (in the box's checkout, with only `HOME` and that
+  `PATH`), checks warden succeeded, reads only the fingerprint (exactly 16
+  hex digits, or it stops before writing the unit), and pins it in the
+  unit's `KILN_TRUSTED_KEYS` ahead of the keys the installed box trusted.
+  It prints the fingerprint with the warden's path and SHA-256. The private
+  key is never read. To stop a box trusting a key it trusted before, remove
+  that key from its unit before generating the script. `kiln doctor`, run
+  as the box user, now says which pinned key is the box's own and which are
+  others', by fingerprint, and warns when its own is missing.
 - **A publish builds with its own caches, and without the tools' per-user
   configuration (behaviour change).** `goreleaser release`, `docker build` and
   `docker buildx build` get a fresh Go module cache, Cargo home and npm cache

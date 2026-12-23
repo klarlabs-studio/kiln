@@ -1,9 +1,12 @@
 package cli
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -74,7 +77,11 @@ func keyStep(t *testing.T, goos string) string {
 	if goos == "linux" {
 		tl = linuxTools
 	}
-	for from, to := range map[string]string{tl.sed: "sed", tl.mv: "mv", tl.grep: "grep", tl.test: "test", tl.sh: "/bin/sh"} {
+	sum := "shasum -a 256"
+	if _, err := exec.LookPath("sha256sum"); err == nil {
+		sum = "sha256sum"
+	}
+	for from, to := range map[string]string{tl.sed: "sed", tl.mv: "mv", tl.grep: "grep", tl.test: "test", tl.sh: "/bin/sh", tl.sha256: sum} {
 		step = strings.ReplaceAll(step, from, to)
 	}
 	return step
@@ -84,13 +91,19 @@ func keyStep(t *testing.T, goos string) string {
 // for `key show`, recording its directory and environment.
 func fakeWarden(t *testing.T, dir, out string) (bin, record string) {
 	t.Helper()
+	return fakeWardenExiting(t, dir, out, 0)
+}
+
+// fakeWardenExiting is fakeWarden exiting with code after printing.
+func fakeWardenExiting(t *testing.T, dir, out string, code int) (bin, record string) {
+	t.Helper()
 	bin = filepath.Join(dir, "bin")
 	if err := os.MkdirAll(bin, 0o750); err != nil {
 		t.Fatal(err)
 	}
 	record = filepath.Join(dir, "record")
-	body := "#!/bin/sh\n[ \"$1 $2\" = 'key show' ] || exit 2\n{ pwd; env; } > " + sq(record) + "\n" +
-		"echo 'warden: `hooks:` in .warden.yaml is deprecated' >&2\nprintf '%s' " + sq(out) + "\n"
+	body := "#!/bin/sh\n[ \"$1 $2\" = 'key show' ] || exit 2\n{ pwd; env; echo \"ran=$0\"; } > " + sq(record) + "\n" +
+		"echo 'warden: `hooks:` in .warden.yaml is deprecated' >&2\nprintf '%s' " + sq(out) + "\nexit " + strconv.Itoa(code) + "\n"
 	if err := os.WriteFile(filepath.Join(bin, "warden"), []byte(body), 0o700); err != nil { //nolint:gosec // test stub
 		t.Fatal(err)
 	}
@@ -103,6 +116,12 @@ func runKeyStep(t *testing.T, goos, out string) (unit, said string, err error) {
 	t.Helper()
 	dir := t.TempDir()
 	bin, _ := fakeWarden(t, dir, out)
+	return runKeyStepWith(t, goos, dir, bin)
+}
+
+// runKeyStepWith is runKeyStep with the warden already in bin under dir.
+func runKeyStepWith(t *testing.T, goos, dir, bin string) (unit, said string, err error) {
+	t.Helper()
 	dest := filepath.Join(dir, "dest")
 	if err := os.MkdirAll(dest, 0o750); err != nil {
 		t.Fatal(err)
@@ -234,5 +253,95 @@ func TestThePinStopsOnAUnitWithoutTheMarkOnce(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// vee on the key step: a warden that prints a fingerprint and then fails is
+// not trusted for it. Its exit status is checked before anything it said is
+// read, and the unit is left as it was.
+func TestTheRootScriptStopsWhenWardenFailsAfterPrintingAKey(t *testing.T) {
+	for _, goos := range goosList {
+		t.Run(goos, func(t *testing.T) {
+			dir := t.TempDir()
+			bin, _ := fakeWardenExiting(t, dir, "fingerprint: "+boxKey+"\n", 1)
+			unit, said, err := runKeyStepWith(t, goos, dir, bin)
+			if err == nil || !strings.Contains(said, "die: ") {
+				t.Errorf("the step went on: %v\n%s", err, said)
+			}
+			if !strings.Contains(unit, boxWardenKeyMark) {
+				t.Errorf("the unit was changed: %q", unit)
+			}
+		})
+	}
+}
+
+// The script resolves warden once, as the box user on the box's PATH, runs
+// that very file, and prints its absolute path and SHA-256 next to the
+// fingerprint, before the cutover: what the owner then trusts is named.
+func TestTheRootScriptNamesTheWardenItAskedAndItsDigest(t *testing.T) {
+	for _, goos := range goosList {
+		t.Run(goos, func(t *testing.T) {
+			dir := t.TempDir()
+			bin, record := fakeWarden(t, dir, "fingerprint: "+boxKey+"\n")
+			_, said, err := runKeyStepWith(t, goos, dir, bin)
+			if err != nil {
+				t.Fatalf("the step failed: %v\n%s", err, said)
+			}
+			warden := filepath.Join(bin, "warden")
+			b, err := os.ReadFile(warden)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sum := sha256.Sum256(b)
+			digest := hex.EncodeToString(sum[:])
+			var line string
+			for l := range strings.SplitSeq(said, "\n") {
+				if strings.Contains(l, boxKey) {
+					line = l
+				}
+			}
+			if !strings.Contains(line, warden) || !strings.Contains(line, digest) {
+				t.Errorf("the line naming the key does not name the warden and its SHA-256 (%s, %s):\n%s", warden, digest, said)
+			}
+			rec, _ := os.ReadFile(record)
+			if !strings.Contains(string(rec), "ran="+warden+"\n") {
+				t.Errorf("warden was not run by its resolved path:\n%s", rec)
+			}
+		})
+	}
+}
+
+// The script's settings carry no variable holding the key's mark: the unit
+// is the only place it stands.
+func TestTheRootScriptHasNoTrustedKeysVariable(t *testing.T) {
+	for _, goos := range goosList {
+		script := testPlan(t, goos, operatorHome(t)).script()
+		if strings.Contains(script, "\nTRUSTED_KEYS=") {
+			t.Errorf("%s: the script still sets TRUSTED_KEYS", goos)
+		}
+	}
+}
+
+// A warden the box user can run but not read has no digest to show the
+// owner: the script stops.
+func TestTheRootScriptStopsWithoutTheWardensDigest(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a file without read permission")
+	}
+	for _, goos := range goosList {
+		t.Run(goos, func(t *testing.T) {
+			dir := t.TempDir()
+			bin, _ := fakeWarden(t, dir, "fingerprint: "+boxKey+"\n")
+			if err := os.Chmod(filepath.Join(bin, "warden"), 0o111); err != nil {
+				t.Fatal(err)
+			}
+			unit, said, err := runKeyStepWith(t, goos, dir, bin)
+			if err == nil || !strings.Contains(said, "die: ") || !strings.Contains(said, "SHA-256") {
+				t.Errorf("the step went on, or did not say why: %v\n%s", err, said)
+			}
+			if !strings.Contains(unit, boxWardenKeyMark) {
+				t.Errorf("the unit was changed: %q", unit)
+			}
+		})
 	}
 }

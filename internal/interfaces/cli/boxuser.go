@@ -499,7 +499,7 @@ var credentialDirs = []string{".kube", ".aws", ".config/gcloud", ".azure", ".ssh
 // is looked up on PATH.
 type tools struct {
 	test, cat, mv, mkdir, chmod, chown, tar, find, git, ls, id, date, mktemp, install,
-	rm, rmdir, sh, grep, sed, dirname, statMode, statOwner, permAny, asUser string
+	rm, rmdir, sh, grep, sed, dirname, statMode, statOwner, permAny, asUser, sha256 string
 }
 
 var darwinTools = tools{
@@ -508,7 +508,7 @@ var darwinTools = tools{
 	id: "/usr/bin/id", date: "/bin/date", mktemp: "/usr/bin/mktemp", install: "/usr/bin/install", rm: "/bin/rm",
 	rmdir: "/bin/rmdir", sh: "/bin/sh", grep: "/usr/bin/grep", sed: "/usr/bin/sed", dirname: "/usr/bin/dirname",
 	statMode: "/usr/bin/stat -f %Mp%Lp", statOwner: "/usr/bin/stat -f %u", permAny: "+0022",
-	asUser: "/usr/bin/sudo -n -H -u",
+	asUser: "/usr/bin/sudo -n -H -u", sha256: "/usr/bin/shasum -a 256",
 }
 
 var linuxTools = tools{
@@ -517,7 +517,7 @@ var linuxTools = tools{
 	id: "/usr/bin/id", date: "/bin/date", mktemp: "/bin/mktemp", install: "/usr/bin/install", rm: "/bin/rm",
 	rmdir: "/bin/rmdir", sh: "/bin/sh", grep: "/bin/grep", sed: "/bin/sed", dirname: "/usr/bin/dirname",
 	statMode: "/usr/bin/stat -c %a", statOwner: "/usr/bin/stat -c %u", permAny: "/0022",
-	asUser: "/sbin/runuser -u",
+	asUser: "/sbin/runuser -u", sha256: "/usr/bin/sha256sum",
 }
 
 // script is the migration ADR 0015 describes, for the owner to review and
@@ -565,9 +565,9 @@ func (p *boxUserPlan) script() string {
 			sq(strings.TrimSuffix(p.unitPath(), ".service")+".timer"))
 	}
 	w("BOX_PATH=%s\n", sq(p.path))
-	w("APP_ID=%s\nAPP_KEY=%s\nDOCKER_SOCKET=%s\nTRUSTED_KEYS=%s\nSLOT_DIR=%s\nRETRY_DIR=%s\n\n",
+	w("APP_ID=%s\nAPP_KEY=%s\nDOCKER_SOCKET=%s\nSLOT_DIR=%s\nRETRY_DIR=%s\n\n",
 		sq(p.daemon.env["KILN_GITHUB_APP_ID"]), sq(p.daemon.env["KILN_GITHUB_APP_KEY_FILE"]), sq(p.dockerSocket()),
-		sq(p.daemon.env["KILN_TRUSTED_KEYS"]), sq(p.daemon.env["KILN_SLOT_DIR"]), sq(p.daemon.env["KILN_RETRY_DIR"]))
+		sq(p.daemon.env["KILN_SLOT_DIR"]), sq(p.daemon.env["KILN_RETRY_DIR"]))
 
 	w("die() { echo \"kiln migrate: $*\" >&2; exit 1; }\n")
 	w("warn() { echo \"kiln migrate: WARNING: $*\" >&2; }\n")
@@ -986,19 +986,30 @@ func (p *boxUserPlan) checkoutSteps(w func(string, ...any), t tools) {
 }
 
 // wardenKeySteps reads the box user's own warden key, for the unit to pin
-// it (ADR 0017). Warden makes the key on first use, in the box user's
-// home, mode 0600; the script runs `warden key show` as the box user, in
-// its checkout (warden needs a repository), with only HOME and the box's
-// PATH, and keeps only the fingerprint line, exactly 16 lowercase hex
+// it (ADR 0017). Warden makes the key on first use, in the box user's home,
+// mode 0600. The script resolves warden once, as the box user on the box's
+// PATH, to an absolute path, and runs that file: `warden key show` as the
+// box user, in its checkout (warden needs a repository), with only HOME and
+// the box's PATH. Warden's exit status is checked before anything it said
+// is read, and only the fingerprint line counts, exactly 16 lowercase hex
 // digits. The private key is never read, and nothing else warden prints
-// reaches the unit.
+// reaches the unit. The script prints the warden's path and SHA-256 next to
+// the fingerprint before the cutover: the box's PATH holds directories
+// another account may write, and what is pinned now outlasts their later
+// hardening, so the owner sees which file named the key.
 func (p *boxUserPlan) wardenKeySteps(w func(string, ...any), t tools) {
 	w("# 6b. The box user's own warden key: warden makes it on first use, in the box\n")
 	w("#     user's home. Only its fingerprint is read, and pinned in the unit\n")
 	w("#     (KILN_TRUSTED_KEYS), ahead of the keys the installed box trusts.\n")
-	w("BOX_KEY=$(cd \"$DEST\" && as_box /usr/bin/env -i HOME=\"$BOX_HOME\" PATH=\"$BOX_PATH\" warden key show 2>/dev/null | %s -n 's/^fingerprint: \\([0-9a-f]\\{16\\}\\)$/\\1/p') || BOX_KEY=''\n", t.sed)
+	w("WARDEN=$(cd \"$DEST\" && as_box /usr/bin/env -i HOME=\"$BOX_HOME\" PATH=\"$BOX_PATH\" /bin/sh -c 'command -v warden') || WARDEN=''\n")
+	w("[ -n \"$WARDEN\" ] && [ \"${WARDEN#/}\" != \"$WARDEN\" ] || die \"$BOX_USER finds no warden on the box's PATH, $BOX_PATH\"\n")
+	w("as_box %s -f \"$WARDEN\" && as_box %s -x \"$WARDEN\" || die \"$BOX_USER cannot run $WARDEN\"\n", t.test, t.test)
+	w("WARDEN_SHA256=$(as_box %s \"$WARDEN\" | %s 's/ .*//') || WARDEN_SHA256=''\n", t.sha256, t.sed)
+	w("[ \"${#WARDEN_SHA256}\" = 64 ] || die \"$BOX_USER cannot read $WARDEN to take its SHA-256\"\n")
+	w("KEY_SHOW=$(cd \"$DEST\" && as_box /usr/bin/env -i HOME=\"$BOX_HOME\" PATH=\"$BOX_PATH\" \"$WARDEN\" key show 2>/dev/null) || die \"$WARDEN key show failed as $BOX_USER, in $DEST\"\n")
+	w("BOX_KEY=$(printf '%%s\\n' \"$KEY_SHOW\" | %s -n 's/^fingerprint: \\([0-9a-f]\\{16\\}\\)$/\\1/p')\n", t.sed)
 	w("if [ \"${#BOX_KEY}\" != 16 ] || ! printf '%%s\\n' \"$BOX_KEY\" | %s -qx '[0-9a-f]\\{16\\}'; then\n", t.grep)
-	w("  die \"warden gave $BOX_USER no single signing key fingerprint (warden key show, in $DEST): is warden on the box's PATH, $BOX_PATH?\"\n")
+	w("  die \"$WARDEN gave $BOX_USER no single signing key fingerprint (warden key show, in $DEST)\"\n")
 	w("fi\n")
 	w("pin_box_key() {\n")
 	// Counted per occurrence, not per line: the plist holds its whole
@@ -1008,7 +1019,7 @@ func (p *boxUserPlan) wardenKeySteps(w func(string, ...any), t tools) {
 	w("  %s \"s/%s/$BOX_KEY/\" \"$1\" > \"$1.keyed\"\n", t.sed, boxWardenKeyMark)
 	w("  %s -f \"$1.keyed\" \"$1\"\n", t.mv)
 	w("}\n")
-	w("echo \"kiln migrate: pinning $BOX_USER's own warden key, $BOX_KEY\"\n\n")
+	w("echo \"kiln migrate: pinning $BOX_USER's own warden key $BOX_KEY, as named by $WARDEN (SHA-256 $WARDEN_SHA256): check that this is the warden you installed\"\n\n")
 }
 
 func (p *boxUserPlan) unitSteps(w func(string, ...any), t tools) {

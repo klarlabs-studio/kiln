@@ -123,7 +123,7 @@ The migration itself (a kiln release, the GitHub App, each box's root script) ru
    - moves the LaunchAgent to `~/Library/kiln-migrated/`;
    - cuts over while holding the box's lock.
 2. If the box uses docker: start its engine as `_kiln-<box>` (`sudo -u _kiln-<box> colima start …`), then reinstall to pin it (`KILN_DOCKER_ENGINE`, #268).
-3. Pin the box's new warden key in its own unit only (`KILN_TRUSTED_KEYS`). The script does it: warden makes the key as the box user, the script pins its fingerprint ahead of the keys the agent's unit trusted, and the owner removes from that unit, before generating, any key the box should no longer trust.
+3. Pin the box's new warden key in its own unit only (`KILN_TRUSTED_KEYS`).
 4. `sudo -H -u _kiln-<box> kiln doctor --dir <checkout>`:
    - the boundary holds;
    - the engine is the box's own and pinned;

@@ -134,6 +134,7 @@ func (r *doctorReport) collect(ctx context.Context, deps *boot.Deps, sha, ref st
 	}
 	r.checkRemotePin(ctx, deps)
 	r.checkSummarySigner(ctx, deps)
+	r.checkPinnedKeys(ctx, deps)
 	r.checkGitFilters(ctx, deps)
 	r.ok("run ledger %s", deps.Store.Path())
 
