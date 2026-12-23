@@ -427,3 +427,37 @@ func TestAPrivateTreeTakesOnlyARealShallowBoundary(t *testing.T) {
 		})
 	}
 }
+
+// A clone's refs/remotes/origin/HEAD is a symbolic ref (#350 review): a
+// step that asks `git symbolic-ref refs/remotes/origin/HEAD` for the
+// default branch gets it in a worktree of the clone, and must in the
+// private tree too. Symbolic refs are copied as symbolic refs, and only
+// when what they point at is itself a copied ref.
+func TestAPrivateTreeKeepsTheClonesSymbolicRefs(t *testing.T) {
+	clone, _, head := box(t)
+	if got := clone.Git("symbolic-ref", "refs/remotes/origin/HEAD"); got != "refs/remotes/origin/main" {
+		t.Fatalf("setup: the clone's origin/HEAD is %q", got)
+	}
+	// Pointing outside what is copied: neither as a symbolic ref nor as an id.
+	clone.Git("update-ref", "refs/kiln-test/elsewhere", head)
+	clone.Git("symbolic-ref", "refs/remotes/origin/outside", "refs/kiln-test/elsewhere")
+	clone.Git("symbolic-ref", "refs/remotes/origin/dangling", "refs/heads/no-such-branch")
+
+	tree, err := AddPrivate(t.Context(), execx.NewSystem(), clone.Dir, head, Filters{})
+	if err != nil {
+		t.Fatalf("AddPrivate: %v", err)
+	}
+	defer func() { _ = tree.Close(context.Background()) }()
+
+	out, err := exec.Command("git", "-C", tree.Path, "symbolic-ref", "refs/remotes/origin/HEAD").CombinedOutput()
+	if got := strings.TrimSuffix(string(out), "\n"); err != nil || got != "refs/remotes/origin/main" {
+		t.Errorf("origin/HEAD in the private tree: %q, %v; want a symbolic ref to refs/remotes/origin/main", got, err)
+	}
+	for _, ref := range []string{"refs/remotes/origin/outside", "refs/remotes/origin/dangling"} {
+		for _, ask := range [][]string{{"rev-parse", "--verify", "-q", ref}, {"symbolic-ref", "-q", ref}} {
+			if out, err := exec.Command("git", append([]string{"-C", tree.Path}, ask...)...).CombinedOutput(); err == nil {
+				t.Errorf("%s was copied (%s: %s), though it points outside the copied refs", ref, ask[0], strings.TrimSpace(string(out)))
+			}
+		}
+	}
+}

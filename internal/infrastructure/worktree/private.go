@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -47,8 +49,9 @@ import (
 //     clone's (no credential helper, header, insteadOf or hook path).
 //
 // What the run writes in it is removed with the tree, and the clone's own
-// .git is unchanged. Nothing leaves it: no ref, object or note. Its gate
-// cannot read the box's warden key, so no note of its is expected (#350).
+// .git is unchanged. Nothing leaves it: no ref, object or note, so no note
+// of its gate's is expected (#350); confined, that gate cannot read the
+// box's warden key anyway.
 //
 // The run can write this repository's .git, its config (core.fsmonitor,
 // core.hooksPath) and hooks included. So once the checkout is done, kiln
@@ -207,32 +210,54 @@ func privateRepository(ctx context.Context, r execx.Runner, repoDir, outer, targ
 var copiedRefs = []string{"refs/heads/", "refs/remotes/", "refs/tags/", "refs/notes/warden"}
 
 // copyRefs copies those refs from the clone at common into gitDir, as object
-// ids: what they point to is read through the alternates.
+// ids: what they point to is read through the alternates. A symbolic ref,
+// such as refs/remotes/origin/HEAD, is copied as a symbolic ref, as a
+// worktree of the clone sees it, and only when what it points at is itself
+// a copied ref.
 func copyRefs(ctx context.Context, r execx.Runner, common, gitDir, outer string, env []string) error {
 	list, err := r.Run(ctx, execx.Cmd{
 		Name: "git",
-		Args: append([]string{"--git-dir=" + common, "for-each-ref", "--format=%(objectname) %(refname)"}, copiedRefs...),
+		Args: append([]string{"--git-dir=" + common, "for-each-ref", "--format=%(objectname) %(refname) %(symref)"}, copiedRefs...),
 		Dir:  outer, Env: env,
 	})
 	if err != nil {
 		return err
 	}
 	var batch strings.Builder
-	for line := range strings.SplitSeq(strings.TrimSpace(list.Stdout), "\n") {
-		oid, ref, ok := strings.Cut(line, " ")
-		if !ok || !objectID.MatchString(oid) || strings.ContainsAny(ref, " \t\n\x00") {
+	copied := map[string]bool{}
+	symbolic := map[string]string{}
+	for line := range strings.SplitSeq(strings.TrimSuffix(list.Stdout, "\n"), "\n") {
+		fields := strings.Split(line, " ")
+		if len(fields) != 3 || !objectID.MatchString(fields[0]) || strings.ContainsAny(fields[1]+fields[2], "\t\x00") {
 			continue
 		}
+		oid, ref, target := fields[0], fields[1], fields[2]
+		if target != "" {
+			symbolic[ref] = target
+			continue
+		}
+		copied[ref] = true
 		fmt.Fprintf(&batch, "update %s %s\n", ref, oid)
 	}
-	if batch.Len() == 0 {
-		return nil
+	if batch.Len() > 0 {
+		if _, err := r.Run(ctx, execx.Cmd{
+			Name: "git", Args: []string{"--git-dir=" + gitDir, "update-ref", "--stdin"},
+			Dir: outer, Env: env, Stdin: strings.NewReader(batch.String()),
+		}); err != nil {
+			return err
+		}
 	}
-	_, err = r.Run(ctx, execx.Cmd{
-		Name: "git", Args: []string{"--git-dir=" + gitDir, "update-ref", "--stdin"},
-		Dir: outer, Env: env, Stdin: strings.NewReader(batch.String()),
-	})
-	return err
+	for _, ref := range slices.Sorted(maps.Keys(symbolic)) {
+		if target := symbolic[ref]; copied[target] {
+			if _, err := r.Run(ctx, execx.Cmd{
+				Name: "git", Args: []string{"--git-dir=" + gitDir, "symbolic-ref", ref, target},
+				Dir: outer, Env: env,
+			}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 var (

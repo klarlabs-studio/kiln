@@ -54,6 +54,17 @@ func TestAConfinedGateGainsNothingFromADotGitItsSetupRewrote(t *testing.T) {
 			err := NewWarden(execx.NewSystem(), gate, "nox").Prove(t.Context(), ports.ProveRequest{
 				RepoDir: repo.Dir, SHA: sha, Policy: untrusted, Setup: pointDotGitAt(elsewhere), Output: &out,
 			})
+			if _, statErr := os.Stat(planted); statErr == nil {
+				t.Fatalf("%s was written, which only the setup's .git names", elsewhere)
+			}
+			if kind(untrusted) {
+				// A private tree whose .git is no directory any more is
+				// refused before its gate (headIsTheCommit).
+				if err == nil || strings.Contains(out.String(), "planted=") {
+					t.Errorf("Prove: %v; want the run refused before its gate:\n%s", err, out.String())
+				}
+				return
+			}
 			if err != nil {
 				t.Fatalf("Prove: %v\n%s", err, out.String())
 			}

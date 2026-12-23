@@ -620,7 +620,7 @@ func (e *Engine) doProve(
 	// behind (#199, #206).
 	expects := e.expectsPublishedNote(policy)
 	// This gate's own note, besides: none from a gate in a repository of
-	// its own, which signs with no key the box trusts (#350).
+	// its own, whose note stays there (#350).
 	expectsGateNote := expects && !e.ownRepository(policy)
 	var prior priorNote
 	if expects {
@@ -985,11 +985,13 @@ func (e *Engine) expectsPublishedNote(policy isolation.Policy) bool {
 
 // ownRepository says whether this run's gate works in a repository of its
 // own: the prover's decision (ports.OwnRepositories), never a second one
-// here. Such a gate is confined and cannot read the box's warden key, so
-// its note verifies against no key the box trusts and is not expected
-// (#350): its check rests on the verdict alone, and the merge's push runs
-// the gate again. A skip that note-less run takes still rests on a note
-// confirmed on the remote.
+// here. No note is expected from such a gate (#350). Confined, it cannot
+// read the box's warden key, and its note verifies against no key the box
+// trusts. Unconfined (KILN_CONFINE=off, or a kernel without Landlock), it
+// may sign with that key, but its note stays in the repository it ran in,
+// which goes with the run: nothing is taken from it either way. Its check
+// rests on the verdict alone, and the merge's push runs the gate again. A
+// skip such a run takes still rests on a note confirmed on the remote.
 func (e *Engine) ownRepository(policy isolation.Policy) bool {
 	own, ok := e.Prover.(ports.OwnRepositories)
 	return ok && own.OwnRepository(policy)

@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -74,23 +75,25 @@ func TestAConfinedRunsGitGrantsComeFromItsCheckoutNotItsDotGit(t *testing.T) {
 				return execx.Result{}, nil
 			}})
 
-			if err := NewWarden(fake, "warden", "nox").Prove(t.Context(), ports.ProveRequest{
+			err := NewWarden(fake, "warden", "nox").Prove(t.Context(), ports.ProveRequest{
 				RepoDir: repo.Dir, SHA: sha, Policy: untrusted, Setup: pointDotGitAt(elsewhere),
-			}); err != nil {
+			})
+			if kind(untrusted) {
+				// A private tree whose .git is no directory any more is
+				// refused before its gate (headIsTheCommit).
+				if err == nil || confine != nil {
+					t.Errorf("Prove: %v, gate ran: %v; want the run refused before its gate", err, confine != nil)
+				}
+				return
+			}
+			if err != nil {
 				t.Fatalf("Prove: %v", err)
 			}
-
 			if confine == nil {
 				t.Fatal("the gate ran unconfined, or not at all")
 			}
 			if confine.GitCommon == elsewhere || confine.GitPrivate == elsewhere {
 				t.Errorf("the gate was granted %s, which only the setup's .git names: %+v", elsewhere, confine)
-			}
-			if kind(untrusted) {
-				if confine.GitCommon != "" || confine.GitPrivate != "" {
-					t.Errorf("a private tree's gate was granted git directories %q, %q", confine.GitCommon, confine.GitPrivate)
-				}
-				return
 			}
 			if confine.GitCommon != common || filepath.Dir(confine.GitPrivate) != filepath.Join(common, "worktrees") {
 				t.Errorf("granted %q and %q, want the clone's %s and the tree's own corner of it",
@@ -101,7 +104,8 @@ func TestAConfinedRunsGitGrantsComeFromItsCheckoutNotItsDotGit(t *testing.T) {
 }
 
 // A pipe where the tree's .git was blocks nothing kiln does after the
-// setup: the gate runs, and the tree is removed.
+// setup: a registered tree's gate runs, a private tree's run is refused
+// before its gate, and the tree is removed.
 func TestAPipeAsTheTreesDotGitBlocksNothing(t *testing.T) {
 	if _, err := exec.LookPath("mkfifo"); err != nil {
 		t.Skip("no mkfifo")
@@ -125,6 +129,14 @@ func TestAPipeAsTheTreesDotGitBlocksNothing(t *testing.T) {
 			}()
 			select {
 			case err := <-done:
+				if kind(untrusted) {
+					// A private tree's .git is its git directory: no longer
+					// one, the run is refused before its gate.
+					if err == nil || !strings.Contains(err.Error(), "no longer a directory") {
+						t.Errorf("Prove: %v, want the run refused before its gate", err)
+					}
+					return
+				}
 				if err != nil {
 					t.Fatalf("Prove: %v", err)
 				}
@@ -134,6 +146,50 @@ func TestAPipeAsTheTreesDotGitBlocksNothing(t *testing.T) {
 			}
 			if !fake.Ran("warden") {
 				t.Error("the gate never ran")
+			}
+		})
+	}
+}
+
+// #350 review: the gate names no commit; it gates HEAD. A setup that moves
+// HEAD (a git checkout in an install script) would have the verdict be for
+// another commit than the one kiln reports it for. After the setup, a
+// confined git asks where HEAD is, and anything but the commit refuses the
+// run before the gate.
+func TestASetupThatMovesHEADIsRefusedBeforeTheGate(t *testing.T) {
+	for name, kind := range treeKinds {
+		t.Run(name, func(t *testing.T) {
+			useTreeKind(t, kind)
+			repo := gittest.New(t)
+			parent := repo.Commit("first", "a.txt", "x\n")
+			sha := repo.Commit("second", "a.txt", "y\n")
+			fake := execx.NewFake()
+			system := func(c execx.Cmd) (execx.Result, error) { return execx.NewSystem().Run(t.Context(), c) }
+			fake.On("git", execx.Response{Fn: system})
+			fake.On("sh", execx.Response{Fn: system})
+			fake.On("warden", execx.Response{})
+
+			err := NewWarden(fake, "warden", "nox").Prove(t.Context(), ports.ProveRequest{
+				RepoDir: repo.Dir, SHA: sha, Policy: untrusted, Setup: "git -c advice.detachedHead=false checkout -q " + parent,
+			})
+
+			if err == nil || !strings.Contains(err.Error(), "HEAD") {
+				t.Errorf("err = %v, want a refusal naming HEAD", err)
+			}
+			if fake.Ran("warden run pre-push") {
+				t.Error("the gate ran on a moved HEAD")
+			}
+			asked := false
+			for _, c := range fake.Calls() {
+				if c.Name == "git" && slices.Contains(c.Args, "rev-parse") && slices.Contains(c.Args, "HEAD") {
+					asked = true
+					if c.Confine == nil {
+						t.Errorf("%s ran unconfined after the setup", c.String())
+					}
+				}
+			}
+			if !asked {
+				t.Error("nobody asked where HEAD is")
 			}
 		})
 	}

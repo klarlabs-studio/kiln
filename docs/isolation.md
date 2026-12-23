@@ -135,10 +135,14 @@ no ref, object or note. The clone's `.git` is unchanged. macOS keeps the
 registered worktree for now (ADR 0020 decides its path).
 
 **On Linux, a pull request from the same repository gets kiln's check, but
-no signed note and no `warden/gate`** (#350). Its gate is confined like a
-fork's, so warden cannot read the box's signing key: the note it writes is
-unsigned, or signed by a key warden makes up for the run, and no key the
-box trusts verifies it. kiln therefore expects no note from it:
+no signed note and no `warden/gate`** (#350). Its gate runs in a repository
+of its own, and kiln takes nothing from that repository, its note
+included. Confined like a fork's, the gate cannot read the box's signing
+key anyway: the note warden writes is unsigned, or signed by a key warden
+makes up for the run, and no key the box trusts verifies it. With
+`KILN_CONFINE=off`, or on a kernel without Landlock, nothing is confined and
+warden may sign with the box's key, but that note stays in the run's
+repository and goes with it. Either way kiln expects no note from it:
 - `Kiln / Prove` reports the gate's verdict, and that is the whole result;
 - no note is published, so warden posts no `warden/gate` status on the
   pull request's head. Where a ruleset requires `warden/gate` on pull
@@ -151,6 +155,17 @@ On macOS nothing changes: the same pull request's gate runs in a worktree of
 the clone, unconfined, signs with the box's key, and its note is published
 and posts `warden/gate` as before. ADR 0020 will confine it there too, with
 the same consequence.
+
+**The gate gates HEAD, so after `prove.setup` kiln checks that HEAD is still
+the commit** (#350). warden is not told which commit to gate: it gates what
+HEAD is. A setup that moves HEAD (a `git checkout` in an install script is
+enough) would have the verdict be for another commit than the one kiln
+reports. So once the setup has run, a git in the run's confinement reads
+HEAD, and anything but the commit kiln checked out fails the run before
+the gate. This catches accidents. It is not a defence against the pull
+request's author: the author writes the gate's steps too, and can make
+them pass whatever they check. The verdict on a pull request is never
+proof against its author; a signed note from a trusted run is.
 
 It does not limit the network, `connect(2)` to an existing socket (the docker
 socket among them), or CPU, memory and process counts. It is not a sandbox;
