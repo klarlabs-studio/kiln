@@ -1038,14 +1038,18 @@ func (e *Engine) publishNote(
 			"kiln leaves the note for a republish", "note", note)
 		return unpublished
 	}
-	if err := e.StatusPublisher.PinnedRemote(ctx, req.Dir, remoteOf(req)); err != nil {
+	// One deadline from the remote check on, as in a republish: publishProof
+	// keeps it, being the earlier of its own and this one.
+	remoteCtx, cancel := context.WithTimeout(ctx, notePushTimeout)
+	defer cancel()
+	if err := e.StatusPublisher.PinnedRemote(remoteCtx, req.Dir, remoteOf(req)); err != nil {
 		log.Warn("the clone's remote is not the box's pinned repository; kiln pushes nothing",
 			"remote", remoteOf(req), "err", run.WithoutOutput(err))
 		return unpublished
 	}
 	log.Info("warden could not push its note; kiln publishes it and asks warden for its status",
 		"remote", remoteOf(req), "note", note)
-	return e.publishProof(ctx, req, r, note, true, notePushTimeout, log)
+	return e.publishProof(remoteCtx, req, r, note, true, notePushTimeout, log)
 }
 
 // trustOwnNote says why kiln may not push note, the box's note this run's

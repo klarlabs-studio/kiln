@@ -245,8 +245,11 @@ func (e *Engine) readDefaultBranch(ctx context.Context, req Request) defaultBran
 // could not push its note both publish through it, in this order: the push
 // confirmed, the default branch's tip read once, `warden status publish`
 // anchored to that tip, the forge read under its context. One deadline,
-// timeout, covers all of it. The caller has checked, before calling, that
-// the clone's remote is the box's pinned one.
+// timeout, covers all of it, or the earlier one ctx already carries. Where
+// a status is posted, the caller has checked before calling that the
+// clone's remote is the box's pinned one: a gate run under the deadline it
+// then passes in, so that the check is covered too; a republish before its
+// own remote work, among the checks that may refuse it.
 func (e *Engine) publishProof(
 	ctx context.Context, req Request, r *run.Run, note string, postStatus bool, timeout time.Duration, log ports.Logger,
 ) error {

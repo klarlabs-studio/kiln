@@ -71,9 +71,10 @@ func TestAGateRunPostsWardensStatusForTheNoteKilnPushed(t *testing.T) {
 		t.Errorf("GateStatus %q read under %q, want success under the default branch's warden/gate, not the commit's",
 			r.GateStatus, forge.context)
 	}
-	if b.pushDeadline.IsZero() || !s.postDeadline.Equal(b.pushDeadline) || !m.deadline.Equal(b.pushDeadline) {
-		t.Errorf("deadlines: push %v, status %v, default branch read %v; want one shared",
-			b.pushDeadline, s.postDeadline, m.deadline)
+	if b.pushDeadline.IsZero() || !s.postDeadline.Equal(b.pushDeadline) || !m.deadline.Equal(b.pushDeadline) ||
+		!s.checkDeadline.Equal(b.pushDeadline) {
+		t.Errorf("deadlines: remote check %v, push %v, status %v, default branch read %v; want one shared",
+			s.checkDeadline, b.pushDeadline, s.postDeadline, m.deadline)
 	}
 	if c, ok := h.checks.Conclusions(ports.NameProve); !ok || c != ports.ConclusionSuccess {
 		t.Errorf("prove check = %s (completed %v)", c, ok)
