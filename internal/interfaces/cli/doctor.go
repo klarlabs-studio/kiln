@@ -87,6 +87,9 @@ type doctorReport struct {
 	configOnly bool
 	problems   int
 	fatal      bool
+	// box is this checkout's installed unit as doctor read it once, for
+	// every check that needs the box's own settings (boxSettings).
+	box *boxView
 }
 
 func (r *doctorReport) ok(format string, args ...any) {
@@ -134,6 +137,7 @@ func (r *doctorReport) collect(ctx context.Context, deps *boot.Deps, sha, ref st
 	}
 	r.checkRemotePin(ctx, deps)
 	r.checkSummarySigner(ctx, deps)
+	r.checkPinnedKeys(ctx, deps)
 	r.checkGitFilters(ctx, deps)
 	r.ok("run ledger %s", deps.Store.Path())
 
@@ -715,13 +719,16 @@ func (r *doctorReport) checkCredentials(ctx context.Context, deps *boot.Deps) {
 
 	r.checkRegistries(deps)
 
-	if len(deps.Env.TrustedKeys) == 0 {
+	// The same keys checkPinnedKeys reads: the box's unit's, else this
+	// shell's, so the two sections never disagree.
+	keys, from := r.boxSettings(deps).trustedKeys(deps)
+	if len(keys) == 0 {
 		// Not a failure: a box that always re-proves is correct, just slower.
-		r.warn("no KILN_TRUSTED_KEYS: every run re-proves, because kiln only skips for a note " +
-			"signed by a key the operator pinned")
+		r.warn("no KILN_TRUSTED_KEYS (%s): every run re-proves, because kiln only skips for a note "+
+			"signed by a key the operator pinned", from)
 	} else if len(deps.Env.RetiredKeys) == 0 {
-		r.ok("%d trusted signing key(s) pinned: a matching warden note may skip the re-prove",
-			len(deps.Env.TrustedKeys))
+		r.ok("%d trusted signing key(s) pinned (%s): a matching warden note may skip the re-prove",
+			len(keys), from)
 	}
 	r.checkRetiredKeys(ctx, deps)
 }
@@ -1043,13 +1050,22 @@ func gateSigner(ctx context.Context, deps *boot.Deps) (string, error) {
 	if bin == "" {
 		bin = envconfig.DefaultWarden
 	}
+	return signerOf(ctx, deps, bin)
+}
+
+// signerOf is gateSigner for the warden bin.
+func signerOf(ctx context.Context, deps *boot.Deps, bin string) (string, error) {
 	res, err := deps.Runner.Run(ctx, execx.Cmd{Name: bin, Args: []string{"key", "show"}, Dir: deps.Dir})
 	if err != nil {
 		return "", err
 	}
 	for line := range strings.SplitSeq(res.Stdout, "\n") {
 		if fp, ok := strings.CutPrefix(strings.TrimSpace(line), "fingerprint:"); ok && strings.TrimSpace(fp) != "" {
-			return strings.TrimSpace(fp), nil
+			// Accepted, and so printed, only in a fingerprint form.
+			if fp = strings.TrimSpace(fp); !isWardenFingerprint(fp) && !isSSHKeyFingerprint(fp) {
+				return "", errors.New("warden key show named a key in no fingerprint form")
+			}
+			return fp, nil
 		}
 	}
 	return "", errors.New("warden key show named no fingerprint")

@@ -12,6 +12,12 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+// inheritedFP and anotherFP are SSH key fingerprints, in ssh-keygen's form.
+var (
+	inheritedFP = "SHA256:" + strings.Repeat("I", 43)
+	anotherFP   = "SHA256:" + strings.Repeat("Z", 43)
+)
+
 // signingWarden is a warden stub whose `key show` prints fingerprint, as
 // warden prints the key it would sign the checkout's gate with: its
 // effective configuration, extends: resolved (#252). "" prints nothing.
@@ -33,10 +39,10 @@ func signingWarden(t *testing.T, fingerprint string) string {
 func TestDoctorWarnsWhenTheSummarySignerDiffersFromTheGates(t *testing.T) {
 	repoWith(t, "")
 	// The checkout's own file names no signer; its base does (extends:).
-	t.Setenv("KILN_WARDEN", signingWarden(t, "SHA256:inheritedFromTheBase"))
+	t.Setenv("KILN_WARDEN", signingWarden(t, inheritedFP))
 	t.Setenv("KILN_WARDEN_SIGNER", "")
 	out, _, _ := capture(t, "doctor")
-	if !strings.Contains(out, "KILN_WARDEN_SIGNER=ssh") || !strings.Contains(out, "SHA256:inheritedFromTheBase") {
+	if !strings.Contains(out, "KILN_WARDEN_SIGNER=ssh") || !strings.Contains(out, inheritedFP) {
 		t.Errorf("no warning about the summary signer naming the gate's key:\n%s", out)
 	}
 
@@ -74,9 +80,9 @@ func TestDoctorWarnsWhenTheGateSignsWithAnotherSSHKey(t *testing.T) {
 	key := gateKey(t)
 	t.Setenv("KILN_WARDEN_SIGNER", "ssh")
 	t.Setenv("KILN_WARDEN_SSH_KEY", key)
-	t.Setenv("KILN_WARDEN", signingWarden(t, "SHA256:anotherKey"))
+	t.Setenv("KILN_WARDEN", signingWarden(t, anotherFP))
 	out, _, _ := capture(t, "doctor")
-	if !strings.Contains(out, "SHA256:anotherKey") || !strings.Contains(out, fingerprintOf(t, key)) {
+	if !strings.Contains(out, anotherFP) || !strings.Contains(out, fingerprintOf(t, key)) {
 		t.Errorf("no warning naming both keys:\n%s", out)
 	}
 }
