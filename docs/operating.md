@@ -1768,9 +1768,35 @@ doubling to hourly):
 - `warden verify --require-signed --key <KILN_TRUSTED_KEYS>` accepts the box's
   note for that exact commit: signed by a pinned key, full scope, not an
   external or affected-scope note;
-- the commit's `.warden.yaml` does not turn on warden's own `status:`, which
-  warden posts only from a run in which it published the note itself. A config
-  that `extends:` another without saying is treated as posting.
+- where the commit's `.warden.yaml` turns on warden's own `status:` (which a
+  gate run posts only when it published the note itself; a config that
+  `extends:` another without saying counts as posting), the box can ask
+  warden to post it for the existing note: a warden with `warden status
+  publish` (v0.50.0 and later), the box's pinned remote URL, and
+  `KILN_TRUSTED_KEYS` (#200). Otherwise the commit goes to the gate.
+
+Where warden posts its status, kiln asks for it once the note is confirmed on
+the remote: `warden status publish --commit <sha> --remote <name> --key
+<KILN_TRUSTED_KEYS>` (and `--retired-key` for `KILN_RETIRED_KEYS`). Warden takes
+the remote by name and asks git for its URL, so kiln first checks that the
+clone's URL for that name is the box's pinned one: an untrusted run can rewrite
+the clone's remotes (#236). Warden verifies the note on the remote again, reads
+whether and under which context to post from the repository's default branch
+(never the commit's own config), posts, and reads the note once more (warden
+ADR 0015). Warden's words are in the box's log, never in the check.
+
+Then kiln reads what the forge shows for that status, as it does after a gate
+(#343), under the same context warden used: the default branch tip's, asked of
+the pinned remote and read verified, never the commit's own, which a fork could
+set to another required check's name. The result is recorded on the run.
+
+A status that does not land fails the run, with the `Kiln / Prove` title
+`gate passed, warden's status not posted`, and the commit goes to the gate,
+whose run posts it. Where warden failed but the forge shows the status as
+success anyway, the check says so: warden cannot have confirmed it, and if the
+note changed while warden posted and its correction failed too, that success is
+stale (warden ADR 0015 §2.3). Kiln never posts warden's status itself. A
+passing gate run posts it again; if the gate fails, replace it by hand.
 
 The tool and git guards run before any of the checks that execute warden or
 git, as for a gate. A refusal is recorded on the failed run

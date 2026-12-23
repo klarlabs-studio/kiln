@@ -245,7 +245,8 @@ func isObjectID(s string) bool {
 
 // Fetch brings ref's objects from the pinned URL into the clone at repoDir,
 // writing no ref (#269): a commit the remote named (Tip) that the clone
-// does not hold yet.
+// does not hold yet. ref is one ref, or HEAD, the remote's default branch
+// (#200).
 //
 // No git that talks to the remote reads the clone's configuration, which an
 // untrusted run can write (review of #275): an insteadOf would redirect the
@@ -262,7 +263,7 @@ func (r Remote) Fetch(ctx context.Context, repoDir, name, ref string) error {
 	if err := r.usable(name); err != nil {
 		return err
 	}
-	if !strings.HasPrefix(ref, "refs/") || strings.ContainsAny(ref, "*:^~ \t") {
+	if ref != "HEAD" && (!strings.HasPrefix(ref, "refs/") || strings.ContainsAny(ref, "*:^~ \t")) {
 		return fmt.Errorf("remoteref: %q is not one ref", ref)
 	}
 	timeout := r.Timeout

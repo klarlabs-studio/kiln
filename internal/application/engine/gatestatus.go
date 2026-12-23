@@ -50,18 +50,25 @@ func (e *Engine) recordGateStatus(ctx context.Context, req Request, r *run.Run, 
 		return
 	}
 
+	r.GateStatus = e.readGateStatus(ctx, req.SHA, statusContext, log)
+}
+
+// readGateStatus is what the forge shows for warden's status under
+// statusContext for sha, read once more after a pause when it shows
+// nothing yet, and logged where it is not success.
+func (e *Engine) readGateStatus(ctx context.Context, sha, statusContext string, log ports.Logger) run.GateStatus {
 	ctx, cancel := context.WithTimeout(ctx, gateStatusTimeout)
 	defer cancel()
-	state, found, err := e.Statuses.CommitStatus(ctx, req.SHA, statusContext)
+	state, found, err := e.Statuses.CommitStatus(ctx, sha, statusContext)
 	if err == nil && !found {
 		// Nothing yet: read once more before it counts as missing. A wait
 		// the limit or a cancellation cuts short is unknown, never missing.
 		if err = e.waitForStatus(ctx, gateStatusRecheck); err == nil {
-			state, found, err = e.Statuses.CommitStatus(ctx, req.SHA, statusContext)
+			state, found, err = e.Statuses.CommitStatus(ctx, sha, statusContext)
 		}
 	}
-	r.GateStatus = gateStatusOf(state, found, err)
-	switch r.GateStatus {
+	status := gateStatusOf(state, found, err)
+	switch status {
 	case run.GateStatusSuccess:
 	case run.GateStatusUnknown:
 		reason := "the forge showed an unexpected state: " + state
@@ -72,8 +79,9 @@ func (e *Engine) recordGateStatus(ctx context.Context, req Request, r *run.Run, 
 			"context", statusContext, "why", reason)
 	default:
 		log.Warn("the gate passed, but its status on the forge is not success; the run's verdict is unchanged",
-			"context", statusContext, "status", string(r.GateStatus))
+			"context", statusContext, "status", string(status))
 	}
+	return status
 }
 
 // gateStatusOf is what one forge answer records.

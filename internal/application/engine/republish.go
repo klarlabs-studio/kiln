@@ -39,8 +39,10 @@ const RepublishTimeout = 2 * time.Minute
 //     object id of the note its gate wrote, which is still the box's note;
 //   - the note verifies for this exact commit as signed by a pinned key and
 //     covering the full scope (`warden verify --require-signed --key`);
-//   - the commit's warden configuration does not publish warden's own
-//     status, which only a warden run that pushed the note itself posts.
+//   - where the commit's warden configuration publishes warden's own
+//     status, which a gate run posts only when it pushed the note itself,
+//     the box can ask warden to post it for an existing note (`warden
+//     status publish`, #200); otherwise the commit goes to the gate.
 //
 // The ledger checks come first, then the tool and git guards, and only then
 // anything that runs warden or git. A refusal found by those is recorded on
@@ -51,6 +53,12 @@ const RepublishTimeout = 2 * time.Minute
 // same note before it posts success. A refused push or an unconfirmed remote
 // fails the run as a provenance failure, visibly. A crash after the push is
 // recovered by the next attempt: the push is then a no-op.
+//
+// Where warden posts its own status, warden is asked to post it once the
+// note is confirmed on the remote; warden verifies the note there again and
+// decides the context from the repository's default branch. A status that
+// does not land fails the run and sends the commit to the gate, whose run
+// posts it: a republish never loops on a status.
 func (e *Engine) Republish(ctx context.Context, req Request) (*run.Run, error) {
 	if err := forkClaim(req); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrNotRepublishable, err)
@@ -79,7 +87,8 @@ func (e *Engine) Republish(ctx context.Context, req Request) (*run.Run, error) {
 	if err := e.trustedMayStart(ctx, req.Dir); err != nil {
 		return e.failed(r, err, log)
 	}
-	if why := e.proofRefusal(ctx, req, policy, failed.Note); why != "" {
+	why, postStatus := e.proofRefusal(ctx, req, policy, failed.Note)
+	if why != "" {
 		// Recorded on the failed run, so the next tick goes to the gate
 		// instead of asking warden the same question again.
 		failed.RepublishRefused = why
@@ -95,7 +104,14 @@ func (e *Engine) Republish(ctx context.Context, req Request) (*run.Run, error) {
 
 	started := time.Now()
 	err = e.pushNote(ctx, req, failed.Note, RepublishTimeout)
+	askedStatus := err == nil && postStatus
+	if askedStatus {
+		err = e.publishStatus(ctx, req)
+	}
 	timing(r).Publication = time.Since(started).Round(time.Millisecond).String()
+	if askedStatus {
+		err = e.recordRepublishedStatus(ctx, req, r, err, log)
+	}
 
 	reason := "the gate passed in an earlier run; its signed note is now on " + remoteOf(req)
 	conclusion, title, summary := ports.ProveSummary(true, reason, err)
@@ -104,6 +120,10 @@ func (e *Engine) Republish(ctx context.Context, req Request) (*run.Run, error) {
 	}, log, ports.NameProve)
 	if err != nil {
 		log.Error("republish failed", "err", err)
+		if errors.Is(err, ports.ErrStatusUnpublished) {
+			// The note is out; its status is not. The gate posts both.
+			r.RepublishRefused = "warden could not post its status for the republished note"
+		}
 		return e.failed(r, err, log)
 	}
 
@@ -152,29 +172,88 @@ func (e *Engine) republishCandidate(req Request, policy isolation.Policy) (*run.
 }
 
 // proofRefusal says why the box's note may not stand in for the gate, or ""
-// when it may. These checks run warden and git, so only after the guards.
+// when it may, and whether warden's own status is to be posted for it.
+// These checks run warden and git, so only after the guards.
 //
 // The note verified is the exact object the failed run's gate wrote and the
 // republish pushes, not whatever the box's notes ref holds when warden reads
 // it (#213): an untrusted run can write that ref, so verifying the ref and
 // then comparing its id would be two reads that need not agree. As in
 // publishNote, the box must still hold that object afterwards.
-func (e *Engine) proofRefusal(ctx context.Context, req Request, policy isolation.Policy, note string) string {
+func (e *Engine) proofRefusal(ctx context.Context, req Request, policy isolation.Policy, note string) (string, bool) {
 	if e.NoteVerifier == nil {
-		return "no verifier for one exact note is configured"
+		return "no verifier for one exact note is configured", false
 	}
 	if v := e.NoteVerifier.VerifyNote(ctx, req.Dir, req.SHA, note, policy); !v.Skip() {
-		return "the note the failed run's gate wrote is not an exact, trusted, full-scope proof: " + v.Reason
+		return "the note the failed run's gate wrote is not an exact, trusted, full-scope proof: " + v.Reason, false
 	}
-	if posts, err := e.Republisher.WardenPostsStatus(ctx, req.Dir, req.SHA); err != nil || posts {
-		return "warden posts its own status for this commit, and only a gate run posts it"
+	posts, err := e.Republisher.WardenPostsStatus(ctx, req.Dir, req.SHA)
+	if err == nil && posts && !e.canPublishStatus(ctx) {
+		return "warden posts its own status for this commit, and this box cannot ask warden to post it " +
+			"for an existing note (warden status publish, warden v0.50.0)", false
+	}
+	if err != nil {
+		return "warden's status configuration for this commit could not be read", false
 	}
 	// The push sends the box's note for the commit, so the box must still
 	// hold the very object just verified.
 	if local, err := e.Republisher.LocalNote(ctx, req.Dir, req.SHA); err != nil || local != note {
-		return "the box's note for this commit is not the one the failed run's gate wrote"
+		return "the box's note for this commit is not the one the failed run's gate wrote", false
 	}
-	return ""
+	return "", posts
+}
+
+// canPublishStatus says whether this box can ask warden to post its status
+// for an existing note.
+func (e *Engine) canPublishStatus(ctx context.Context) bool {
+	return e.StatusPublisher != nil && e.StatusPublisher.CanPublishStatus(ctx)
+}
+
+// publishStatus asks warden to post its status for the republished note,
+// bounded like the push.
+func (e *Engine) publishStatus(ctx context.Context, req Request) error {
+	ctx, cancel := context.WithTimeout(ctx, RepublishTimeout)
+	defer cancel()
+	return e.StatusPublisher.PublishStatus(ctx, req.Dir, remoteOf(req), req.SHA)
+}
+
+// recordRepublishedStatus records on r what the forge shows for warden's
+// status after `warden status publish`, as a gate run records it (#343),
+// under the context warden posted it under: the default branch's (ADR 0015
+// §2.6), never the commit's own, which a fork can set to another check's
+// name. It returns published, the publish's own outcome; where that failed
+// and the forge shows success nonetheless, it adds ErrStatusUnconfirmed,
+// naming the context, so the failed check says the success may be stale.
+// Kiln never posts that status itself.
+func (e *Engine) recordRepublishedStatus(
+	ctx context.Context, req Request, r *run.Run, published error, log ports.Logger,
+) error {
+	if e.DefaultBranchStatus == nil || e.Statuses == nil {
+		r.GateStatus = run.GateStatusUnknown
+		log.Warn("kiln cannot read warden's status for the republished note; recorded as unknown")
+		return published
+	}
+	statusContext, on, err := e.DefaultBranchStatus.DefaultBranchStatusContext(ctx, req.Dir, remoteOf(req))
+	switch {
+	case err != nil:
+		r.GateStatus = run.GateStatusUnknown
+		log.Warn("could not read warden's status setting on the default branch; recorded as unknown",
+			"err", run.WithoutOutput(err))
+		return published
+	case !on:
+		// Warden posts only where the default branch turns it on; a config
+		// kiln cannot settle (one that only extends another) is not read
+		// under a guessed name.
+		r.GateStatus = run.GateStatusUnknown
+		log.Warn("the default branch does not turn warden's status on as kiln reads it; recorded as unknown",
+			"context", statusContext)
+		return published
+	}
+	r.GateStatus = e.readGateStatus(ctx, req.SHA, statusContext, log)
+	if published != nil && r.GateStatus == run.GateStatusSuccess {
+		return fmt.Errorf("%w; %w: %s", published, ports.ErrStatusUnconfirmed, statusContext)
+	}
+	return published
 }
 
 // provesOnly reports whether the event routes to prove and nothing else that

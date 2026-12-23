@@ -195,6 +195,16 @@ type Engine struct {
 	// the status on, records it as unknown.
 	StatusConfig ports.WardenStatusConfig
 	Statuses     ports.CommitStatuses
+	// DefaultBranchStatus names the context a republish's status was
+	// posted under, read where warden reads it: the default branch's tip,
+	// never the commit (#200, warden ADR 0015 §2.6). Nil records the
+	// status as unknown.
+	DefaultBranchStatus ports.DefaultBranchStatusConfig
+	// StatusPublisher posts warden's own status for a republished note,
+	// where the commit's warden posts one (#200, warden status publish).
+	// Nil, or one that cannot, keeps such a commit's republish refused:
+	// its next attempt is the gate.
+	StatusPublisher ports.StatusPublisher
 	// statusWait is the wait before the forge is read a second time; nil
 	// waits on a timer. Tests replace it, so they never sleep.
 	statusWait func(ctx context.Context, d time.Duration) error
