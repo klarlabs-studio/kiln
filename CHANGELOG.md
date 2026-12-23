@@ -6,10 +6,14 @@ All notable changes to kiln are documented here. The format follows
 
 ## [Unreleased]
 
-## [0.14.3] - unreleased
+## [0.14.3] - 2026-12-23
 
 ### Security
 
+- **Fixes GHSA-qq8m-m3jm-rrx7 (high): on Linux, a run without secrets could
+  widen its own Landlock confinement.** Affected are v0.14.0 to v0.14.2; see
+  the [advisory](https://github.com/klarlabs-studio/kiln/security/advisories/GHSA-qq8m-m3jm-rrx7)
+  for who is affected and what to check. This release changes nothing else.
 - **On Linux, a confined command's git directories are the ones its checkout
   found.** kiln learns a worktree's git directory and the clone's common
   directory when it checks the tree out, before anything runs in it, and
