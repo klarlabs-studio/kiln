@@ -874,9 +874,15 @@ What changes for the box:
   cannot be reached or a container on it can write what they read
   ([isolation](isolation.md), #262). To point a box that has moved at
   another engine later, `kiln box repin --docker-host <socket>|none` prints
-  the root steps that change only those two values in its system unit and
-  restart it under the box's lock (a drop-in and `daemon-reload` on Linux);
-  it runs none of them. Keep `/var/run/docker.sock`
+  the steps and runs none of them. First, as the box user, a listing of
+  what still runs on the old engine, which must be empty: once the unit
+  names another engine, nothing checks the old one. Then the root steps
+  that change only those two values in the box's system unit (a drop-in and
+  `daemon-reload` on Linux) and restart it once a tick in flight is done:
+  the tick's lock is taken as the box user, and root only calls
+  `launchctl`, never a path in the checkout. It refuses a unit whose
+  checkout is not this one. The socket check is by name: it guards against
+  a mistake, not against the box user, who controls its own engine. Keep `/var/run/docker.sock`
   root-controlled, never a link into a box user's home: a box pinned to
   that default socket takes it being down for no engine, so a box user who
   could replace or remove it could hide an engine that still runs a

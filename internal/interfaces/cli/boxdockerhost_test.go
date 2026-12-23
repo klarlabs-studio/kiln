@@ -120,6 +120,12 @@ func TestThePreflightWaitsForAnEngineNotStartedYet(t *testing.T) {
 	}
 }
 
+// unitPATH and oldSocket are what a moved box's unit holds before a repin.
+const (
+	unitPATH  = "/opt/homebrew/bin:/usr/bin:/bin"
+	oldSocket = "unix:///Users/_kiln-app/.lima/docker/sock/docker.sock"
+)
+
 // daemonBox writes a moved box's system unit for a checkout and returns
 // the checkout and the unit.
 func daemonBox(t *testing.T, ext string) (repo, unit, label string) {
@@ -143,9 +149,17 @@ func daemonBox(t *testing.T, ext string) (repo, unit, label string) {
 	t.Cleanup(func() { boxUserHome = prevHome })
 	unit = filepath.Join(system, label+ext)
 	if ext == ".plist" {
-		writeUnit(t, unit, daemonPlist(repo, "_kiln-app", "/usr/bin"))
+		writeUnit(t, unit, `<plist version="1.0"><dict><key>Label</key><string>x</string>`+
+			`<key>UserName</key><string>_kiln-app</string>`+
+			`<key>ProgramArguments</key><array><string>/usr/local/bin/kiln</string><string>watch</string></array>`+
+			`<key>WorkingDirectory</key><string>`+repo+`</string>`+
+			`<key>EnvironmentVariables</key><dict><key>PATH</key><string>`+unitPATH+`</string>`+
+			`<key>DOCKER_HOST</key><string>`+oldSocket+`</string>`+
+			`<key>`+containerguard.RecordVar+`</key><string>`+oldSocket+`</string></dict></dict></plist>`)
 	} else {
-		writeUnit(t, unit, "[Unit]\nDescription=kiln\n\n[Service]\nType=oneshot\nUser=_kiln-app\nWorkingDirectory="+repo+"\nExecStart=/usr/local/bin/kiln watch --once\n")
+		writeUnit(t, unit, "[Unit]\nDescription=kiln\n\n[Service]\nType=oneshot\nUser=_kiln-app\nWorkingDirectory="+repo+
+			"\n"+systemdEnvironment("PATH", unitPATH)+"\n"+systemdEnvironment("DOCKER_HOST", oldSocket)+
+			"\n"+systemdEnvironment(containerguard.RecordVar, oldSocket)+"\nExecStart=/usr/local/bin/kiln watch --once\n")
 	}
 	return repo, unit, label
 }
@@ -174,7 +188,7 @@ func TestRepinPrintsTheStepsForTheEngineOnly(t *testing.T) {
 		"sudo /usr/bin/plutil -replace EnvironmentVariables.DOCKER_HOST -string " + sq(boxSocket) + " " + sq(unit),
 		"sudo /usr/bin/plutil -replace EnvironmentVariables." + containerguard.RecordVar + " -string " + sq(boxSocket) + " " + sq(unit),
 		"sudo /usr/bin/plutil -lint " + sq(unit),
-		"sudo /usr/bin/lockf -k -t 1800 " + sq(filepath.Join(repo, ".kiln", "lock")) + " /bin/launchctl bootout system/" + label,
+		"sudo /bin/launchctl bootout system/" + label,
 		"sudo /bin/launchctl bootstrap system " + sq(unit),
 	} {
 		if !strings.Contains(out, want) {
@@ -223,7 +237,7 @@ func TestRepinToNoEngine(t *testing.T) {
 		t.Fatalf("code %d:\n%s", code, out)
 	}
 	for _, want := range []string{
-		"sudo /usr/bin/plutil -remove EnvironmentVariables.DOCKER_HOST " + sq(unit),
+		"sudo /usr/bin/plutil -replace EnvironmentVariables.DOCKER_HOST -string '' " + sq(unit),
 		"sudo /usr/bin/plutil -replace EnvironmentVariables." + containerguard.RecordVar + " -string " + sq(containerguard.NoEngine) + " " + sq(unit),
 	} {
 		if !strings.Contains(out, want) {
@@ -262,5 +276,162 @@ func TestRepinSaysItIsForABoxUser(t *testing.T) {
 	out, errOut, code := capture(t, "box", "repin", "--docker-host", boxSocket, "--dir", t.TempDir())
 	if code == ExitOK || !strings.Contains(out+errOut, "repin is for a box that runs as its own user") {
 		t.Errorf("code %d:\n%s%s", code, out, errOut)
+	}
+}
+
+// rootCommands are the commands of out that run as root: each sudo that
+// does not run as another user, up to the next pipe, ; or &&.
+func rootCommands(out string) []string {
+	var cmds []string
+	for line := range strings.SplitSeq(out, "\n") {
+		for _, part := range strings.SplitAfter(line, "sudo ")[1:] {
+			if strings.HasPrefix(part, "-u ") || strings.HasPrefix(part, "-H -u ") {
+				continue
+			}
+			end := len(part)
+			for _, sep := range []string{" | ", "; ", " && ", ")"} {
+				if i := strings.Index(part, sep); i >= 0 && i < end {
+					end = i
+				}
+			}
+			cmds = append(cmds, part[:end])
+		}
+	}
+	return cmds
+}
+
+// vee kiln-m2, 3: root never opens a path below the checkout or the box
+// user's home, where the box user could put a link; only the unit, and
+// values written into it, may name them. The lock a tick takes is taken
+// as the box user.
+func TestRepinsRootCommandsNameNoPathTheBoxUserControls(t *testing.T) {
+	for _, ext := range []string{".plist", ".service"} {
+		t.Run(ext, func(t *testing.T) {
+			operatorHome(t)
+			recordingStubs(t)
+			repo, unit, _ := daemonBox(t, ext)
+			socket := boxSocket
+			if ext == ".service" {
+				socket = "unix:///var/lib/_kiln-app/.colima/default/docker.sock"
+			}
+			home := strings.TrimSuffix(strings.TrimPrefix(socket, "unix://"), "/.colima/default/docker.sock")
+			out, _, code := capture(t, "box", "repin", "--docker-host", socket, "--dir", repo)
+			if code != ExitOK {
+				t.Fatalf("code %d:\n%s", code, out)
+			}
+			cmds := rootCommands(out)
+			if len(cmds) == 0 {
+				t.Fatalf("no root command:\n%s", out)
+			}
+			for _, c := range cmds {
+				c = strings.ReplaceAll(c, sq(socket), "")
+				c = strings.ReplaceAll(c, sq(oldSocket), "")
+				if strings.Contains(c, repo) || strings.Contains(c, home) {
+					t.Errorf("root runs %q, which names a path the box user controls:\n%s", c, out)
+				}
+				_ = unit
+			}
+			if ext == ".plist" {
+				lock := "sudo -u _kiln-app /usr/bin/lockf -k -t 1800 " + sq(filepath.Join(repo, ".kiln", "lock"))
+				if !strings.Contains(out, lock) {
+					t.Errorf("the tick's lock is not taken as the box user (%q):\n%s", lock, out)
+				}
+				// Root restarts the box only once the lock holder says it holds it.
+				if !strings.Contains(out, "{ read -r held && { sudo /bin/launchctl bootout") {
+					t.Errorf("the restart does not wait for the lock:\n%s", out)
+				}
+			}
+		})
+	}
+}
+
+// vee kiln-m2, 4: containers a box left on its old engine keep their
+// mounts, and after a repin nothing checks that engine. The first step
+// lists them, as the box user, and says the list must be empty.
+func TestRepinFirstListsWhatStillRunsOnTheOldEngine(t *testing.T) {
+	for name, to := range map[string]string{"another engine": boxSocket, "none": "none"} {
+		t.Run(name, func(t *testing.T) {
+			operatorHome(t)
+			recordingStubs(t)
+			repo, _, _ := daemonBox(t, ".plist")
+			out, _, code := capture(t, "box", "repin", "--docker-host", to, "--dir", repo)
+			if code != ExitOK {
+				t.Fatalf("code %d:\n%s", code, out)
+			}
+			ps := "sudo -H -u _kiln-app /usr/bin/env PATH=" + sq(unitPATH) + " DOCKER_HOST=" + sq(oldSocket) + " docker ps"
+			i, j := strings.Index(out, ps), strings.Index(out, "plutil")
+			if i < 0 || j < 0 || i > j {
+				t.Errorf("no listing of the old engine (%q) before the unit changes:\n%s", ps, out)
+			}
+			if !strings.Contains(out, "must list no container") {
+				t.Errorf("does not say the list must be empty:\n%s", out)
+			}
+		})
+	}
+}
+
+// After bootout a failing bootstrap leaves the box off: the steps say how
+// the owner sees that and what to run.
+func TestRepinSaysHowToSeeTheBoxIsOff(t *testing.T) {
+	operatorHome(t)
+	recordingStubs(t)
+	repo, unit, label := daemonBox(t, ".plist")
+	out, _, _ := capture(t, "box", "repin", "--docker-host", boxSocket, "--dir", repo)
+	for _, want := range []string{
+		"sudo /bin/launchctl print system/" + label,
+		"sudo /usr/bin/plutil -lint " + sq(unit),
+	} {
+		if i := strings.LastIndex(out, want); i < strings.Index(out, "bootstrap system") {
+			t.Errorf("after the bootstrap, no %q:\n%s", want, out)
+		}
+	}
+}
+
+// vee kiln-m2, 2: a unit is chosen by its label, which two checkouts of
+// the same name share: repin refuses a unit of another checkout and names
+// both.
+func TestRepinRefusesTheUnitOfAnotherCheckout(t *testing.T) {
+	operatorHome(t)
+	recordingStubs(t)
+	repo, _, _ := daemonBox(t, ".plist")
+	other := filepath.Join(t.TempDir(), filepath.Base(repo))
+	if err := os.MkdirAll(other, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	out, errOut, code := capture(t, "box", "repin", "--docker-host", boxSocket, "--dir", other)
+	if code == ExitOK || strings.Contains(out, "sudo ") {
+		t.Fatalf("code %d, printed:\n%s", code, out)
+	}
+	if !strings.Contains(out+errOut, repo) || !strings.Contains(out+errOut, other) {
+		t.Errorf("the refusal does not name both checkouts:\n%s%s", out, errOut)
+	}
+}
+
+// A unit with no DOCKER_HOST reaches the default socket: that is the old
+// engine to list. A unit that recorded no engine has nothing to list.
+func TestRepinListsTheDefaultSocketOrNothing(t *testing.T) {
+	for name, c := range map[string]struct{ env, want string }{
+		"no DOCKER_HOST": {env: "", want: "DOCKER_HOST=" + sq(containerguard.DefaultHost) + " docker ps"},
+		"no engine":      {env: `<key>` + containerguard.RecordVar + `</key><string>none</string>`, want: ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			operatorHome(t)
+			recordingStubs(t)
+			repo, unit, _ := daemonBox(t, ".plist")
+			writeUnit(t, unit, `<plist version="1.0"><dict><key>Label</key><string>x</string>`+
+				`<key>UserName</key><string>_kiln-app</string>`+
+				`<key>WorkingDirectory</key><string>`+repo+`</string>`+
+				`<key>EnvironmentVariables</key><dict><key>PATH</key><string>`+unitPATH+`</string>`+c.env+`</dict></dict></plist>`)
+			out, _, code := capture(t, "box", "repin", "--docker-host", boxSocket, "--dir", repo)
+			if code != ExitOK {
+				t.Fatalf("code %d:\n%s", code, out)
+			}
+			switch {
+			case c.want != "" && !strings.Contains(out, c.want):
+				t.Errorf("does not list %q:\n%s", c.want, out)
+			case c.want == "" && strings.Contains(out, "docker ps"):
+				t.Errorf("lists an engine the box never had:\n%s", out)
+			}
+		})
 	}
 }
