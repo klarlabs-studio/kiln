@@ -2,7 +2,9 @@ package worktree
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -27,19 +29,26 @@ import (
 //
 //   - objects: exactly the commit's, in a store whose ids index-pack computed
 //     from the bytes (verifiedObjects, #241), so a gc or prune in the clone
-//     cannot take the commit away; the rest of the history through
-//     objects/info/alternates, the clone's object store, which the
-//     confinement grants read only (SharedObjects);
-//   - refs: HEAD detached at sha; the clone's remote-tracking refs, tags and
-//     warden notes, copied as object ids, for the base a gate diffs against
-//     and the notes it reads;
+//     cannot take the commit away. The checkout reads that store alone; only
+//     then is the rest of the history joined to it, through
+//     objects/info/alternates on the clone's object store, which the
+//     confinement grants read only (SharedObjects). The history, the base
+//     and the notes a gate reads later come from there unverified, as in a
+//     worktree of the clone;
+//   - refs: HEAD detached at sha; the clone's branches, remote-tracking
+//     refs, tags and warden notes, copied as object ids, for the base a gate
+//     diffs against and the notes it reads; and its shallow boundary, when
+//     it has one;
 //   - config: git's defaults, the checkout's filter settings, the clone's
 //     user.name and user.email (warden's note is a commit), and the remote's
 //     URL without credentials (sanitizedRemote); nothing else of the
 //     clone's (no credential helper, header, insteadOf or hook path).
 //
-// What the run writes in it is never read by a trusted run: the whole
-// directory is removed with the tree. The clone's own .git is unchanged.
+// What the run writes in it is removed with the tree, and the clone's own
+// .git is unchanged. One thing leaves it: a passing gate's note for the
+// commit, as bytes a confined git reads (prove), which reaches the clone
+// only once it verifies as signed by a trusted key (engine.adoptGateNote).
+// No ref or object is ever fetched from it.
 //
 // The run can write this repository's .git, its config (core.fsmonitor,
 // core.hooksPath) and hooks included. So once the checkout is done, kiln
@@ -116,6 +125,35 @@ func privateRepository(ctx context.Context, r execx.Runner, repoDir, outer, targ
 	if err := verifiedObjects(ctx, r, common, gitDir, outer, sha, env); err != nil {
 		return "", fmt.Errorf("copy %s's objects into a verified store: %w", sha, err)
 	}
+	for _, kv := range filters.config() {
+		if _, err := git("config", "--file", filepath.Join(gitDir, "config"), kv[0], kv[1]); err != nil {
+			return "", err
+		}
+	}
+	if _, err := git("--git-dir="+gitDir, "update-ref", "--no-deref", "HEAD", sha); err != nil {
+		return "", err
+	}
+	// The checkout reads the verified store alone, before the clone's
+	// objects are joined to it: read-tree succeeding here proves every tree
+	// and blob of the commit is in the store index-pack verified (#241).
+	// Joined earlier, the alternates would let it find an id missing there
+	// in the clone's store, unverified.
+	if _, err := r.Run(ctx, execx.Cmd{
+		Name: "git",
+		Args: []string{"--git-dir=" + gitDir, "--work-tree=" + target, "read-tree", "--reset", "-u", sha},
+		Dir:  target, Env: env,
+	}); err != nil {
+		return "", err
+	}
+	if filters.LFS == "" && filters.Log != nil && NamesLFS(ctx, r, target, sha, env, "--git-dir="+gitDir) {
+		filters.Log.Warn("this commit stores files in Git LFS, and they were checked out as pointer files: "+
+			"the build sees the pointers, not the objects; set KILN_GIT_FILTERS=lfs if it needs them", "commit", sha)
+	}
+	// Only now the clone's objects and refs, for what the gate's git reads
+	// later: history, the base it diffs against, notes. Those come from the
+	// clone's store unverified, as they do in a worktree of the clone: the
+	// files the run builds are the commit's own, the history around them
+	// is the clone's.
 	info := filepath.Join(gitDir, "objects", "info")
 	if err := os.MkdirAll(info, 0o700); err != nil {
 		return "", err
@@ -123,16 +161,11 @@ func privateRepository(ctx context.Context, r execx.Runner, repoDir, outer, targ
 	if err := os.WriteFile(filepath.Join(info, "alternates"), []byte(shared+"\n"), 0o600); err != nil {
 		return "", err
 	}
-	for _, kv := range filters.config() {
-		if _, err := git("config", "--file", filepath.Join(gitDir, "config"), kv[0], kv[1]); err != nil {
-			return "", err
-		}
-	}
 	if err := copyRefs(ctx, r, common, gitDir, outer, env); err != nil {
 		return "", fmt.Errorf("copy the clone's refs: %w", err)
 	}
-	if _, err := git("--git-dir="+gitDir, "update-ref", "--no-deref", "HEAD", sha); err != nil {
-		return "", err
+	if err := copyShallow(common, gitDir); err != nil {
+		return "", fmt.Errorf("copy the clone's shallow boundary: %w", err)
 	}
 	// The identity git writes a commit with: warden's note is one. Who,
 	// never a credential; the clone's own setting, as a registered
@@ -158,23 +191,12 @@ func privateRepository(ctx context.Context, r execx.Runner, repoDir, outer, targ
 			}
 		}
 	}
-	if _, err := r.Run(ctx, execx.Cmd{
-		Name: "git",
-		Args: []string{"--git-dir=" + gitDir, "--work-tree=" + target, "read-tree", "--reset", "-u", sha},
-		Dir:  target, Env: env,
-	}); err != nil {
-		return "", err
-	}
-	if filters.LFS == "" && filters.Log != nil && NamesLFS(ctx, r, target, sha, env, "--git-dir="+gitDir) {
-		filters.Log.Warn("this commit stores files in Git LFS, and they were checked out as pointer files: "+
-			"the build sees the pointers, not the objects; set KILN_GIT_FILTERS=lfs if it needs them", "commit", sha)
-	}
 	return shared, nil
 }
 
-// copiedRefs are the clone's refs a gate reads: the base it diffs against,
-// tags for describe, and warden's notes.
-var copiedRefs = []string{"refs/remotes/", "refs/tags/", "refs/notes/warden"}
+// copiedRefs are the clone's refs a gate reads: the base it diffs against
+// (origin/main, or a local main), tags for describe, and warden's notes.
+var copiedRefs = []string{"refs/heads/", "refs/remotes/", "refs/tags/", "refs/notes/warden"}
 
 // copyRefs copies those refs from the clone at common into gitDir, as object
 // ids: what they point to is read through the alternates.
@@ -231,4 +253,19 @@ func sanitizedRemote(raw string) string {
 	}
 	u.User = nil
 	return u.String()
+}
+
+// copyShallow gives the private repository the clone's shallow boundary,
+// when the clone is shallow: the alternates lend its objects, not the list
+// of commits whose parents it lacks, and without it a history walk ends in
+// a missing object instead of at the boundary.
+func copyShallow(common, gitDir string) error {
+	boundary, err := os.ReadFile(filepath.Join(common, "shallow")) //nolint:gosec // the clone's own .git
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return err
+	}
+	return os.WriteFile(filepath.Join(gitDir, "shallow"), boundary, 0o600)
 }

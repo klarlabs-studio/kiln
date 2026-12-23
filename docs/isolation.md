@@ -121,14 +121,21 @@ not to the run. The run's repository holds:
 - the commit's objects, in a store whose ids git recomputed from the bytes,
   so a prune in the clone can't take them away;
 - the rest of the history, through `objects/info/alternates` on the clone's
-  object store, which the confinement grants read only;
-- HEAD detached at the commit, and the clone's remote-tracking refs, tags and
-  warden notes, copied as object ids;
+  object store, which the confinement grants read only. It is joined only
+  after the checkout, which reads the verified store alone; history and
+  base come from the clone's store, as in a worktree of the clone;
+- HEAD detached at the commit, and the clone's branches, remote-tracking
+  refs, tags and warden notes, copied as object ids, and its shallow
+  boundary if it has one;
 - the clone's `user.name` and `user.email` and its remote's URL without
   credentials, and no other configuration of the clone's.
 
-Everything the run writes there is removed with it, and no trusted run reads
-it; the clone's `.git` is unchanged. macOS keeps the registered worktree for
+Everything the run writes there is removed with it; the clone's `.git` is
+unchanged. One thing leaves it: a passing gate's note for the commit, when
+the run's note is expected (a branch, a tag, a pull request from the same
+repository). A confined git reads it as bytes, at most 1 MiB, and kiln
+takes it into the clone only once that exact object verifies as signed by a
+trusted key. No ref or object is fetched from the run's repository. macOS keeps the registered worktree for
 now (ADR 0020 decides its path).
 
 It does not limit the network, `connect(2)` to an existing socket (the docker

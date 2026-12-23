@@ -30,7 +30,9 @@ All notable changes to kiln are documented here. The format follows
   closed (nothing passed that shouldn't, and the confinement held). Their
   gate now works in a repository of its own: the commit's verified objects,
   the clone's object store read only through alternates, the refs and notes
-  a gate reads copied in, and no credentials. The clone's `.git` is unchanged
+  a gate reads copied in, and no credentials. The checkout reads the verified
+  objects alone. A passing gate's note leaves that repository as bytes and
+  reaches the clone only once it verifies. The clone's `.git` is unchanged
   by the run. A gate whose git is refused a worktree under `.git` is now the
   box's failure, not the commit's. macOS is unchanged.
 

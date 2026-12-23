@@ -181,6 +181,10 @@ type Engine struct {
 	// (#193), and one an earlier run left, for Republish (#188). Nil leaves
 	// a publication failure to fail the run, and every retry runs the gate.
 	Republisher ports.NoteRepublisher
+	// Adopter puts the note a gate wrote in a repository of its own into
+	// the box's clone, once it verified (#345). Nil fails such a run's
+	// publication: the note goes with that repository.
+	Adopter ports.NoteAdopter
 	// NoteVerifier verifies one exact note object. Without it kiln neither
 	// pushes a gate's note itself nor accepts another note on the remote.
 	NoteVerifier ports.NoteVerifier
@@ -671,6 +675,7 @@ func (e *Engine) doProve(
 		cpu := e.startGateCPU()
 		gateStarted := time.Now()
 		var phases ports.ProvePhases
+		var handed ports.GateNote
 		err = e.withPhaseTimeout(ctx, "prove", func(ctx context.Context) error {
 			return e.Prover.Prove(ctx, ports.ProveRequest{
 				RepoDir:     req.Dir,
@@ -683,8 +688,14 @@ func (e *Engine) doProve(
 				ServiceEnv:  req.ServiceEnv,
 				TreeRunner:  treeRunner,
 				Phases:      &phases,
+				Note:        &handed,
 			})
 		})
+		if expects && (err == nil || errors.Is(err, ports.ErrGatePassedUnpublished)) {
+			if aerr := e.adoptGateNote(ctx, req, policy, handed, log); aerr != nil {
+				err = aerr
+			}
+		}
 		gateTook := time.Since(gateStarted)
 		timing(r).Gate = gateTook.Round(time.Second).String()
 		recordPhases(timing(r), phases)
@@ -853,6 +864,46 @@ func (e *Engine) acceptRemoteNote(ctx context.Context, req Request, policy isola
 	log.Info("the remote already holds a trusted note for this commit; it stands for this gate",
 		"remote", remote, "note", theirs)
 	return theirs, nil
+}
+
+// adoptGateNote brings the note a gate wrote in a repository of its own
+// into the box's clone, where the rest of the run reads it (#345). That
+// repository is gone with the run; the note leaves it as bytes, and only a
+// note that verifies, as the object those bytes are, signed by a trusted
+// key for this commit, becomes the box's note. Nothing is fetched from it.
+// A gate that ran in a worktree of the clone hands nothing over: its note
+// is already there.
+func (e *Engine) adoptGateNote(
+	ctx context.Context, req Request, policy isolation.Policy, handed ports.GateNote, log ports.Logger,
+) error {
+	if !handed.Held && handed.Err == nil {
+		return nil
+	}
+	refuse := func(why string) error {
+		return fmt.Errorf("%w: the note the gate wrote for %s in its own repository %s",
+			ports.ErrProvenanceUnpublished, run.ShortSHA(req.SHA), why)
+	}
+	switch {
+	case handed.Err != nil:
+		return refuse("could not be read: " + handed.Err.Error())
+	case e.Adopter == nil || e.NoteVerifier == nil:
+		return refuse("cannot be checked: no note adopter or verifier is configured")
+	}
+	id, err := e.Adopter.StoreNote(ctx, req.Dir, handed.Blob)
+	if err != nil {
+		return refuse("could not be stored: " + run.WithoutOutput(err))
+	}
+	if now, err := e.Republisher.LocalNote(ctx, req.Dir, req.SHA); err == nil && now == id {
+		return nil // the clone's own note, copied in and left as it was
+	}
+	if v := e.NoteVerifier.VerifyNote(ctx, req.Dir, req.SHA, id, policy); !v.Skip() {
+		return refuse("does not verify: " + v.Reason)
+	}
+	if err := e.Adopter.AdoptNote(ctx, req.Dir, req.SHA, id); err != nil {
+		return refuse("could not be adopted: " + run.WithoutOutput(err))
+	}
+	log.Info("the gate's note, written in its own repository, verified; it is the box's note now", "note", id)
+	return nil
 }
 
 // thisRunsNote is the object id of the note this run's gate wrote, or

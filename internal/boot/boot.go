@@ -276,6 +276,7 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		// kiln token, fails (#193), and republishes one whose push failed
 		// without running its gate again (#188).
 		Republisher: notes,
+		Adopter:     notes,
 		// After a passing gate in a repository that turns warden's status
 		// on, what the forge shows for it is recorded on the run and
 		// counted: it never changes the verdict (#343, warden ADR 0015).

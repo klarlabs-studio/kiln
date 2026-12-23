@@ -151,6 +151,11 @@ func TestAPrivateTreeHasWhatAGateReads(t *testing.T) {
 	if got := gitIn(t, tree.Path, "rev-parse", "refs/remotes/origin/main"); got != base {
 		t.Errorf("origin/main = %s, want the box's %s", got, base)
 	}
+	// A gate that names the base by the clone's local branch, as it could
+	// in a worktree of the clone.
+	if local := gitIn(t, clone.Dir, "rev-parse", "refs/heads/main"); gitIn(t, tree.Path, "rev-parse", "main") != local {
+		t.Errorf("main is not the clone's local main %s", local)
+	}
 	if got := gitIn(t, tree.Path, "merge-base", "HEAD", "origin/main"); got != base {
 		t.Errorf("merge base = %s, want %s", got, base)
 	}
@@ -334,5 +339,33 @@ func TestReapCollectsAKilledRunsPrivateTree(t *testing.T) {
 	}
 	if raw, err := os.ReadFile(filepath.Join(outside, "keep.txt")); err != nil || string(raw) != "keep\n" {
 		t.Errorf("a link's target was touched: %q, %v", raw, err)
+	}
+}
+
+// A shallow clone's private tree stops a history walk at the clone's
+// boundary, as a worktree of the clone does, rather than at a parent the
+// clone never had.
+func TestAPrivateTreeOfAShallowCloneWalksHistoryToItsBoundary(t *testing.T) {
+	upstream := gittest.New(t)
+	upstream.Commit("first", "app.txt", "one\n")
+	upstream.Commit("second", "app.txt", "two\n")
+	head := upstream.Commit("third", "app.txt", "three\n")
+	dir := filepath.Join(t.TempDir(), "shallow")
+	if out, err := exec.Command("git", "clone", "-q", "--depth", "2", "file://"+upstream.Dir, dir).CombinedOutput(); err != nil {
+		t.Fatalf("shallow clone: %v\n%s", err, out)
+	}
+
+	tree, err := AddPrivate(t.Context(), execx.NewSystem(), dir, head, Filters{})
+	if err != nil {
+		t.Fatalf("AddPrivate: %v", err)
+	}
+	defer func() { _ = tree.Close(context.Background()) }()
+
+	if got := gitIn(t, tree.Path, "rev-parse", "--is-shallow-repository"); got != "true" {
+		t.Errorf("the private tree of a shallow clone says shallow = %s", got)
+	}
+	want := gitIn(t, dir, "rev-list", "HEAD")
+	if got := gitIn(t, tree.Path, "rev-list", "HEAD"); got != want {
+		t.Errorf("history in the private tree:\n%s\nwant the clone's:\n%s", got, want)
 	}
 }

@@ -1,6 +1,7 @@
 package provenance
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -15,7 +16,7 @@ import (
 // republishRef is where a republish builds the notes commit it pushes: the
 // remote's notes plus this box's note for one commit. Removed after every
 // push, for the same reason as scratchRef. The box's own refs/notes/warden,
-// warden's, is never written.
+// warden's, is written only by AdoptNote, with a note the engine verified.
 const republishRef = "refs/notes/kiln-republish"
 
 // ErrNoteConflict reports a remote that holds a different note for the
@@ -222,4 +223,28 @@ func (n *Notes) WardenStatusContext(ctx context.Context, repoDir, sha string) (s
 		statusContext = defaultStatusContext
 	}
 	return statusContext, cfg.Status.Enabled != nil && *cfg.Status.Enabled, nil
+}
+
+// StoreNote writes blob into the box's objects and returns its id, which is
+// the id of these bytes: git computes it, whatever the bytes claim (#345).
+func (n *Notes) StoreNote(ctx context.Context, repoDir string, blob []byte) (string, error) {
+	res, err := n.Runner.Run(ctx, execx.Cmd{
+		Name: "git", Args: []string{"hash-object", "-w", "--stdin"}, Dir: repoDir, Stdin: bytes.NewReader(blob),
+	})
+	if err != nil {
+		return "", fmt.Errorf("provenance: store a gate's note: %w", err)
+	}
+	return res.Output(), nil
+}
+
+// AdoptNote makes note, an object StoreNote wrote, the box's note for sha:
+// what warden itself leaves when its gate runs in a worktree of the clone.
+// Called only with a note the engine verified. The notes commit is kiln's;
+// warden signed the note's content, copied byte for byte (-C).
+func (n *Notes) AdoptNote(ctx context.Context, repoDir, sha, note string) error {
+	if _, err := n.git(ctx, repoDir, "-c", "user.name=kiln", "-c", "user.email=kiln@localhost",
+		"notes", "--ref="+NotesRef, "add", "-f", "-C", note, sha); err != nil {
+		return fmt.Errorf("provenance: adopt the gate's note for %s: %w", shortSHA(sha), err)
+	}
+	return nil
 }

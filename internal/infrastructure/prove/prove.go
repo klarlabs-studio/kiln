@@ -14,12 +14,14 @@
 package prove
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -113,6 +115,9 @@ func (w *Warden) Prove(ctx context.Context, req ports.ProveRequest) error {
 		mark = time.Now()
 		err := w.runGate(ctx, req, dir, shared, phases)
 		phases.Warden = time.Since(mark)
+		if shared != "" && req.Note != nil && (err == nil || errors.Is(err, ports.ErrGatePassedUnpublished)) {
+			*req.Note = w.gateNote(ctx, req, dir, shared)
+		}
 		return err
 	}
 	var err error
@@ -480,4 +485,61 @@ func killedSummary(err error) string {
 		return ee.Summary()
 	}
 	return "killed by a signal"
+}
+
+// gateNote reads the note a passing gate left for the commit in its own
+// repository, before that repository is removed (#345). The read runs
+// inside the run's confinement, as the gate did: the run could write that
+// repository's config and hooks, so kiln's own git never reads it. Only the
+// bytes leave it, at most ports.MaxGateNote of them; what they are worth is
+// the engine's to verify.
+func (w *Warden) gateNote(ctx context.Context, req ports.ProveRequest, dir, shared string) ports.GateNote {
+	git := func(limit int, args ...string) ([]byte, error) {
+		out := &capped{max: limit}
+		_, err := w.Runner.Run(ctx, execx.Cmd{
+			Name: "git", Args: args, Dir: dir, Env: w.env(req),
+			Confine: w.confinement(req, dir, shared),
+			Stdout:  out, SensitiveStdout: true,
+		})
+		if out.over {
+			return nil, errNoteTooLarge
+		}
+		return out.buf.Bytes(), err
+	}
+	listed, err := git(256, "notes", "--ref=warden", "list", req.SHA)
+	if code, isExit := execx.ExitCode(err); isExit && code == 1 {
+		return ports.GateNote{} // no note for the commit
+	}
+	id := strings.TrimSpace(string(listed))
+	if err != nil || !objectID.MatchString(id) {
+		return ports.GateNote{Err: errors.New("kiln could not read the note the gate wrote in its own repository")}
+	}
+	blob, err := git(ports.MaxGateNote, "cat-file", "blob", id)
+	switch {
+	case errors.Is(err, errNoteTooLarge):
+		return ports.GateNote{Err: fmt.Errorf("the note the gate wrote is larger than %d bytes", ports.MaxGateNote)}
+	case err != nil:
+		return ports.GateNote{Err: errors.New("kiln could not read the note the gate wrote in its own repository")}
+	}
+	return ports.GateNote{Held: true, Blob: blob}
+}
+
+// objectID is a full object id, SHA-1 or SHA-256.
+var objectID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
+
+var errNoteTooLarge = errors.New("the note is too large")
+
+// capped keeps at most max bytes, and refuses the rest.
+type capped struct {
+	buf  bytes.Buffer
+	max  int
+	over bool
+}
+
+func (c *capped) Write(p []byte) (int, error) {
+	if c.buf.Len()+len(p) > c.max {
+		c.over = true
+		return 0, errNoteTooLarge
+	}
+	return c.buf.Write(p)
 }

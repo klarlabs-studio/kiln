@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -47,12 +48,12 @@ func gitDirSnapshot(t *testing.T, dir string) map[string]string {
 	return out
 }
 
-// forcePrivate makes privateTree answer want for a confined policy, on any
-// platform, for the test.
-func forcePrivate(t *testing.T, want bool) {
+// forcePrivate makes privateTree give every confined policy a private
+// repository, on any platform, for the test.
+func forcePrivate(t *testing.T) {
 	t.Helper()
 	was := privateTree
-	privateTree = func(p isolation.Policy) bool { return want && p.Confined() }
+	privateTree = func(p isolation.Policy) bool { return p.Confined() }
 	t.Cleanup(func() { privateTree = was })
 }
 
@@ -61,7 +62,7 @@ func forcePrivate(t *testing.T, want bool) {
 // .git is unchanged afterwards, and the confinement grants the clone's
 // object store, which the private repository reads, read only.
 func TestAConfinedRunsGateGetsARepositoryOfItsOwn(t *testing.T) {
-	forcePrivate(t, true)
+	forcePrivate(t)
 	origin := gittest.New(t)
 	origin.Commit("base", "a.txt", "base\n")
 	clone := origin.Clone(t)
@@ -119,7 +120,7 @@ func TestAConfinedRunsGateGetsARepositoryOfItsOwn(t *testing.T) {
 // A trusted run keeps the worktree registered in the clone: it is not
 // confined, and its gate publishes the note warden writes there.
 func TestATrustedRunKeepsTheRegisteredWorktree(t *testing.T) {
-	forcePrivate(t, true)
+	forcePrivate(t)
 	repo := gittest.New(t)
 	sha := repo.Commit("first", "a.txt", "x\n")
 
@@ -163,7 +164,7 @@ func isLinux() bool { return runtime.GOOS == "linux" }
 // the box's rights. So once the checkout is done, everything Prove runs
 // with a directory inside the tree is confined: setup, the gate, nox.
 func TestNothingRunsUnconfinedInAPrivateTreeAfterItsCheckout(t *testing.T) {
-	forcePrivate(t, true)
+	forcePrivate(t)
 	repo := gittest.New(t)
 	sha := repo.Commit("first", "a.txt", "x\n")
 	fake := execx.NewFake()
@@ -199,4 +200,75 @@ func TestNothingRunsUnconfinedInAPrivateTreeAfterItsCheckout(t *testing.T) {
 			t.Errorf("%s never ran: the test proves nothing about it", name)
 		}
 	}
+}
+
+// A same-repository pull request: confined, and its note is expected.
+var sameRepository = isolation.For(isolation.EventPullRequest, false)
+
+// The note a gate wrote in its own repository leaves it as bytes, read by a
+// confined git, and nothing else does (#350 review). A failing gate hands
+// nothing over, and neither does a note larger than ports.MaxGateNote.
+func TestAGatesNoteLeavesItsOwnRepositoryAsBytesReadInsideTheConfinement(t *testing.T) {
+	for name, c := range map[string]struct {
+		note     string // what the gate writes; "" for nothing
+		gateExit int
+		held     bool
+		refused  string
+	}{
+		"a passing gate's note": {note: "signed: this run's note", held: true},
+		"no note":               {},
+		"a failing gate's note": {note: "signed: this run's note", gateExit: 1},
+		"a note too large":      {note: strings.Repeat("x", ports.MaxGateNote+1), refused: "larger than"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			forcePrivate(t)
+			repo := gittest.New(t)
+			sha := repo.Commit("first", "a.txt", "x\n")
+			fake := execx.NewFake()
+			system := func(cmd execx.Cmd) (execx.Result, error) { return execx.NewSystem().Run(t.Context(), cmd) }
+			fake.On("git", execx.Response{Fn: system})
+			fake.On("warden", execx.Response{Fn: func(cmd execx.Cmd) (execx.Result, error) {
+				if len(cmd.Args) < 2 || cmd.Args[1] != "pre-push" {
+					return execx.Result{}, nil // the probe for --timings-json
+				}
+				if c.note != "" {
+					note := exec.Command("git", "-c", "user.name=warden", "-c", "user.email=kiln@test.local",
+						"notes", "--ref=warden", "add", "-f", "-F", "-", "HEAD")
+					note.Dir, note.Stdin = cmd.Dir, strings.NewReader(c.note)
+					if out, err := note.CombinedOutput(); err != nil {
+						t.Fatalf("the gate's note: %v\n%s", err, out)
+					}
+				}
+				return execx.Result{ExitCode: c.gateExit}, gateExit(c.gateExit)
+			}})
+			var handed ports.GateNote
+
+			_ = NewWarden(fake, "warden", "nox").Prove(t.Context(), ports.ProveRequest{
+				RepoDir: repo.Dir, SHA: sha, Policy: sameRepository, Note: &handed,
+			})
+
+			if handed.Held != c.held {
+				t.Errorf("held = %v, want %v", handed.Held, c.held)
+			}
+			if c.held && string(handed.Blob) != c.note+"\n" {
+				t.Errorf("handed over %q, want the gate's note", handed.Blob)
+			}
+			if c.refused == "" && handed.Err != nil || c.refused != "" && (handed.Err == nil || !strings.Contains(handed.Err.Error(), c.refused)) {
+				t.Errorf("err = %v, want one saying %q", handed.Err, c.refused)
+			}
+			for _, cmd := range fake.Calls() {
+				if cmd.Name == "git" && slices.Contains(cmd.Args, "cat-file") && cmd.Confine == nil {
+					t.Errorf("%s read the gate's repository unconfined", cmd.String())
+				}
+			}
+		})
+	}
+}
+
+// gateExit is the error a fake gate exiting code returns, as a real one would.
+func gateExit(code int) error {
+	if code == 0 {
+		return nil
+	}
+	return exec.Command("sh", "-c", "exit "+strconv.Itoa(code)).Run()
 }

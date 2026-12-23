@@ -2,6 +2,7 @@ package worktree
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha1" //nolint:gosec // git's own object and file checksums
 	"encoding/binary"
 	"encoding/hex"
@@ -34,7 +35,23 @@ type substitution struct {
 	missing bool
 }
 
+// checkouts are the two ways kiln checks a commit out: a worktree of the
+// clone, and a repository of the run's own (#345). Every substitution runs
+// against both, so the two cannot drift apart.
+var checkouts = map[string]func(ctx context.Context, r execx.Runner, dir, sha string) (*Tree, error){
+	"Add": Add,
+	"AddPrivate": func(ctx context.Context, r execx.Runner, dir, sha string) (*Tree, error) {
+		return AddPrivate(ctx, r, dir, sha, Filters{})
+	},
+}
+
 func TestASubstitutedObjectNeverReachesATrustedCheckout(t *testing.T) {
+	for checkout, add := range checkouts {
+		t.Run(checkout, func(t *testing.T) { substitutionsAgainst(t, add) })
+	}
+}
+
+func substitutionsAgainst(t *testing.T, add func(context.Context, execx.Runner, string, string) (*Tree, error)) {
 	for name, sub := range map[string]substitution{
 		"a loose blob": {
 			plant: func(t *testing.T, dir, sha, evilBlob, _ string) {
@@ -78,7 +95,7 @@ func TestASubstitutedObjectNeverReachesATrustedCheckout(t *testing.T) {
 				t.Fatalf("the plant did not take: a plain git %v reads %q", args, got)
 			}
 
-			tree, err := Add(t.Context(), execx.NewSystem(), repo.Dir, sha)
+			tree, err := add(t.Context(), execx.NewSystem(), repo.Dir, sha)
 			switch {
 			case err != nil && sub.missing:
 				// The step that refused: read-tree, on the commit's own
