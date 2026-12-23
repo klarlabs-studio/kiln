@@ -37,6 +37,9 @@ type fixture struct {
 	store    ports.Ledger
 }
 
+// testRemoteTimeout bounds one ask of the test's local remote.
+const testRemoteTimeout = 5 * time.Minute
+
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 
@@ -74,6 +77,10 @@ func newFixtureOf(t *testing.T, upstream *gittest.Repo) *fixture {
 		// The remote pinned as boot pins it (#220).
 		Git: &gitcli.Git{Runner: execx.NewSystem(), Remote: remoteref.Remote{
 			Name: "origin", URL: upstream.Dir, Runner: execx.NewSystem(),
+			// A test machine under load answers a local ls-remote far
+			// slower than production's deadline assumes (59 s seen in a
+			// gate): the tests give it their own, production keeps its.
+			Timeout: testRemoteTimeout,
 		}},
 		Log:      obs.Discard(),
 		Dir:      local.Dir,
