@@ -64,6 +64,9 @@ type boxUserPlan struct {
 	dest    string // the box user's copy
 	daemon  *agent // the unit, rendered for the box user
 	path    string // PATH without entries the box user cannot reach
+	// pinsWardenKey: the installed box trusted warden keys, so the script
+	// pins the box user's own ahead of them.
+	pinsWardenKey bool
 	// installs are credential files copied into the box home: [from, to].
 	installs [][2]string
 	// remoteURLs move the copy's remote to HTTPS: [remote, url], and
@@ -257,7 +260,10 @@ func newBoxUserPlan(a *agent, o boxUserOptions) (*boxUserPlan, error) {
 		return nil, fmt.Errorf("the installed box refers to your own credentials, which its user must never get: %s; "+
 			"give the box a dedicated file outside these directories and reinstall it", strings.Join(p.refused, "; "))
 	}
-	daemon.env["KILN_TRUSTED_KEYS"] = withBoxWardenKey(daemon.env["KILN_TRUSTED_KEYS"])
+	if keys := daemon.env["KILN_TRUSTED_KEYS"]; keys != "" {
+		daemon.env["KILN_TRUSTED_KEYS"] = withBoxWardenKey(keys)
+		p.pinsWardenKey = true
+	}
 	daemon.env["KILN_BOX_LOG"] = boxLogPath(p.dest)
 	pinBoxUserDocker(daemon.env, o.WithoutDocker)
 	if daemon.env["KILN_SLOT_DIR"] == "" {
@@ -477,14 +483,14 @@ NoNewPrivileges=yes
 // until the script reads it (ADR 0017).
 const boxWardenKeyMark = "@KILN_BOX_WARDEN_KEY@"
 
-// withBoxWardenKey is the unit's KILN_TRUSTED_KEYS: the box user's own
-// warden key, which the script reads once warden has made it, ahead of the
-// keys the installed box already trusts. Which of those stay is the
-// owner's: remove one from the installed unit before generating to drop it.
+// withBoxWardenKey is the unit's KILN_TRUSTED_KEYS for a box that already
+// trusted keys: the box user's own warden key, which the script reads once
+// warden has made it, ahead of those keys. Which of them stay is the
+// owner's: remove one from the installed unit before generating to drop
+// it. A box that trusted none gets none: it never skipped a gate on a
+// note, and on macOS an approved fork run can read the box user's key
+// store (threat model B2-I2), so pinning that key would start it.
 func withBoxWardenKey(carried string) string {
-	if carried == "" {
-		return boxWardenKeyMark
-	}
 	return boxWardenKeyMark + "," + carried
 }
 
@@ -603,7 +609,13 @@ func (p *boxUserPlan) script() string {
 	p.boundarySteps(w, t)
 	p.credentialSteps(w, t)
 	p.checkoutSteps(w, t)
-	p.wardenKeySteps(w, t)
+	if p.pinsWardenKey {
+		p.wardenKeySteps(w, t)
+	} else {
+		w("# 6b. The installed box trusted no warden key (KILN_TRUSTED_KEYS), so it never\n")
+		w("#     skipped a gate on a note; it pins none now either.\n")
+		w("echo \"kiln migrate: the box trusted no warden key, so $BOX_USER's own is not pinned: it re-proves every commit, as before\"\n\n")
+	}
 	p.unitSteps(w, t)
 	p.preflightSteps(w, t)
 	p.cutOverSteps(w)
@@ -648,7 +660,8 @@ func (p *boxUserPlan) rollback(w func(string, ...any), t tools) {
 	w("      %s \"$HOME_MODE\" \"$OPERATOR_HOME\" || echo \"kiln migrate: put $OPERATOR_HOME back to mode $HOME_MODE by hand\" >&2\n", t.chmod)
 	w("    fi\n")
 	w("  fi\n")
-	w("  if [ -n \"$KILN_TMP\" ]; then %s -f \"$KILN_TMP\"/*; %s \"$KILN_TMP\" || true; fi\n", t.rm, t.rmdir)
+	w("  if [ -n \"$KILN_TMP\" ]; then %s -f \"$KILN_TMP/warden.d/warden\"; %s \"$KILN_TMP/warden.d\" 2>/dev/null || true; "+
+		"%s -f \"$KILN_TMP\"/*; %s \"$KILN_TMP\" || true; fi\n", t.rm, t.rmdir, t.rm, t.rmdir)
 	w("  exit \"$rc\"\n")
 	w("}\n")
 }
@@ -985,28 +998,50 @@ func (p *boxUserPlan) checkoutSteps(w func(string, ...any), t tools) {
 	w("fi\n\n")
 }
 
+// wardenName is the warden the box is configured with: KILN_WARDEN from
+// its unit, or warden on its PATH.
+func (p *boxUserPlan) wardenName() string {
+	if v := p.daemon.env["KILN_WARDEN"]; v != "" {
+		return v
+	}
+	return "warden"
+}
+
 // wardenKeySteps reads the box user's own warden key, for the unit to pin
-// it (ADR 0017). Warden makes the key on first use, in the box user's home,
-// mode 0600. The script resolves warden once, as the box user on the box's
-// PATH, to an absolute path, and runs that file: `warden key show` as the
-// box user, in its checkout (warden needs a repository), with only HOME and
-// the box's PATH. Warden's exit status is checked before anything it said
-// is read, and only the fingerprint line counts, exactly 16 lowercase hex
-// digits. The private key is never read, and nothing else warden prints
-// reaches the unit. The script prints the warden's path and SHA-256 next to
-// the fingerprint before the cutover: the box's PATH holds directories
-// another account may write, and what is pinned now outlasts their later
-// hardening, so the owner sees which file named the key.
+// it (ADR 0017), on a box whose unit already trusted keys. Warden makes the
+// key on first use, in the box user's home, mode 0600.
+//
+// The script resolves the box's warden (KILN_WARDEN, or warden) once, as
+// the box user on the box's PATH. The box user reads that file once into a
+// directory in the script's own temp directory, which the box user can read
+// and not write, and which is opened to it for this step only; root hashes
+// that copy and the box user runs it: `warden key show`, in the
+// box's checkout (warden needs a repository), with only HOME and the box's
+// PATH. So the file hashed is the file run; that the original could have
+// been replaced before shows as its checksum, which the script prints with
+// its path and the fingerprint before the cutover. Warden's exit status is
+// checked before anything it said is read, and only the fingerprint line
+// counts, exactly 16 lowercase hex digits. The private key is never read,
+// and nothing else warden prints reaches the unit.
 func (p *boxUserPlan) wardenKeySteps(w func(string, ...any), t tools) {
 	w("# 6b. The box user's own warden key: warden makes it on first use, in the box\n")
 	w("#     user's home. Only its fingerprint is read, and pinned in the unit\n")
 	w("#     (KILN_TRUSTED_KEYS), ahead of the keys the installed box trusts.\n")
-	w("WARDEN=$(cd \"$DEST\" && as_box /usr/bin/env -i HOME=\"$BOX_HOME\" PATH=\"$BOX_PATH\" /bin/sh -c 'command -v warden') || WARDEN=''\n")
-	w("[ -n \"$WARDEN\" ] && [ \"${WARDEN#/}\" != \"$WARDEN\" ] || die \"$BOX_USER finds no warden on the box's PATH, $BOX_PATH\"\n")
-	w("as_box %s -f \"$WARDEN\" && as_box %s -x \"$WARDEN\" || die \"$BOX_USER cannot run $WARDEN\"\n", t.test, t.test)
-	w("WARDEN_SHA256=$(as_box %s \"$WARDEN\" | %s 's/ .*//') || WARDEN_SHA256=''\n", t.sha256, t.sed)
-	w("[ \"${#WARDEN_SHA256}\" = 64 ] || die \"$BOX_USER cannot read $WARDEN to take its SHA-256\"\n")
-	w("KEY_SHOW=$(cd \"$DEST\" && as_box /usr/bin/env -i HOME=\"$BOX_HOME\" PATH=\"$BOX_PATH\" \"$WARDEN\" key show 2>/dev/null) || die \"$WARDEN key show failed as $BOX_USER, in $DEST\"\n")
+	w("BOX_WARDEN=%s\n", sq(p.wardenName()))
+	w("WARDEN=$(cd \"$DEST\" && as_box /usr/bin/env -i HOME=\"$BOX_HOME\" PATH=\"$BOX_PATH\" /bin/sh -c 'command -v -- \"$1\"' sh \"$BOX_WARDEN\") || WARDEN=''\n")
+	w("[ -n \"$WARDEN\" ] && [ \"${WARDEN#/}\" != \"$WARDEN\" ] || die \"$BOX_USER finds no $BOX_WARDEN on the box's PATH, $BOX_PATH\"\n")
+	w("as_box %s -f \"$WARDEN\" || die \"$WARDEN is not a file\"\n", t.test)
+	// kiln's temp directory holds nothing else by now (the staged
+	// credentials and the checkout's archive are gone); it is opened to the
+	// box user for the copy only, and closed again once warden has run.
+	w("%s 711 \"$KILN_TMP\"\n", t.chmod)
+	w("%s -m 755 \"$KILN_TMP/warden.d\"\n", t.mkdir)
+	w("as_box %s \"$WARDEN\" > \"$KILN_TMP/warden.d/warden\" || die \"$BOX_USER cannot read $WARDEN\"\n", t.cat)
+	w("%s 555 \"$KILN_TMP/warden.d/warden\"\n", t.chmod)
+	w("WARDEN_SHA256=$(%s \"$KILN_TMP/warden.d/warden\" | %s 's/ .*//') || WARDEN_SHA256=''\n", t.sha256, t.sed)
+	w("[ \"${#WARDEN_SHA256}\" = 64 ] || die \"cannot take the SHA-256 of the copy of $WARDEN\"\n")
+	w("KEY_SHOW=$(cd \"$DEST\" && as_box /usr/bin/env -i HOME=\"$BOX_HOME\" PATH=\"$BOX_PATH\" \"$KILN_TMP/warden.d/warden\" key show 2>/dev/null) || die \"$WARDEN key show failed as $BOX_USER, in $DEST\"\n")
+	w("%s 700 \"$KILN_TMP\"\n", t.chmod)
 	w("BOX_KEY=$(printf '%%s\\n' \"$KEY_SHOW\" | %s -n 's/^fingerprint: \\([0-9a-f]\\{16\\}\\)$/\\1/p')\n", t.sed)
 	w("if [ \"${#BOX_KEY}\" != 16 ] || ! printf '%%s\\n' \"$BOX_KEY\" | %s -qx '[0-9a-f]\\{16\\}'; then\n", t.grep)
 	w("  die \"$WARDEN gave $BOX_USER no single signing key fingerprint (warden key show, in $DEST)\"\n")
@@ -1029,7 +1064,9 @@ func (p *boxUserPlan) unitSteps(w func(string, ...any), t tools) {
 	w("[ ! -L \"$DAEMON_UNIT\" ] || die \"$DAEMON_UNIT is a symlink\"\n")
 	w("[ ! -e \"$DAEMON_UNIT\" ] || die \"$DAEMON_UNIT exists: this box looks migrated already (kiln box list)\"\n")
 	w("%s > \"$KILN_TMP/unit\" <<'KILN_UNIT'\n%sKILN_UNIT\n", t.cat, p.unit())
-	w("pin_box_key \"$KILN_TMP/unit\"\n")
+	if p.pinsWardenKey {
+		w("pin_box_key \"$KILN_TMP/unit\"\n")
+	}
 	if p.goos == "linux" {
 		w("[ ! -L \"$DAEMON_TIMER\" ] || die \"$DAEMON_TIMER is a symlink\"\n")
 		w("[ ! -e \"$DAEMON_TIMER\" ] || die \"$DAEMON_TIMER exists: this box looks migrated already (kiln box list)\"\n")

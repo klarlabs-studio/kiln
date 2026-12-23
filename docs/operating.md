@@ -821,16 +821,22 @@ your home as you. In order, the script:
 6. copies the checkout to `/Users/<box user>/boxes/<name>` (your clone stays).
    setuid bits are dropped, a symlink under `.kiln` is refused, and the
    remote moves to HTTPS;
-7. has warden make the box user's own signing key: it finds `warden` once on
-   the box's `PATH`, as the box user, and runs that file (`warden key show`,
-   in the box's checkout, with only `HOME` and the box's `PATH`). If warden
-   fails, or prints anything but one fingerprint of exactly 16 hex digits,
-   it stops. It pins that fingerprint in the new unit's `KILN_TRUSTED_KEYS`,
-   ahead of the keys the installed box already trusts, and prints it with
-   the warden's path and SHA-256: check those are the warden you installed.
-   The private key stays in the box user's home; the script never reads it.
-   Remove a key from the installed box's unit before generating to stop the
-   box trusting it;
+7. where the installed box already trusts warden keys (`KILN_TRUSTED_KEYS`),
+   has warden make the box user's own signing key and pins it. It finds the
+   box's warden (`KILN_WARDEN`, else `warden`) once on the box's `PATH`, as
+   the box user, who reads it into a copy in the script's own temporary
+   directory, which the box user can read and not write. The script hashes
+   that copy and runs it (`warden key show`, in the box's checkout, with
+   only `HOME` and the box's `PATH`). If warden fails, or prints anything
+   but one fingerprint of exactly 16 hex digits, it stops. It pins that
+   fingerprint in the new unit's `KILN_TRUSTED_KEYS`, ahead of the keys the
+   box already trusts, and prints it with the warden's path and SHA-256:
+   check those are the warden you installed. The private key stays in the
+   box user's home; the script never reads it. Remove a key from the
+   installed box's unit before generating to stop the box trusting it. A
+   box that trusts no warden key gets none: it never skipped a gate on a
+   note, and on macOS a fork run a maintainer approved can read the box
+   user's key store ([threat model](threat-model.md) B2-I2);
 8. writes the LaunchDaemon without starting it;
 9. **preflights**. It refuses without the GitHub App, without a Docker
    socket the box user can write (unless `--without-docker`), or without a
@@ -872,10 +878,12 @@ What changes for the box:
 - **Logs**: the unit names no output file. kiln opens `.kiln/box.log`
   itself as the box user, refusing a symlink (`KILN_BOX_LOG`).
 - **Warden**: the box user has its own warden key, pinned by the script
-  (step 7) next to the keys the box trusted before. `kiln doctor`, run as
-  the box user, says which pinned key is the box's own (the one its gate
-  signs with) and which are others', by fingerprint, and warns when its own
-  is missing. The warden that named the key ran from the box's `PATH`,
+  (step 7) next to the keys the box trusted before, where it trusted any.
+  `kiln doctor`, run as the box user, reads the keys from the box's unit and
+  says which pinned key is the box's own (the one its gate signs with) and
+  which are others', by fingerprint, and warns when its own is missing; it
+  says so when it could read no unit and checked this shell's keys, or
+  none. The warden that named the key ran from the box's `PATH`,
   whose directories you can still write while any box runs as you (below).
   After the last box has moved and those directories are closed (root-owned
   tools), run `sudo -H -u _kiln-<name> kiln doctor --dir …` for each box

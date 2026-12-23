@@ -21,7 +21,7 @@ const boxKey = "0123456789abcdef"
 func TestTheBoxUsersUnitPinsItsOwnWardenKey(t *testing.T) {
 	home := operatorHome(t)
 	for _, goos := range goosList {
-		for name, carried := range map[string]string{"with the operator's key": "SHA256:op", "alone": ""} {
+		for name, carried := range map[string]string{"with the operator's key": "SHA256:op", "with two keys": "SHA256:op,fedcba9876543210"} {
 			t.Run(goos+"/"+name, func(t *testing.T) {
 				t.Setenv("PATH", "/opt/homebrew/bin:/usr/bin:/bin")
 				env := baseEnv(home)
@@ -33,10 +33,7 @@ func TestTheBoxUsersUnitPinsItsOwnWardenKey(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				want := boxWardenKeyMark
-				if carried != "" {
-					want += "," + carried
-				}
+				want := boxWardenKeyMark + "," + carried
 				if got := p.daemon.env["KILN_TRUSTED_KEYS"]; got != want {
 					t.Errorf("KILN_TRUSTED_KEYS = %q, want %q", got, want)
 				}
@@ -66,7 +63,32 @@ func TestTheBoxUsersUnitPinsItsOwnWardenKey(t *testing.T) {
 // the unit pinned the way step 7 pins it.
 func keyStep(t *testing.T, goos string) string {
 	t.Helper()
-	script := testPlan(t, goos, operatorHome(t)).script()
+	return keyStepWith(t, goos, nil)
+}
+
+// keyedPlan is testPlan for a box whose unit trusted a key, with extra
+// settings in its unit.
+func keyedPlan(t *testing.T, goos string, extra map[string]string) *boxUserPlan {
+	t.Helper()
+	home := operatorHome(t)
+	t.Setenv("PATH", "/opt/homebrew/bin:/usr/bin:/bin")
+	env := baseEnv(home)
+	env["KILN_TRUSTED_KEYS"] = "SHA256:op"
+	for k, v := range extra {
+		env[k] = v
+	}
+	shell := installedAgent(t, goos, home, filepath.Join(home, "Developer", "boxes", "app"), env, false, 5*time.Minute)
+	p, err := newBoxUserPlan(shell, boxUserOptions{User: "_kiln", Operator: "op", OperatorUID: 501, OperatorHome: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// keyStepWith is keyStep for a box whose unit holds extra settings.
+func keyStepWith(t *testing.T, goos string, extra map[string]string) string {
+	t.Helper()
+	script := keyedPlan(t, goos, extra).script()
 	start := strings.Index(script, "# 6b.")
 	end := strings.Index(script, "# 7.")
 	if start < 0 || end < start {
@@ -81,7 +103,8 @@ func keyStep(t *testing.T, goos string) string {
 	if _, err := exec.LookPath("sha256sum"); err == nil {
 		sum = "sha256sum"
 	}
-	for from, to := range map[string]string{tl.sed: "sed", tl.mv: "mv", tl.grep: "grep", tl.test: "test", tl.sh: "/bin/sh", tl.sha256: sum} {
+	for from, to := range map[string]string{tl.sed: "sed", tl.mv: "mv", tl.grep: "grep", tl.test: "test", tl.sh: "/bin/sh",
+		tl.sha256: sum, tl.mktemp: "mktemp", tl.chmod: "chmod", tl.cat: "cat", tl.mkdir: "mkdir"} {
 		step = strings.ReplaceAll(step, from, to)
 	}
 	return step
@@ -130,7 +153,7 @@ func runKeyStepWith(t *testing.T, goos, dir, bin string) (unit, said string, err
 	if err := os.WriteFile(unitFile, []byte("<string>"+boxWardenKeyMark+",SHA256:op</string>\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	prog := "set -eu\ndie() { echo \"die: $*\"; exit 1; }\nas_box() { \"$@\"; }\n" +
+	prog := "set -eu\ndie() { echo \"die: $*\"; exit 1; }\nas_box() { \"$@\"; }\nKILN_TMP=$(mktemp -d)\n" +
 		"BOX_USER=_kiln-app\nBOX_HOME=" + sq(filepath.Join(dir, "home")) + "\nDEST=" + sq(dest) + "\n" +
 		"BOX_PATH=" + sq(bin+":/usr/bin:/bin") + "\n" + keyStep(t, goos) + "\npin_box_key " + sq(unitFile) + "\n"
 	cmd := exec.Command("/bin/sh", "-c", prog)
@@ -173,7 +196,7 @@ func TestTheBoxUsersWardenRunsInItsCheckoutWithItsOwnEnvironment(t *testing.T) {
 				t.Fatal(err)
 			}
 			home := filepath.Join(dir, "home")
-			prog := "set -eu\ndie() { echo \"die: $*\"; exit 1; }\nas_box() { \"$@\"; }\n" +
+			prog := "set -eu\ndie() { echo \"die: $*\"; exit 1; }\nas_box() { \"$@\"; }\nKILN_TMP=$(mktemp -d)\n" +
 				"BOX_USER=_kiln-app\nBOX_HOME=" + sq(home) + "\nDEST=" + sq(dest) + "\n" +
 				"BOX_PATH=" + sq(bin+":/usr/bin:/bin") + "\n" + keyStep(t, goos)
 			cmd := exec.Command("/bin/sh", "-c", prog)
@@ -241,7 +264,7 @@ func TestThePinStopsOnAUnitWithoutTheMarkOnce(t *testing.T) {
 				if err := os.WriteFile(unitFile, []byte(body), 0o600); err != nil {
 					t.Fatal(err)
 				}
-				prog := "set -eu\ndie() { echo \"die: $*\"; exit 1; }\nas_box() { \"$@\"; }\n" +
+				prog := "set -eu\ndie() { echo \"die: $*\"; exit 1; }\nas_box() { \"$@\"; }\nKILN_TMP=$(mktemp -d)\n" +
 					"BOX_USER=_kiln-app\nBOX_HOME=" + sq(filepath.Join(dir, "home")) + "\nDEST=" + sq(dest) + "\n" +
 					"BOX_PATH=" + sq(bin+":/usr/bin:/bin") + "\n" + keyStep(t, goos) + "\npin_box_key " + sq(unitFile) + "\n"
 				o, err := exec.Command("/bin/sh", "-c", prog).CombinedOutput()
@@ -275,9 +298,9 @@ func TestTheRootScriptStopsWhenWardenFailsAfterPrintingAKey(t *testing.T) {
 	}
 }
 
-// The script resolves warden once, as the box user on the box's PATH, runs
-// that very file, and prints its absolute path and SHA-256 next to the
-// fingerprint, before the cutover: what the owner then trusts is named.
+// The script resolves warden once, as the box user on the box's PATH, and
+// prints its absolute path and SHA-256 next to the fingerprint, before the
+// cutover: what the owner then trusts is named.
 func TestTheRootScriptNamesTheWardenItAskedAndItsDigest(t *testing.T) {
 	for _, goos := range goosList {
 		t.Run(goos, func(t *testing.T) {
@@ -303,9 +326,8 @@ func TestTheRootScriptNamesTheWardenItAskedAndItsDigest(t *testing.T) {
 			if !strings.Contains(line, warden) || !strings.Contains(line, digest) {
 				t.Errorf("the line naming the key does not name the warden and its SHA-256 (%s, %s):\n%s", warden, digest, said)
 			}
-			rec, _ := os.ReadFile(record)
-			if !strings.Contains(string(rec), "ran="+warden+"\n") {
-				t.Errorf("warden was not run by its resolved path:\n%s", rec)
+			if rec, _ := os.ReadFile(record); !strings.Contains(string(rec), "ran=") {
+				t.Errorf("warden did not run:\n%s", rec)
 			}
 		})
 	}
@@ -322,8 +344,8 @@ func TestTheRootScriptHasNoTrustedKeysVariable(t *testing.T) {
 	}
 }
 
-// A warden the box user can run but not read has no digest to show the
-// owner: the script stops.
+// A warden the box user can run but not read cannot be copied, so it has
+// no digest to show the owner: the script stops.
 func TestTheRootScriptStopsWithoutTheWardensDigest(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads a file without read permission")
@@ -336,11 +358,109 @@ func TestTheRootScriptStopsWithoutTheWardensDigest(t *testing.T) {
 				t.Fatal(err)
 			}
 			unit, said, err := runKeyStepWith(t, goos, dir, bin)
-			if err == nil || !strings.Contains(said, "die: ") || !strings.Contains(said, "SHA-256") {
+			if err == nil || !strings.Contains(said, "die: ") || !strings.Contains(said, "cannot read") {
 				t.Errorf("the step went on, or did not say why: %v\n%s", err, said)
 			}
 			if !strings.Contains(unit, boxWardenKeyMark) {
 				t.Errorf("the unit was changed: %q", unit)
+			}
+		})
+	}
+}
+
+// vee kiln-m3-b, 1: a box whose unit trusted no warden key never skipped a
+// gate on a note, and moving it must not start that: an approved fork run
+// can read the box user's key store on macOS (threat model B2-I2). Its
+// unit gets no KILN_TRUSTED_KEYS, the script asks warden for nothing, and
+// says why.
+func TestABoxThatTrustedNoKeyPinsNoneAfterTheMove(t *testing.T) {
+	for _, goos := range goosList {
+		t.Run(goos, func(t *testing.T) {
+			p := testPlan(t, goos, operatorHome(t))
+			if v, ok := p.daemon.env["KILN_TRUSTED_KEYS"]; ok {
+				t.Errorf("the unit gets KILN_TRUSTED_KEYS=%q, want none", v)
+			}
+			if strings.Contains(p.unit(), boxWardenKeyMark) || strings.Contains(p.unit(), "KILN_TRUSTED_KEYS") {
+				t.Errorf("the unit pins a key:\n%s", p.unit())
+			}
+			script := p.script()
+			if strings.Contains(script, "key show") || strings.Contains(script, "pin_box_key \"$KILN_TMP/unit\"") {
+				t.Error("the script asks warden for a key it will not pin")
+			}
+			if !strings.Contains(script, "trusted no warden key") {
+				t.Error("the script does not say why it pins no key")
+			}
+		})
+	}
+}
+
+// vee kiln-m3-b, 2: the file hashed is the file run. The box user reads
+// warden once into a directory root made, which the box user can read and
+// not write; the script hashes and runs that copy, never the original
+// again. That the original may have been replaced before stays visible as
+// the printed checksum.
+func TestTheRootScriptRunsTheCopyItHashed(t *testing.T) {
+	for _, goos := range goosList {
+		t.Run(goos, func(t *testing.T) {
+			dir := t.TempDir()
+			bin, record := fakeWarden(t, dir, "fingerprint: "+boxKey+"\n")
+			if _, said, err := runKeyStepWith(t, goos, dir, bin); err != nil {
+				t.Fatalf("the step failed: %v\n%s", err, said)
+			}
+			rec, _ := os.ReadFile(record)
+			var ran string
+			for l := range strings.SplitSeq(string(rec), "\n") {
+				if v, ok := strings.CutPrefix(l, "ran="); ok {
+					ran = v
+				}
+			}
+			original := filepath.Join(bin, "warden")
+			if ran == "" || ran == original {
+				t.Fatalf("ran %q, want a copy of %s", ran, original)
+			}
+			want, _ := os.ReadFile(original)
+			got, err := os.ReadFile(ran)
+			if err != nil || string(got) != string(want) {
+				t.Errorf("the file run is not a copy of warden: %v", err)
+			}
+			fi, err := os.Stat(ran)
+			if err != nil || fi.Mode().Perm() != 0o555 {
+				t.Errorf("the copy's mode is %v (%v), want 0555", fi.Mode(), err)
+			}
+			di, err := os.Stat(filepath.Dir(ran))
+			if err != nil || di.Mode().Perm() != 0o755 || filepath.Dir(ran) == bin {
+				t.Errorf("the copy's directory %s has mode %v (%v), want a fresh 0755 one", filepath.Dir(ran), di.Mode(), err)
+			}
+			if ti, err := os.Stat(filepath.Dir(filepath.Dir(ran))); err != nil || ti.Mode().Perm() != 0o700 {
+				t.Errorf("the script's temp directory is left open to the box user: %v (%v)", ti.Mode(), err)
+			}
+		})
+	}
+}
+
+// vee kiln-m3-b, 3: the warden asked is the one the box is configured with
+// (KILN_WARDEN), not whatever 'warden' names on its PATH.
+func TestTheRootScriptAsksTheWardenTheBoxIsConfiguredWith(t *testing.T) {
+	for _, goos := range goosList {
+		t.Run(goos, func(t *testing.T) {
+			dir := t.TempDir()
+			bin, _ := fakeWarden(t, dir, "fingerprint: "+boxKey+"\n")
+			if err := os.Rename(filepath.Join(bin, "warden"), filepath.Join(bin, "warden-pinned")); err != nil {
+				t.Fatal(err)
+			}
+			dest := filepath.Join(dir, "dest")
+			if err := os.MkdirAll(dest, 0o750); err != nil {
+				t.Fatal(err)
+			}
+			prog := "set -eu\ndie() { echo \"die: $*\"; exit 1; }\nas_box() { \"$@\"; }\nKILN_TMP=$(mktemp -d)\n" +
+				"BOX_USER=_kiln-app\nBOX_HOME=" + sq(filepath.Join(dir, "home")) + "\nDEST=" + sq(dest) + "\n" +
+				"BOX_PATH=" + sq(bin+":/usr/bin:/bin") + "\n" + keyStepWith(t, goos, map[string]string{"KILN_WARDEN": "warden-pinned"})
+			o, err := exec.Command("/bin/sh", "-c", prog).CombinedOutput()
+			if err != nil {
+				t.Fatalf("the step failed: %v\n%s", err, o)
+			}
+			if !strings.Contains(string(o), filepath.Join(bin, "warden-pinned")) {
+				t.Errorf("the script did not ask the configured warden:\n%s", o)
 			}
 		})
 	}

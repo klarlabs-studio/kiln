@@ -1050,7 +1050,11 @@ func gateSigner(ctx context.Context, deps *boot.Deps) (string, error) {
 	}
 	for line := range strings.SplitSeq(res.Stdout, "\n") {
 		if fp, ok := strings.CutPrefix(strings.TrimSpace(line), "fingerprint:"); ok && strings.TrimSpace(fp) != "" {
-			return strings.TrimSpace(fp), nil
+			// Accepted, and so printed, only in a fingerprint form.
+			if fp = strings.TrimSpace(fp); !isWardenFingerprint(fp) && !isSSHKeyFingerprint(fp) {
+				return "", errors.New("warden key show named a key in no fingerprint form")
+			}
+			return fp, nil
 		}
 	}
 	return "", errors.New("warden key show named no fingerprint")
