@@ -16,6 +16,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"go.klarlabs.de/kiln/internal/infrastructure/containerguard"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 	"go.klarlabs.de/kiln/internal/infrastructure/gitcred"
 )
@@ -50,6 +51,9 @@ type boxUserOptions struct {
 	BranchesOnly    bool
 	BranchesOnlySet bool
 	// WithoutDocker says the box needs no Docker engine; the preflight then
+	// DockerHost is the engine the box user will start, pinned now: a
+	// unix socket in its home, or the default socket (ADR 0017).
+	DockerHost string
 	// warns instead of refusing.
 	WithoutDocker bool
 }
@@ -269,6 +273,18 @@ func newBoxUserPlan(a *agent, o boxUserOptions) (*boxUserPlan, error) {
 	}
 	daemon.env["KILN_BOX_LOG"] = boxLogPath(p.dest)
 	pinBoxUserDocker(daemon.env, o.WithoutDocker)
+	if o.DockerHost != "" {
+		if o.WithoutDocker {
+			return nil, fmt.Errorf("--docker-host and --without-docker contradict each other")
+		}
+		if err := boxDockerHost(o.DockerHost, boxHome); err != nil {
+			return nil, err
+		}
+		// The engine the box user will start, pinned now, before that user
+		// exists: boot keeps trusted runs waiting while it does not answer.
+		daemon.env["DOCKER_HOST"] = o.DockerHost
+		daemon.env[containerguard.RecordVar] = o.DockerHost
+	}
 	if daemon.env["KILN_SLOT_DIR"] == "" {
 		daemon.env["KILN_SLOT_DIR"] = sharedSlotDir(p.goos)
 		p.sharedSlots = true
@@ -1101,6 +1117,16 @@ func (p *boxUserPlan) preflightSteps(w func(string, ...any), t tools) {
 		w("warn \"migrating without a Docker engine for $BOX_USER (--without-docker): image builds and service containers will fail\"\n")
 	case p.dockerSocket() == "":
 		w("warn \"DOCKER_HOST is not a unix socket, so this script cannot check that $BOX_USER reaches it\"\n")
+	case p.opts.DockerHost != "" && p.opts.DockerHost != containerguard.DefaultHost:
+		// The box user's own engine cannot be up before the box user
+		// exists, which is this script: once there, it must be the box
+		// user's to write.
+		w("if as_box %s -e \"$DOCKER_SOCKET\"; then\n", t.test)
+		w("  as_box %s -w \"$DOCKER_SOCKET\" || die \"$BOX_USER cannot write the Docker socket $DOCKER_SOCKET, so it cannot use the engine\"\n", t.test)
+		w("  as_box %s -S \"$DOCKER_SOCKET\" || die \"$DOCKER_SOCKET is not a socket\"\n", t.test)
+		w("else\n")
+		w("  warn \"no engine answers at $DOCKER_SOCKET yet: start one as $BOX_USER (colima or Lima, as that user); until it answers, the box's trusted runs wait\"\n")
+		w("fi\n")
 	default:
 		w("as_box %s -w \"$DOCKER_SOCKET\" || die \"$BOX_USER cannot write the Docker socket $DOCKER_SOCKET, so it cannot use the engine\"\n", t.test)
 		w("as_box %s -S \"$DOCKER_SOCKET\" || die \"$BOX_USER reaches no Docker engine at $DOCKER_SOCKET: start one as $BOX_USER (colima, Lima), set DOCKER_HOST in the box's unit and reinstall it, or run kiln box install --user again with --without-docker for a box that needs none\"\n", t.test)

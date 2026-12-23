@@ -860,13 +860,29 @@ What changes for the box:
 - **Git**: the GitHub App, whose key file is installed for the box user.
   `kiln login`'s keychain token is yours and stays with you.
 - **Docker**: not your Docker Desktop, which can mount your home into a
-  container as you. Start an engine as the box user (colima, or Lima) and
-  set `DOCKER_HOST`; install drops a `DOCKER_HOST` that points into your home
-  and says so. Install pins that engine in the unit (`DOCKER_HOST` and
-  `KILN_DOCKER_ENGINE`; without `DOCKER_HOST`, the default socket, or none
-  with `--without-docker`), and trusted runs wait while it cannot be
-  reached or a container on it can write what they read
-  ([isolation](isolation.md), #262). Keep `/var/run/docker.sock`
+  container as you. The box user gets an engine of its own (colima, or
+  Lima), started as that user, which cannot exist before the script has
+  made the user. So name its socket when you generate the script:
+  `--docker-host unix:///Users/_kiln-<name>/.colima/default/docker.sock`
+  (a unix socket in the box user's home, or the default socket). Install
+  pins it in the unit (`DOCKER_HOST` and `KILN_DOCKER_ENGINE`; without
+  `--docker-host`, the unit's own `DOCKER_HOST` or the default socket, or
+  none with `--without-docker`), and drops a `DOCKER_HOST` that points into
+  your home. The preflight then warns instead of refusing while nothing
+  answers there yet; start the engine as the box user afterwards
+  (`sudo -H -u _kiln-<name> colima start …`). Trusted runs wait while it
+  cannot be reached or a container on it can write what they read
+  ([isolation](isolation.md), #262). To point a box that has moved at
+  another engine later, `kiln box repin --docker-host <socket>|none` prints
+  the steps and runs none of them. First, as the box user, a listing of
+  what still runs on the old engine, which must be empty: once the unit
+  names another engine, nothing checks the old one. Then the root steps
+  that change only those two values in the box's system unit (a drop-in and
+  `daemon-reload` on Linux) and restart it once a tick in flight is done:
+  the tick's lock is taken as the box user, and root only calls
+  `launchctl`, never a path in the checkout. It refuses a unit whose
+  checkout is not this one. The socket check is by name: it guards against
+  a mistake, not against the box user, who controls its own engine. Keep `/var/run/docker.sock`
   root-controlled, never a link into a box user's home: a box pinned to
   that default socket takes it being down for no engine, so a box user who
   could replace or remove it could hide an engine that still runs a
