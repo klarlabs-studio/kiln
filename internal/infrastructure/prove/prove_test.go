@@ -580,3 +580,64 @@ func TestAPassingGateWhoseNoteWasNotPublishedStillRunsTheScanner(t *testing.T) {
 // sameRepositoryPR is a pull request from the repository itself: confined,
 // and its note trusted where one is expected.
 var sameRepositoryPR = isolation.For(isolation.EventPullRequest, false)
+
+// Reading HEAD after the setup blames the commit only for what the commit
+// did: a HEAD that moved, or a git that answered and refused. A run that
+// was cancelled, or a git that was killed or never started, is the
+// machine's, as a failed setup is (#350 review).
+func TestReadingHEADAfterTheSetupBlamesTheCommitOnlyForItsOwnDoing(t *testing.T) {
+	for name, c := range map[string]struct {
+		answer  func(cancel context.CancelFunc) (execx.Result, error)
+		commits bool  // the commit's failure (ErrGateFailed)
+		machine error // the error it must be instead
+	}{
+		"HEAD moved": {
+			answer:  func(context.CancelFunc) (execx.Result, error) { return execx.Result{Stdout: "def456\n"}, nil },
+			commits: true,
+		},
+		"git refused": {
+			answer: func(context.CancelFunc) (execx.Result, error) {
+				return execx.Result{ExitCode: 128}, &execx.ExitError{Cmd: "git rev-parse", Code: 128}
+			},
+			commits: true,
+		},
+		"the run was cancelled": {
+			answer: func(cancel context.CancelFunc) (execx.Result, error) {
+				cancel()
+				return execx.Result{}, context.Canceled
+			},
+			machine: context.Canceled,
+		},
+		"git could not start": {
+			answer: func(context.CancelFunc) (execx.Result, error) {
+				return execx.Result{}, errors.New("fork/exec git: resource temporarily unavailable")
+			},
+			machine: ports.ErrToolMissing,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			fake := fakeRepo().On("git --git-dir=", execx.Response{Fn: func(cmd execx.Cmd) (execx.Result, error) {
+				if slices.Contains(cmd.Args, "rev-parse") && slices.Contains(cmd.Args, "HEAD") {
+					return c.answer(cancel)
+				}
+				return execx.Result{}, nil
+			}})
+
+			err := NewWarden(fake, "warden", "nox").Prove(ctx, ports.ProveRequest{
+				RepoDir: "/repo", SHA: "abc123", Policy: trusted, Setup: "true",
+			})
+
+			if fake.Ran("warden run pre-push") {
+				t.Error("the gate ran")
+			}
+			if got := errors.Is(err, ports.ErrGateFailed); got != c.commits {
+				t.Errorf("err = %v: the commit's failure %v, want %v", err, got, c.commits)
+			}
+			if c.machine != nil && !errors.Is(err, c.machine) {
+				t.Errorf("err = %v, want %v", err, c.machine)
+			}
+		})
+	}
+}

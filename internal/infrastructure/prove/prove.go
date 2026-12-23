@@ -309,19 +309,43 @@ func (w *Warden) headIsTheCommit(ctx context.Context, req ports.ProveRequest, tr
 			return refuse("the checkout's .git is no longer a directory")
 		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, headCheckTimeout)
+	bounded, cancel := context.WithTimeout(ctx, headCheckTimeout)
 	defer cancel()
-	res, err := w.Runner.Run(ctx, execx.Cmd{
+	res, err := w.Runner.Run(bounded, execx.Cmd{
 		Name: "git", Args: []string{"--git-dir=" + gitDir, "rev-parse", "--verify", "-q", "HEAD"},
 		Dir: tree.Path, Env: w.env(req), Confine: w.confinement(req, tree),
 	})
-	switch {
-	case err != nil:
-		return refuse("kiln could not read HEAD")
-	case strings.TrimSuffix(res.Stdout, "\n") != req.SHA:
+	if err != nil {
+		return headUnread(ctx, bounded, err, refuse)
+	}
+	if strings.TrimSuffix(res.Stdout, "\n") != req.SHA {
 		return refuse("HEAD moved")
 	}
 	return nil
+}
+
+// headUnread says whose a failed read of HEAD is. A git that ran and
+// refused is the commit's: its setup left HEAD unreadable. A run that was
+// cancelled keeps its context's error; a git that ran out of time, was
+// killed or never started is the machine's, as a failed setup is. Neither
+// carries what git printed.
+func headUnread(ctx, bounded context.Context, err error, refuse func(string) error) error {
+	if ctx.Err() != nil {
+		return fmt.Errorf("prove: reading HEAD after prove.setup: %w", context.Cause(ctx))
+	}
+	_, killed := execx.KilledBy(err)
+	if _, isExit := execx.ExitCode(err); isExit && !killed && bounded.Err() == nil {
+		return refuse("kiln could not read HEAD")
+	}
+	why := "git did not start"
+	switch {
+	case bounded.Err() != nil:
+		why = "git did not answer within " + headCheckTimeout.String()
+	case killed:
+		why = "git was killed"
+	}
+	return fmt.Errorf("%w: kiln could not read HEAD after prove.setup: %s; the machine's, not the commit's",
+		ports.ErrToolMissing, why)
 }
 
 // headCheckTimeout bounds headIsTheCommit's git: a rev-parse.
