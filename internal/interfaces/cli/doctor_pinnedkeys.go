@@ -6,31 +6,137 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"go.klarlabs.de/kiln/internal/boot"
+	"go.klarlabs.de/kiln/internal/infrastructure/envconfig"
 )
 
+// boxView is this checkout's installed unit, as doctor reads it: the box's
+// system unit, which runs it, before a unit in a user's LaunchAgents or
+// systemd user directory, which that user could plant.
+type boxView struct {
+	unit string // "" when no unit of this checkout could be read
+	env  map[string]string
+	// both: a system unit and a user's unit name this checkout.
+	both bool
+}
+
+// boxSettings reads this checkout's unit once, for every check that needs
+// the box's own settings rather than this shell's.
+func (r *doctorReport) boxSettings(deps *boot.Deps) *boxView {
+	if r.box != nil {
+		return r.box
+	}
+	find := func(units []string) (string, map[string]string) {
+		for _, unit := range units {
+			workdir, err := unitWorkdir(unit)
+			if err != nil || !sameDir(workdir, deps.Dir) {
+				continue
+			}
+			if env, err := unitEnvironment(unit); err == nil {
+				return unit, env
+			}
+		}
+		return "", nil
+	}
+	home, _ := os.UserHomeDir()
+	v := &boxView{}
+	sysUnit, sysEnv := find(systemUnits(boxSystemUnitDirs))
+	userUnit, userEnv := find(boxUnits(home))
+	switch {
+	case sysUnit != "":
+		v.unit, v.env, v.both = sysUnit, sysEnv, userUnit != ""
+	case userUnit != "":
+		v.unit, v.env = userUnit, userEnv
+	}
+	r.box = v
+	return v
+}
+
+// trustedKeys are the keys the box pins and where doctor read them: its
+// unit's, else this shell's.
+func (v *boxView) trustedKeys(deps *boot.Deps) (keys []string, from string) {
+	if v.unit != "" {
+		return splitKeys(v.env["KILN_TRUSTED_KEYS"]), "the box's unit"
+	}
+	return deps.Env.TrustedKeys, "this shell's KILN_TRUSTED_KEYS, not a unit's"
+}
+
+// signer is the key the box's warden signs this checkout's gate with: the
+// unit's KILN_WARDEN, else warden on the unit's PATH; this shell's warden
+// only where no unit could be read, which who says.
+func (v *boxView) signer(ctx context.Context, deps *boot.Deps) (fp, who string, err error) {
+	if v.unit == "" {
+		fp, err = gateSigner(ctx, deps)
+		return fp, "this shell's warden, as no unit of this box could be read", err
+	}
+	name := v.env["KILN_WARDEN"]
+	if name == "" {
+		name = envconfig.DefaultWarden
+	}
+	bin, err := lookIn(name, v.env["PATH"])
+	if err != nil {
+		return "", "", err
+	}
+	fp, err = signerOf(ctx, deps, bin)
+	return fp, "the box's warden, " + bin, err
+}
+
+// lookIn finds name as an executable file on path, as the box's unit would
+// run it; an absolute name is taken as it is.
+func lookIn(name, path string) (string, error) {
+	if filepath.IsAbs(name) {
+		return name, nil
+	}
+	for dir := range strings.SplitSeq(path, string(os.PathListSeparator)) {
+		if dir == "" || !filepath.IsAbs(dir) {
+			continue
+		}
+		candidate := filepath.Join(dir, name)
+		if fi, err := os.Stat(candidate); err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0o111 != 0 {
+			return candidate, nil
+		}
+	}
+	return "", fmt.Errorf("%s is not on the unit's PATH", name)
+}
+
 // checkPinnedKeys says which of the box's pinned keys (KILN_TRUSTED_KEYS)
-// is its own, the key warden signs this checkout's gate with, and which
-// are others' (ADR 0017). Run as a box user after its move, that names a
-// key pinned while a directory on its PATH could still be replaced, so the
-// owner can check the keys again once those directories are closed. The
-// keys are the box's installed unit's for this checkout, where it can be
-// read, else this shell's, which it says; with neither, it says nothing
+// is its own, the key the box's warden signs this checkout's gate with,
+// and which are others' (ADR 0017). Run as a box user after its move, that
+// names a key pinned while a directory on its PATH could still be
+// replaced, so the owner can check the keys again once those directories
+// are closed. Keys and warden are the box's installed unit's for this
+// checkout (its system unit before a user's), where one can be read, else
+// this shell's, which it says; with neither keys nor unit, it says nothing
 // was checked. It names public fingerprints only, a full public key by its
 // fingerprint, and what warden names only in a fingerprint form. It warns,
 // never fails: which keys a box trusts is the owner's choice.
 func (r *doctorReport) checkPinnedKeys(ctx context.Context, deps *boot.Deps) {
-	keys, from := r.pinnedKeys(deps)
-	if from == "" {
+	v := r.boxSettings(deps)
+	if v.both {
+		r.note("both a system unit and a user's unit name this checkout: doctor reads the system unit %s, "+
+			"which runs the box", v.unit)
+	}
+	keys, from := v.trustedKeys(deps)
+	switch {
+	case len(keys) == 0 && v.unit != "":
+		r.ok("box %s: its unit pins no warden key, so no note stands in for its gate", boxUnitName(v.unit))
+		return
+	case len(keys) == 0:
+		r.note("pinned warden keys not checked: no unit of this box could be read, and this shell sets no KILN_TRUSTED_KEYS")
 		return
 	}
-	own, err := gateSigner(ctx, deps)
-	if err != nil { // gateSigner accepts only a fingerprint form
-		r.note("cannot tell which pinned key is this box's own: warden named no key in a fingerprint form here")
+	own, who, err := v.signer(ctx, deps)
+	if err != nil { // signerOf accepts only a fingerprint form
+		r.note("cannot tell which pinned key is this box's own: its warden named no key in a fingerprint form here")
 		return
+	}
+	if v.unit == "" {
+		r.note("the box's own key is what %s names", who)
 	}
 	pinned := false
 	for i, entry := range keys {
@@ -50,36 +156,6 @@ func (r *doctorReport) checkPinnedKeys(ctx context.Context, deps *boot.Deps) {
 		r.warn("this box's own warden key %s is not in KILN_TRUSTED_KEYS (%s): the box re-proves "+
 			"commits it proved itself", own, from)
 	}
-}
-
-// pinnedKeys are the keys to check and where they come from: the installed
-// unit of the box at this checkout, where one can be read, since after a
-// move to a box user the keys live there and not in the shell of whoever
-// runs doctor; else this shell's KILN_TRUSTED_KEYS. from is "" when there
-// is nothing to check, which it says.
-func (r *doctorReport) pinnedKeys(deps *boot.Deps) (keys []string, from string) {
-	home, _ := os.UserHomeDir()
-	for _, unit := range append(boxUnits(home), systemUnits(boxSystemUnitDirs)...) {
-		workdir, err := unitWorkdir(unit)
-		if err != nil || !sameDir(workdir, deps.Dir) {
-			continue
-		}
-		env, err := unitEnvironment(unit)
-		if err != nil {
-			continue
-		}
-		v := strings.TrimSpace(env["KILN_TRUSTED_KEYS"])
-		if v == "" {
-			r.ok("box %s: its unit pins no warden key, so no note stands in for its gate", boxUnitName(unit))
-			return nil, ""
-		}
-		return splitKeys(v), "the box's unit"
-	}
-	if len(deps.Env.TrustedKeys) > 0 {
-		return deps.Env.TrustedKeys, "this shell's KILN_TRUSTED_KEYS, not a unit's"
-	}
-	r.note("pinned warden keys not checked: no unit of this box could be read, and this shell sets no KILN_TRUSTED_KEYS")
-	return nil, ""
 }
 
 // splitKeys splits a KILN_TRUSTED_KEYS value as kiln reads it.

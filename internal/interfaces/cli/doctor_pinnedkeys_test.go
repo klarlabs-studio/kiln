@@ -103,13 +103,16 @@ func installedUnitFor(t *testing.T, dir string, env map[string]string) {
 	boxSystemUnitDirs = []string{system}
 	t.Cleanup(func() { boxSystemUnitDirs = prev })
 	vars := ""
+	if _, ok := env["PATH"]; !ok {
+		vars = "<key>PATH</key><string>/usr/bin</string>"
+	}
 	for k, v := range env {
 		vars += "<key>" + k + "</key><string>" + v + "</string>"
 	}
 	plist := `<plist version="1.0"><dict><key>Label</key><string>x</string><key>UserName</key><string>_kiln-app</string>` +
 		`<key>ProgramArguments</key><array><string>/usr/local/bin/kiln</string><string>watch</string></array>` +
 		`<key>WorkingDirectory</key><string>` + dir + `</string>` +
-		`<key>EnvironmentVariables</key><dict><key>PATH</key><string>/usr/bin</string>` + vars + `</dict></dict></plist>`
+		`<key>EnvironmentVariables</key><dict>` + vars + `</dict></dict></plist>`
 	writeUnit(t, filepath.Join(system, boxLabelPrefix+"app.plist"), plist)
 }
 
@@ -123,7 +126,8 @@ func TestDoctorReadsThePinnedKeysFromTheBoxsUnit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	installedUnitFor(t, dir, map[string]string{"KILN_TRUSTED_KEYS": ownKey + ",fedcba9876543210"})
+	installedUnitFor(t, dir, map[string]string{"KILN_TRUSTED_KEYS": ownKey + ",fedcba9876543210",
+		"KILN_WARDEN": filepath.Join(wardenDir(t, ownKey), "warden")})
 	t.Setenv("KILN_WARDEN", signingWarden(t, ownKey))
 	out, _, _ := capture(t, "doctor")
 	if l := pinnedLine(out, ownKey); !strings.Contains(l, "this box's own warden key") {
@@ -177,5 +181,117 @@ func TestDoctorPrintsWardensKeyOnlyAsAFingerprint(t *testing.T) {
 				t.Errorf("doctor judged the pinned key against no fingerprint: %s", l)
 			}
 		})
+	}
+}
+
+// userUnitFor writes a box unit for dir in the operator's LaunchAgents, as
+// a planted or stale one would stand there, with env in it.
+func userUnitFor(t *testing.T, home, dir string, env map[string]string) {
+	t.Helper()
+	vars := ""
+	for k, v := range env {
+		vars += "<key>" + k + "</key><string>" + v + "</string>"
+	}
+	plist := `<plist version="1.0"><dict><key>Label</key><string>y</string>` +
+		`<key>ProgramArguments</key><array><string>/usr/local/bin/kiln</string><string>watch</string></array>` +
+		`<key>WorkingDirectory</key><string>` + dir + `</string>` +
+		`<key>EnvironmentVariables</key><dict><key>PATH</key><string>/usr/bin</string>` + vars + `</dict></dict></plist>`
+	writeUnit(t, filepath.Join(home, "Library", "LaunchAgents", boxLabelPrefix+"app.plist"), plist)
+}
+
+// wardenDir is a directory holding a warden named warden whose key show
+// prints fingerprint, off this shell's PATH.
+func wardenDir(t *testing.T, fingerprint string) string {
+	t.Helper()
+	dir := t.TempDir()
+	body := "#!/bin/sh\nif [ \"$1\" = key ] && [ \"$2\" = show ]; then echo 'fingerprint: " + fingerprint + "'; exit 0; fi\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(dir, "warden"), []byte(body), 0o700); err != nil { //nolint:gosec // test stub
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// vee kiln-m3-c, 1: the box's system unit is the one that runs it; a unit
+// in a user's LaunchAgents for the same checkout, which that user could
+// plant, does not hide it. Doctor reads the system unit and says both exist.
+func TestDoctorReadsTheSystemUnitBeforeAUsersUnit(t *testing.T) {
+	repoWith(t, "")
+	home := operatorHome(t)
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	installedUnitFor(t, dir, map[string]string{"KILN_TRUSTED_KEYS": ownKey,
+		"KILN_WARDEN": filepath.Join(wardenDir(t, ownKey), "warden")})
+	userUnitFor(t, home, dir, map[string]string{"KILN_TRUSTED_KEYS": "fedcba9876543210"})
+	t.Setenv("KILN_WARDEN", signingWarden(t, ownKey))
+	out, _, _ := capture(t, "doctor")
+	if l := pinnedLine(out, ownKey); !strings.Contains(l, "this box's own warden key") {
+		t.Errorf("doctor did not read the system unit's keys:\n%s", out)
+	}
+	if pinnedLine(out, "fedcba9876543210") != "" {
+		t.Errorf("doctor read the user's unit:\n%s", out)
+	}
+	if !strings.Contains(out, "both a system unit and a user's unit") {
+		t.Errorf("doctor does not say both units exist:\n%s", out)
+	}
+}
+
+// vee kiln-m3-c, 4: the credentials section counts the same keys the
+// pinned-key check reads, the unit's, and never contradicts it.
+func TestDoctorCountsTheUnitsKeysInItsCredentials(t *testing.T) {
+	repoWith(t, "")
+	operatorHome(t)
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	installedUnitFor(t, dir, map[string]string{"KILN_TRUSTED_KEYS": ownKey})
+	t.Setenv("KILN_WARDEN", signingWarden(t, ownKey))
+	out, _, _ := capture(t, "doctor")
+	if strings.Contains(out, "no KILN_TRUSTED_KEYS") {
+		t.Errorf("doctor says no key is pinned while the unit pins one:\n%s", out)
+	}
+	if !strings.Contains(out, "1 trusted signing key(s) pinned (the box's unit)") {
+		t.Errorf("doctor does not count the unit's key:\n%s", out)
+	}
+}
+
+// vee kiln-m3-c, 5: the box's own key is what the box's warden names: the
+// unit's KILN_WARDEN, else warden on the unit's PATH; this shell's warden
+// only where no unit can be read, which doctor says.
+func TestDoctorAsksTheBoxsWardenForItsKey(t *testing.T) {
+	for name, unitEnv := range map[string]func(dir string) map[string]string{
+		"KILN_WARDEN": func(dir string) map[string]string {
+			return map[string]string{"KILN_WARDEN": filepath.Join(dir, "warden")}
+		},
+		"its PATH": func(dir string) map[string]string { return map[string]string{"PATH": dir + ":/usr/bin:/bin"} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			repoWith(t, "")
+			operatorHome(t)
+			checkout, err := os.Getwd()
+			if err != nil {
+				t.Fatal(err)
+			}
+			env := unitEnv(wardenDir(t, ownKey))
+			env["KILN_TRUSTED_KEYS"] = ownKey
+			installedUnitFor(t, checkout, env)
+			// This shell's warden names another key.
+			t.Setenv("KILN_WARDEN", signingWarden(t, "fedcba9876543210"))
+			out, _, _ := capture(t, "doctor")
+			if l := pinnedLine(out, ownKey); !strings.Contains(l, "this box's own warden key") {
+				t.Errorf("doctor did not ask the box's warden:\n%s", out)
+			}
+		})
+	}
+
+	repoWith(t, "")
+	operatorHome(t)
+	t.Setenv("KILN_WARDEN", signingWarden(t, ownKey))
+	t.Setenv("KILN_TRUSTED_KEYS", ownKey)
+	out, _, _ := capture(t, "doctor")
+	if !strings.Contains(out, "this shell's warden") {
+		t.Errorf("without a unit, doctor does not say it asked this shell's warden:\n%s", out)
 	}
 }

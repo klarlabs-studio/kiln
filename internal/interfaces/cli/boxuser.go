@@ -260,9 +260,12 @@ func newBoxUserPlan(a *agent, o boxUserOptions) (*boxUserPlan, error) {
 		return nil, fmt.Errorf("the installed box refers to your own credentials, which its user must never get: %s; "+
 			"give the box a dedicated file outside these directories and reinstall it", strings.Join(p.refused, "; "))
 	}
-	if keys := daemon.env["KILN_TRUSTED_KEYS"]; keys != "" {
-		daemon.env["KILN_TRUSTED_KEYS"] = withBoxWardenKey(keys)
+	// Decided as kiln reads the list: commas and spaces trust no key.
+	if keys := splitKeys(daemon.env["KILN_TRUSTED_KEYS"]); len(keys) > 0 {
+		daemon.env["KILN_TRUSTED_KEYS"] = withBoxWardenKey(strings.Join(keys, ","))
 		p.pinsWardenKey = true
+	} else {
+		delete(daemon.env, "KILN_TRUSTED_KEYS")
 	}
 	daemon.env["KILN_BOX_LOG"] = boxLogPath(p.dest)
 	pinBoxUserDocker(daemon.env, o.WithoutDocker)
@@ -1021,7 +1024,9 @@ func (p *boxUserPlan) wardenName() string {
 // been replaced before shows as its checksum, which the script prints with
 // its path and the fingerprint before the cutover. Warden's exit status is
 // checked before anything it said is read, and only the fingerprint line
-// counts, exactly 16 lowercase hex digits. The private key is never read,
+// counts, in exactly the forms doctor accepts: 16 lowercase hex digits, or
+// an SSH key's SHA256: and 43 base64 characters where the checkout's gate
+// signs with one. The private key is never read,
 // and nothing else warden prints reaches the unit.
 func (p *boxUserPlan) wardenKeySteps(w func(string, ...any), t tools) {
 	w("# 6b. The box user's own warden key: warden makes it on first use, in the box\n")
@@ -1042,8 +1047,10 @@ func (p *boxUserPlan) wardenKeySteps(w func(string, ...any), t tools) {
 	w("[ \"${#WARDEN_SHA256}\" = 64 ] || die \"cannot take the SHA-256 of the copy of $WARDEN\"\n")
 	w("KEY_SHOW=$(cd \"$DEST\" && as_box /usr/bin/env -i HOME=\"$BOX_HOME\" PATH=\"$BOX_PATH\" \"$KILN_TMP/warden.d/warden\" key show 2>/dev/null) || die \"$WARDEN key show failed as $BOX_USER, in $DEST\"\n")
 	w("%s 700 \"$KILN_TMP\"\n", t.chmod)
-	w("BOX_KEY=$(printf '%%s\\n' \"$KEY_SHOW\" | %s -n 's/^fingerprint: \\([0-9a-f]\\{16\\}\\)$/\\1/p')\n", t.sed)
-	w("if [ \"${#BOX_KEY}\" != 16 ] || ! printf '%%s\\n' \"$BOX_KEY\" | %s -qx '[0-9a-f]\\{16\\}'; then\n", t.grep)
+	// warden's own fingerprint, or an SSH key's where the checkout's gate
+	// signs with one: exactly the forms doctor accepts.
+	w("BOX_KEY=$(printf '%%s\\n' \"$KEY_SHOW\" | %s -n 's|^fingerprint: \\([0-9a-f]\\{16\\}\\)$|\\1|p; s|^fingerprint: \\(SHA256:[A-Za-z0-9+/]\\{43\\}\\)$|\\1|p')\n", t.sed)
+	w("if ! { [ \"${#BOX_KEY}\" = 16 ] || [ \"${#BOX_KEY}\" = 50 ]; } || ! printf '%%s\\n' \"$BOX_KEY\" | %s -qxE '[0-9a-f]{16}|SHA256:[A-Za-z0-9+/]{43}'; then\n", t.grep)
 	w("  die \"$WARDEN gave $BOX_USER no single signing key fingerprint (warden key show, in $DEST)\"\n")
 	w("fi\n")
 	w("pin_box_key() {\n")
@@ -1051,7 +1058,8 @@ func (p *boxUserPlan) wardenKeySteps(w func(string, ...any), t tools) {
 	// environment on one line.
 	w("  [ \"$(%s -o %s \"$1\" | %s -c .)\" = 1 ] || die \"the unit does not hold the key's mark once\"\n",
 		t.grep, sq(boxWardenKeyMark), t.grep)
-	w("  %s \"s/%s/$BOX_KEY/\" \"$1\" > \"$1.keyed\"\n", t.sed, boxWardenKeyMark)
+	// '|' is in neither form: an SSH fingerprint holds '/' and '+'.
+	w("  %s \"s|%s|$BOX_KEY|\" \"$1\" > \"$1.keyed\"\n", t.sed, boxWardenKeyMark)
 	w("  %s -f \"$1.keyed\" \"$1\"\n", t.mv)
 	w("}\n")
 	w("echo \"kiln migrate: pinning $BOX_USER's own warden key $BOX_KEY, as named by $WARDEN (SHA-256 $WARDEN_SHA256): check that this is the warden you installed\"\n\n")

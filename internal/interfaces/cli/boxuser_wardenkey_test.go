@@ -153,7 +153,7 @@ func runKeyStepWith(t *testing.T, goos, dir, bin string) (unit, said string, err
 	if err := os.WriteFile(unitFile, []byte("<string>"+boxWardenKeyMark+",SHA256:op</string>\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	prog := "set -eu\ndie() { echo \"die: $*\"; exit 1; }\nas_box() { \"$@\"; }\nKILN_TMP=$(mktemp -d)\n" +
+	prog := stepPrelude(t) +
 		"BOX_USER=_kiln-app\nBOX_HOME=" + sq(filepath.Join(dir, "home")) + "\nDEST=" + sq(dest) + "\n" +
 		"BOX_PATH=" + sq(bin+":/usr/bin:/bin") + "\n" + keyStep(t, goos) + "\npin_box_key " + sq(unitFile) + "\n"
 	cmd := exec.Command("/bin/sh", "-c", prog)
@@ -196,7 +196,7 @@ func TestTheBoxUsersWardenRunsInItsCheckoutWithItsOwnEnvironment(t *testing.T) {
 				t.Fatal(err)
 			}
 			home := filepath.Join(dir, "home")
-			prog := "set -eu\ndie() { echo \"die: $*\"; exit 1; }\nas_box() { \"$@\"; }\nKILN_TMP=$(mktemp -d)\n" +
+			prog := stepPrelude(t) +
 				"BOX_USER=_kiln-app\nBOX_HOME=" + sq(home) + "\nDEST=" + sq(dest) + "\n" +
 				"BOX_PATH=" + sq(bin+":/usr/bin:/bin") + "\n" + keyStep(t, goos)
 			cmd := exec.Command("/bin/sh", "-c", prog)
@@ -264,7 +264,7 @@ func TestThePinStopsOnAUnitWithoutTheMarkOnce(t *testing.T) {
 				if err := os.WriteFile(unitFile, []byte(body), 0o600); err != nil {
 					t.Fatal(err)
 				}
-				prog := "set -eu\ndie() { echo \"die: $*\"; exit 1; }\nas_box() { \"$@\"; }\nKILN_TMP=$(mktemp -d)\n" +
+				prog := stepPrelude(t) +
 					"BOX_USER=_kiln-app\nBOX_HOME=" + sq(filepath.Join(dir, "home")) + "\nDEST=" + sq(dest) + "\n" +
 					"BOX_PATH=" + sq(bin+":/usr/bin:/bin") + "\n" + keyStep(t, goos) + "\npin_box_key " + sq(unitFile) + "\n"
 				o, err := exec.Command("/bin/sh", "-c", prog).CombinedOutput()
@@ -452,7 +452,7 @@ func TestTheRootScriptAsksTheWardenTheBoxIsConfiguredWith(t *testing.T) {
 			if err := os.MkdirAll(dest, 0o750); err != nil {
 				t.Fatal(err)
 			}
-			prog := "set -eu\ndie() { echo \"die: $*\"; exit 1; }\nas_box() { \"$@\"; }\nKILN_TMP=$(mktemp -d)\n" +
+			prog := stepPrelude(t) +
 				"BOX_USER=_kiln-app\nBOX_HOME=" + sq(filepath.Join(dir, "home")) + "\nDEST=" + sq(dest) + "\n" +
 				"BOX_PATH=" + sq(bin+":/usr/bin:/bin") + "\n" + keyStepWith(t, goos, map[string]string{"KILN_WARDEN": "warden-pinned"})
 			o, err := exec.Command("/bin/sh", "-c", prog).CombinedOutput()
@@ -461,6 +461,66 @@ func TestTheRootScriptAsksTheWardenTheBoxIsConfiguredWith(t *testing.T) {
 			}
 			if !strings.Contains(string(o), filepath.Join(bin, "warden-pinned")) {
 				t.Errorf("the script did not ask the configured warden:\n%s", o)
+			}
+		})
+	}
+}
+
+// stepPrelude is what a script step runs after in these tests: die and
+// as_box as the script defines them, the box user's commands run as the
+// test's own user, and kiln's temp directory under the test's.
+func stepPrelude(t *testing.T) string {
+	t.Helper()
+	tmp := filepath.Join(t.TempDir(), "kiln-migrate")
+	if err := os.Mkdir(tmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return "set -eu\ndie() { echo \"die: $*\"; exit 1; }\nas_box() { \"$@\"; }\nKILN_TMP=" + sq(tmp) + "\n"
+}
+
+// vee kiln-m3-c, 2: a KILN_TRUSTED_KEYS of commas and spaces trusts no key,
+// as kiln reads it; the box pins none after the move either.
+func TestAnEmptyKeyListIsNoTrustedKey(t *testing.T) {
+	for _, goos := range goosList {
+		t.Run(goos, func(t *testing.T) {
+			p := keyedPlan(t, goos, map[string]string{"KILN_TRUSTED_KEYS": " , ,"})
+			if strings.Contains(p.unit(), boxWardenKeyMark) || strings.Contains(p.script(), "key show") {
+				t.Errorf("a list of no keys pins the box user's key:\n%s", p.unit())
+			}
+		})
+	}
+}
+
+// sshKeyFP is a fingerprint of an SSH key, as warden prints the key a
+// checkout's gate signs with when its configuration names one.
+var sshKeyFP = "SHA256:" + strings.Repeat("aB3+/", 8) + "xyz"
+
+// vee kiln-m3-c, 3: a checkout whose gate signs with an SSH key pins that
+// key's fingerprint, accepted in exactly the form doctor accepts, and the
+// unit takes it whole, '/' and '+' included.
+func TestTheRootScriptPinsAnSSHKeysFingerprint(t *testing.T) {
+	for _, goos := range goosList {
+		t.Run(goos, func(t *testing.T) {
+			unit, said, err := runKeyStep(t, goos, "fingerprint: "+sshKeyFP+"\n")
+			if err != nil {
+				t.Fatalf("the step failed: %v\n%s", err, said)
+			}
+			if want := "<string>" + sshKeyFP + ",SHA256:op</string>\n"; unit != want {
+				t.Errorf("unit = %q, want %q", unit, want)
+			}
+		})
+	}
+	for name, fp := range map[string]string{
+		"one short":    "SHA256:" + strings.Repeat("A", 42),
+		"one long":     "SHA256:" + strings.Repeat("A", 44),
+		"a space":      "SHA256:" + strings.Repeat("A", 42) + " ",
+		"a pipe":       "SHA256:" + strings.Repeat("A", 42) + "|",
+		"another hash": "MD5:" + strings.Repeat("A", 43),
+	} {
+		t.Run(name, func(t *testing.T) {
+			unit, said, err := runKeyStep(t, "darwin", "fingerprint: "+fp+"\n")
+			if err == nil || !strings.Contains(said, "die: ") || !strings.Contains(unit, boxWardenKeyMark) {
+				t.Errorf("accepted %q: %v\n%s", fp, err, said)
 			}
 		})
 	}

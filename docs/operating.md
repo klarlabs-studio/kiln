@@ -828,7 +828,8 @@ your home as you. In order, the script:
    directory, which the box user can read and not write. The script hashes
    that copy and runs it (`warden key show`, in the box's checkout, with
    only `HOME` and the box's `PATH`). If warden fails, or prints anything
-   but one fingerprint of exactly 16 hex digits, it stops. It pins that
+   but one fingerprint (16 hex digits, or `SHA256:` and 43 base64
+   characters where the checkout's gate signs with an SSH key), it stops. It pins that
    fingerprint in the new unit's `KILN_TRUSTED_KEYS`, ahead of the keys the
    box already trusts, and prints it with the warden's path and SHA-256:
    check those are the warden you installed. The private key stays in the
@@ -879,11 +880,12 @@ What changes for the box:
   itself as the box user, refusing a symlink (`KILN_BOX_LOG`).
 - **Warden**: the box user has its own warden key, pinned by the script
   (step 7) next to the keys the box trusted before, where it trusted any.
-  `kiln doctor`, run as the box user, reads the keys from the box's unit and
-  says which pinned key is the box's own (the one its gate signs with) and
-  which are others', by fingerprint, and warns when its own is missing; it
-  says so when it could read no unit and checked this shell's keys, or
-  none. The warden that named the key ran from the box's `PATH`,
+  `kiln doctor`, run as the box user, reads the keys and the warden from
+  the box's unit (its system unit before any user's, saying so when both
+  name the checkout) and says which pinned key is the box's own (the one
+  its warden signs its gate with) and which are others', by fingerprint,
+  and warns when its own is missing; it says so when it could read no unit
+  and asked this shell's warden and keys, or found no keys at all. The warden that named the key ran from the box's `PATH`,
   whose directories you can still write while any box runs as you (below).
   After the last box has moved and those directories are closed (root-owned
   tools), run `sudo -H -u _kiln-<name> kiln doctor --dir …` for each box
