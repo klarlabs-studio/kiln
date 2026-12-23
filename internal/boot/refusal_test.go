@@ -2,14 +2,12 @@ package boot
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -31,14 +29,11 @@ const (
 )
 
 // fakeRefusalAPI is GitHub for a refused box of acme/app: main's head, one
-// open pull request whose own config names another check's context, main
-// turning warden's status on, and every write recorded.
+// open pull request, and every write recorded.
 func fakeRefusalAPI(t *testing.T) (*httptest.Server, func() []string) {
 	t.Helper()
 	var mu sync.Mutex
 	var writes []string
-	wardenOn := base64.StdEncoding.EncodeToString([]byte("status:\n  enabled: true\n"))
-	pullOwn := base64.StdEncoding.EncodeToString([]byte("status:\n  enabled: true\n  context: ci / Test\n"))
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		const repo = "/repos/acme/app"
 		if r.Method != http.MethodGet {
@@ -55,19 +50,13 @@ func fakeRefusalAPI(t *testing.T) (*httptest.Server, func() []string) {
 			_, _ = w.Write([]byte(`{"id":7}`))
 			return
 		}
-		switch path := r.URL.Path; {
-		case path == repo:
+		switch r.URL.Path {
+		case repo:
 			_, _ = w.Write([]byte(`{"full_name":"acme/app"}`))
-		case path == repo+"/git/ref/heads/main":
+		case repo + "/git/ref/heads/main":
 			_, _ = w.Write([]byte(`{"object":{"sha":"` + refusedMain + `"}}`))
-		case path == repo+"/pulls":
+		case repo + "/pulls":
 			_, _ = w.Write([]byte(`[{"number":1,"head":{"sha":"` + refusedPull + `","repo":{"full_name":"acme/app"}},"base":{"repo":{"full_name":"acme/app"}}}]`))
-		case path == repo+"/contents/.warden.yaml" && r.URL.Query().Get("ref") == "main":
-			_, _ = w.Write([]byte(`{"type":"file","encoding":"base64","content":"` + wardenOn + `"}`))
-		case path == repo+"/contents/.warden.yaml" && r.URL.Query().Get("ref") == refusedPull:
-			_, _ = w.Write([]byte(`{"type":"file","encoding":"base64","content":"` + pullOwn + `"}`))
-		case strings.HasPrefix(path, repo+"/commits/") && strings.HasSuffix(path, "/status"):
-			_, _ = w.Write([]byte(`{"total_count":0,"statuses":[]}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -109,28 +98,17 @@ func TestARefusedBootTellsItsCommitsThroughTheAPIAlone(t *testing.T) {
 
 	got := writes()
 	for _, want := range []string{
-		"POST /check-runs " + ports.NameProve,
-		"POST /statuses/" + refusedMain + " pending warden/gate",
+		"POST /check-runs " + ports.NameProve + "  " + refusedMain,
+		"POST /check-runs " + ports.NameProve + "  " + refusedPull,
 	} {
 		if !slices.ContainsFunc(got, func(w string) bool { return strings.HasPrefix(w, want) }) {
 			t.Errorf("no %q among the writes %v", want, got)
 		}
 	}
-	// The pull request's own run publishes warden's status on macOS, under
-	// main's context, never the one its own config names. On Linux its run
-	// is confined in a repository of its own and publishes none, so it gets
-	// no pending (#354 review, point 5).
-	pullPending := slices.ContainsFunc(got, func(w string) bool {
-		return strings.HasPrefix(w, "POST /statuses/"+refusedPull+" pending warden/gate")
-	})
-	if wantPending := runtime.GOOS != "linux"; pullPending != wantPending {
-		t.Errorf("a pending warden status on the pull request: %v, want %v on %s: %v", pullPending, wantPending, runtime.GOOS, got)
-	}
-	if n := len(slices.DeleteFunc(slices.Clone(got), func(w string) bool { return !strings.HasPrefix(w, "POST /check-runs") })); n != 2 {
-		t.Errorf("opened %d prove checks, want one for main and one for the pull request: %v", n, got)
-	}
-	if slices.ContainsFunc(got, func(w string) bool { return strings.Contains(w, "ci / Test") }) {
-		t.Errorf("posted under the context a pull request's own config names: %v", got)
+	// Nothing but kiln's own check: a required warden/gate shows as
+	// expected and missing (#354 second review).
+	if slices.ContainsFunc(got, func(w string) bool { return strings.Contains(w, "/statuses/") }) {
+		t.Errorf("posted a commit status: %v", got)
 	}
 	if _, err := os.Stat(marker); err == nil {
 		t.Error("the refused box ran the git first on PATH")
@@ -236,7 +214,31 @@ func TestABoxWithoutAForgeGetsNoReporterForItsRefusals(t *testing.T) {
 	if !ok {
 		t.Fatalf("Refusals = %T, want the refusal notice", deps.Engine.Refusals)
 	}
-	if n.Checks != nil || n.Forge != nil {
-		t.Errorf("a box without a forge tells with %T and %T", n.Checks, n.Forge)
+	if n.Checks != nil {
+		t.Errorf("a box without a forge tells with %T", n.Checks)
+	}
+}
+
+// #354 second review, point 4: a record that cannot be saved does not stop
+// the telling: the commits are told, and the error comes back.
+func TestARefusedBootTellsEvenWhenItsRecordCannotBeSaved(t *testing.T) {
+	srv, writes := fakeRefusalAPI(t)
+	blocked := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(blocked, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := envconfig.Env{Dir: t.TempDir(), Token: "test-token", Repository: "acme/app", ToolGuardDir: blocked}
+	toTheFake := func(ctx context.Context, env envconfig.Env, dir, remote string, fleet bool, log ports.Logger) (*github.Client, error) {
+		c, err := refusalClient(ctx, env, dir, remote, fleet, log)
+		if c != nil {
+			c.BaseURL = srv.URL
+		}
+		return c, err
+	}
+	if err := reportRefusal(t.Context(), Options{Env: &env}, false, ports.ErrToolTampered, toTheFake); err == nil {
+		t.Error("a record that could not be saved reported success")
+	}
+	if !slices.ContainsFunc(writes(), func(w string) bool { return strings.HasPrefix(w, "POST /check-runs") }) {
+		t.Errorf("told nobody: %v", writes())
 	}
 }

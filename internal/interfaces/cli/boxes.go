@@ -56,11 +56,16 @@ type boxRefusal struct {
 }
 
 // refusingOf reads the refusal of the box at dir, from the record beside
-// the tool guard's (KILN_TOOLGUARD_DIR, or the user's cache). An unreadable
-// record, or one of a kind kiln does not know, reads as none: box list
-// shows what it can see, and never a record's own words.
-func refusingOf(dir string) *boxRefusal {
-	path, err := refusal.PathFor(envconfig.Load().ToolGuardDir, dir)
+// the tool guard's: under the KILN_TOOLGUARD_DIR the box's unit sets, else
+// this process's (the user's cache by default). An unreadable record, or
+// one of a kind kiln does not know, reads as none: box list shows what it
+// can see, and never a record's own words.
+func refusingOf(unit, dir string) *boxRefusal {
+	state := envconfig.Load().ToolGuardDir
+	if env, err := unitEnvironment(unit); err == nil && env["KILN_TOOLGUARD_DIR"] != "" {
+		state = env["KILN_TOOLGUARD_DIR"]
+	}
+	path, err := refusal.PathFor(state, dir)
 	if err != nil {
 		return nil
 	}
@@ -98,7 +103,7 @@ func discoverBoxes() ([]boxInfo, error) {
 			Name: boxUnitName(unit), Dir: dir, Unit: unit, User: runAs,
 			Repository: unitRepository(unit, dir),
 			Ledger:     ledger,
-			Refusing:   refusingOf(dir),
+			Refusing:   refusingOf(unit, dir),
 		})
 	}
 	for _, unit := range operatorUnits(home) {

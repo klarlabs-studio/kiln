@@ -6,7 +6,6 @@ import (
 
 	"go.klarlabs.de/kiln/internal/application/ports"
 	apprefusal "go.klarlabs.de/kiln/internal/application/refusal"
-	"go.klarlabs.de/kiln/internal/domain/config"
 	"go.klarlabs.de/kiln/internal/infrastructure/checks"
 	"go.klarlabs.de/kiln/internal/infrastructure/credstore"
 	"go.klarlabs.de/kiln/internal/infrastructure/envconfig"
@@ -56,26 +55,22 @@ func reportRefusal(ctx context.Context, opts Options, branchesOnly bool, cause e
 		return err
 	}
 	notice := &refusal.Notice{Path: path, Log: log}
-	if err := notice.Note(r); err != nil {
-		return err
-	}
+	// A record that cannot be saved (a full disk) does not stop the
+	// telling: the commits are told, and both errors come back. The next
+	// tick, finding no record, tells them again.
+	noteErr := notice.Note(r)
 	pipeline, _, err := loadPipeline(dir, opts.PipelinePath)
 	if err != nil {
-		return err
+		return errors.Join(noteErr, err)
 	}
 	client, err := newClient(ctx, env, dir, pipeline.Watch.Remote, opts.Fleet, log)
 	if err != nil || client == nil {
-		return err
+		return errors.Join(noteErr, err)
 	}
-	notice.Checks, notice.Forge = checks.NewGitHub(client, log), client
-	notice.StatusFrom = watchedBranch(pipeline)
-	// The ledger is a local file and the prover's decision a rule: neither
-	// runs a tool.
-	box := apprefusal.Box{
-		Ledger: store.NewFile(resolveDB(env.DB, dir)),
-		Own:    buildProver(env, execx.NewSystem()),
-	}
-	return apprefusal.Report(ctx, client, notice, box, pipeline, branchesOnly, r)
+	notice.Checks = checks.NewGitHub(client, log)
+	// The ledger is a local file: reading it runs no tool.
+	box := apprefusal.Box{Ledger: store.NewFile(resolveDB(env.DB, dir))}
+	return errors.Join(noteErr, apprefusal.Report(ctx, client, notice, box, pipeline, branchesOnly, r))
 }
 
 // errNoForge says a refusing box cannot tell the forge: it has no token or
@@ -132,14 +127,4 @@ func RefusalRecord(opts Options) (rec refusal.Record, dir string, ok bool, err e
 	}
 	rec, ok, err = refusal.Read(path)
 	return rec, dir, ok, err
-}
-
-// watchedBranch is the branch the box builds with its secrets, defaulting
-// as watch does: the trusted branch whose warden config decides a refused
-// commit's warden status (#351).
-func watchedBranch(p config.Pipeline) string {
-	if p.Watch.Ref == "" {
-		return "main"
-	}
-	return p.Watch.Ref
 }

@@ -28,13 +28,10 @@ All notable changes to kiln are documented here. The format follows
   on a machine refused trusted runs for two hours, rightly, after the
   operator installed a script on `PATH` during an untrusted run, and only
   the boxes' own logs said so: pull requests simply had no check. A
-  refusing box now fails `Kiln / Prove` on each commit it would have built
-  that waits on it (never one it already built or that failed on its own
-  merits), with the reason in general terms and what clears it. On commits
-  whose own run publishes warden's status, it sets that status to
-  `pending` where the warden config on the box's watched branch turns it
-  on, under that config's context, and none is posted yet; never over one
-  that is. All of it through GitHub's API: no tool on the machine runs.
+  refusing box now fails `Kiln / Prove` on each commit it would have
+  proven that waits on it (never one it already built or that failed on
+  its own merits), with the reason in general terms and what clears it.
+  All of it through GitHub's API: no tool on the machine runs.
   `kiln box list` and `kiln doctor` show the refusal and since when; one
   that every box shares is said once, with `kiln box ack-tools --all`.
   Nothing is acknowledged automatically, and no guard is loosened.

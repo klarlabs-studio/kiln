@@ -8,21 +8,20 @@ import (
 
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/domain/isolation"
+	"go.klarlabs.de/kiln/internal/domain/run"
 )
 
 // refusals records what the engine told about a refusal.
 type refusals struct {
 	told    []string
-	status  []bool
 	kinds   []string
 	mayRun  int
 	err     error
 	ctxErrs []error
 }
 
-func (f *refusals) Refused(ctx context.Context, c ports.RefusedCommit, r ports.Refusal) error {
-	f.told = append(f.told, c.SHA)
-	f.status = append(f.status, c.WardenStatus)
+func (f *refusals) Refused(ctx context.Context, sha string, r ports.Refusal) error {
+	f.told = append(f.told, sha)
 	f.kinds = append(f.kinds, r.Kind)
 	f.ctxErrs = append(f.ctxErrs, ctx.Err())
 	return f.err
@@ -46,10 +45,6 @@ func TestARefusedTrustedRunSaysSoOnItsCommit(t *testing.T) {
 	}
 	if len(told.told) != 1 || told.told[0] != rq.SHA || told.kinds[0] != ports.RefusalTools.Kind {
 		t.Fatalf("told %v %v, want %s once, as tools", told.told, told.kinds, rq.SHA)
-	}
-	// A push run publishes warden's status: its pending one is replaced.
-	if !told.status[0] {
-		t.Error("a refused push run's commit was told it publishes no warden status")
 	}
 	if told.mayRun != 0 {
 		t.Error("a refused run ended the refusal")
@@ -125,5 +120,53 @@ func TestOnlyAGuardsRefusalIsTold(t *testing.T) {
 	_, _ = h.engine.Execute(t.Context(), req(t, isolation.EventPush, false, "refs/heads/main"))
 	if len(told.told) != 0 {
 		t.Errorf("told %v for an error that is no refusal", told.told)
+	}
+}
+
+// #354 second review, point 2: a trusted rerun of a commit the box already
+// built, refused, does not tell it: its green check stays green, since the
+// box does not build it again after the acknowledgement.
+func TestARefusedRerunOfABuiltCommitTellsNothing(t *testing.T) {
+	h := newHarness(t)
+	if _, err := h.engine.Execute(t.Context(), req(t, isolation.EventPush, false, "refs/heads/main")); err != nil {
+		t.Fatalf("first run: %v", err)
+	}
+	h.engine.ToolGuard = &tools{verifyErr: errPlanted}
+	told := &refusals{}
+	h.engine.Refusals = told
+	if _, err := h.engine.Execute(t.Context(), req(t, isolation.EventPush, false, "refs/heads/main")); !errors.Is(err, ports.ErrToolTampered) {
+		t.Fatalf("rerun = %v, want the guard's refusal", err)
+	}
+	if len(told.told) != 0 {
+		t.Errorf("told %v about a commit the box already built", told.told)
+	}
+}
+
+// #354 second review, point 1: a run whose event the pipeline does not
+// route to prove proves nothing, so its refusal tells nothing.
+func TestARefusedRunWithoutProveTellsNothing(t *testing.T) {
+	h := newHarness(t)
+	h.engine.ToolGuard = &tools{verifyErr: errPlanted}
+	told := &refusals{}
+	h.engine.Refusals = told
+	rq := req(t, isolation.EventPush, false, "refs/heads/main")
+	rq.Pipeline.On.Push = nil
+	_, _ = h.engine.Execute(t.Context(), rq)
+	if len(told.told) != 0 {
+		t.Errorf("told %v for an event without prove", told.told)
+	}
+}
+
+// failingLedger is a ledger whose runs cannot be listed.
+type failingLedger struct{ ports.Ledger }
+
+func (failingLedger) List() ([]*run.Run, error) {
+	return nil, errors.New("state.json: unexpected end of JSON input")
+}
+
+// #354 second review, point 3: a ledger that cannot be read tells nothing.
+func TestAnUnreadableLedgerTellsNothing(t *testing.T) {
+	if waits, err := AwaitsTheBox(failingLedger{}, sha, "refs/heads/main"); err == nil || waits {
+		t.Errorf("AwaitsTheBox = %v, %v; want an error, never a commit that waits", waits, err)
 	}
 }

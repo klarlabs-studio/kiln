@@ -5,11 +5,9 @@
 // to refuse; what went wrong on 2026-12-22 is that nobody heard. Every box
 // on a machine exited on every tick for two hours, and a pull request
 // without a check looks like a slow queue. Here a refused commit gets kiln's
-// prove check, failed, with the reason in general terms, and its warden
-// status as pending where its own run would publish one, the repository's
-// warden config (on the box's watched branch, never the commit's own) turns
-// it on, and none is there yet; and the box keeps a record its operator's
-// commands read.
+// prove check, failed, with the reason in general terms; nothing else is
+// posted (a required warden/gate already shows as expected and missing).
+// The box keeps a record its operator's commands read.
 //
 // Everything goes through the forge's API: the tools on the machine may be
 // what changed, so a refused box runs none of them.
@@ -37,7 +35,6 @@ import (
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/infrastructure/envconfig"
 	"go.klarlabs.de/kiln/internal/infrastructure/obs"
-	"go.klarlabs.de/kiln/internal/infrastructure/provenance"
 )
 
 // Dir is the records' directory under the tool guard's state directory. Not
@@ -56,43 +53,23 @@ const maxRecord = 64 << 10
 // file: a link, a pipe, a directory.
 var errNotARecord = errors.New("not a regular file")
 
-// Forge is what a refused box asks the forge: a commit's statuses and the
-// watched branch's warden config, by API.
-type Forge interface {
-	// FileAt is the file at path in ref (a commit id or a branch); found
-	// is false when it has none.
-	FileAt(ctx context.Context, ref, path string) ([]byte, bool, error)
-	CommitStatus(ctx context.Context, sha, statusContext string) (string, bool, error)
-	CreateStatus(ctx context.Context, sha, state, statusContext, description string) error
-}
-
 // Record is what a box keeps about its refusal: which guard, since when,
-// and the commits told, the check and the status apart. It holds no words:
-// what is printed is the fixed text for its kind.
+// and the commits told. It holds no words: what is printed is the fixed
+// text for its kind.
 type Record struct {
 	Kind    string    `json:"kind"`
 	Since   time.Time `json:"since"`
 	Checked []string  `json:"checked,omitempty"`
-	Pending []string  `json:"pending,omitempty"`
 }
 
-// Notice is ports.Refusals on a forge. Checks or Forge may be nil, for a
-// box without a token or repository: the refusal is then recorded, and no
-// commit is recorded as told, so a box that gets a token tells them.
+// Notice is ports.Refusals on a forge. Checks may be nil, for a box without
+// a token or repository: the refusal is then recorded, and no commit is
+// recorded as told, so a box that gets a token tells them.
 type Notice struct {
 	Checks ports.Reporter
-	Forge  Forge
 	// Path is the record: PathFor the box's directory.
 	Path string
-	// StatusFrom is the trusted branch whose warden config, as it is now,
-	// decides whether warden posts a status and under which context: the
-	// box's watched branch. Never the refused commit's own config, which a
-	// fork's pull request writes: it could name another required check's
-	// context, or turn on a status the repository never did (as warden's
-	// ADR 0015 §2.6 reads it for warden status publish). Empty posts no
-	// warden status.
-	StatusFrom string
-	Now        func() time.Time
+	Now  func() time.Time
 	// Log is told of a record that could not be read. Nil discards.
 	Log ports.Logger
 }
@@ -113,12 +90,8 @@ func PathFor(stateDir, boxDir string) (string, error) {
 	return filepath.Join(stateDir, Dir, hex.EncodeToString(sum[:8])+".refusal"), nil
 }
 
-// The words a refused commit gets. The prove check's title and summary,
-// and the warden status's description (at most 140 characters).
-const (
-	checkTitle        = "This box refuses to build"
-	statusDescription = "kiln's box refuses to build this commit: see Kiln / Prove"
-)
+// checkTitle is the title of a refused commit's prove check.
+const checkTitle = "This box refuses to build"
 
 func checkSummary(r ports.Refusal) string {
 	return fmt.Sprintf("kiln did not build this commit: %s. Trusted runs on this box wait until %s. "+
@@ -136,7 +109,8 @@ func (n *Notice) Note(r ports.Refusal) error {
 
 // note is the record for r: the one on file when it is r's, a new one
 // otherwise. A record that cannot be read counts as none, and is said: an
-// unreadable file must never silence a refusal.
+// unreadable file must never silence a refusal. One that cannot be saved
+// is returned with the record, which the caller tells from all the same.
 func (n *Notice) note(r ports.Refusal) (Record, error) {
 	rec, ok, err := Read(n.Path)
 	if err != nil {
@@ -150,25 +124,17 @@ func (n *Notice) note(r ports.Refusal) (Record, error) {
 	return rec, n.save(rec)
 }
 
-// Refused implements ports.Refusals. The check and the status are told
-// apart and remembered apart: one the forge refuses is asked again on the
-// next tick, the other not repeated.
-func (n *Notice) Refused(ctx context.Context, c ports.RefusedCommit, r ports.Refusal) error {
+// Refused implements ports.Refusals. A record that cannot be saved does
+// not stop the telling: the commit is told, and the next tick, finding it
+// untold, tells it again.
+func (n *Notice) Refused(ctx context.Context, sha string, r ports.Refusal) error {
 	rec, err := n.note(r)
 	errs := []error{err}
-	if n.Checks != nil && !slices.Contains(rec.Checked, c.SHA) {
-		if err := n.Checks.Complete(ctx, ports.NameProve, c.SHA, ports.ConclusionFailure, checkTitle, checkSummary(r)); err != nil {
-			errs = append(errs, fmt.Errorf("refusal: tell %s: %w", c.SHA, err))
+	if n.Checks != nil && !slices.Contains(rec.Checked, sha) {
+		if err := n.Checks.Complete(ctx, ports.NameProve, sha, ports.ConclusionFailure, checkTitle, checkSummary(r)); err != nil {
+			errs = append(errs, fmt.Errorf("refusal: tell %s: %w", sha, err))
 		} else {
-			rec.Checked = told(rec.Checked, c.SHA)
-			errs = append(errs, n.save(rec))
-		}
-	}
-	if c.WardenStatus && n.Forge != nil && n.StatusFrom != "" && !slices.Contains(rec.Pending, c.SHA) {
-		if err := n.wardenPending(ctx, c.SHA); err != nil {
-			errs = append(errs, fmt.Errorf("refusal: warden status of %s: %w", c.SHA, err))
-		} else {
-			rec.Pending = told(rec.Pending, c.SHA)
+			rec.Checked = told(rec.Checked, sha)
 			errs = append(errs, n.save(rec))
 		}
 	}
@@ -182,36 +148,6 @@ func told(list []string, sha string) []string {
 		list = list[len(list)-maxTold:]
 	}
 	return list
-}
-
-// wardenPending posts warden's status as pending on sha, under the context
-// the trusted branch's config names, only where that config turns the
-// status on and nothing is posted under it on sha: warden's run replaces
-// it, and a status warden never posts would wait for good. Between reading
-// and posting someone may post: the forge offers no compare-and-set.
-func (n *Notice) wardenPending(ctx context.Context, sha string) error {
-	statusContext, on, err := n.wardenStatus(ctx, n.StatusFrom)
-	if err != nil || !on {
-		return err
-	}
-	_, found, err := n.Forge.CommitStatus(ctx, sha, statusContext)
-	if err != nil || found {
-		return err
-	}
-	return n.Forge.CreateStatus(ctx, sha, "pending", statusContext, statusDescription)
-}
-
-func (n *Notice) wardenStatus(ctx context.Context, ref string) (string, bool, error) {
-	for _, name := range provenance.WardenConfigNames {
-		body, found, err := n.Forge.FileAt(ctx, ref, name)
-		if err != nil {
-			return "", false, err
-		}
-		if found {
-			return provenance.WardenStatusOf(body)
-		}
-	}
-	return "", false, nil
 }
 
 // EndIf ends the record at path when it is a refusal of kind: a check that

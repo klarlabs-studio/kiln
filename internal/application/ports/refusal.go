@@ -47,15 +47,6 @@ func RefusalOfKind(kind string) (Refusal, bool) {
 	return Refusal{}, false
 }
 
-// RefusedCommit is a commit a refusing box tells.
-type RefusedCommit struct {
-	SHA string
-	// WardenStatus says the commit's own run would publish warden's
-	// status: a pending one is replaced only then. A fork's run, and on
-	// Linux a confined one in a repository of its own, publishes none.
-	WardenStatus bool
-}
-
 // RefusalOf is the refusal err stands for, if it is one: a guard keeping
 // trusted runs from starting until an operator has looked. ok is false for
 // every other error.
@@ -77,15 +68,12 @@ func RefusalOf(err error) (Refusal, bool) {
 // tools on the machine may be what changed, and in a record its operator's
 // commands read.
 type Refusals interface {
-	// Refused tells the forge that the box refuses to build c: kiln's
-	// prove check fails with the refusal's reason, and, where c's own run
-	// would publish warden's status and the repository's warden
-	// configuration (on the box's watched branch, never c's own) turns one
-	// on, the status waits as pending if none is posted on c yet. Never
-	// over a status that exists. What was told about the same refusal is
-	// not told again; the check and the status are told, and remembered,
-	// apart.
-	Refused(ctx context.Context, c RefusedCommit, r Refusal) error
+	// Refused tells the forge that the box refuses to build sha: kiln's
+	// prove check fails with the refusal's reason. Nothing else is posted:
+	// a required warden/gate shows as expected and missing, and the check
+	// says why. A commit already told about the same refusal is not told
+	// again.
+	Refused(ctx context.Context, sha string, r Refusal) error
 	// MayRun records that the box's guards passed: a refusal on record
 	// has ended. What the forge shows is replaced by the next run's own
 	// check and status.

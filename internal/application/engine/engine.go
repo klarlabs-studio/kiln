@@ -370,7 +370,7 @@ func (e *Engine) Execute(ctx context.Context, req Request) (*run.Run, error) {
 func (e *Engine) guarded(ctx context.Context, req Request, r *run.Run, policy isolation.Policy, log ports.Logger) error {
 	if policy.Secrets {
 		if err := e.trustedMayStart(ctx, req.Dir); err != nil {
-			e.tellRefusal(ctx, req, policy, err, log)
+			e.tellRefusal(ctx, req, err, log)
 			return err
 		}
 		e.mayRun(log)
@@ -477,16 +477,29 @@ func (e *Engine) beginSweep(ctx context.Context, req Request, log ports.Logger) 
 // err is such a refusal (#351). Best effort: the run fails on err either way.
 // The forge is told on a context that outlives the run's, like a check's
 // completion.
-func (e *Engine) tellRefusal(ctx context.Context, req Request, policy isolation.Policy, err error, log ports.Logger) {
+func (e *Engine) tellRefusal(ctx context.Context, req Request, err error, log ports.Logger) {
 	refusal, ok := ports.RefusalOf(err)
 	if e.Refusals == nil || !ok {
 		return
 	}
-	own, _ := e.Prover.(ports.OwnRepositories)
-	c := ports.RefusedCommit{SHA: req.SHA, WardenStatus: PostsWardenStatus(policy, own)}
+	// Only a commit this run would have proven, and that waits on the box:
+	// a trusted rerun of a commit the box already built must not turn its
+	// green check red for good. This run is in the ledger, but not yet as a
+	// failure, so it does not count as one.
+	if !req.Pipeline.Wants(req.Event.String(), config.StepProve) {
+		return
+	}
+	waits, lerr := AwaitsTheBox(e.Store, req.SHA, req.Ref)
+	if lerr != nil {
+		log.Warn("not saying on the forge that this box refuses to build: the ledger could not be read", "err", lerr)
+		return
+	}
+	if !waits {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), completeTimeout)
 	defer cancel()
-	if err := e.Refusals.Refused(ctx, c, refusal); err != nil {
+	if err := e.Refusals.Refused(ctx, req.SHA, refusal); err != nil {
 		log.Warn("could not say on the forge that this box refuses to build", "refusal", refusal.Kind, "err", err)
 	}
 }

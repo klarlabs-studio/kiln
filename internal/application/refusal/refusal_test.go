@@ -10,7 +10,6 @@ import (
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/domain/config"
 	"go.klarlabs.de/kiln/internal/domain/forge"
-	"go.klarlabs.de/kiln/internal/domain/isolation"
 	"go.klarlabs.de/kiln/internal/domain/run"
 	"go.klarlabs.de/kiln/internal/infrastructure/store"
 )
@@ -37,37 +36,48 @@ func (f *fakeForge) ForkApproved(_ context.Context, number int, _ string) (bool,
 }
 
 type fakeRefusals struct {
-	told   []string
-	status map[string]bool
-	fail   map[string]bool
+	told []string
+	fail map[string]bool
 }
 
-func (f *fakeRefusals) Refused(_ context.Context, c ports.RefusedCommit, _ ports.Refusal) error {
-	if f.fail[c.SHA] {
+func (f *fakeRefusals) Refused(_ context.Context, sha string, _ ports.Refusal) error {
+	if f.fail[sha] {
 		return errors.New("forge down")
 	}
-	f.told = append(f.told, c.SHA)
-	if f.status == nil {
-		f.status = map[string]bool{}
-	}
-	f.status[c.SHA] = c.WardenStatus
+	f.told = append(f.told, sha)
 	return nil
 }
 
-// ownOnLinux is the prover's decision on Linux: a confined run works in a
-// repository of its own.
-type ownOnLinux struct{}
+// brokenLedger is a ledger that cannot be read.
+type brokenLedger struct{ *store.Memory }
 
-func (ownOnLinux) OwnRepository(p isolation.Policy) bool { return p.Confined() }
+func (brokenLedger) List() ([]*run.Run, error) {
+	return nil, errors.New("state.json: unexpected end of JSON input")
+}
 
 // empty is a box whose ledger holds no run.
 func empty() Box { return Box{Ledger: store.NewMemory()} }
 
 func (f *fakeRefusals) MayRun() error { return nil }
 
+// pipeline routes push and pull_request to prove, as a box's does.
 func pipeline(ref, forks string, pulls *bool) config.Pipeline {
-	var p config.Pipeline
+	p := routed("push", "pull_request")
 	p.Watch.Ref, p.Watch.Forks, p.Watch.PullRequests = ref, forks, pulls
+	return p
+}
+
+// routed is a pipeline that routes events, and only those, to prove.
+func routed(events ...string) config.Pipeline {
+	var p config.Pipeline
+	for _, e := range events {
+		switch e {
+		case "push":
+			p.On.Push = []config.Step{config.StepProve}
+		case "pull_request":
+			p.On.PullRequest = []config.Step{config.StepProve}
+		}
+	}
 	return p
 }
 
@@ -178,29 +188,41 @@ func TestOnlyCommitsThatWaitOnTheBoxAreTold(t *testing.T) {
 	}
 }
 
-// #354 review, point 5: each commit says whether its own run publishes
-// warden's status: the branch's does; a fork's never; a same-repository
-// pull request's does where its run is not confined in a repository of
-// its own (macOS), and not on Linux.
-func TestEachCommitSaysWhetherItsRunPublishesWardensStatus(t *testing.T) {
+// #354 second review, point 1: an event the pipeline does not route to
+// prove is not told: its run would prove nothing, and the failed check
+// would stay.
+func TestAnEventWithoutProveIsNotTold(t *testing.T) {
 	for name, c := range map[string]struct {
-		own  ports.OwnRepositories
-		want map[string]bool
+		events []string
+		want   []string
 	}{
-		"macOS": {nil, map[string]bool{"m1": true, "p1": true, "f2": false, "f3": false, "p4": true}},
-		"Linux": {ownOnLinux{}, map[string]bool{"m1": true, "p1": false, "f2": false, "f3": false, "p4": false}},
+		"push only":          {[]string{"push"}, []string{"m1"}},
+		"pull requests only": {[]string{"pull_request"}, []string{"p1", "p4"}},
+		"neither":            {nil, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
+			p := routed(c.events...)
+			p.Watch.Forks = config.ForksOff
 			told := &fakeRefusals{}
-			if err := Report(t.Context(), box(), told, Box{Ledger: store.NewMemory(), Own: c.own},
-				pipeline("", config.ForksAll, nil), false, ports.RefusalTools); err != nil {
+			if err := Report(t.Context(), box(), told, empty(), p, false, ports.RefusalTools); err != nil {
 				t.Fatal(err)
 			}
-			for sha, want := range c.want {
-				if got := told.status[sha]; got != want {
-					t.Errorf("%s: warden status %v, want %v", sha, got, want)
-				}
+			if !slices.Equal(told.told, c.want) {
+				t.Errorf("told %v, want %v", told.told, c.want)
 			}
 		})
+	}
+}
+
+// #354 second review, point 3: a ledger that cannot be read does not count
+// as "never built": nothing is told, and the error says so.
+func TestAnUnreadableLedgerTellsNothing(t *testing.T) {
+	told := &fakeRefusals{}
+	err := Report(t.Context(), box(), told, Box{Ledger: brokenLedger{store.NewMemory()}}, pipeline("", config.ForksOff, nil), false, ports.RefusalTools)
+	if err == nil {
+		t.Error("an unreadable ledger was not reported")
+	}
+	if len(told.told) != 0 {
+		t.Errorf("told %v from a ledger that could not be read", told.told)
 	}
 }

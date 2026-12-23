@@ -23,29 +23,36 @@ type Forge interface {
 }
 
 // Box is what Report knows of the refusing box: its ledger, whose answers
-// need no tool, and its prover's decision on which runs work in a
-// repository of their own (ports.OwnRepositories).
+// need no tool.
 type Box struct {
 	Ledger ports.Ledger
-	Own    ports.OwnRepositories
 }
 
-// Report tells r on the commits this tick would have built and that wait on
-// the box (engine.AwaitsTheBox): the watched branch's head and, unless the
-// box builds branches only, the open pull requests' heads it admits, by the
-// rules watch builds them by (drafts too; forks as watch.forks says). A head
-// already built, or that failed on its own merits, is not told: its own
-// check stands. Tags are not told: nobody reviews a tag. Each commit says
-// whether its own run would publish warden's status. One commit the forge
-// refuses keeps no other from being told; the errors come back together.
+// Report tells r on the commits this tick would have proven and that wait
+// on the box (engine.AwaitsTheBox): the watched branch's head and, unless
+// the box builds branches only, the open pull requests' heads it admits, by
+// the rules watch builds them by (drafts too; forks as watch.forks says),
+// each only where the pipeline routes its event to prove, as the run's own
+// prove asks. A head already built, or that failed on its own merits,
+// keeps its own check. A head whose ledger cannot be read is not told, and
+// the error says so: the next tick asks again. Tags are not told: nobody
+// reviews a tag. One commit the forge refuses keeps no other from being
+// told; the errors come back together.
 func Report(ctx context.Context, f Forge, refusals ports.Refusals, box Box, p config.Pipeline, branchesOnly bool, r ports.Refusal) error {
 	var errs []error
-	tell := func(sha, ref string, event isolation.Event, fork bool) {
-		if !engine.AwaitsTheBox(box.Ledger, sha, ref) {
+	tell := func(sha, ref string, event isolation.Event) {
+		if !p.Wants(event.String(), config.StepProve) {
 			return
 		}
-		c := ports.RefusedCommit{SHA: sha, WardenStatus: engine.PostsWardenStatus(isolation.For(event, fork), box.Own)}
-		if err := refusals.Refused(ctx, c, r); err != nil {
+		waits, err := engine.AwaitsTheBox(box.Ledger, sha, ref)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("refusal: not telling %s: %w", ref, err))
+			return
+		}
+		if !waits {
+			return
+		}
+		if err := refusals.Refused(ctx, sha, r); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -56,7 +63,7 @@ func Report(ctx context.Context, f Forge, refusals ports.Refusals, box Box, p co
 	if head, err := f.BranchHead(ctx, branch); err != nil {
 		errs = append(errs, err)
 	} else {
-		tell(head, "refs/heads/"+branch, isolation.EventPush, false)
+		tell(head, "refs/heads/"+branch, isolation.EventPush)
 	}
 	if branchesOnly || !p.WatchPullRequests() {
 		return errors.Join(errs...)
@@ -69,7 +76,7 @@ func Report(ctx context.Context, f Forge, refusals ports.Refusals, box Box, p co
 		if pull.Fork && !admitted(ctx, f, p, pull) {
 			continue
 		}
-		tell(pull.HeadSHA, fmt.Sprintf("refs/pull/%d/head", pull.Number), isolation.EventPullRequest, pull.Fork)
+		tell(pull.HeadSHA, fmt.Sprintf("refs/pull/%d/head", pull.Number), isolation.EventPullRequest)
 	}
 	return errors.Join(errs...)
 }

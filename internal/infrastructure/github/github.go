@@ -10,7 +10,6 @@ package github
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -763,35 +762,6 @@ func (c *Client) BranchHead(ctx context.Context, branch string) (string, error) 
 		return "", fmt.Errorf("github: the head of %s is not a commit id: %q", branch, out.Object.SHA)
 	}
 	return out.Object.SHA, nil
-}
-
-// FileAt is the file at path in ref, a commit id or a branch, from the API
-// (#351); found is false when ref has no such file.
-func (c *Client) FileAt(ctx context.Context, ref, path string) ([]byte, bool, error) {
-	if err := c.need(ctx, "contents", "read", "reading a file of a commit"); err != nil {
-		return nil, false, err
-	}
-	var out struct {
-		Type     string `json:"type"`
-		Encoding string `json:"encoding"`
-		Content  string `json:"content"`
-	}
-	err := c.do(ctx, http.MethodGet, c.path("contents/"+escapeRef(path)+"?ref="+url.QueryEscape(ref)), nil, &out)
-	var apiErr *APIError
-	if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound && c.Blind() == nil {
-		return nil, false, nil
-	}
-	if err != nil {
-		return nil, false, fmt.Errorf("github: read %s at %s: %w", path, ref, err)
-	}
-	if out.Type != "file" || out.Encoding != "base64" {
-		return nil, false, fmt.Errorf("github: %s at %s is a %s in %q encoding, not a file", path, ref, out.Type, out.Encoding)
-	}
-	body, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(out.Content, "\n", ""))
-	if err != nil {
-		return nil, false, fmt.Errorf("github: read %s at %s: %w", path, ref, err)
-	}
-	return body, true, nil
 }
 
 // escapeRef escapes each segment of a slash-separated name for a path.

@@ -254,9 +254,9 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 	// A trusted run its guards refuse says so on its commit (#351).
 	// A box that cannot post records the refusal and tells no commit, so a
 	// box that gets a token later tells them.
-	refusals := &refusal.Notice{Path: refusalPath, StatusFrom: watchedBranch(pipeline), Log: log}
+	refusals := &refusal.Notice{Path: refusalPath, Log: log}
 	if deps.ChecksEnabled() {
-		refusals.Checks, refusals.Forge = deps.Checks, deps.GitHub
+		refusals.Checks = deps.Checks
 	}
 
 	// One warden binding serves both roles: deciding whether a re-prove can be

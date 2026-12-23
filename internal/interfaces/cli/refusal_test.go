@@ -257,3 +257,36 @@ func TestBoxListPrintsNoWordsFromTheRecord(t *testing.T) {
 		t.Errorf("box list printed a record of an unknown kind:\n%s", out)
 	}
 }
+
+// #354 second review: a box whose unit sets KILN_TOOLGUARD_DIR keeps its
+// record there, and box list reads it from there.
+func TestBoxListReadsTheRecordWhereTheBoxsUnitKeepsIt(t *testing.T) {
+	repoWith(t, "")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	app := fakeBox(t, home, "app", "https://github.com/acme/app.git")
+	own := t.TempDir()
+	plist := filepath.Join(home, "Library", "LaunchAgents", "de.klarlabs.kiln.app.plist")
+	body, err := os.ReadFile(plist)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unit := strings.Replace(string(body), "<key>PATH</key>",
+		"<key>KILN_TOOLGUARD_DIR</key><string>"+own+"</string><key>PATH</key>", 1)
+	if err := os.WriteFile(plist, []byte(unit), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path, err := refusal.PathFor(own, app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := &refusal.Notice{Path: path, Now: func() time.Time { return time.Date(2026, 12, 22, 23, 17, 0, 0, time.UTC) }}
+	if err := n.Note(ports.RefusalTools); err != nil {
+		t.Fatal(err)
+	}
+
+	out, _, _ := capture(t, "box", "list")
+	if !strings.Contains(out, "refuses to build since 2026-12-22 23:17 UTC") {
+		t.Errorf("box list did not read the record under the unit's KILN_TOOLGUARD_DIR:\n%s", out)
+	}
+}
