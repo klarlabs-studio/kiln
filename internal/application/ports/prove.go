@@ -125,8 +125,8 @@ var ErrGateKilled = errors.New("gate inconclusive: warden was killed before it r
 // repository of their own rather than in a worktree of the box's clone
 // (#345). The engine expects no note from such a gate (#350): confined, it
 // cannot read the box's warden key; unconfined (KILN_CONFINE=off, a kernel
-// without Landlock), its note still stays in that repository, which goes
-// with the run. A Prover without it gates every run in a worktree of the
+// without Landlock), warden may push its note itself, and kiln still takes
+// nothing from that repository. A Prover without it gates every run in a worktree of the
 // clone.
 type OwnRepositories interface {
 	OwnRepository(isolation.Policy) bool

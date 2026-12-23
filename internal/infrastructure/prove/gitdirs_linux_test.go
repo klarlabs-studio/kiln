@@ -7,12 +7,32 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/gittest"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 )
+
+// lockedBuffer is a bytes.Buffer the gate's stdout and stderr may write at
+// once: they reach it through two writers, from two goroutines.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
 
 // requireLandlock skips without Landlock, except in the CI job that exists
 // to prove it (KILN_TEST_LANDLOCK=1): a skipped proof there reads as
@@ -49,7 +69,7 @@ func TestAConfinedGateGainsNothingFromADotGitItsSetupRewrote(t *testing.T) {
 			if err := os.WriteFile(gate, []byte(script), 0o700); err != nil { //nolint:gosec // the test's gate
 				t.Fatal(err)
 			}
-			var out bytes.Buffer
+			var out lockedBuffer
 
 			err := NewWarden(execx.NewSystem(), gate, "nox").Prove(t.Context(), ports.ProveRequest{
 				RepoDir: repo.Dir, SHA: sha, Policy: untrusted, Setup: pointDotGitAt(elsewhere), Output: &out,

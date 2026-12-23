@@ -988,8 +988,8 @@ func (e *Engine) expectsPublishedNote(policy isolation.Policy) bool {
 // here. No note is expected from such a gate (#350). Confined, it cannot
 // read the box's warden key, and its note verifies against no key the box
 // trusts. Unconfined (KILN_CONFINE=off, or a kernel without Landlock), it
-// may sign with that key, but its note stays in the repository it ran in,
-// which goes with the run: nothing is taken from it either way. Its check
+// may sign with that key and push its note itself; kiln takes nothing from
+// the repository it ran in either way. Its check
 // rests on the verdict alone, and the merge's push runs the gate again. A
 // skip such a run takes still rests on a note confirmed on the remote.
 func (e *Engine) ownRepository(policy isolation.Policy) bool {

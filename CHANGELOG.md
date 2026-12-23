@@ -35,10 +35,10 @@ All notable changes to kiln are documented here. The format follows
   gate now works in a repository of its own: the commit's verified objects,
   the clone's object store read only through alternates, the refs and notes
   a gate reads copied in, and no credentials. The checkout reads the verified
-  objects alone, and nothing leaves that repository, its note included, so
-  a same-repository pull request on Linux gets kiln's own check but no
-  signed note and no `warden/gate`, and its merge's push runs the gate
-  again (see docs/isolation.md). A setup that moves HEAD away from the
+  objects alone, and kiln takes nothing from that repository, its note
+  included, so a confined same-repository pull request on Linux gets kiln's
+  own check but no signed note and no `warden/gate`, and its merge's push
+  runs the gate again (see docs/isolation.md). A setup that moves HEAD away from the
   commit fails the run before the gate. A symbolic ref such as
   `refs/remotes/origin/HEAD` is copied as a symbolic ref. The git
   directories a confined command may use are the ones its checkout found,

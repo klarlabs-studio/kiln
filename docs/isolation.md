@@ -140,14 +140,16 @@ of its own, and kiln takes nothing from that repository, its note
 included. Confined like a fork's, the gate cannot read the box's signing
 key anyway: the note warden writes is unsigned, or signed by a key warden
 makes up for the run, and no key the box trusts verifies it. With
-`KILN_CONFINE=off`, or on a kernel without Landlock, nothing is confined and
-warden may sign with the box's key, but that note stays in the run's
-repository and goes with it. Either way kiln expects no note from it:
+`KILN_CONFINE=off`, or on a kernel without Landlock, nothing is confined:
+warden may sign with the box's key and push its note itself, over the box
+user's SSH, and post `warden/gate`; kiln still neither expects nor reads
+that note. Either way kiln expects no note from it:
 - `Kiln / Prove` reports the gate's verdict, and that is the whole result;
-- no note is published, so warden posts no `warden/gate` status on the
-  pull request's head. Where a ruleset requires `warden/gate` on pull
-  requests, such a pull request cannot merge on a Linux box; require
-  `Kiln / Prove` for pull requests there instead;
+- kiln publishes no note, and a confined gate cannot, so warden posts no
+  `warden/gate` status on the pull request's head. Where a ruleset
+  requires `warden/gate` on pull requests, such a pull request cannot
+  merge on a Linux box whose runs are confined; require `Kiln / Prove` for
+  pull requests there instead;
 - no proof is lent to the merge: when the pull request is merged, the push
   runs the gate again, as a trusted run whose note the box's key signs.
 

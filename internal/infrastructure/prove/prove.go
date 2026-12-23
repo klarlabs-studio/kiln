@@ -380,8 +380,9 @@ func (w *Warden) confinement(req ports.ProveRequest, tree *worktree.Tree) *execx
 // (ports.OwnRepositories). No note is expected from a gate in a repository
 // of its own (#350). Confined, it cannot read the box's warden key, so its
 // note is signed by no key the box trusts. With KILN_CONFINE=off or on a
-// kernel without Landlock nothing is confined and it may sign with that
-// key, but its note stays in that repository, which goes with the run.
+// kernel without Landlock nothing is confined: it may sign with that key
+// and push its note itself, and kiln still takes nothing from that
+// repository.
 func (w *Warden) OwnRepository(p isolation.Policy) bool {
 	if w.OwnRepositories != nil {
 		return w.OwnRepositories(p)
