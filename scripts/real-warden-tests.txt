@@ -7,6 +7,7 @@
 # which no release has yet: against the pinned v0.49.0 it must skip, saying
 # so, and scripts/real-warden-tests.sh fails if it does not. Remove the
 # marker when the pin moves to a release with warden#510.
+./internal/application/engine TestASameRepositoryPullRequestWithARealWarden
 ./internal/infrastructure/prove TestStepTimingsWithARealWarden
 ./internal/infrastructure/prove TestTheClonesGitIsUnchangedAfterAnUntrustedGateWithARealWarden
 ./internal/infrastructure/provenance TestMergeResultProofsWithARealWarden

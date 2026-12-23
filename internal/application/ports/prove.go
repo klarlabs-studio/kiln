@@ -41,12 +41,6 @@ type ProveRequest struct {
 	// Phases, when set, receives how long each phase of the prove took
 	// (#192). A phase that did not run stays zero.
 	Phases *ProvePhases
-	// Note, when set, receives the note a gate that ran in a repository of
-	// its own holds for the commit after it passed (#345). That repository
-	// goes with the run, so the note leaves it as bytes, and reaches the
-	// clone only through the engine's verification: never by a fetch of its
-	// refs or objects.
-	Note *GateNote
 }
 
 // ProvePhases splits a prove's time by where it went (#192).
@@ -127,25 +121,12 @@ var ErrGateUnavailable = errors.New("gate could not run: another process holds t
 // box retries it as a box failure, under the same bound.
 var ErrGateKilled = errors.New("gate inconclusive: warden was killed before it reached a verdict")
 
-// GateNote is the note a gate left for the commit in its own repository, as
-// bytes read inside the run's confinement: at most MaxGateNote of them.
-// Held is false when that repository holds no note for the commit. Err is
-// set when it could not be read, in kiln's own words.
-type GateNote struct {
-	Held bool
-	Blob []byte
-	Err  error
-}
-
-// MaxGateNote bounds the note a gate hands over: a warden note is a few
-// kilobytes.
-const MaxGateNote = 1 << 20
-
-// NoteAdopter puts a note a gate handed over into the box's clone (#345).
-type NoteAdopter interface {
-	// StoreNote writes blob into repoDir's objects as a blob, and returns
-	// its object id: the id of those bytes, computed by kiln's git.
-	StoreNote(ctx context.Context, repoDir string, blob []byte) (string, error)
-	// AdoptNote makes the stored object note the box's note for sha.
-	AdoptNote(ctx context.Context, repoDir, sha, note string) error
+// OwnRepositories is a Prover that says which runs' gates work in a
+// repository of their own rather than in a worktree of the box's clone
+// (#345). Such a gate is confined and cannot read the box's warden key, so
+// its note is signed by no key the box trusts: the engine expects none
+// from it (#350). A Prover without it gates every run in a worktree of the
+// clone.
+type OwnRepositories interface {
+	OwnRepository(isolation.Policy) bool
 }

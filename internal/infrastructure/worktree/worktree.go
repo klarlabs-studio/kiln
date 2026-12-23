@@ -35,6 +35,13 @@ type Tree struct {
 	// through its alternates (AddPrivate), which a confinement grants read
 	// only; "" for a tree registered in the clone.
 	SharedObjects string
+	// GitCommon and GitPrivate are a registered tree's git directories:
+	// the clone's, and the tree's own corner of it. Found when the tree is
+	// checked out, before anything runs in it; a run may rewrite the
+	// tree's .git file, so they are never read back from it. "" for a
+	// private tree.
+	GitCommon  string
+	GitPrivate string
 
 	private bool
 	repo    string
@@ -82,8 +89,9 @@ func AddFiltered(ctx context.Context, r execx.Runner, repoDir, sha string, filte
 		Args: []string{"worktree", "add", "--detach", "--force", "--no-checkout", target, sha},
 		Dir:  repoDir,
 	})
+	var git gitDirs
 	if err == nil {
-		err = checkout(ctx, r, dir, target, sha, filters)
+		git, err = checkout(ctx, r, dir, target, sha, filters)
 	}
 	if err != nil {
 		_, _ = r.Run(context.WithoutCancel(ctx), execx.Cmd{Name: "git", Args: []string{"worktree", "remove", "--force", target}, Dir: repoDir})
@@ -92,7 +100,7 @@ func AddFiltered(ctx context.Context, r execx.Runner, repoDir, sha string, filte
 		return nil, fmt.Errorf("worktree: check out %s: %w", sha, err)
 	}
 
-	return &Tree{Path: target, SHA: sha, repo: repoDir, runner: r, owner: owner}, nil
+	return &Tree{Path: target, SHA: sha, GitCommon: git.common, GitPrivate: git.private, repo: repoDir, runner: r, owner: owner}, nil
 }
 
 // Close removes the worktree and its temp directory. It is idempotent, and it
@@ -152,7 +160,13 @@ func With(ctx context.Context, r execx.Runner, repoDir, sha string, fn func(dir 
 }
 
 // WithFiltered is With with the filter drivers the operator allows (#238).
-func WithFiltered(ctx context.Context, r execx.Runner, repoDir, sha string, filters Filters, fn func(dir string) error) (err error) {
+func WithFiltered(ctx context.Context, r execx.Runner, repoDir, sha string, filters Filters, fn func(dir string) error) error {
+	return WithTree(ctx, r, repoDir, sha, filters, func(t *Tree) error { return fn(t.Path) })
+}
+
+// WithTree is WithFiltered handing fn the whole Tree, its git directories
+// with it.
+func WithTree(ctx context.Context, r execx.Runner, repoDir, sha string, filters Filters, fn func(*Tree) error) (err error) {
 	tree, addErr := AddFiltered(ctx, r, repoDir, sha, filters)
 	if addErr != nil {
 		return addErr
@@ -165,7 +179,7 @@ func WithFiltered(ctx context.Context, r execx.Runner, repoDir, sha string, filt
 			err = cErr
 		}
 	}()
-	return fn(tree.Path)
+	return fn(tree)
 }
 
 // ResolveSHA turns a commit-ish into a full object id. `kiln run --sha HEAD`

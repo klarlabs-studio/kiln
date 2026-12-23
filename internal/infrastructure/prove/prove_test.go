@@ -30,7 +30,7 @@ var (
 // from (#241), as the real one does.
 func fakeRepo() *execx.Fake {
 	return execx.NewFake().On("git rev-parse --path-format=absolute --git-common-dir", execx.Response{
-		Stdout: "/repo/.git\n/repo/.git/worktrees/tree/index\nsha1\n",
+		Stdout: "/repo/.git\n/repo/.git/worktrees/tree\n/repo/.git/worktrees/tree/index\nsha1\n",
 	}).On("git --git-dir=/repo/.git pack-objects", execx.Response{Fn: func(c execx.Cmd) (execx.Result, error) {
 		return execx.Result{}, os.WriteFile(c.Args[len(c.Args)-1]+"-0.pack", nil, 0o600)
 	}})

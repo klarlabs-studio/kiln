@@ -181,10 +181,6 @@ type Engine struct {
 	// (#193), and one an earlier run left, for Republish (#188). Nil leaves
 	// a publication failure to fail the run, and every retry runs the gate.
 	Republisher ports.NoteRepublisher
-	// Adopter puts the note a gate wrote in a repository of its own into
-	// the box's clone, once it verified (#345). Nil fails such a run's
-	// publication: the note goes with that repository.
-	Adopter ports.NoteAdopter
 	// NoteVerifier verifies one exact note object. Without it kiln neither
 	// pushes a gate's note itself nor accepts another note on the remote.
 	NoteVerifier ports.NoteVerifier
@@ -623,6 +619,9 @@ func (e *Engine) doProve(
 	// verifies, and the one a gate that writes no note of its own leaves
 	// behind (#199, #206).
 	expects := e.expectsPublishedNote(policy)
+	// This gate's own note, besides: none from a gate in a repository of
+	// its own, which signs with no key the box trusts (#350).
+	expectsGateNote := expects && !e.ownRepository(policy)
 	var prior priorNote
 	if expects {
 		prior = e.readPriorNote(ctx, req)
@@ -675,7 +674,6 @@ func (e *Engine) doProve(
 		cpu := e.startGateCPU()
 		gateStarted := time.Now()
 		var phases ports.ProvePhases
-		var handed ports.GateNote
 		err = e.withPhaseTimeout(ctx, "prove", func(ctx context.Context) error {
 			return e.Prover.Prove(ctx, ports.ProveRequest{
 				RepoDir:     req.Dir,
@@ -688,14 +686,8 @@ func (e *Engine) doProve(
 				ServiceEnv:  req.ServiceEnv,
 				TreeRunner:  treeRunner,
 				Phases:      &phases,
-				Note:        &handed,
 			})
 		})
-		if expects && (err == nil || errors.Is(err, ports.ErrGatePassedUnpublished)) {
-			if aerr := e.adoptGateNote(ctx, req, policy, handed, log); aerr != nil {
-				err = aerr
-			}
-		}
 		gateTook := time.Since(gateStarted)
 		timing(r).Gate = gateTook.Round(time.Second).String()
 		recordPhases(timing(r), phases)
@@ -716,7 +708,7 @@ func (e *Engine) doProve(
 		log.Warn("gate passed but warden could not publish its note", "err", err)
 		err = nil
 	}
-	if err == nil && !confirmed && expects {
+	if err == nil && !confirmed && expectsGateNote {
 		started := time.Now()
 		err = e.confirmGateNote(ctx, req, r, policy, prior, log)
 		timing(r).Publication = time.Since(started).Round(time.Millisecond).String()
@@ -866,46 +858,6 @@ func (e *Engine) acceptRemoteNote(ctx context.Context, req Request, policy isola
 	return theirs, nil
 }
 
-// adoptGateNote brings the note a gate wrote in a repository of its own
-// into the box's clone, where the rest of the run reads it (#345). That
-// repository is gone with the run; the note leaves it as bytes, and only a
-// note that verifies, as the object those bytes are, signed by a trusted
-// key for this commit, becomes the box's note. Nothing is fetched from it.
-// A gate that ran in a worktree of the clone hands nothing over: its note
-// is already there.
-func (e *Engine) adoptGateNote(
-	ctx context.Context, req Request, policy isolation.Policy, handed ports.GateNote, log ports.Logger,
-) error {
-	if !handed.Held && handed.Err == nil {
-		return nil
-	}
-	refuse := func(why string) error {
-		return fmt.Errorf("%w: the note the gate wrote for %s in its own repository %s",
-			ports.ErrProvenanceUnpublished, run.ShortSHA(req.SHA), why)
-	}
-	switch {
-	case handed.Err != nil:
-		return refuse("could not be read: " + handed.Err.Error())
-	case e.Adopter == nil || e.NoteVerifier == nil:
-		return refuse("cannot be checked: no note adopter or verifier is configured")
-	}
-	id, err := e.Adopter.StoreNote(ctx, req.Dir, handed.Blob)
-	if err != nil {
-		return refuse("could not be stored: " + run.WithoutOutput(err))
-	}
-	if now, err := e.Republisher.LocalNote(ctx, req.Dir, req.SHA); err == nil && now == id {
-		return nil // the clone's own note, copied in and left as it was
-	}
-	if v := e.NoteVerifier.VerifyNote(ctx, req.Dir, req.SHA, id, policy); !v.Skip() {
-		return refuse("does not verify: " + v.Reason)
-	}
-	if err := e.Adopter.AdoptNote(ctx, req.Dir, req.SHA, id); err != nil {
-		return refuse("could not be adopted: " + run.WithoutOutput(err))
-	}
-	log.Info("the gate's note, written in its own repository, verified; it is the box's note now", "note", id)
-	return nil
-}
-
 // thisRunsNote is the object id of the note this run's gate wrote, or
 // ErrProvenanceUnpublished when there is none kiln can tell apart from an
 // older one.
@@ -1029,6 +981,18 @@ func (e *Engine) expectsPublishedNote(policy isolation.Policy) bool {
 	// policy.Skip alone: no fork is granted a skip, and a run that is
 	// granted one has its note confirmed, whatever else it claims.
 	return e.Notes != nil && policy.Skip
+}
+
+// ownRepository says whether this run's gate works in a repository of its
+// own: the prover's decision (ports.OwnRepositories), never a second one
+// here. Such a gate is confined and cannot read the box's warden key, so
+// its note verifies against no key the box trusts and is not expected
+// (#350): its check rests on the verdict alone, and the merge's push runs
+// the gate again. A skip that note-less run takes still rests on a note
+// confirmed on the remote.
+func (e *Engine) ownRepository(policy isolation.Policy) bool {
+	own, ok := e.Prover.(ports.OwnRepositories)
+	return ok && own.OwnRepository(policy)
 }
 
 // confirmSkip decides whether a trusted note may still stand in for the gate,
@@ -1371,8 +1335,8 @@ func (e *Engine) RunScheduled(ctx context.Context, req Request, tasks []config.N
 	if e.Worktrees == nil {
 		return r, fmt.Errorf("engine: no worktree provider configured")
 	}
-	err := e.Worktrees.With(ctx, req.Dir, req.SHA, func(dir string) error {
-		return e.runTasks(ctx, req, r, scheduledPolicy, tasks, dir, log)
+	err := e.Worktrees.With(ctx, req.Dir, req.SHA, func(tree ports.Checkout) error {
+		return e.runTasks(ctx, req, r, scheduledPolicy, tasks, tree, log)
 	})
 	if err != nil {
 		return e.failed(r, err, log)
@@ -1447,8 +1411,8 @@ func (e *Engine) doTasks(
 	// The task runner's own execer, rather than a second one on the engine:
 	// there is exactly one subprocess seam in this path and duplicating it
 	// would mean a test could stub one and not the other.
-	return e.Worktrees.With(ctx, req.Dir, req.SHA, func(dir string) error {
-		return e.runTasks(ctx, req, r, func(config.NamedTask) isolation.Policy { return policy }, wanted, dir, log)
+	return e.Worktrees.With(ctx, req.Dir, req.SHA, func(tree ports.Checkout) error {
+		return e.runTasks(ctx, req, r, func(config.NamedTask) isolation.Policy { return policy }, wanted, tree, log)
 	})
 }
 
@@ -1456,8 +1420,9 @@ func (e *Engine) doTasks(
 func (e *Engine) runTasks(
 	ctx context.Context, req Request, r *run.Run,
 	policyFor func(config.NamedTask) isolation.Policy,
-	wanted []config.NamedTask, dir string, log ports.Logger,
+	wanted []config.NamedTask, tree ports.Checkout, log ports.Logger,
 ) error {
+	dir := tree.Dir
 	var failed []string
 	for _, nt := range wanted {
 		policy := policyFor(nt)
@@ -1470,7 +1435,7 @@ func (e *Engine) runTasks(
 		err := e.withPhaseTimeout(ctx, "task "+nt.Name, func(ctx context.Context) error {
 			result = e.Tasks.Run(ctx, ports.TaskRequest{
 				Name: nt.Name, Task: nt.Task,
-				Dir: dir, SHA: req.SHA, Ref: req.Ref, Event: req.Event.String(),
+				Dir: dir, Git: tree.Git, SHA: req.SHA, Ref: req.Ref, Event: req.Event.String(),
 				Watched: req.Pipeline.Watch.Ref,
 				Policy:  policy, ServiceEnv: req.ServiceEnv,
 				// Tee: the operator watching a terminal sees it live, and the
@@ -1510,7 +1475,7 @@ func (e *Engine) runTasks(
 		// half-applied fix, which is worse than no pull request.
 		if spec := nt.Task.PullRequest; spec != nil && result.Err == nil {
 			proposal, perr := e.Tasks.Propose(ctx, ports.TaskRequest{
-				Name: nt.Name, Task: nt.Task, Dir: dir, SHA: req.SHA,
+				Name: nt.Name, Task: nt.Task, Dir: dir, Git: tree.Git, SHA: req.SHA,
 				Ref: req.Ref, Event: req.Event.String(), Policy: policy,
 				Watched: req.Pipeline.Watch.Ref,
 			}, *spec, e.Proposer)

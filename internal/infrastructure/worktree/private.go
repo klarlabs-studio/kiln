@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 	"go.klarlabs.de/kiln/internal/infrastructure/freshcache"
@@ -45,10 +47,8 @@ import (
 //     clone's (no credential helper, header, insteadOf or hook path).
 //
 // What the run writes in it is removed with the tree, and the clone's own
-// .git is unchanged. One thing leaves it: a passing gate's note for the
-// commit, as bytes a confined git reads (prove), which reaches the clone
-// only once it verifies as signed by a trusted key (engine.adoptGateNote).
-// No ref or object is ever fetched from it.
+// .git is unchanged. Nothing leaves it: no ref, object or note. Its gate
+// cannot read the box's warden key, so no note of its is expected (#350).
 //
 // The run can write this repository's .git, its config (core.fsmonitor,
 // core.hooksPath) and hooks included. So once the checkout is done, kiln
@@ -76,11 +76,8 @@ func AddPrivate(ctx context.Context, r execx.Runner, repoDir, sha string, filter
 	return &Tree{Path: target, SHA: sha, SharedObjects: shared, private: true, repo: repoDir, runner: r, owner: owner}, nil
 }
 
-// WithPrivate is WithFiltered with a private tree (AddPrivate): fn gets the
-// tree's path and the clone's object store it reads.
-func WithPrivate(ctx context.Context, r execx.Runner, repoDir, sha string, filters Filters,
-	fn func(dir, sharedObjects string) error,
-) (err error) {
+// WithPrivate is WithTree with a private tree (AddPrivate).
+func WithPrivate(ctx context.Context, r execx.Runner, repoDir, sha string, filters Filters, fn func(*Tree) error) (err error) {
 	tree, err := AddPrivate(ctx, r, repoDir, sha, filters)
 	if err != nil {
 		return err
@@ -90,29 +87,35 @@ func WithPrivate(ctx context.Context, r execx.Runner, repoDir, sha string, filte
 			err = cerr
 		}
 	}()
-	return fn(tree.Path, tree.SharedObjects)
+	return fn(tree)
 }
 
 // privateRepository makes target a repository holding sha (AddPrivate) and
 // returns the clone's object store it reads through its alternates.
 func privateRepository(ctx context.Context, r execx.Runner, repoDir, outer, target, sha string, filters Filters) (string, error) {
-	// The checkout's own question (checkout), asked of the clone: the
-	// index path it also answers is the clone's, and not used here.
+	// The checkout's own question (checkout), asked of the clone: the git
+	// directory and index path it also answers are the clone's, and not
+	// used here.
 	res, err := r.Run(ctx, execx.Cmd{
 		Name: "git",
-		Args: []string{"rev-parse", "--path-format=absolute", "--git-common-dir", "--git-path", "index", "--show-object-format"},
+		Args: []string{"rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir", "--git-path", "index", "--show-object-format"},
 		Dir:  repoDir,
 	})
 	if err != nil {
 		return "", err
 	}
 	lines := strings.Split(strings.TrimRight(res.Stdout, "\n"), "\n")
-	if len(lines) != 3 {
+	if len(lines) != 4 {
 		return "", fmt.Errorf("unexpected rev-parse output %q", res.Stdout)
 	}
-	common, format := filepath.Clean(lines[0]), lines[2]
+	common, format := filepath.Clean(lines[0]), lines[3]
 	shared := filepath.Join(common, "objects")
 	gitDir := filepath.Join(target, ".git")
+	// Read before any git does: the gits below read it too.
+	boundary, err := readShallow(common)
+	if err != nil {
+		return "", fmt.Errorf("the clone's shallow boundary: %w", err)
+	}
 	env := checkoutEnv(filepath.Join(gitDir, "index"))
 	git := func(args ...string) (string, error) {
 		out, err := r.Run(ctx, execx.Cmd{Name: "git", Args: args, Dir: outer, Env: env})
@@ -164,8 +167,13 @@ func privateRepository(ctx context.Context, r execx.Runner, repoDir, outer, targ
 	if err := copyRefs(ctx, r, common, gitDir, outer, env); err != nil {
 		return "", fmt.Errorf("copy the clone's refs: %w", err)
 	}
-	if err := copyShallow(common, gitDir); err != nil {
-		return "", fmt.Errorf("copy the clone's shallow boundary: %w", err)
+	// The boundary: the alternates lend the clone's objects, not the list
+	// of commits whose parents it lacks, and without it a history walk
+	// ends in a missing object instead of at the boundary.
+	if boundary != nil {
+		if err := os.WriteFile(filepath.Join(gitDir, "shallow"), boundary, 0o600); err != nil {
+			return "", err
+		}
 	}
 	// The identity git writes a commit with: warden's note is one. Who,
 	// never a credential; the clone's own setting, as a registered
@@ -255,17 +263,41 @@ func sanitizedRemote(raw string) string {
 	return u.String()
 }
 
-// copyShallow gives the private repository the clone's shallow boundary,
-// when the clone is shallow: the alternates lend its objects, not the list
-// of commits whose parents it lacks, and without it a history walk ends in
-// a missing object instead of at the boundary.
-func copyShallow(common, gitDir string) error {
-	boundary, err := os.ReadFile(filepath.Join(common, "shallow")) //nolint:gosec // the clone's own .git
+// readShallow reads the clone's shallow boundary: nil when the clone is not
+// shallow. Only a regular file of at most maxShallow bytes whose every line
+// is an object id is taken: opened without following a link and without
+// waiting on a pipe, checked on the descriptor. Anything else fails the
+// checkout; a clone git made never has it.
+func readShallow(common string) ([]byte, error) {
+	f, err := os.OpenFile(filepath.Join(common, "shallow"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return nil
+		return nil, nil
 	case err != nil:
-		return err
+		return nil, err
 	}
-	return os.WriteFile(filepath.Join(gitDir, "shallow"), boundary, 0o600)
+	defer func() { _ = f.Close() }()
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		return nil, errors.New("the clone's shallow file is not a regular file")
+	}
+	boundary, err := io.ReadAll(io.LimitReader(f, maxShallow+1))
+	switch {
+	case err != nil:
+		return nil, err
+	case len(boundary) > maxShallow:
+		return nil, fmt.Errorf("the clone's shallow file is larger than %d bytes", maxShallow)
+	}
+	for _, line := range strings.Split(strings.TrimSuffix(string(boundary), "\n"), "\n") {
+		if !shallowID.MatchString(line) {
+			return nil, errors.New("the clone's shallow file holds a line that is not an object id")
+		}
+	}
+	return boundary, nil
 }
+
+// maxShallow bounds the clone's shallow file: one 65-byte line for each of
+// some sixteen thousand boundary commits.
+const maxShallow = 1 << 20
+
+// shallowID is a line of a shallow file: a full object id, SHA-1 or SHA-256.
+var shallowID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)

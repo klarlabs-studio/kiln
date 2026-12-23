@@ -34,8 +34,8 @@ func (scriptedTasks) Sweep(string, int) error                                 { 
 
 type inPlace struct{}
 
-func (inPlace) With(_ context.Context, repoDir, _ string, fn func(string) error) error {
-	return fn(repoDir)
+func (inPlace) With(_ context.Context, repoDir, _ string, fn func(ports.Checkout) error) error {
+	return fn(ports.Checkout{Dir: repoDir})
 }
 
 func (inPlace) Reap(context.Context, string, time.Duration) (int, error) { return 0, nil }

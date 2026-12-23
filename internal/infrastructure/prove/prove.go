@@ -14,14 +14,12 @@
 package prove
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -46,6 +44,9 @@ type Warden struct {
 	GoCache string
 	// Filters are the filter drivers its checkout may run (#238).
 	Filters worktree.Filters
+	// OwnRepositories, when set, replaces the platform's answer to
+	// OwnRepository: for a test that needs the other platform's.
+	OwnRepositories func(isolation.Policy) bool
 
 	// timings says whether this warden writes step timings (warden run
 	// --timings-json, #192), once warden itself has answered
@@ -93,7 +94,8 @@ func (w *Warden) Prove(ctx context.Context, req ports.ProveRequest) error {
 	}
 	started := time.Now()
 	var entered, left time.Time
-	inTree := func(dir, shared string) error {
+	inTree := func(tree *worktree.Tree) error {
+		dir := tree.Path
 		entered = time.Now()
 		phases.Checkout = entered.Sub(started)
 		defer func() { left = time.Now() }()
@@ -106,29 +108,24 @@ func (w *Warden) Prove(ctx context.Context, req ports.ProveRequest) error {
 		}
 		if strings.TrimSpace(req.Setup) != "" {
 			mark = time.Now()
-			err := w.runSetup(ctx, req, dir, shared)
+			err := w.runSetup(ctx, req, tree)
 			phases.Setup = time.Since(mark)
 			if err != nil {
 				return err
 			}
 		}
 		mark = time.Now()
-		err := w.runGate(ctx, req, dir, shared, phases)
+		err := w.runGate(ctx, req, tree, phases)
 		phases.Warden = time.Since(mark)
-		if shared != "" && req.Note != nil && (err == nil || errors.Is(err, ports.ErrGatePassedUnpublished)) {
-			*req.Note = w.gateNote(ctx, req, dir, shared)
-		}
 		return err
 	}
 	var err error
-	if privateTree(req.Policy) {
+	if w.OwnRepository(req.Policy) {
 		// A confined run gets a repository of its own: its gate's git
 		// registers worktrees there, never in the clone's .git (#345).
 		err = worktree.WithPrivate(ctx, w.Runner, req.RepoDir, req.SHA, w.Filters, inTree)
 	} else {
-		err = worktree.WithFiltered(ctx, w.Runner, req.RepoDir, req.SHA, w.Filters, func(dir string) error {
-			return inTree(dir, "")
-		})
+		err = worktree.WithTree(ctx, w.Runner, req.RepoDir, req.SHA, w.Filters, inTree)
 	}
 	if entered.IsZero() {
 		// The checkout itself failed: all of it was the checkout.
@@ -139,9 +136,10 @@ func (w *Warden) Prove(ctx context.Context, req ports.ProveRequest) error {
 	return err
 }
 
-func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, dir, shared string, phases *ports.ProvePhases) error {
+func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, tree *worktree.Tree, phases *ports.ProvePhases) error {
+	dir := tree.Path
 	env := w.env(req)
-	confine := w.confinement(req, dir, shared)
+	confine := w.confinement(req, tree)
 	args := gateArgs(req)
 	timingsPath := ""
 	if w.writesTimings(ctx) {
@@ -245,7 +243,7 @@ func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, dir, share
 		Env:     env,
 		Stdout:  io.MultiWriter(orDiscard(req.Output), noxStdout),
 		Stderr:  io.MultiWriter(orDiscard(req.Output), noxStderr),
-		Confine: w.confinement(req, dir, shared),
+		Confine: w.confinement(req, tree),
 	}); err != nil {
 		if _, isExit := execx.ExitCode(err); isExit {
 			return markNoTimeout(fmt.Errorf("%w: nox scan reported findings: %w", ports.ErrGateFailed, err), noxStdout, noxStderr)
@@ -261,18 +259,18 @@ func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, dir, share
 // it: an install that could not reach the registry has said nothing about the
 // change, and telling its author otherwise is the misreport the exit-code
 // split below exists to prevent.
-func (w *Warden) runSetup(ctx context.Context, req ports.ProveRequest, dir, shared string) error {
+func (w *Warden) runSetup(ctx context.Context, req ports.ProveRequest, tree *worktree.Tree) error {
 	if strings.TrimSpace(req.Setup) == "" {
 		return nil
 	}
 	if _, err := w.Runner.Run(ctx, execx.Cmd{
 		Name:    "sh",
 		Args:    []string{"-c", req.Setup},
-		Dir:     dir,
+		Dir:     tree.Path,
 		Env:     w.env(req),
 		Stdout:  req.Output,
 		Stderr:  req.Output,
-		Confine: w.confinement(req, dir, shared),
+		Confine: w.confinement(req, tree),
 	}); err != nil {
 		return fmt.Errorf("%w: prove.setup failed: %w", ports.ErrToolMissing, err)
 	}
@@ -282,15 +280,18 @@ func (w *Warden) runSetup(ctx context.Context, req ports.ProveRequest, dir, shar
 // confinement keeps an untrusted run's commands off the operator's disk: the
 // worktree and the untrusted Go cache are all they may write (#66 split 7).
 // A trusted run gets nil; its commands need the operator's credentials.
-func (w *Warden) confinement(req ports.ProveRequest, dir, shared string) *execx.Confinement {
+//
+// The tree's git directories come from its checkout, never from its .git,
+// which the run writes: setup could point that anywhere.
+func (w *Warden) confinement(req ports.ProveRequest, tree *worktree.Tree) *execx.Confinement {
 	if !req.Policy.Confined() {
 		return nil
 	}
-	c := &execx.Confinement{Root: dir}
-	if shared != "" {
+	c := &execx.Confinement{Root: tree.Path, GitCommon: tree.GitCommon, GitPrivate: tree.GitPrivate}
+	if tree.SharedObjects != "" {
 		// A private tree reads the clone's objects through its
 		// alternates: granted read only (#345).
-		c.Readable = []string{shared}
+		c.Readable = []string{tree.SharedObjects}
 	}
 	if cache := gocache.UntrustedDir(w.GoCache); cache != "" {
 		c.Writable = []string{cache}
@@ -298,11 +299,25 @@ func (w *Warden) confinement(req ports.ProveRequest, dir, shared string) *execx.
 	return c
 }
 
-// privateTree says whether a run's gate gets a repository of its own
+// OwnRepository says whether a run's gate gets a repository of its own
 // (worktree.AddPrivate) rather than a worktree registered in the clone
-// (#345): on Linux, where Landlock keeps the clone's .git read-only for a
-// confined run and a gate's git could not register a worktree there.
-// macOS keeps the registered worktree until ADR 0020 decides its path.
+// (#345). It is the one place this is decided: Prove checks the commit out
+// by it, and the engine asks it whether to expect the gate's note
+// (ports.OwnRepositories). A gate in a repository of its own is confined
+// and cannot read the box's warden key, so its note is signed by no key
+// the box trusts, and none is expected (#350).
+func (w *Warden) OwnRepository(p isolation.Policy) bool {
+	if w.OwnRepositories != nil {
+		return w.OwnRepositories(p)
+	}
+	return privateTree(p)
+}
+
+// privateTree is OwnRepository's answer on this platform: on Linux, where
+// Landlock keeps the clone's .git read-only for a confined run and a gate's
+// git could not register a worktree there. macOS keeps the registered
+// worktree, and its gate signs with the box's key, until ADR 0020 decides
+// its path.
 var privateTree = func(p isolation.Policy) bool { return runtime.GOOS == "linux" && p.Confined() }
 
 // env builds the child environment.
@@ -485,61 +500,4 @@ func killedSummary(err error) string {
 		return ee.Summary()
 	}
 	return "killed by a signal"
-}
-
-// gateNote reads the note a passing gate left for the commit in its own
-// repository, before that repository is removed (#345). The read runs
-// inside the run's confinement, as the gate did: the run could write that
-// repository's config and hooks, so kiln's own git never reads it. Only the
-// bytes leave it, at most ports.MaxGateNote of them; what they are worth is
-// the engine's to verify.
-func (w *Warden) gateNote(ctx context.Context, req ports.ProveRequest, dir, shared string) ports.GateNote {
-	git := func(limit int, args ...string) ([]byte, error) {
-		out := &capped{max: limit}
-		_, err := w.Runner.Run(ctx, execx.Cmd{
-			Name: "git", Args: args, Dir: dir, Env: w.env(req),
-			Confine: w.confinement(req, dir, shared),
-			Stdout:  out, SensitiveStdout: true,
-		})
-		if out.over {
-			return nil, errNoteTooLarge
-		}
-		return out.buf.Bytes(), err
-	}
-	listed, err := git(256, "notes", "--ref=warden", "list", req.SHA)
-	if code, isExit := execx.ExitCode(err); isExit && code == 1 {
-		return ports.GateNote{} // no note for the commit
-	}
-	id := strings.TrimSpace(string(listed))
-	if err != nil || !objectID.MatchString(id) {
-		return ports.GateNote{Err: errors.New("kiln could not read the note the gate wrote in its own repository")}
-	}
-	blob, err := git(ports.MaxGateNote, "cat-file", "blob", id)
-	switch {
-	case errors.Is(err, errNoteTooLarge):
-		return ports.GateNote{Err: fmt.Errorf("the note the gate wrote is larger than %d bytes", ports.MaxGateNote)}
-	case err != nil:
-		return ports.GateNote{Err: errors.New("kiln could not read the note the gate wrote in its own repository")}
-	}
-	return ports.GateNote{Held: true, Blob: blob}
-}
-
-// objectID is a full object id, SHA-1 or SHA-256.
-var objectID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
-
-var errNoteTooLarge = errors.New("the note is too large")
-
-// capped keeps at most max bytes, and refuses the rest.
-type capped struct {
-	buf  bytes.Buffer
-	max  int
-	over bool
-}
-
-func (c *capped) Write(p []byte) (int, error) {
-	if c.buf.Len()+len(p) > c.max {
-		c.over = true
-		return 0, errNoteTooLarge
-	}
-	return c.buf.Write(p)
 }

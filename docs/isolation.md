@@ -130,13 +130,27 @@ not to the run. The run's repository holds:
 - the clone's `user.name` and `user.email` and its remote's URL without
   credentials, and no other configuration of the clone's.
 
-Everything the run writes there is removed with it; the clone's `.git` is
-unchanged. One thing leaves it: a passing gate's note for the commit, when
-the run's note is expected (a branch, a tag, a pull request from the same
-repository). A confined git reads it as bytes, at most 1 MiB, and kiln
-takes it into the clone only once that exact object verifies as signed by a
-trusted key. No ref or object is fetched from the run's repository. macOS keeps the registered worktree for
-now (ADR 0020 decides its path).
+Everything the run writes there is removed with it, and nothing leaves it:
+no ref, object or note. The clone's `.git` is unchanged. macOS keeps the
+registered worktree for now (ADR 0020 decides its path).
+
+**On Linux, a pull request from the same repository gets kiln's check, but
+no signed note and no `warden/gate`** (#350). Its gate is confined like a
+fork's, so warden cannot read the box's signing key: the note it writes is
+unsigned, or signed by a key warden makes up for the run, and no key the
+box trusts verifies it. kiln therefore expects no note from it:
+- `Kiln / Prove` reports the gate's verdict, and that is the whole result;
+- no note is published, so warden posts no `warden/gate` status on the
+  pull request's head. Where a ruleset requires `warden/gate` on pull
+  requests, such a pull request cannot merge on a Linux box; require
+  `Kiln / Prove` for pull requests there instead;
+- no proof is lent to the merge: when the pull request is merged, the push
+  runs the gate again, as a trusted run whose note the box's key signs.
+
+On macOS nothing changes: the same pull request's gate runs in a worktree of
+the clone, unconfined, signs with the box's key, and its note is published
+and posts `warden/gate` as before. ADR 0020 will confine it there too, with
+the same consequence.
 
 It does not limit the network, `connect(2)` to an existing socket (the docker
 socket among them), or CPU, memory and process counts. It is not a sandbox;

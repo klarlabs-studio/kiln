@@ -31,8 +31,12 @@ All notable changes to kiln are documented here. The format follows
   gate now works in a repository of its own: the commit's verified objects,
   the clone's object store read only through alternates, the refs and notes
   a gate reads copied in, and no credentials. The checkout reads the verified
-  objects alone. A passing gate's note leaves that repository as bytes and
-  reaches the clone only once it verifies. The clone's `.git` is unchanged
+  objects alone, and nothing leaves that repository. Such a gate cannot read
+  the box's signing key, so a same-repository pull request on Linux gets
+  kiln's own check but no signed note and no `warden/gate`, and its merge's
+  push runs the gate again (see docs/isolation.md). The git
+  directories a confined command may use are the ones its checkout found,
+  for the gate, setup, nox and tasks alike. The clone's `.git` is unchanged
   by the run. A gate whose git is refused a worktree under `.git` is now the
   box's failure, not the commit's. macOS is unchanged.
 

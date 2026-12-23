@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -367,5 +368,62 @@ func TestAPrivateTreeOfAShallowCloneWalksHistoryToItsBoundary(t *testing.T) {
 	want := gitIn(t, dir, "rev-list", "HEAD")
 	if got := gitIn(t, tree.Path, "rev-list", "HEAD"); got != want {
 		t.Errorf("history in the private tree:\n%s\nwant the clone's:\n%s", got, want)
+	}
+}
+
+// The clone's shallow file is copied only when it is a regular file of a
+// bounded size whose every line is an object id (#350 review). Anything
+// else fails the checkout, and a pipe there does not block it.
+func TestAPrivateTreeTakesOnlyARealShallowBoundary(t *testing.T) {
+	// The commit itself as the boundary: a shallow file git accepts, so
+	// what refuses each one below is kiln's check, not git. The link points
+	// at such a file.
+	for name, c := range map[string]struct {
+		plant func(path, sha string) error
+		why   string
+	}{
+		"a link": {func(path, sha string) error {
+			target := filepath.Join(t.TempDir(), "boundary")
+			if err := os.WriteFile(target, []byte(sha+"\n"), 0o600); err != nil {
+				return err
+			}
+			return os.Symlink(target, path)
+		}, "too many levels of symbolic links"},
+		"a pipe":      {func(path, _ string) error { return syscall.Mkfifo(path, 0o600) }, "not a regular file"},
+		"a directory": {func(path, _ string) error { return os.Mkdir(path, 0o700) }, "not a regular file"},
+		"too large": {func(path, sha string) error {
+			return os.WriteFile(path, []byte(strings.Repeat(sha+"\n", maxShallow/(len(sha)+1)+1)), 0o600)
+		}, "larger than"},
+		"an id and more": {func(path, sha string) error { return os.WriteFile(path, []byte(sha+" more\n"), 0o600) }, "not an object id"},
+		"not ids":        {func(path, sha string) error { return os.WriteFile(path, []byte(sha+"\nnot an id\n"), 0o600) }, "not an object id"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo := gittest.New(t)
+			sha := repo.Commit("first", "app.txt", "one\n")
+			if err := c.plant(filepath.Join(repo.Dir, ".git", "shallow"), sha); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			var tree *Tree
+			go func() {
+				var err error
+				tree, err = AddPrivate(context.WithoutCancel(t.Context()), execx.NewSystem(), repo.Dir, sha, Filters{})
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				if err != nil && !strings.Contains(err.Error(), c.why) {
+					t.Errorf("err = %v, want one saying %q", err, c.why)
+				}
+				if err == nil {
+					defer func() { _ = tree.Close(context.Background()) }()
+					raw, _ := os.ReadFile(filepath.Join(tree.Path, ".git", "shallow")) //nolint:gosec // the test's tree
+					t.Errorf("a private tree was made from %s; its shallow file holds %q", name, raw)
+				}
+			case <-time.After(60 * time.Second):
+				// A backstop, not a timing: a read of the pipe never returns.
+				t.Fatal("the checkout is blocked on the clone's shallow file")
+			}
+		})
 	}
 }

@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -147,12 +146,19 @@ func TestATrustedRunKeepsTheRegisteredWorktree(t *testing.T) {
 
 // Only a confined run on Linux gets one: there Landlock keeps the clone's
 // .git read-only (#345). macOS keeps its path until ADR 0020 says.
+// The prover's OwnRepository is that answer, the one the engine asks too
+// (#350), unless a test names another.
 func TestPrivateTreesAreForConfinedRunsOnLinux(t *testing.T) {
-	if got := privateTree(trusted); got {
+	w := NewWarden(execx.NewFake(), "warden", "nox")
+	if w.OwnRepository(trusted) {
 		t.Error("a trusted run gets a private tree")
 	}
-	if got, want := privateTree(untrusted), isLinux(); got != want {
+	if got, want := w.OwnRepository(untrusted), isLinux(); got != want {
 		t.Errorf("a confined run: private tree %v, want %v on this platform", got, want)
+	}
+	w.OwnRepositories = func(isolation.Policy) bool { return !isLinux() }
+	if got := w.OwnRepository(untrusted); got == isLinux() {
+		t.Error("OwnRepositories set is not the answer")
 	}
 }
 
@@ -200,75 +206,4 @@ func TestNothingRunsUnconfinedInAPrivateTreeAfterItsCheckout(t *testing.T) {
 			t.Errorf("%s never ran: the test proves nothing about it", name)
 		}
 	}
-}
-
-// A same-repository pull request: confined, and its note is expected.
-var sameRepository = isolation.For(isolation.EventPullRequest, false)
-
-// The note a gate wrote in its own repository leaves it as bytes, read by a
-// confined git, and nothing else does (#350 review). A failing gate hands
-// nothing over, and neither does a note larger than ports.MaxGateNote.
-func TestAGatesNoteLeavesItsOwnRepositoryAsBytesReadInsideTheConfinement(t *testing.T) {
-	for name, c := range map[string]struct {
-		note     string // what the gate writes; "" for nothing
-		gateExit int
-		held     bool
-		refused  string
-	}{
-		"a passing gate's note": {note: "signed: this run's note", held: true},
-		"no note":               {},
-		"a failing gate's note": {note: "signed: this run's note", gateExit: 1},
-		"a note too large":      {note: strings.Repeat("x", ports.MaxGateNote+1), refused: "larger than"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			forcePrivate(t)
-			repo := gittest.New(t)
-			sha := repo.Commit("first", "a.txt", "x\n")
-			fake := execx.NewFake()
-			system := func(cmd execx.Cmd) (execx.Result, error) { return execx.NewSystem().Run(t.Context(), cmd) }
-			fake.On("git", execx.Response{Fn: system})
-			fake.On("warden", execx.Response{Fn: func(cmd execx.Cmd) (execx.Result, error) {
-				if len(cmd.Args) < 2 || cmd.Args[1] != "pre-push" {
-					return execx.Result{}, nil // the probe for --timings-json
-				}
-				if c.note != "" {
-					note := exec.Command("git", "-c", "user.name=warden", "-c", "user.email=kiln@test.local",
-						"notes", "--ref=warden", "add", "-f", "-F", "-", "HEAD")
-					note.Dir, note.Stdin = cmd.Dir, strings.NewReader(c.note)
-					if out, err := note.CombinedOutput(); err != nil {
-						t.Fatalf("the gate's note: %v\n%s", err, out)
-					}
-				}
-				return execx.Result{ExitCode: c.gateExit}, gateExit(c.gateExit)
-			}})
-			var handed ports.GateNote
-
-			_ = NewWarden(fake, "warden", "nox").Prove(t.Context(), ports.ProveRequest{
-				RepoDir: repo.Dir, SHA: sha, Policy: sameRepository, Note: &handed,
-			})
-
-			if handed.Held != c.held {
-				t.Errorf("held = %v, want %v", handed.Held, c.held)
-			}
-			if c.held && string(handed.Blob) != c.note+"\n" {
-				t.Errorf("handed over %q, want the gate's note", handed.Blob)
-			}
-			if c.refused == "" && handed.Err != nil || c.refused != "" && (handed.Err == nil || !strings.Contains(handed.Err.Error(), c.refused)) {
-				t.Errorf("err = %v, want one saying %q", handed.Err, c.refused)
-			}
-			for _, cmd := range fake.Calls() {
-				if cmd.Name == "git" && slices.Contains(cmd.Args, "cat-file") && cmd.Confine == nil {
-					t.Errorf("%s read the gate's repository unconfined", cmd.String())
-				}
-			}
-		})
-	}
-}
-
-// gateExit is the error a fake gate exiting code returns, as a real one would.
-func gateExit(code int) error {
-	if code == 0 {
-		return nil
-	}
-	return exec.Command("sh", "-c", "exit "+strconv.Itoa(code)).Run()
 }
