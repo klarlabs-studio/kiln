@@ -86,3 +86,33 @@ func TestStatusStatsStepsShowsWardensStepTiming(t *testing.T) {
 		t.Errorf("--stats alone shows step timings:\n%s", plain)
 	}
 }
+
+// #358: an advisory step is shown as advisory, never counted as executed or
+// as a failure of its own.
+func TestStatusStatsStepsShowsAnAdvisoryStep(t *testing.T) {
+	repo := repoWith(t, "")
+	ledger := store.NewFile(filepath.Join(repo.Dir, ".kiln", "state.json"))
+	now := time.Now().UTC().Truncate(time.Second)
+	d := int64(400)
+	r := &run.Run{
+		ID: "a", SHA: "a", Ref: "refs/heads/main", Repo: "o/r", Event: "push", Phase: run.PhaseSucceeded,
+		StartedAt: now.Add(-20 * time.Minute), FinishedAt: now.Add(-10 * time.Minute),
+		Timing: &run.Timing{Warden: "2s", StepsGate: "passed", Batches: []run.BatchTiming{{Index: 1, DurationMS: 500}},
+			Steps: []run.StepTiming{{Step: "review", Batch: 1, Status: "advisory", Outcome: "advisory", DurationMS: &d}}},
+	}
+	if err := ledger.Save(r); err != nil {
+		t.Fatal(err)
+	}
+	text, errOut, code := capture(t, "status", "--stats", "--steps", "--window", "4h")
+	if code != ExitOK {
+		t.Fatalf("code %d: %s", code, errOut)
+	}
+	want := "1 runs: 0 executed, 0 cached, predicted or skipped, 0 not reached, 1 advisory (decides nothing); the gate failed in 0"
+	if !strings.Contains(text, want) {
+		t.Errorf("missing %q:\n%s", want, text)
+	}
+	out, _, _ := capture(t, "status", "--stats", "--steps", "--window", "4h", "--json")
+	if !strings.Contains(out, `"advisory": 1`) && !strings.Contains(out, `"advisory":1`) {
+		t.Errorf("the JSON does not count the advisory step:\n%s", out)
+	}
+}
