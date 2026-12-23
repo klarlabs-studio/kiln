@@ -71,11 +71,13 @@ func TestPublishStatusAsksWardenForThePinnedRemoteAndKeys(t *testing.T) {
 	const sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	f := execx.NewFake().
 		On("warden status publish -h", execx.Response{Stderr: statusPublishHelp, ExitCode: 2}).
-		On("git remote get-url -- origin", pinnedOrigin)
+		On("git remote get-url -- origin", pinnedOrigin).
+		On("git remote get-url --push --all -- origin", pinnedOrigin)
 	w := statusWarden(f)
 	w.RetiredKeys = []string{"SHA256:old@" + strings.Repeat("b", 40)}
 
-	if err := w.PublishStatus(t.Context(), "/box/clone", "origin", sha); err != nil {
+	anchor := strings.Repeat("c", 40)
+	if err := w.PublishStatus(t.Context(), "/box/clone", "origin", sha, anchor); err != nil {
 		t.Fatalf("PublishStatus: %v", err)
 	}
 	c := f.Find("warden status publish --commit")
@@ -83,7 +85,7 @@ func TestPublishStatusAsksWardenForThePinnedRemoteAndKeys(t *testing.T) {
 		t.Fatalf("warden status publish never ran: %s", f.Transcript())
 	}
 	want := []string{"status", "publish", "--commit", sha, "--remote", "origin", "--key", "SHA256:trusted",
-		"--retired-key", "SHA256:old@" + strings.Repeat("b", 40)}
+		"--trusted-anchor", anchor, "--retired-key", "SHA256:old@" + strings.Repeat("b", 40)}
 	if !slices.Equal(c.Args, want) || c.Dir != "/box/clone" {
 		t.Errorf("ran %v in %s, want %v in /box/clone", c.Args, c.Dir, want)
 	}
@@ -107,8 +109,9 @@ func TestARemoteThatIsNotThePinnedOneIsRefusedBeforeWardenRuns(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := execx.NewFake().
 				On("warden status publish -h", execx.Response{Stderr: statusPublishHelp, ExitCode: 2}).
-				On("git remote get-url -- origin", resp)
-			err := statusWarden(f).PublishStatus(t.Context(), "/box/clone", "origin", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+				On("git remote get-url -- origin", resp).
+				On("git remote get-url --push --all -- origin", pinnedOrigin)
+			err := statusWarden(f).PublishStatus(t.Context(), "/box/clone", "origin", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "")
 			if !errors.Is(err, ports.ErrStatusUnpublished) {
 				t.Fatalf("err = %v, want ErrStatusUnpublished", err)
 			}
@@ -127,7 +130,8 @@ func TestARemoteThatIsNotThePinnedOneIsRefusedBeforeWardenRuns(t *testing.T) {
 func TestTheRemotesURLIsComparedCanonically(t *testing.T) {
 	f := execx.NewFake().
 		On("warden status publish -h", execx.Response{Stderr: statusPublishHelp, ExitCode: 2}).
-		On("git remote get-url -- origin", execx.Response{Stdout: "git@github.com:acme/app.git\n"})
+		On("git remote get-url -- origin", execx.Response{Stdout: "git@github.com:acme/app.git\n"}).
+		On("git remote get-url --push --all -- origin", execx.Response{Stdout: "git@github.com:acme/app.git\n"})
 	w := statusWarden(f)
 	w.Canonical = func(u string) string {
 		if u == "git@github.com:acme/app.git" {
@@ -135,7 +139,7 @@ func TestTheRemotesURLIsComparedCanonically(t *testing.T) {
 		}
 		return u
 	}
-	if err := w.PublishStatus(t.Context(), "/box/clone", "origin", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"); err != nil {
+	if err := w.PublishStatus(t.Context(), "/box/clone", "origin", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ""); err != nil {
 		t.Fatalf("PublishStatus: %v", err)
 	}
 }
@@ -146,8 +150,9 @@ func TestAStatusWardenRefusedIsUnpublishedWithoutWardensWords(t *testing.T) {
 	f := execx.NewFake().
 		On("warden status publish -h", execx.Response{Stderr: statusPublishHelp, ExitCode: 2}).
 		On("git remote get-url -- origin", pinnedOrigin).
+		On("git remote get-url --push --all -- origin", pinnedOrigin).
 		On("warden status publish --commit", execx.Response{Stderr: "warden: refused: https://x-access-token:SECRET@github.com/acme/app", ExitCode: 1})
-	err := statusWarden(f).PublishStatus(t.Context(), "/box/clone", "origin", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	err := statusWarden(f).PublishStatus(t.Context(), "/box/clone", "origin", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "")
 	if !errors.Is(err, ports.ErrStatusUnpublished) {
 		t.Fatalf("err = %v, want ErrStatusUnpublished", err)
 	}
@@ -163,13 +168,90 @@ func TestAStatusWardenRefusedIsUnpublishedWithoutWardensWords(t *testing.T) {
 func TestPublishStatusOnABoxThatCannotRunsNothing(t *testing.T) {
 	f := execx.NewFake().
 		On("warden status publish -h", execx.Response{Stderr: statusPublishHelp, ExitCode: 2}).
-		On("git remote get-url -- origin", pinnedOrigin)
+		On("git remote get-url -- origin", pinnedOrigin).
+		On("git remote get-url --push --all -- origin", pinnedOrigin)
 	w := statusWarden(f)
 	w.RemoteURL = ""
-	if err := w.PublishStatus(t.Context(), "/box/clone", "origin", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"); !errors.Is(err, ports.ErrStatusUnpublished) {
+	if err := w.PublishStatus(t.Context(), "/box/clone", "origin", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ""); !errors.Is(err, ports.ErrStatusUnpublished) {
 		t.Errorf("err = %v, want ErrStatusUnpublished", err)
 	}
 	if f.Ran("warden status publish --commit") {
 		t.Error("ran status publish without a pinned remote")
+	}
+}
+
+// #200 review C: the push goes wherever the clone's push URLs point, which
+// can differ from its fetch URL. Every one of them must be the pinned
+// repository, or the remote is refused, and the URLs are never repeated.
+func TestAPushURLThatIsNotThePinnedOneIsRefused(t *testing.T) {
+	for name, resp := range map[string]execx.Response{
+		"another repository":         {Stdout: "https://x-access-token:SECRET@github.com/evil/app.git\n"},
+		"the pinned one and another": {Stdout: pinnedURL + "\nhttps://github.com/evil/app.git\n"},
+		"an empty answer":            {Stdout: "\n"},
+		"git could not say":          {Stderr: "error: No such remote 'origin'", ExitCode: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := execx.NewFake().
+				On("warden status publish -h", execx.Response{Stderr: statusPublishHelp, ExitCode: 2}).
+				On("git remote get-url -- origin", pinnedOrigin).
+				On("git remote get-url --push --all -- origin", resp)
+			w := statusWarden(f)
+			err := w.PinnedRemote(t.Context(), "/box/clone", "origin")
+			if !errors.Is(err, ports.ErrStatusUnpublished) {
+				t.Fatalf("PinnedRemote = %v, want ErrStatusUnpublished", err)
+			}
+			if strings.Contains(err.Error(), "SECRET") || strings.Contains(err.Error(), "evil") {
+				t.Errorf("the error repeats the clone's URL: %v", err)
+			}
+			if err := w.PublishStatus(t.Context(), "/box/clone", "origin", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ""); !errors.Is(err, ports.ErrStatusUnpublished) {
+				t.Errorf("PublishStatus = %v, want ErrStatusUnpublished", err)
+			}
+			if f.Ran("warden status publish --commit") {
+				t.Error("warden ran against a push URL that is not the pinned one")
+			}
+		})
+	}
+}
+
+// The pinned clone passes, fetch and push URLs alike, and the check runs in
+// the clone.
+func TestThePinnedRemotePasses(t *testing.T) {
+	f := execx.NewFake().
+		On("git remote get-url -- origin", pinnedOrigin).
+		On("git remote get-url --push --all -- origin", execx.Response{Stdout: pinnedURL + "\n" + pinnedURL + "\n"})
+	if err := statusWarden(f).PinnedRemote(t.Context(), "/box/clone", "origin"); err != nil {
+		t.Fatalf("PinnedRemote: %v", err)
+	}
+	if g := f.Find("git remote get-url --push --all -- origin"); g == nil || g.Dir != "/box/clone" {
+		t.Errorf("did not check the push URLs in the clone: %s", f.Transcript())
+	}
+}
+
+// #200 review E: without an anchor warden reads the default branch's tip
+// itself, and is given none; an anchor that is not a full commit id is
+// refused before warden runs.
+func TestTheAnchorIsGivenOnlyAsAFullCommitID(t *testing.T) {
+	const sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	newFake := func() *execx.Fake {
+		return execx.NewFake().
+			On("warden status publish -h", execx.Response{Stderr: statusPublishHelp, ExitCode: 2}).
+			On("git remote get-url -- origin", pinnedOrigin).
+			On("git remote get-url --push --all -- origin", pinnedOrigin)
+	}
+	f := newFake()
+	if err := statusWarden(f).PublishStatus(t.Context(), "/box/clone", "origin", sha, ""); err != nil {
+		t.Fatalf("PublishStatus: %v", err)
+	}
+	if c := f.Find("warden status publish --commit"); c == nil || slices.Contains(c.Args, "--trusted-anchor") {
+		t.Errorf("without an anchor: %s", f.Transcript())
+	}
+	for _, anchor := range []string{"main", "HEAD", strings.Repeat("c", 39), "--key=x" + strings.Repeat("c", 33)} {
+		f := newFake()
+		if err := statusWarden(f).PublishStatus(t.Context(), "/box/clone", "origin", sha, anchor); !errors.Is(err, ports.ErrStatusUnpublished) {
+			t.Errorf("anchor %q: err = %v, want ErrStatusUnpublished", anchor, err)
+		}
+		if f.Ran("warden status publish --commit") {
+			t.Errorf("anchor %q: warden ran", anchor)
+		}
 	}
 }

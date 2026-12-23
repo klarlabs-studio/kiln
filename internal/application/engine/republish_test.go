@@ -23,6 +23,8 @@ type box struct {
 	pushes        int
 	matched       int
 	gitCalls      int
+	// pushDeadline is the push's deadline, zero for none.
+	pushDeadline time.Time
 }
 
 func (b *box) Published(context.Context, string, string, string) (bool, error) {
@@ -34,7 +36,8 @@ func (b *box) LocalNote(context.Context, string, string) (string, error) {
 	return b.local, nil
 }
 
-func (b *box) PushNote(_ context.Context, _, _, _, note string) error {
+func (b *box) PushNote(ctx context.Context, _, _, _, note string) error {
+	b.pushDeadline, _ = ctx.Deadline()
 	b.gitCalls++
 	b.pushes++
 	if b.pushErr != nil {
@@ -75,8 +78,14 @@ const prRef = "refs/pull/118/head"
 // state #188 starts from, one expensive gate already spent.
 func unpublished(t *testing.T) (*harness, *box) {
 	t.Helper()
+	return unpublishedOn(t, &box{})
+}
+
+// unpublishedOn is unpublished on the box b, set up before the gate runs.
+func unpublishedOn(t *testing.T, b *box) (*harness, *box) {
+	t.Helper()
 	h := newHarness(t)
-	b := &box{pushErr: errors.New("could not read Username for 'https://github.com'")}
+	b.pushErr = errors.New("could not read Username for 'https://github.com'")
 	h.engine.Notes = b
 	h.engine.Republisher = b
 	h.onProve = func() { b.local = "note-777240e" }

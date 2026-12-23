@@ -392,6 +392,23 @@ func TestRedactURL(t *testing.T) {
 	}
 }
 
+// #200 review B: a tool's words can name a remote's URL anywhere in them;
+// each such URL loses its user information, and nothing else changes.
+func TestRedactURLsInText(t *testing.T) {
+	for in, want := range map[string]string{
+		"fatal: unable to access '" + withUserinfo("x-access-token", "fake-secret", "github.com/o/r.git/") + "': 403": "fatal: unable to access 'https://REDACTED@github.com/o/r.git/': 403",
+		"to " + withUserinfo("u", "p1", "a.example/x") + " and \"" + withUserinfo("v", "p2", "b.example/y") + "\"":    "to https://REDACTED@a.example/x and \"https://REDACTED@b.example/y\"",
+		"ssh://git:fake-secret@host.example/r.git\nnext line":                                                         "ssh://REDACTED@host.example/r.git\nnext line",
+		"https://ghp_faketoken@github.com/o/r":                                                                        "https://REDACTED@github.com/o/r",
+		"no URL here, user@example.com and git@github.com:o/r.git":                                                    "no URL here, user@example.com and git@github.com:o/r.git",
+		"https://github.com/o/r.git, with @ later":                                                                    "https://github.com/o/r.git, with @ later",
+	} {
+		if got := RedactURLsIn(in); got != want {
+			t.Errorf("RedactURLsIn(%q)\n = %q\nwant %q", in, got, want)
+		}
+	}
+}
+
 func TestTokenVariableIsScrubbedFromAnUntrustedRun(t *testing.T) {
 	if !execx.IsSecretVar(TokenEnv) {
 		t.Errorf("%s reaches a fork's gate", TokenEnv)

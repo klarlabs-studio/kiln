@@ -238,6 +238,17 @@ func RedactURL(raw string) string {
 	return u.String()
 }
 
+// urlUserinfo is a URL's scheme and user information, wherever it stands in
+// a text: up to the first @ before the host's path, quote or whitespace.
+var urlUserinfo = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^\s/?#@'"]+@`)
+
+// RedactURLsIn is RedactURL for every URL in a tool's words, before they go
+// to a log: git and warden name a remote's URL as configured, and one with
+// user information holds a credential.
+func RedactURLsIn(text string) string {
+	return urlUserinfo.ReplaceAllString(text, "${1}REDACTED@")
+}
+
 // ProbeVerdict is what a dry-run notes push established.
 type ProbeVerdict string
 

@@ -26,9 +26,12 @@ func TestTheStatusSettingIsTheDefaultBranchsNotTheCommits(t *testing.T) {
 	// The commit under test asks for another check's name.
 	box.Commit("a fork's change", ".warden.yaml", "status:\n  enabled: true\n  context: ci / Test\n")
 
-	got, on, err := defaultStatusOn(origin).DefaultBranchStatusContext(t.Context(), box.Dir, "origin")
-	if err != nil || !on || got != "warden/gate" {
-		t.Fatalf("= %q, %v, %v; want the default branch's warden/gate, on", got, on, err)
+	got, err := defaultStatusOn(origin).DefaultBranchStatusContext(t.Context(), box.Dir, "origin")
+	if err != nil || !got.On || got.Context != "warden/gate" {
+		t.Fatalf("= %+v, %v; want the default branch's warden/gate, on", got, err)
+	}
+	if tip := origin.Git("rev-parse", "HEAD"); got.Tip != tip {
+		t.Errorf("read from %q, want the default branch's tip %s", got.Tip, tip)
 	}
 }
 
@@ -41,9 +44,12 @@ func TestTheDefaultBranchsNewTipIsFetchedFromThePinnedRemote(t *testing.T) {
 	origin.Commit("renamed", ".warden.yaml", "status:\n  enabled: true\n  context: gate / warden\n")
 	box.Git("remote", "set-url", "origin", t.TempDir())
 
-	got, on, err := defaultStatusOn(origin).DefaultBranchStatusContext(t.Context(), box.Dir, "origin")
-	if err != nil || !on || got != "gate / warden" {
-		t.Fatalf("= %q, %v, %v; want the new tip's context", got, on, err)
+	got, err := defaultStatusOn(origin).DefaultBranchStatusContext(t.Context(), box.Dir, "origin")
+	if err != nil || !got.On || got.Context != "gate / warden" {
+		t.Fatalf("= %+v, %v; want the new tip's context", got, err)
+	}
+	if tip := origin.Git("rev-parse", "HEAD"); got.Tip != tip {
+		t.Errorf("read from %q, want the new tip %s", got.Tip, tip)
 	}
 }
 
@@ -60,16 +66,16 @@ func TestADefaultBranchThatDoesNotTurnTheStatusOnIsOff(t *testing.T) {
 			origin := gittest.New(t)
 			origin.Commit("config", ".warden.yaml", config)
 			box := origin.Clone(t)
-			if _, on, err := defaultStatusOn(origin).DefaultBranchStatusContext(t.Context(), box.Dir, "origin"); err != nil || on {
-				t.Errorf("on = %v, err = %v; want off", on, err)
+			if got, err := defaultStatusOn(origin).DefaultBranchStatusContext(t.Context(), box.Dir, "origin"); err != nil || got.On {
+				t.Errorf("on = %v, err = %v; want off", got.On, err)
 			}
 		})
 	}
 	origin := gittest.New(t)
 	origin.Commit("no config", "app.txt", "a\n")
 	box := origin.Clone(t)
-	if got, on, err := defaultStatusOn(origin).DefaultBranchStatusContext(t.Context(), box.Dir, "origin"); err != nil || on || got != "warden/gate" {
-		t.Errorf("no config: = %q, %v, %v; want warden/gate, off", got, on, err)
+	if got, err := defaultStatusOn(origin).DefaultBranchStatusContext(t.Context(), box.Dir, "origin"); err != nil || got.On || got.Context != "warden/gate" {
+		t.Errorf("no config: = %+v, %v; want warden/gate, off", got, err)
 	}
 }
 
@@ -82,26 +88,26 @@ func TestADefaultBranchKilnCannotReadIsAnError(t *testing.T) {
 	box := origin.Clone(t)
 	d := defaultStatusOn(origin)
 
-	if _, _, err := (DefaultBranchStatus{Runner: execx.NewSystem()}).DefaultBranchStatusContext(t.Context(), box.Dir, "origin"); err == nil {
+	if _, err := (DefaultBranchStatus{Runner: execx.NewSystem()}).DefaultBranchStatusContext(t.Context(), box.Dir, "origin"); err == nil {
 		t.Error("no pinned remote: no error")
 	}
 	gone := DefaultBranchStatus{Runner: execx.NewSystem(), Remote: remoteref.Remote{Name: "origin", URL: t.TempDir() + "/gone", Runner: execx.NewSystem()}}
-	if _, _, err := gone.DefaultBranchStatusContext(t.Context(), box.Dir, "origin"); err == nil {
+	if _, err := gone.DefaultBranchStatusContext(t.Context(), box.Dir, "origin"); err == nil {
 		t.Error("a remote that cannot be asked: no error")
 	}
-	if _, _, err := d.DefaultBranchStatusContext(t.Context(), box.Dir, "upstream"); err == nil {
+	if _, err := d.DefaultBranchStatusContext(t.Context(), box.Dir, "upstream"); err == nil {
 		t.Error("another remote's name: no error")
 	}
 
 	broken := gittest.New(t)
 	broken.Commit("broken", ".warden.yaml", "status: [\n")
-	if _, _, err := defaultStatusOn(broken).DefaultBranchStatusContext(t.Context(), broken.Clone(t).Dir, "origin"); err == nil {
+	if _, err := defaultStatusOn(broken).DefaultBranchStatusContext(t.Context(), broken.Clone(t).Dir, "origin"); err == nil {
 		t.Error("an unparsable config: no error")
 	}
 
 	forged := box.Git("commit-tree", box.Git("rev-parse", tip+"^{tree}"), "-m", "forged, no parents")
 	box.Substitute(tip, forged)
-	if _, _, err := d.DefaultBranchStatusContext(t.Context(), box.Dir, "origin"); err == nil {
+	if _, err := d.DefaultBranchStatusContext(t.Context(), box.Dir, "origin"); err == nil {
 		t.Error("a substituted tip: no error")
 	}
 }

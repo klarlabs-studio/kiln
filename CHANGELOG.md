@@ -42,14 +42,21 @@ All notable changes to kiln are documented here. The format follows
   full gate rerun for every failed note push. With warden v0.50.0 or later,
   the box's pinned remote and `KILN_TRUSTED_KEYS`, kiln now asks
   `warden status publish` to post the status once the note is confirmed on
-  the remote. Warden verifies the note there again and decides the context
+  the remote. The gate run whose warden could not push records its verified
+  note and pushes nothing itself; the republish pushes it, after checking
+  that the clone's fetch and push URLs are the box's pinned repository, and
+  the push, the post and the reads after it share one two-minute deadline.
+  Warden verifies the note there again and decides the context
   from the repository's default branch, never the commit's own config
-  (warden ADR 0015). Kiln then reads the status from the forge under that
-  same context, asked of the pinned remote, and records it on the run. A
+  (warden ADR 0015): from the tip kiln read from the pinned remote, given
+  as `--trusted-anchor`, so both read the same commit. Kiln then reads the
+  status from the forge under that same context and records it on the run. A
   status that does not land fails the run and sends the commit to the gate;
   where the forge shows success that warden did not confirm, the failed
   check says it may be stale. Kiln never posts the status itself. A box with
-  an older warden refuses as before.
+  an older warden refuses as before. Warden's words in the box's log no
+  longer carry the user information of a URL they name, for `warden verify`
+  too.
 - **`prove.nox: true` scans after a gate whose note could not be
   published (#350).** When warden passed the gate but could not push its
   note, the nox scan did not run and the prove passed without it. The scan

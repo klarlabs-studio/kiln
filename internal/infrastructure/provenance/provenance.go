@@ -28,6 +28,7 @@ import (
 
 	"go.klarlabs.de/kiln/internal/domain/isolation"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
+	"go.klarlabs.de/kiln/internal/infrastructure/gitcred"
 	"go.klarlabs.de/kiln/internal/infrastructure/sshkey"
 )
 
@@ -229,7 +230,7 @@ func (w *Warden) verifyIn(ctx context.Context, repoDir, sha string) ports.Proven
 		// Warden's words go to the box's log, not the reason: the reason is
 		// the prove check's summary when the gate then passes (#307).
 		if detail := strings.TrimSpace(res.Stderr); detail != "" && w.Log != nil {
-			w.Log.Warn("warden verify refused the note", "exit", code, "said", detail)
+			w.Log.Warn("warden verify refused the note", "exit", code, "said", gitcred.RedactURLsIn(detail))
 		}
 		return ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: fmt.Sprintf("warden verify exited %d: %s", code, verdictHint(code))}
 	}

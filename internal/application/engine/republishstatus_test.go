@@ -18,6 +18,18 @@ type statuses struct {
 	can       bool
 	err       error
 	published []string
+	// remoteErr is the pinned-remote check's answer; pushesAtCheck the
+	// box's pushes when it was asked, -1 when it never was.
+	remoteErr     error
+	pushesAtCheck int
+	// anchors are the --trusted-anchor of each post, "" for none.
+	anchors []string
+	// main, when set, is the default branch's reader; mainReadsAtPost is
+	// how often it had been asked when warden was.
+	main            *mainStatus
+	mainReadsAtPost int
+	// postDeadline is the post's deadline, zero for none.
+	postDeadline time.Time
 	// remoteAtPost is the remote's note when the status was asked for.
 	remoteAtPost string
 	b            *box
@@ -25,7 +37,19 @@ type statuses struct {
 
 func (s *statuses) CanPublishStatus(context.Context) bool { return s.can }
 
-func (s *statuses) PublishStatus(_ context.Context, _, _, sha string) error {
+func (s *statuses) PinnedRemote(context.Context, string, string) error {
+	if s.b != nil {
+		s.pushesAtCheck = s.b.pushes
+	}
+	return s.remoteErr
+}
+
+func (s *statuses) PublishStatus(ctx context.Context, _, _, sha, anchor string) error {
+	s.anchors = append(s.anchors, anchor)
+	if s.main != nil {
+		s.mainReadsAtPost = s.main.asked
+	}
+	s.postDeadline, _ = ctx.Deadline()
 	s.published = append(s.published, sha)
 	if s.b != nil {
 		s.remoteAtPost = s.b.remote
@@ -37,9 +61,10 @@ func (s *statuses) PublishStatus(_ context.Context, _, _, sha string) error {
 // status, on a box that can ask warden to post it.
 func postingStatus(t *testing.T) (*harness, *box, *statuses) {
 	t.Helper()
-	h, b := unpublished(t)
-	b.postsStatus = true
-	s := &statuses{can: true, b: b}
+	// Warden posts its status from the start: the gate run that could not
+	// push its note is the one that must record it.
+	h, b := unpublishedOn(t, &box{postsStatus: true})
+	s := &statuses{can: true, b: b, pushesAtCheck: -1}
 	h.engine.StatusPublisher = s
 	return h, b, s
 }
@@ -62,11 +87,68 @@ func TestARepublishPostsWardensStatusOnceTheNoteIsOnTheRemote(t *testing.T) {
 	if s.remoteAtPost != b.local {
 		t.Errorf("the status was asked for while the remote held %q, not the note %q", s.remoteAtPost, b.local)
 	}
+	if s.pushesAtCheck != 0 {
+		t.Errorf("the pinned remote was checked after %d pushes, want before any", s.pushesAtCheck)
+	}
 	if r.Phase != run.PhaseSucceeded || !r.Republished {
 		t.Errorf("run = %+v", r)
 	}
 	if c, ok := h.checks.Conclusions(ports.NameProve); !ok || c != ports.ConclusionSuccess {
 		t.Errorf("prove check = %s (completed %v)", c, ok)
+	}
+}
+
+// #200 review A: where warden posts its own status, the gate run that could
+// not push its note still records it, after the same checks as any note kiln
+// would push, so a republish can find it; and that run pushes nothing itself,
+// since a note pushed there would leave warden's status missing.
+func TestAGateRunWhoseWardenPostsItsStatusRecordsItsNoteAndPushesNothing(t *testing.T) {
+	h := newHarness(t)
+	b := &box{postsStatus: true, pushErr: errors.New("could not read Username for 'https://github.com'")}
+	h.engine.Notes, h.engine.Republisher = b, b
+	h.onProve = func() { b.local = "note-777240e" }
+
+	r, err := h.engine.Execute(t.Context(), req(t, isolation.EventPullRequest, false, prRef))
+	if !errors.Is(err, ports.ErrProvenanceUnpublished) {
+		t.Fatalf("Execute = %v, want ErrProvenanceUnpublished", err)
+	}
+	if r.Note != "note-777240e" {
+		t.Errorf("recorded note = %q, want the gate's note-777240e", r.Note)
+	}
+	if b.pushes != 0 {
+		t.Errorf("kiln pushed the note %d times in a run whose warden posts its status", b.pushes)
+	}
+}
+
+// A note that does not verify, or that changed while it was verified, is
+// not recorded where warden posts its status either.
+func TestAnUnverifiedNoteIsNotRecordedWhereWardenPostsItsStatus(t *testing.T) {
+	for name, set := range map[string]func(h *harness, b *box){
+		"does not verify": func(h *harness, _ *box) {
+			h.noteVerdict = ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: "unsigned"}
+		},
+		"changed while verified": func(h *harness, b *box) {
+			h.engine.NoteVerifier = noteVerifierFunc(func(string) ports.ProvenanceResult {
+				b.local = "note-planted"
+				return h.noteVerdict
+			})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			b := &box{postsStatus: true, pushErr: errors.New("could not read Username for 'https://github.com'")}
+			h.engine.Notes, h.engine.Republisher = b, b
+			h.onProve = func() { b.local = "note-777240e" }
+			set(h, b)
+
+			r, _ := h.engine.Execute(t.Context(), req(t, isolation.EventPullRequest, false, prRef))
+			if r == nil || r.Note != "" {
+				t.Errorf("recorded note %q for a note kiln would not push", r.Note)
+			}
+			if b.pushes != 0 {
+				t.Errorf("pushed %d times", b.pushes)
+			}
+		})
 	}
 }
 
@@ -88,6 +170,26 @@ func TestABoxThatCannotPostTheStatusStillRefuses(t *testing.T) {
 				t.Errorf("pushed %d times, published %v", b.pushes, s.published)
 			}
 		})
+	}
+}
+
+// #200 review C: where a status will be posted, a clone whose remote is not
+// the box's pinned one, by its fetch or a push URL, is refused before
+// anything is pushed, and the refusal is recorded, so the next attempt is
+// the gate.
+func TestARemoteThatIsNotThePinnedOneIsRefusedBeforeThePush(t *testing.T) {
+	h, b, s := postingStatus(t)
+	s.remoteErr = fmt.Errorf("%w: the clone's remote \"origin\" is not the box's pinned remote", ports.ErrStatusUnpublished)
+
+	_, err := h.engine.Republish(t.Context(), req(t, isolation.EventPullRequest, false, prRef))
+	if !errors.Is(err, ErrNotRepublishable) {
+		t.Fatalf("Republish = %v, want ErrNotRepublishable", err)
+	}
+	if b.pushes != 0 || b.remote != "" || len(s.published) != 0 {
+		t.Errorf("pushed %d times (remote %q), published %v", b.pushes, b.remote, s.published)
+	}
+	if got := decide(t, h, pipeline(t)); got == Republish {
+		t.Errorf("Decide = %v after the refusal: the next attempt must be the gate", got)
 	}
 }
 
@@ -133,15 +235,19 @@ func TestARepublishWithoutWardensStatusAsksForNone(t *testing.T) {
 // mainStatus is warden's status setting on the remote default branch's
 // tip, scripted: where `warden status publish` reads it (ADR 0015 §2.6).
 type mainStatus struct {
+	tip     string
 	context string
 	on      bool
 	err     error
 	asked   int
+	// deadline is the read's deadline, zero for none.
+	deadline time.Time
 }
 
-func (m *mainStatus) DefaultBranchStatusContext(context.Context, string, string) (string, bool, error) {
+func (m *mainStatus) DefaultBranchStatusContext(ctx context.Context, _, _ string) (ports.DefaultBranchStatus, error) {
+	m.deadline, _ = ctx.Deadline()
 	m.asked++
-	return m.context, m.on, m.err
+	return ports.DefaultBranchStatus{Tip: m.tip, Context: m.context, On: m.on}, m.err
 }
 
 // readingStatus is postingStatus on a box that reads the forge: the
@@ -150,8 +256,9 @@ func readingStatus(t *testing.T, forge *forgeStatuses) (*harness, *statuses, *ma
 	t.Helper()
 	h, _, s := postingStatus(t)
 	h.engine.StatusConfig = &statusConfig{context: "ci / Test", on: true}
-	m := &mainStatus{context: "warden/gate", on: true}
+	m := &mainStatus{tip: mainTip, context: "warden/gate", on: true}
 	h.engine.DefaultBranchStatus = m
+	s.main = m
 	h.engine.Statuses = forge
 	h.engine.statusWait = func(context.Context, time.Duration) error { return nil }
 	return h, s, m
@@ -212,6 +319,43 @@ func TestAnUnreadableDefaultBranchLeavesTheStatusUnknown(t *testing.T) {
 			}
 		})
 	}
+	// A default branch kiln could not read anchors nothing: warden reads
+	// it itself, and kiln records unknown.
+	forge := forgeStatuses{state: "success", found: true}
+	h, s, m := readingStatus(t, &forge)
+	m.err = errors.New("remoteref: ask origin for HEAD: exit 128")
+	if _, err := h.engine.Republish(t.Context(), req(t, isolation.EventPullRequest, false, prRef)); err != nil {
+		t.Fatalf("Republish: %v", err)
+	}
+	if len(s.anchors) != 1 || s.anchors[0] != "" {
+		t.Errorf("anchors = %q, want warden asked once with none", s.anchors)
+	}
+}
+
+// mainTip is the default branch's tip in these tests.
+const mainTip = "cccccccccccccccccccccccccccccccccccccccc"
+
+// #200 review E: warden and kiln read the status setting from the same
+// default-branch commit. Kiln reads the tip once, before it asks warden,
+// and gives it to warden as --trusted-anchor, so a main that moves between
+// the two reads cannot leave kiln reading under another context.
+func TestWardenAndKilnReadTheSameDefaultBranchTip(t *testing.T) {
+	forge := forgeStatuses{state: "success", found: true}
+	h, s, m := readingStatus(t, &forge)
+
+	if _, err := h.engine.Republish(t.Context(), req(t, isolation.EventPullRequest, false, prRef)); err != nil {
+		t.Fatalf("Republish: %v", err)
+	}
+	if len(s.anchors) != 1 || s.anchors[0] != mainTip {
+		t.Errorf("warden was given anchors %q, want the tip kiln read, %s", s.anchors, mainTip)
+	}
+	if m.asked != 1 || s.mainReadsAtPost != 1 {
+		t.Errorf("the default branch was read %d times, %d of them before warden; want once, before",
+			m.asked, s.mainReadsAtPost)
+	}
+	if forge.context != "warden/gate" {
+		t.Errorf("read the forge under %q, want the anchored tip's warden/gate", forge.context)
+	}
 }
 
 // Warden exited non-zero, yet the forge shows its status as success. Kiln
@@ -259,5 +403,32 @@ func TestAStatusThatDidNotLandIsNotCalledStale(t *testing.T) {
 	}
 	if title := proveTitle(h); title != "gate passed, warden's status not posted" {
 		t.Errorf("title = %q", title)
+	}
+}
+
+// #200 review D: RepublishTimeout bounds one republish, not each step: the
+// push, warden's status and the reads after it share one deadline, set when
+// the republish starts its remote work.
+func TestOneRepublishSharesOneDeadline(t *testing.T) {
+	forge := forgeStatuses{state: "success", found: true}
+	h, s, m := readingStatus(t, &forge)
+	b := h.engine.Republisher.(*box)
+
+	started := time.Now()
+	if _, err := h.engine.Republish(t.Context(), req(t, isolation.EventPullRequest, false, prRef)); err != nil {
+		t.Fatalf("Republish: %v", err)
+	}
+	finished := time.Now()
+	if b.pushDeadline.IsZero() || s.postDeadline.IsZero() || m.deadline.IsZero() {
+		t.Fatalf("deadlines: push %v, status %v, default branch read %v; want one each",
+			b.pushDeadline, s.postDeadline, m.deadline)
+	}
+	if !s.postDeadline.Equal(b.pushDeadline) || !m.deadline.Equal(b.pushDeadline) {
+		t.Errorf("deadlines differ: push %v, status %v, default branch read %v",
+			b.pushDeadline, s.postDeadline, m.deadline)
+	}
+	if b.pushDeadline.Before(started.Add(RepublishTimeout)) || b.pushDeadline.After(finished.Add(RepublishTimeout)) {
+		t.Errorf("the deadline %v is not RepublishTimeout after the republish began (%v to %v)",
+			b.pushDeadline, started, finished)
 	}
 }
