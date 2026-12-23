@@ -43,9 +43,9 @@ type DefaultBranchStatus struct {
 
 // StatusPublisher posts warden's own commit status for a note already on
 // the remote, after warden has verified it (`warden status publish`,
-// warden ADR 0015). A republish needs it where the repository's warden
-// posts its status, because only a gate run that pushed the note itself
-// posts one (#200).
+// warden ADR 0015). A republish (#200) and a gate run whose note kiln
+// pushed (#355) need it where the repository's warden posts its status,
+// because warden posts one only from a gate run that pushed the note itself.
 type StatusPublisher interface {
 	// CanPublishStatus reports whether this box can ask warden for it: a
 	// warden that has the command, the box's pinned remote and its pinned

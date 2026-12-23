@@ -769,7 +769,10 @@ func (e *Engine) doProve(
 		started := time.Now()
 		err = e.confirmGateNote(ctx, req, r, policy, prior, log)
 		timing(r).Publication = time.Since(started).Round(time.Millisecond).String()
-		if err == nil {
+		// A status kiln asked warden to post for the note it pushed is
+		// recorded already, under the default branch's context (#355):
+		// not read again under the commit's own.
+		if err == nil && r.GateStatus == "" {
 			e.recordGateStatus(ctx, req, r, log)
 		}
 	}
@@ -1002,11 +1005,15 @@ const notePushTimeout = 2 * time.Minute
 // then is it recorded on r, whatever happens next, so a republish of a run
 // that fails here pushes this note and no other.
 //
-// Where the commit's warden posts its own status, kiln pushes nothing here
-// and returns unpublished: warden posts that status only from a run in which
-// it pushed the note, so a note kiln pushed in this run would leave the
-// status missing. The recorded note is the one a republish then pushes,
-// asking warden to post its status for it (#200).
+// Where the commit's warden posts its own status, which it posts only from a
+// run in which it pushed the note, kiln asks warden to post it for the note
+// it pushed, in this same run and as a republish does (#355): the clone's
+// remote checked to be the box's pinned one before anything is pushed, then
+// publishProof. A box that cannot ask, or whose clone's remote is not the
+// pinned one, pushes nothing and returns unpublished: the recorded note is
+// the republish's to decide on (#200). A status that does not land fails the
+// run with the note out and recorded but not refused, so exactly one
+// republish asks again before the gate does.
 func (e *Engine) publishNote(
 	ctx context.Context, req Request, r *run.Run, policy isolation.Policy, note string, unpublished error, log ports.Logger,
 ) error {
@@ -1018,13 +1025,31 @@ func (e *Engine) publishNote(
 		return err
 	}
 	r.Note = note
-	if postsErr != nil || posts {
-		log.Info("warden posts its own status for this commit; kiln leaves the note for a republish",
-			"remote", remoteOf(req), "note", note)
+	switch {
+	case postsErr != nil:
+		log.Warn("cannot tell whether warden posts its own status for this commit; kiln leaves the note for a republish",
+			"note", note, "err", run.WithoutOutput(postsErr))
+		return unpublished
+	case !posts:
+		log.Info("warden could not push its note; kiln publishes it", "remote", remoteOf(req), "note", note)
+		return e.publishProof(ctx, req, r, note, false, notePushTimeout, log)
+	case !e.canPublishStatus(ctx):
+		log.Info("warden posts its own status for this commit and this box cannot ask for it; "+
+			"kiln leaves the note for a republish", "note", note)
 		return unpublished
 	}
-	log.Info("warden could not push its note; kiln publishes it", "remote", remoteOf(req), "note", note)
-	return e.pushNote(ctx, req, note, notePushTimeout)
+	// One deadline from the remote check on, as in a republish: publishProof
+	// keeps it, being the earlier of its own and this one.
+	remoteCtx, cancel := context.WithTimeout(ctx, notePushTimeout)
+	defer cancel()
+	if err := e.StatusPublisher.PinnedRemote(remoteCtx, req.Dir, remoteOf(req)); err != nil {
+		log.Warn("the clone's remote is not the box's pinned repository; kiln pushes nothing",
+			"remote", remoteOf(req), "err", run.WithoutOutput(err))
+		return unpublished
+	}
+	log.Info("warden could not push its note; kiln publishes it and asks warden for its status",
+		"remote", remoteOf(req), "note", note)
+	return e.publishProof(remoteCtx, req, r, note, true, notePushTimeout, log)
 }
 
 // trustOwnNote says why kiln may not push note, the box's note this run's

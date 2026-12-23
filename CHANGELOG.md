@@ -50,6 +50,20 @@ All notable changes to kiln are documented here. The format follows
   `kiln box list` and `kiln doctor` show the refusal and since when; one
   that every box shares is said once, with `kiln box ack-tools --all`.
   Nothing is acknowledged automatically, and no guard is loosened.
+- **A gate run whose note kiln pushes gets warden's status too (#355).**
+  Where the commit's `.warden.yaml` turns on warden's own `status:` and
+  warden could not push its note from inside the gate, the run recorded the
+  note and failed, and the next tick's republish posted the status. The
+  same run now publishes it, through the republish's own steps: the clone's
+  fetch and push URLs checked to be the box's pinned repository, the note
+  pushed and confirmed, the default branch's tip read once and given to
+  `warden status publish` as its anchor, the status read back, all under one
+  two-minute deadline. That saves a tick and the interim failed `Kiln /
+  Prove` check. A status that does not land fails the run with the note
+  out, counted as a provenance failure, so exactly one republish asks again
+  before the gate does. A box that cannot ask behaves as before. A proof
+  reused from another commit's tree still refuses where warden posts its
+  status.
 - **A republish serves repositories where warden posts its own status
   (#200).** Republishing an earlier run's signed note (#188) refused for any
   commit whose `.warden.yaml` turns on `status:`, because only a gate run
