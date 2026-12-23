@@ -51,6 +51,9 @@ func runBox(ctx context.Context, args []string, io IO) error {
 			"sudo, and changes nothing itself")
 	boxHome := fs.String("box-home", "", "install --user: the box user's home (default /Users/<user>, /var/lib/<user> on Linux)")
 	scriptPath := fs.String("script", "", "install --user: write the script here instead of printing it")
+	dockerHost := fs.String("docker-host", "",
+		"install --user, repin: the engine the box user starts, a unix socket in its home "+
+			"(unix:///Users/<box user>/.colima/default/docker.sock), "+"or the default socket; repin: or none")
 	withoutDocker := fs.Bool("without-docker", false,
 		"install --user: the box needs no Docker engine; the script warns instead of refusing without one")
 	kubeconfig := fs.String("kubeconfig", "",
@@ -73,6 +76,9 @@ func runBox(ctx context.Context, args []string, io IO) error {
 
 	if *runAs != "" && action != "install" {
 		return failWith(ExitUsage, "--user is for `kiln box install` only")
+	}
+	if *dockerHost != "" && action != "repin" && (action != "install" || *runAs == "") {
+		return failWith(ExitUsage, "--docker-host is for `kiln box install --user` and `kiln box repin`")
 	}
 
 	switch action {
@@ -112,7 +118,7 @@ func runBox(ctx context.Context, args []string, io IO) error {
 			if err != nil {
 				return wrapExit(ExitConfig, err)
 			}
-			o.User, o.BoxHome, o.WithoutDocker = *runAs, *boxHome, *withoutDocker
+			o.User, o.BoxHome, o.WithoutDocker, o.DockerHost = *runAs, *boxHome, *withoutDocker, *dockerHost
 			// The installed box's own settings are moved as they are; only
 			// what was named on this command line replaces them.
 			fs.Visit(func(f *flag.Flag) {
@@ -134,8 +140,10 @@ func runBox(ctx context.Context, args []string, io IO) error {
 		return agent.status(io)
 	case "uninstall":
 		return agent.uninstall(ctx, io)
+	case "repin":
+		return agent.repin(io, *dockerHost)
 	default:
-		return failWith(ExitUsage, "usage: kiln box install|status|uninstall [--every 5m] [--keep-ssh] [--kubeconfig file] [--trust-vendor-team TEAMID] [--user name [--script file]] | list [--json] | log [--box name|auto] [--lines N] | ack-tools [--box name|auto | --all] | tools-report [--box name|auto | --all] [--acknowledged] [--json]")
+		return failWith(ExitUsage, "usage: kiln box install|status|uninstall [--every 5m] [--keep-ssh] [--kubeconfig file] [--trust-vendor-team TEAMID] [--user name [--script file] [--docker-host unix:///…]] | repin --docker-host unix:///…|none | list [--json] | log [--box name|auto] [--lines N] | ack-tools [--box name|auto | --all] | tools-report [--box name|auto | --all] [--acknowledged] [--json]")
 	}
 }
 

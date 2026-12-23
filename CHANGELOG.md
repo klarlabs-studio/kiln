@@ -8,6 +8,17 @@ All notable changes to kiln are documented here. The format follows
 
 ### Changed
 
+- **A box that moves to its own user can name the engine that user will
+  start (ADR 0017).** The move's preflight refused without a Docker socket
+  the box user could write, and that user only exists once the script has
+  run, so a box that needs docker could not move; a second `kiln box
+  install --user` after the move found no box to install. `kiln box install
+  --user … --docker-host unix:///Users/_kiln-<box>/…/docker.sock` now pins
+  that engine (a unix socket in the box user's home, or the default
+  socket), and the preflight warns instead of refusing while it does not
+  answer yet; trusted runs wait until it does. `kiln box repin
+  --docker-host <socket>|none` prints the root steps that change only the
+  engine of a box that has moved, and runs none of them.
 - **`kiln box install --user` pins the box user's own warden key (ADR 0017).** The root script left pinning that key to the owner, by hand, in a
   root-owned unit, and until then the box re-proved every commit. The script
   now, for a box whose unit trusted warden keys, finds the box's warden
