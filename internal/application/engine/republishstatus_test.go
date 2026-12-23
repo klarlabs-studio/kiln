@@ -28,6 +28,8 @@ type statuses struct {
 	// how often it had been asked when warden was.
 	main            *mainStatus
 	mainReadsAtPost int
+	// checkDeadline is the pinned-remote check's deadline, zero for none.
+	checkDeadline time.Time
 	// postDeadline is the post's deadline, zero for none.
 	postDeadline time.Time
 	// remoteAtPost is the remote's note when the status was asked for.
@@ -37,7 +39,8 @@ type statuses struct {
 
 func (s *statuses) CanPublishStatus(context.Context) bool { return s.can }
 
-func (s *statuses) PinnedRemote(context.Context, string, string) error {
+func (s *statuses) PinnedRemote(ctx context.Context, _, _ string) error {
+	s.checkDeadline, _ = ctx.Deadline()
 	if s.b != nil {
 		s.pushesAtCheck = s.b.pushes
 	}
@@ -98,9 +101,10 @@ func TestARepublishPostsWardensStatusOnceTheNoteIsOnTheRemote(t *testing.T) {
 	}
 }
 
-// #200 review A: where warden posts its own status, the gate run that could
-// not push its note still records it, after the same checks as any note kiln
-// would push, so a republish can find it; and that run pushes nothing itself,
+// #200 review A: where warden posts its own status and this box cannot ask
+// warden to post it for an existing note, the gate run that could not push
+// its note still records it, after the same checks as any note kiln would
+// push, so a republish can find it; and that run pushes nothing itself,
 // since a note pushed there would leave warden's status missing.
 func TestAGateRunWhoseWardenPostsItsStatusRecordsItsNoteAndPushesNothing(t *testing.T) {
 	h := newHarness(t)
