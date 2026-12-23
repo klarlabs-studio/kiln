@@ -372,7 +372,10 @@ func finished(r *run.Run) time.Time {
 // kiln cannot place, is the box's problem and keeps the hourly retry.
 func causeOf(err error) run.Cause {
 	switch {
-	case errors.Is(err, ports.ErrProvenanceUnpublished):
+	case errors.Is(err, ports.ErrProvenanceUnpublished),
+		// The gate passed and its note is out; warden's status is not
+		// (#355). Retried like an unpublished note, by a republish, once.
+		errors.Is(err, ports.ErrStatusUnpublished):
 		return run.CauseProvenance
 	case errors.Is(err, ErrPhaseTimeout),
 		errors.Is(err, ports.ErrOversubscribed),

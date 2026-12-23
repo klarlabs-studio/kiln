@@ -98,9 +98,10 @@ func TestARepublishPostsWardensStatusOnceTheNoteIsOnTheRemote(t *testing.T) {
 	}
 }
 
-// #200 review A: where warden posts its own status, the gate run that could
-// not push its note still records it, after the same checks as any note kiln
-// would push, so a republish can find it; and that run pushes nothing itself,
+// #200 review A: where warden posts its own status and this box cannot ask
+// warden to post it for an existing note, the gate run that could not push
+// its note still records it, after the same checks as any note kiln would
+// push, so a republish can find it; and that run pushes nothing itself,
 // since a note pushed there would leave warden's status missing.
 func TestAGateRunWhoseWardenPostsItsStatusRecordsItsNoteAndPushesNothing(t *testing.T) {
 	h := newHarness(t)

@@ -107,19 +107,8 @@ func (e *Engine) Republish(ctx context.Context, req Request) (*run.Run, error) {
 	e.report(ctx, func() error { return e.Checks.Start(ctx, ports.NameProve, req.SHA) }, log, ports.NameProve)
 
 	started := time.Now()
-	remoteCtx, cancel := context.WithTimeout(ctx, RepublishTimeout)
-	err = e.pushNote(remoteCtx, req, failed.Note, RepublishTimeout)
-	askedStatus := err == nil && postStatus
-	var main defaultBranchRead
-	if askedStatus {
-		main = e.readDefaultBranch(remoteCtx, req)
-		err = e.StatusPublisher.PublishStatus(remoteCtx, req.Dir, remoteOf(req), req.SHA, main.setting.Tip)
-	}
+	err = e.publishProof(ctx, req, r, failed.Note, postStatus, RepublishTimeout, log)
 	timing(r).Publication = time.Since(started).Round(time.Millisecond).String()
-	if askedStatus {
-		err = e.recordRepublishedStatus(remoteCtx, req, r, main, err, log)
-	}
-	cancel()
 
 	reason := "the gate passed in an earlier run; its signed note is now on " + remoteOf(req)
 	conclusion, title, summary := ports.ProveSummary(true, reason, err)
@@ -250,7 +239,28 @@ func (e *Engine) readDefaultBranch(ctx context.Context, req Request) defaultBran
 	return defaultBranchRead{setting: setting}
 }
 
-// recordRepublishedStatus records on r what the forge shows for warden's
+// publishProof pushes note and confirms the remote holds it, and where
+// postStatus asks warden to post its own status for it and records on r
+// what the forge shows (#200, #355). A republish and a gate run whose warden
+// could not push its note both publish through it, in this order: the push
+// confirmed, the default branch's tip read once, `warden status publish`
+// anchored to that tip, the forge read under its context. One deadline,
+// timeout, covers all of it. The caller has checked, before calling, that
+// the clone's remote is the box's pinned one.
+func (e *Engine) publishProof(
+	ctx context.Context, req Request, r *run.Run, note string, postStatus bool, timeout time.Duration, log ports.Logger,
+) error {
+	remoteCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if err := e.pushNote(remoteCtx, req, note, timeout); err != nil || !postStatus {
+		return err
+	}
+	main := e.readDefaultBranch(remoteCtx, req)
+	err := e.StatusPublisher.PublishStatus(remoteCtx, req.Dir, remoteOf(req), req.SHA, main.setting.Tip)
+	return e.recordPostedStatus(remoteCtx, req, r, main, err, log)
+}
+
+// recordPostedStatus records on r what the forge shows for warden's
 // status after `warden status publish`, as a gate run records it (#343),
 // under the context warden posted it under: the default branch tip's, read
 // once and given to warden as its anchor (ADR 0015 §2.6), never the
@@ -258,14 +268,14 @@ func (e *Engine) readDefaultBranch(ctx context.Context, req Request) defaultBran
 // and the forge shows success nonetheless, it adds ErrStatusUnconfirmed,
 // naming the context, so the failed check says the success may be stale.
 // Kiln never posts that status itself.
-func (e *Engine) recordRepublishedStatus(
+func (e *Engine) recordPostedStatus(
 	ctx context.Context, req Request, r *run.Run, main defaultBranchRead, published error, log ports.Logger,
 ) error {
 	statusContext := main.setting.Context
 	switch {
 	case e.Statuses == nil:
 		r.GateStatus = run.GateStatusUnknown
-		log.Warn("kiln cannot read warden's status for the republished note; recorded as unknown")
+		log.Warn("kiln cannot read warden's status for the published note; recorded as unknown")
 		return published
 	case main.err != nil:
 		r.GateStatus = run.GateStatusUnknown

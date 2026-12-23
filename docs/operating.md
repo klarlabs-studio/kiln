@@ -620,9 +620,10 @@ Three things the installer handles that are easy to get wrong on your own:
   it is never in kiln's process environment, so no gate step, dependency
   script or task sees it. Warden's push keeps using your own credentials; when
   it fails, kiln pushes the note warden wrote in that run itself, on top of the
-  remote's notes and never forced, and confirms the remote holds it. Not where
+  remote's notes and never forced, and confirms the remote holds it. Where
   the commit's `.warden.yaml` turns on warden's own `status:`, which warden
-  posts only after pushing the note itself. `--keep-ssh` leaves an SSH remote
+  posts only after pushing the note itself, kiln then asks warden to post it
+  for that note, as a republish does (below, #355). `--keep-ssh` leaves an SSH remote
   alone, for a deploy key without a passphrase. `kiln doctor` dry-runs kiln's
   push with no terminal and no agent, and flags a remote only the agent gets
   through.
@@ -1813,9 +1814,15 @@ doubling to hourly):
 
 Where warden posts its status, the gate run whose warden could not push its
 note records that note, after the same checks as a note kiln would push (that
-exact object verifies, and the box still holds it), and pushes nothing itself:
-a note kiln pushed in that run would leave warden's status missing. The
-republish pushes it.
+exact object verifies, and the box still holds it). On a box that can ask
+warden for the status, that run then publishes the note itself, in the same
+steps and order as a republish, described next (#355): the check of the
+clone's remote, the push, the default branch's tip, the status, the forge's
+answer. Its build slot stays held meanwhile, at most two minutes. On a box
+that cannot ask, or whose clone's remote is not the pinned one, it pushes
+nothing, and the republish decides. A status that does not land in the gate
+run fails it with the note out and recorded, and exactly one republish asks
+warden again before the gate does.
 
 Before it pushes anything, kiln checks that the clone's remote is the box's
 pinned repository: its fetch URL (`git remote get-url`) and every URL a push
