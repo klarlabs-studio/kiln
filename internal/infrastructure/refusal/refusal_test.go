@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -28,12 +29,12 @@ func (f *fakeChecks) Complete(_ context.Context, name, sha string, c ports.Concl
 	return nil
 }
 
-// fakeForge is the forge's statuses and the commits' warden configs.
+// fakeForge is the forge's statuses and the warden configs by ref.
 type fakeForge struct {
-	configs  map[string]string            // ref -> .warden.yaml
-	statuses map[string]map[string]string // sha -> context -> state
-	created  []string
-	asked    int
+	configs   map[string]string            // ref -> .warden.yaml
+	statuses  map[string]map[string]string // sha -> context -> state
+	created   []string
+	createErr error
 }
 
 func (f *fakeForge) FileAt(_ context.Context, ref, path string) ([]byte, bool, error) {
@@ -48,34 +49,45 @@ func (f *fakeForge) FileAt(_ context.Context, ref, path string) ([]byte, bool, e
 }
 
 func (f *fakeForge) CommitStatus(_ context.Context, sha, statusContext string) (string, bool, error) {
-	f.asked++
 	state, ok := f.statuses[sha][statusContext]
 	return state, ok, nil
 }
 
 func (f *fakeForge) CreateStatus(_ context.Context, sha, state, statusContext, description string) error {
+	if f.createErr != nil {
+		return f.createErr
+	}
 	f.created = append(f.created, strings.Join([]string{sha, state, statusContext, description}, "|"))
 	return nil
 }
 
+const wardenOn = "status:\n  enabled: true\n"
+
 func notice(t *testing.T, checks *fakeChecks, forge *fakeForge) *Notice {
 	t.Helper()
 	now := time.Date(2026, 12, 22, 23, 17, 0, 0, time.UTC)
-	return &Notice{
-		Checks: checks, Forge: forge,
-		Path:       filepath.Join(t.TempDir(), ".kiln", "refusal.json"),
-		Now:        func() time.Time { return now },
-		StatusFrom: "main",
+	path, err := PathFor(t.TempDir(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
 	}
+	n := &Notice{Path: path, Now: func() time.Time { return now }, StatusFrom: "main"}
+	if checks != nil {
+		n.Checks = checks
+	}
+	if forge != nil {
+		n.Forge = forge
+	}
+	return n
 }
+
+// commit is a refused commit whose own run publishes warden's status.
+func commit(sha string) ports.RefusedCommit { return ports.RefusedCommit{SHA: sha, WardenStatus: true} }
 
 // #351: kiln's prove check fails on the commit, with the reason in general
 // terms: nothing from the guard's own message, which names local paths.
 func TestARefusedCommitsProveCheckFailsWithTheGeneralReason(t *testing.T) {
-	checks, forge := &fakeChecks{}, &fakeForge{}
-	n := notice(t, checks, forge)
-
-	if err := n.Refused(t.Context(), "abc123", ports.RefusalTools); err != nil {
+	checks := &fakeChecks{}
+	if err := notice(t, checks, &fakeForge{}).Refused(t.Context(), commit("abc123"), ports.RefusalTools); err != nil {
 		t.Fatal(err)
 	}
 	if len(checks.completed) != 1 {
@@ -99,14 +111,14 @@ func TestARefusedCommitsProveCheckFailsWithTheGeneralReason(t *testing.T) {
 // pending, under that context.
 func TestAWardenStatusWaitsAsPendingWhereNoneExists(t *testing.T) {
 	for name, c := range map[string]struct{ config, context string }{
-		"the default context":  {"status:\n  enabled: true\n", "warden/gate"},
+		"the default context":  {wardenOn, "warden/gate"},
 		"a context of its own": {"status:\n  enabled: true\n  context: gate/warden\n", "gate/warden"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			forge := &fakeForge{configs: map[string]string{"main": c.config}}
 			n := notice(t, &fakeChecks{}, forge)
 			for _, sha := range []string{"abc123", "def456"} {
-				if err := n.Refused(t.Context(), sha, ports.RefusalTools); err != nil {
+				if err := n.Refused(t.Context(), commit(sha), ports.RefusalTools); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -123,6 +135,20 @@ func TestAWardenStatusWaitsAsPendingWhereNoneExists(t *testing.T) {
 	}
 }
 
+// #354 review, point 5: a commit whose own run publishes no warden status
+// (a fork's, or on Linux a confined one) gets no pending: nothing would
+// ever replace it.
+func TestNoPendingStatusForACommitWhoseRunPublishesNone(t *testing.T) {
+	forge := &fakeForge{configs: map[string]string{"main": wardenOn}}
+	n := notice(t, &fakeChecks{}, forge)
+	if err := n.Refused(t.Context(), ports.RefusedCommit{SHA: "fork1"}, ports.RefusalTools); err != nil {
+		t.Fatal(err)
+	}
+	if len(forge.created) != 0 {
+		t.Errorf("posted %v for a commit whose run publishes no status", forge.created)
+	}
+}
+
 // The refused commit's own warden config decides nothing: a fork's pull
 // request writes it, and could name another required check's context, or
 // turn on a status the repository never did (warden ADR 0015 §2.6).
@@ -133,14 +159,14 @@ func TestTheRefusedCommitsOwnWardenConfigDecidesNothing(t *testing.T) {
 		want []string
 	}{
 		"the repository posts no status":   {"", nil},
-		"the repository posts warden/gate": {"status:\n  enabled: true\n", []string{"fork1|pending|warden/gate|"}},
+		"the repository posts warden/gate": {wardenOn, []string{"fork1|pending|warden/gate|"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			forge := &fakeForge{configs: map[string]string{"fork1": forks}}
 			if c.main != "" {
 				forge.configs["main"] = c.main
 			}
-			if err := notice(t, &fakeChecks{}, forge).Refused(t.Context(), "fork1", ports.RefusalTools); err != nil {
+			if err := notice(t, &fakeChecks{}, forge).Refused(t.Context(), commit("fork1"), ports.RefusalTools); err != nil {
 				t.Fatal(err)
 			}
 			if len(forge.created) != len(c.want) {
@@ -155,16 +181,15 @@ func TestTheRefusedCommitsOwnWardenConfigDecidesNothing(t *testing.T) {
 	}
 }
 
-// Never over a status that exists, whatever its state: warden's own, or
-// one somebody else posted.
+// Never over a status that exists, whatever its state.
 func TestAnExistingWardenStatusIsNeverOverwritten(t *testing.T) {
 	for _, state := range []string{"success", "failure", "error", "pending"} {
 		t.Run(state, func(t *testing.T) {
 			forge := &fakeForge{
-				configs:  map[string]string{"main": "status:\n  enabled: true\n"},
+				configs:  map[string]string{"main": wardenOn},
 				statuses: map[string]map[string]string{"abc123": {"warden/gate": state}},
 			}
-			if err := notice(t, &fakeChecks{}, forge).Refused(t.Context(), "abc123", ports.RefusalTools); err != nil {
+			if err := notice(t, &fakeChecks{}, forge).Refused(t.Context(), commit("abc123"), ports.RefusalTools); err != nil {
 				t.Fatal(err)
 			}
 			if len(forge.created) != 0 {
@@ -174,9 +199,8 @@ func TestAnExistingWardenStatusIsNeverOverwritten(t *testing.T) {
 	}
 }
 
-// Where the watched branch's config does not turn the status on, has
-// none, only extends another, or no branch is named, no warden status is
-// posted: nothing would ever replace it.
+// Where the watched branch's config does not turn the status on, has none,
+// only extends another, or no branch is named, no warden status is posted.
 func TestNoWardenStatusWhereWardenPostsNone(t *testing.T) {
 	for name, main := range map[string]string{
 		"off": "status:\n  enabled: false\n", "extends": "extends: org/base\n", "none": "",
@@ -186,7 +210,7 @@ func TestNoWardenStatusWhereWardenPostsNone(t *testing.T) {
 			if main != "" {
 				forge.configs["main"] = main
 			}
-			if err := notice(t, &fakeChecks{}, forge).Refused(t.Context(), "abc123", ports.RefusalTools); err != nil {
+			if err := notice(t, &fakeChecks{}, forge).Refused(t.Context(), commit("abc123"), ports.RefusalTools); err != nil {
 				t.Fatal(err)
 			}
 			if len(forge.created) != 0 {
@@ -194,10 +218,10 @@ func TestNoWardenStatusWhereWardenPostsNone(t *testing.T) {
 			}
 		})
 	}
-	forge := &fakeForge{configs: map[string]string{"main": "status:\n  enabled: true\n"}}
+	forge := &fakeForge{configs: map[string]string{"main": wardenOn}}
 	n := notice(t, &fakeChecks{}, forge)
 	n.StatusFrom = ""
-	if err := n.Refused(t.Context(), "abc123", ports.RefusalTools); err != nil {
+	if err := n.Refused(t.Context(), commit("abc123"), ports.RefusalTools); err != nil {
 		t.Fatal(err)
 	}
 	if len(forge.created) != 0 {
@@ -209,18 +233,17 @@ func TestNoWardenStatusWhereWardenPostsNone(t *testing.T) {
 // is not told again. A different refusal is news.
 func TestACommitIsToldAboutARefusalOnce(t *testing.T) {
 	checks := &fakeChecks{}
-	forge := &fakeForge{configs: map[string]string{"main": "status:\n  enabled: true\n"}}
+	forge := &fakeForge{configs: map[string]string{"main": wardenOn}}
 	n := notice(t, checks, forge)
-
 	for range 3 {
-		if err := n.Refused(t.Context(), "abc123", ports.RefusalTools); err != nil {
+		if err := n.Refused(t.Context(), commit("abc123"), ports.RefusalTools); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if len(checks.completed) != 1 || len(forge.created) != 1 {
 		t.Fatalf("told %d checks and %d statuses for one refusal, want one each", len(checks.completed), len(forge.created))
 	}
-	if err := n.Refused(t.Context(), "abc123", ports.RefusalGit); err != nil {
+	if err := n.Refused(t.Context(), commit("abc123"), ports.RefusalGit); err != nil {
 		t.Fatal(err)
 	}
 	if len(checks.completed) != 2 {
@@ -228,28 +251,174 @@ func TestACommitIsToldAboutARefusalOnce(t *testing.T) {
 	}
 }
 
-// A forge that fails leaves the commit untold, so the next tick tries
-// again; the record still says the box refuses.
-func TestAFailedTellingIsTriedAgain(t *testing.T) {
+// A check the forge refused leaves the commit's check untold, so the next
+// tick tries again; the record still says the box refuses.
+func TestAFailedCheckIsTriedAgain(t *testing.T) {
 	checks := &fakeChecks{err: errors.New("github is down")}
 	n := notice(t, checks, &fakeForge{})
-
-	if err := n.Refused(t.Context(), "abc123", ports.RefusalTools); err == nil {
+	if err := n.Refused(t.Context(), commit("abc123"), ports.RefusalTools); err == nil {
 		t.Fatal("a failed check reported success")
 	}
 	rec, ok, err := Read(n.Path)
-	if err != nil || !ok {
-		t.Fatalf("no record after a refusal: %v", err)
-	}
-	if len(rec.Told) != 0 {
-		t.Errorf("recorded %v as told", rec.Told)
+	if err != nil || !ok || len(rec.Checked) != 0 {
+		t.Fatalf("record %+v (%v, %v), want the refusal and nothing told", rec, ok, err)
 	}
 	checks.err = nil
-	if err := n.Refused(t.Context(), "abc123", ports.RefusalTools); err != nil {
+	if err := n.Refused(t.Context(), commit("abc123"), ports.RefusalTools); err != nil {
 		t.Fatal(err)
 	}
 	if len(checks.completed) != 1 {
 		t.Errorf("the second tick did not tell the commit: %v", checks.completed)
+	}
+}
+
+// #354 review, point 6: the check and the status are told and remembered
+// apart. A status the forge refuses does not post another failed check on
+// every tick; it is asked again alone.
+func TestACheckToldIsNotRepeatedForAStatusThatFailed(t *testing.T) {
+	checks := &fakeChecks{}
+	forge := &fakeForge{configs: map[string]string{"main": wardenOn}, createErr: errors.New("resource not accessible by integration")}
+	n := notice(t, checks, forge)
+	for range 3 {
+		if err := n.Refused(t.Context(), commit("abc123"), ports.RefusalTools); err == nil {
+			t.Fatal("a failed status reported success")
+		}
+	}
+	if len(checks.completed) != 1 {
+		t.Errorf("posted %d failed checks for one refusal while the status failed, want 1", len(checks.completed))
+	}
+	forge.createErr = nil
+	if err := n.Refused(t.Context(), commit("abc123"), ports.RefusalTools); err != nil {
+		t.Fatal(err)
+	}
+	if len(forge.created) != 1 || len(checks.completed) != 1 {
+		t.Errorf("after the forge recovered: %d statuses, %d checks; want 1 and 1", len(forge.created), len(checks.completed))
+	}
+}
+
+// #354 review, point 7: a box that cannot post records the refusal but no
+// commit as told, so once it has a token it tells them.
+func TestWithoutAForgeNothingIsRecordedAsTold(t *testing.T) {
+	n := notice(t, nil, nil)
+	if err := n.Refused(t.Context(), commit("abc123"), ports.RefusalTools); err != nil {
+		t.Fatal(err)
+	}
+	rec, ok, err := Read(n.Path)
+	if err != nil || !ok || len(rec.Checked) != 0 || len(rec.Pending) != 0 {
+		t.Fatalf("record %+v (%v, %v), want the refusal with nothing told", rec, ok, err)
+	}
+	checks := &fakeChecks{}
+	n.Checks = checks
+	if err := n.Refused(t.Context(), commit("abc123"), ports.RefusalTools); err != nil {
+		t.Fatal(err)
+	}
+	if len(checks.completed) != 1 {
+		t.Errorf("a box that got its token did not tell the commit: %v", checks.completed)
+	}
+}
+
+// #354 review, point 3: a record that cannot be read does not silence the
+// refusal: it counts as none, and the commit is told.
+func TestAnUnreadableRecordDoesNotSilenceTheRefusal(t *testing.T) {
+	for name, body := range map[string]string{
+		"corrupt":   "{not json",
+		"too large": `{"kind":"tools","x":"` + strings.Repeat("a", maxRecord) + `"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			checks := &fakeChecks{}
+			n := notice(t, checks, &fakeForge{})
+			if err := os.MkdirAll(filepath.Dir(n.Path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(n.Path, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := n.Refused(t.Context(), commit("abc123"), ports.RefusalTools); err != nil {
+				t.Fatalf("Refused: %v", err)
+			}
+			if len(checks.completed) != 1 {
+				t.Errorf("told %v, want the commit told", checks.completed)
+			}
+		})
+	}
+}
+
+// #354 review, point 2: what sits at the record's path is read as a
+// regular file only. A pipe blocks nothing, a link is not followed, and a
+// link is replaced, never written through or removed through.
+func TestTheRecordIsReadAsARegularFileOnly(t *testing.T) {
+	t.Run("a pipe", func(t *testing.T) {
+		n := notice(t, &fakeChecks{}, &fakeForge{})
+		if err := os.MkdirAll(filepath.Dir(n.Path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Mkfifo(n.Path, 0o600); err != nil {
+			t.Skipf("mkfifo: %v", err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, _, err := Read(n.Path)
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Error("read a pipe as a record")
+			}
+		case <-time.After(30 * time.Second):
+			// A backstop, not a timing: a read of the pipe never returns.
+			t.Fatal("reading the record blocked on a pipe")
+		}
+	})
+	t.Run("a link", func(t *testing.T) {
+		n := notice(t, &fakeChecks{}, &fakeForge{})
+		if err := os.MkdirAll(filepath.Dir(n.Path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(t.TempDir(), "elsewhere.json")
+		if err := os.WriteFile(target, []byte(`{"kind":"tools"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, n.Path); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, err := Read(n.Path); err == nil || ok {
+			t.Errorf("read through a link: ok %v, err %v", ok, err)
+		}
+		if err := n.Refused(t.Context(), commit("abc123"), ports.RefusalGit); err != nil {
+			t.Fatal(err)
+		}
+		if body, _ := os.ReadFile(target); string(body) != `{"kind":"tools"}` {
+			t.Errorf("wrote through the link: %s", body)
+		}
+		if info, err := os.Lstat(n.Path); err != nil || !info.Mode().IsRegular() {
+			t.Errorf("the link was not replaced by the record: %v %v", info, err)
+		}
+		if err := n.MayRun(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(target); err != nil {
+			t.Errorf("removed through the link: %v", err)
+		}
+	})
+}
+
+// The record lives under the tool guard's state directory, in a directory
+// of its own: the tool guard reads every *.json there as its own record.
+func TestTheRecordIsKilnsNotTheClones(t *testing.T) {
+	state, box := t.TempDir(), t.TempDir()
+	path, err := PathFor(state, box)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Dir(path) != filepath.Join(state, Dir) || strings.HasSuffix(path, ".json") {
+		t.Errorf("record at %s, want a non-json file under %s", path, filepath.Join(state, Dir))
+	}
+	if strings.HasPrefix(path, box) {
+		t.Errorf("record at %s, inside the box's clone", path)
+	}
+	if other, _ := PathFor(state, t.TempDir()); other == path {
+		t.Error("two boxes share a record")
 	}
 }
 
@@ -258,19 +427,16 @@ func TestAFailedTellingIsTriedAgain(t *testing.T) {
 func TestTheRecordSaysSinceWhenAndEndsWhenTheBoxMayRun(t *testing.T) {
 	n := notice(t, &fakeChecks{}, &fakeForge{})
 	start := n.Now()
-	if err := n.Refused(t.Context(), "abc123", ports.RefusalTools); err != nil {
+	if err := n.Refused(t.Context(), commit("abc123"), ports.RefusalTools); err != nil {
 		t.Fatal(err)
 	}
 	n.Now = func() time.Time { return start.Add(2 * time.Hour) }
-	if err := n.Refused(t.Context(), "def456", ports.RefusalTools); err != nil {
+	if err := n.Refused(t.Context(), commit("def456"), ports.RefusalTools); err != nil {
 		t.Fatal(err)
 	}
 	rec, ok, err := Read(n.Path)
-	if err != nil || !ok {
-		t.Fatalf("Read: %v %v", ok, err)
-	}
-	if rec.Kind != "tools" || !rec.Since.Equal(start) {
-		t.Errorf("record %+v, want tools since %s", rec, start)
+	if err != nil || !ok || rec.Kind != "tools" || !rec.Since.Equal(start) {
+		t.Fatalf("record %+v (%v, %v), want tools since %s", rec, ok, err, start)
 	}
 	if err := n.MayRun(); err != nil {
 		t.Fatal(err)
@@ -280,18 +446,6 @@ func TestTheRecordSaysSinceWhenAndEndsWhenTheBoxMayRun(t *testing.T) {
 	}
 	if err := n.MayRun(); err != nil {
 		t.Errorf("MayRun without a record: %v", err)
-	}
-}
-
-// Without a forge (no token, no repository) the box still records its
-// refusal for its operator's commands.
-func TestWithoutAForgeTheRefusalIsStillRecorded(t *testing.T) {
-	n := &Notice{Path: filepath.Join(t.TempDir(), "refusal.json"), Now: time.Now}
-	if err := n.Refused(t.Context(), "abc123", ports.RefusalTools); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok, err := Read(n.Path); err != nil || !ok {
-		t.Errorf("no record: %v %v", ok, err)
 	}
 }
 

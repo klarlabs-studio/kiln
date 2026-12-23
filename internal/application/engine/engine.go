@@ -370,7 +370,7 @@ func (e *Engine) Execute(ctx context.Context, req Request) (*run.Run, error) {
 func (e *Engine) guarded(ctx context.Context, req Request, r *run.Run, policy isolation.Policy, log ports.Logger) error {
 	if policy.Secrets {
 		if err := e.trustedMayStart(ctx, req.Dir); err != nil {
-			e.tellRefusal(ctx, req.SHA, err, log)
+			e.tellRefusal(ctx, req, policy, err, log)
 			return err
 		}
 		e.mayRun(log)
@@ -477,14 +477,16 @@ func (e *Engine) beginSweep(ctx context.Context, req Request, log ports.Logger) 
 // err is such a refusal (#351). Best effort: the run fails on err either way.
 // The forge is told on a context that outlives the run's, like a check's
 // completion.
-func (e *Engine) tellRefusal(ctx context.Context, sha string, err error, log ports.Logger) {
+func (e *Engine) tellRefusal(ctx context.Context, req Request, policy isolation.Policy, err error, log ports.Logger) {
 	refusal, ok := ports.RefusalOf(err)
 	if e.Refusals == nil || !ok {
 		return
 	}
+	own, _ := e.Prover.(ports.OwnRepositories)
+	c := ports.RefusedCommit{SHA: req.SHA, WardenStatus: PostsWardenStatus(policy, own)}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), completeTimeout)
 	defer cancel()
-	if err := e.Refusals.Refused(ctx, sha, refusal); err != nil {
+	if err := e.Refusals.Refused(ctx, c, refusal); err != nil {
 		log.Warn("could not say on the forge that this box refuses to build", "refusal", refusal.Kind, "err", err)
 	}
 }

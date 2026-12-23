@@ -63,6 +63,9 @@ type Options struct {
 	Fleet bool
 	// Env overrides the process environment, for tests.
 	Env *envconfig.Env
+	// ReadOnly is a process that writes nothing of the box's own: a dry
+	// run, doctor. It leaves a refusal record as it is (#351).
+	ReadOnly bool
 	// Log overrides the logger.
 	Log ports.Logger
 }
@@ -169,8 +172,14 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 	}
 	// The tools passed: a refusal of theirs on record has ended (#351).
 	// Another guard's ends with the first trusted run its guards let start.
-	if err := refusal.EndIf(refusal.PathFor(resolveDB(env.DB, dir)), ports.RefusalTools.Kind); err != nil {
-		log.Warn("could not end the box's refusal record", "err", err)
+	refusalPath, err := refusal.PathFor(env.ToolGuardDir, dir)
+	if err != nil {
+		return nil, err
+	}
+	if !opts.ReadOnly {
+		if err := refusal.EndIf(refusalPath, ports.RefusalTools.Kind); err != nil {
+			log.Warn("could not end the box's refusal record", "err", err)
+		}
 	}
 	// The docker engine a run can reach: the one kiln box install pinned in
 	// the unit, never the current context, which a run can switch before
@@ -243,10 +252,11 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 	notes := provenance.NewNotes(deps.GitRunner)
 	deps.Checks = buildReporter(deps.GitHub, log)
 	// A trusted run its guards refuse says so on its commit (#351).
-	refusals := &refusal.Notice{Checks: deps.Checks, Path: refusal.PathFor(resolveDB(env.DB, dir)),
-		StatusFrom: watchedBranch(pipeline)}
+	// A box that cannot post records the refusal and tells no commit, so a
+	// box that gets a token later tells them.
+	refusals := &refusal.Notice{Path: refusalPath, StatusFrom: watchedBranch(pipeline), Log: log}
 	if deps.ChecksEnabled() {
-		refusals.Forge = deps.GitHub
+		refusals.Checks, refusals.Forge = deps.Checks, deps.GitHub
 	}
 
 	// One warden binding serves both roles: deciding whether a re-prove can be

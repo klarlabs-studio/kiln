@@ -420,7 +420,12 @@ var _ watch.ForkApprover = (*github.Client)(nil)
 // people look (#351): on the forge, on the commits this tick would have
 // built, and in the box's record for kiln box list and doctor. The tick
 // then fails as before. A dry run writes nothing, so it tells nobody.
+//
+// The telling takes the repository's lock, as a tick's build does: two
+// ticks at once would tell twice. When another holds it, the telling is
+// left to that one.
 func bootWatch(ctx context.Context, io IO, opts boot.Options, branchesOnly, dryRun bool) (*boot.Deps, error) {
+	opts.ReadOnly = dryRun
 	deps, err := boot.Build(ctx, opts)
 	if err == nil {
 		return deps, nil
@@ -430,8 +435,17 @@ func bootWatch(ctx context.Context, io IO, opts boot.Options, branchesOnly, dryR
 		return nil, err
 	}
 	io.printf("refused  this box refuses to build: %s; %s\n", refusal.Reason, refusal.Clear)
-	if rerr := boot.ReportRefusal(ctx, opts, branchesOnly, err); rerr != nil {
-		io.printf("refused  not every commit was told: %v\n", rerr)
+	dir, derr := boot.BoxDir(opts)
+	if derr != nil {
+		return nil, err
 	}
+	_ = withRepoLock(dir, "kiln watch (telling a refusal)",
+		func(lock.Holder) error { return nil },
+		func() error {
+			if rerr := boot.ReportRefusal(ctx, opts, branchesOnly, err); rerr != nil {
+				io.printf("refused  not every commit was told: %v\n", rerr)
+			}
+			return nil
+		})
 	return nil, err
 }

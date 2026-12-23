@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
+	"go.klarlabs.de/kiln/internal/domain/isolation"
 
 	"go.klarlabs.de/kiln/internal/domain/config"
 	"go.klarlabs.de/kiln/internal/domain/run"
@@ -411,4 +412,39 @@ func (e *Engine) Inputs(p config.Pipeline) string {
 // quiet tick can tell "nothing to do" from "waiting before trying again".
 func DescribeBackoff(d time.Duration) string {
 	return fmt.Sprintf("retrying in %s", d.Round(time.Minute))
+}
+
+// AwaitsTheBox reports whether sha on ref is a commit a refusing box keeps
+// from being built (#351): one never built here, or whose latest run
+// failed for the box's reasons (the machine, the remote, a superseded
+// head), so its next build is the box's to give once it runs again. A
+// commit already built, or that failed on its own merits (its gate or
+// tasks, or a gate that drove the load itself), is not: its own check
+// stands, and a refusal's failed check would replace it for good, since
+// the box does not build it again.
+func AwaitsTheBox(s ports.Ledger, sha, ref string) bool {
+	if s == nil {
+		return true
+	}
+	if AlreadyBuilt(s, sha, ref) {
+		return false
+	}
+	failures, _, latest := failureHistory(s, sha, ref)
+	if failures == 0 {
+		return true
+	}
+	if latest.Cause == run.CauseCommit {
+		return false
+	}
+	return latest.Load == nil || !latest.Load.GateDriven
+}
+
+// PostsWardenStatus reports whether a run under policy publishes warden's
+// own status: one whose note is expected on the remote (it may skip) and
+// whose gate does not work in a repository of its own (own, the prover's
+// decision; ports.OwnRepositories). A fork's run publishes none, nor on
+// Linux a confined run (#345). A pending status set for a run that
+// publishes none would never be replaced (#351).
+func PostsWardenStatus(policy isolation.Policy, own ports.OwnRepositories) bool {
+	return policy.Skip && (own == nil || !own.OwnRepository(policy))
 }

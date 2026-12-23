@@ -13,14 +13,16 @@ import (
 // refusals records what the engine told about a refusal.
 type refusals struct {
 	told    []string
+	status  []bool
 	kinds   []string
 	mayRun  int
 	err     error
 	ctxErrs []error
 }
 
-func (f *refusals) Refused(ctx context.Context, sha string, r ports.Refusal) error {
-	f.told = append(f.told, sha)
+func (f *refusals) Refused(ctx context.Context, c ports.RefusedCommit, r ports.Refusal) error {
+	f.told = append(f.told, c.SHA)
+	f.status = append(f.status, c.WardenStatus)
 	f.kinds = append(f.kinds, r.Kind)
 	f.ctxErrs = append(f.ctxErrs, ctx.Err())
 	return f.err
@@ -43,7 +45,11 @@ func TestARefusedTrustedRunSaysSoOnItsCommit(t *testing.T) {
 		t.Fatalf("Execute = %v, want the guard's refusal", err)
 	}
 	if len(told.told) != 1 || told.told[0] != rq.SHA || told.kinds[0] != ports.RefusalTools.Kind {
-		t.Errorf("told %v %v, want %s once, as tools", told.told, told.kinds, rq.SHA)
+		t.Fatalf("told %v %v, want %s once, as tools", told.told, told.kinds, rq.SHA)
+	}
+	// A push run publishes warden's status: its pending one is replaced.
+	if !told.status[0] {
+		t.Error("a refused push run's commit was told it publishes no warden status")
 	}
 	if told.mayRun != 0 {
 		t.Error("a refused run ended the refusal")

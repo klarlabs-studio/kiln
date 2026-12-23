@@ -47,21 +47,32 @@ type boxInfo struct {
 	Refusing *boxRefusal `json:"refusing,omitempty"`
 }
 
-// boxRefusal is what box list says of a refusal: no commits it told.
+// boxRefusal is what box list says of a refusal: no commits it told, and
+// no words from the record: the reason is the fixed text for its kind.
 type boxRefusal struct {
 	Kind   string    `json:"kind"`
 	Reason string    `json:"reason"`
 	Since  time.Time `json:"since"`
 }
 
-// refusingOf reads the refusal of the box whose ledger is at ledger. An
-// unreadable record reads as none: box list shows what it can see.
-func refusingOf(ledger string) *boxRefusal {
-	rec, ok, err := refusal.Read(refusal.PathFor(ledger))
+// refusingOf reads the refusal of the box at dir, from the record beside
+// the tool guard's (KILN_TOOLGUARD_DIR, or the user's cache). An unreadable
+// record, or one of a kind kiln does not know, reads as none: box list
+// shows what it can see, and never a record's own words.
+func refusingOf(dir string) *boxRefusal {
+	path, err := refusal.PathFor(envconfig.Load().ToolGuardDir, dir)
+	if err != nil {
+		return nil
+	}
+	rec, ok, err := refusal.Read(path)
 	if err != nil || !ok {
 		return nil
 	}
-	return &boxRefusal{Kind: rec.Kind, Reason: rec.Reason, Since: rec.Since}
+	r, known := ports.RefusalOfKind(rec.Kind)
+	if !known {
+		return nil
+	}
+	return &boxRefusal{Kind: r.Kind, Reason: r.Reason, Since: rec.Since}
 }
 
 const boxLabelPrefix = "de.klarlabs.kiln."
@@ -87,7 +98,7 @@ func discoverBoxes() ([]boxInfo, error) {
 			Name: boxUnitName(unit), Dir: dir, Unit: unit, User: runAs,
 			Repository: unitRepository(unit, dir),
 			Ledger:     ledger,
-			Refusing:   refusingOf(ledger),
+			Refusing:   refusingOf(dir),
 		})
 	}
 	for _, unit := range operatorUnits(home) {

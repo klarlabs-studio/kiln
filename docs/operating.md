@@ -1735,26 +1735,42 @@ A box whose `PATH` has no directory its user can write (as
 **How a refusal shows (#351).** A box a guard refuses keeps refusing (its
 tick exits 3), and says so where people look:
 
-- **On the commits it would have built:** the watched branch's head, and
-  the open pull requests' heads it admits (forks as `watch.forks` says).
-  `Kiln / Prove` fails there with the reason in general terms (no local
-  paths) and what clears it. Where the warden config on the box's watched
-  branch, as it is now, turns warden's status on (`status.enabled: true`)
-  and nothing is posted under its context on the commit yet, that status
-  waits as `pending`. Never over a status that exists, and never from the
-  refused commit's own config: a fork's pull request writes that, and
-  could name another check's context. Each commit is told once per refusal. It all goes through
-  GitHub's API, because the tools on the machine may be what changed.
+- **On the commits it would have built and that wait on it:** the watched
+  branch's head, and the open pull requests' heads it admits (forks as
+  `watch.forks` says), each only if the box's ledger shows it never built,
+  or failed for the box's reasons. A head it already built, or that failed
+  on its own merits, keeps its own check. `Kiln / Prove` fails there with
+  the reason in general terms (no local paths) and what clears it.
+- **Warden's status, as `pending`**, only on commits whose own run publishes
+  it (a push or tag; a same-repository pull request on macOS; never a fork,
+  nor on Linux a confined run, whose gate works in a repository of its
+  own), where the warden config on the box's watched branch, as it is now,
+  turns it on (`status.enabled: true`), and nothing is posted under its
+  context on the commit yet. Never over a status that exists, and never from
+  the refused commit's own config: a fork's pull request writes that, and
+  could name another check's context. Between reading the statuses and
+  posting, someone else may post: GitHub offers no compare-and-set.
+- Each commit is told once per refusal, the check and the status apart; a
+  box without a token records the refusal and tells nobody until it has one.
+  Two ticks at once tell once: the telling takes the repository's lock. It
+  all goes through GitHub's API, because the tools on the machine may be
+  what changed.
 - **In `kiln box list`:** under the box, since when and what clears it; a
   refusal every box shares is said once, with `kiln box ack-tools --all`.
-- **In `kiln doctor`:** the same line, before the guard's own message,
-  which names the files.
+- **In `kiln doctor`:** a refusal of the tools before the guard's own message,
+  which names the files; a git or container refusal, which stops trusted
+  runs rather than the boot, from the box's record.
 
-Nothing is acknowledged for you. Once you have, the box builds the
-commits on its next retry (`kiln retry` asks for one at once), and those
-runs' checks and warden's status replace the refusal's. A box whose own
-user keeps its directory from you shows no refusal in your `box list`;
-read `kiln box log --box NAME`.
+The record lives beside the tool guard's records (`KILN_TOOLGUARD_DIR`, by
+default the user's cache), keyed by the box's directory, never in the clone.
+It ends when the guards pass: the tools' at the next boot that runs (not a dry
+run, not doctor), any guard's at the next trusted run.
+
+Nothing is acknowledged for you. Once you have, the box builds the commits on
+its next retry (`kiln retry` asks for one at once), and those runs' checks and
+warden's status replace the refusal's. A box that runs as its own user keeps
+its record in that user's cache, which your `box list` does not read; read
+`kiln box log --box NAME`.
 
 ## Provenance not published
 

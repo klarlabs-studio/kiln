@@ -6,37 +6,58 @@
 // on a machine exited on every tick for two hours, and a pull request
 // without a check looks like a slow queue. Here a refused commit gets kiln's
 // prove check, failed, with the reason in general terms, and its warden
-// status as pending where the repository's warden config (on the box's
-// watched branch, never the commit's own) turns one on and none is there
-// yet; and the box keeps a record its operator's commands read.
+// status as pending where its own run would publish one, the repository's
+// warden config (on the box's watched branch, never the commit's own) turns
+// it on, and none is there yet; and the box keeps a record its operator's
+// commands read.
 //
 // Everything goes through the forge's API: the tools on the machine may be
 // what changed, so a refused box runs none of them.
+//
+// The record is kiln's, not the clone's: it lives beside the tool guard's
+// records, under the user's cache, keyed by the box's directory, where no
+// run writes. It is read as a regular file only, never through a link or
+// from a pipe, and never past a size bound.
 package refusal
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"time"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
+	"go.klarlabs.de/kiln/internal/infrastructure/envconfig"
+	"go.klarlabs.de/kiln/internal/infrastructure/obs"
 	"go.klarlabs.de/kiln/internal/infrastructure/provenance"
 )
 
-// FileName is the record's name, next to the box's ledger.
-const FileName = "refusal.json"
+// Dir is the records' directory under the tool guard's state directory. Not
+// the state directory itself: the tool guard reads every *.json there as a
+// record of its own.
+const Dir = "refusals"
 
 // maxTold bounds the commits a record remembers telling: enough for every
 // head a box watches, never a file that grows for good.
 const maxTold = 256
 
-// Forge is what a refused box asks the forge: a commit's statuses and its
-// warden config, by API.
+// maxRecord bounds what is read of a record.
+const maxRecord = 64 << 10
+
+// errNotARecord is a record path that holds something other than a regular
+// file: a link, a pipe, a directory.
+var errNotARecord = errors.New("not a regular file")
+
+// Forge is what a refused box asks the forge: a commit's statuses and the
+// watched branch's warden config, by API.
 type Forge interface {
 	// FileAt is the file at path in ref (a commit id or a branch); found
 	// is false when it has none.
@@ -45,20 +66,23 @@ type Forge interface {
 	CreateStatus(ctx context.Context, sha, state, statusContext, description string) error
 }
 
-// Record is what a box keeps about its refusal: which, since when, and the
-// commits it told.
+// Record is what a box keeps about its refusal: which guard, since when,
+// and the commits told, the check and the status apart. It holds no words:
+// what is printed is the fixed text for its kind.
 type Record struct {
-	ports.Refusal
-	Since time.Time `json:"since"`
-	Told  []string  `json:"told,omitempty"`
+	Kind    string    `json:"kind"`
+	Since   time.Time `json:"since"`
+	Checked []string  `json:"checked,omitempty"`
+	Pending []string  `json:"pending,omitempty"`
 }
 
 // Notice is ports.Refusals on a forge. Checks or Forge may be nil, for a
-// box without a token or repository: the refusal is then recorded only.
+// box without a token or repository: the refusal is then recorded, and no
+// commit is recorded as told, so a box that gets a token tells them.
 type Notice struct {
 	Checks ports.Reporter
 	Forge  Forge
-	// Path is the record: FileName in the ledger's directory.
+	// Path is the record: PathFor the box's directory.
 	Path string
 	// StatusFrom is the trusted branch whose warden config, as it is now,
 	// decides whether warden posts a status and under which context: the
@@ -69,12 +93,25 @@ type Notice struct {
 	// warden status.
 	StatusFrom string
 	Now        func() time.Time
+	// Log is told of a record that could not be read. Nil discards.
+	Log ports.Logger
 }
 
 var _ ports.Refusals = (*Notice)(nil)
 
-// PathFor is the record of the box whose ledger is at ledger.
-func PathFor(ledger string) string { return filepath.Join(filepath.Dir(ledger), FileName) }
+// PathFor is the record of the box at boxDir, under the tool guard's state
+// directory stateDir (KILN_TOOLGUARD_DIR, or the user's cache when empty).
+func PathFor(stateDir, boxDir string) (string, error) {
+	if stateDir == "" {
+		base, err := os.UserCacheDir()
+		if err != nil {
+			return "", fmt.Errorf("refusal: %w", err)
+		}
+		stateDir = filepath.Join(base, "kiln", "toolguard")
+	}
+	sum := sha256.Sum256([]byte(envconfig.CanonicalDir(boxDir)))
+	return filepath.Join(stateDir, Dir, hex.EncodeToString(sum[:8])+".refusal"), nil
+}
 
 // The words a refused commit gets. The prove check's title and summary,
 // and the warden status's description (at most 140 characters).
@@ -97,52 +134,62 @@ func (n *Notice) Note(r ports.Refusal) error {
 	return err
 }
 
+// note is the record for r: the one on file when it is r's, a new one
+// otherwise. A record that cannot be read counts as none, and is said: an
+// unreadable file must never silence a refusal.
 func (n *Notice) note(r ports.Refusal) (Record, error) {
 	rec, ok, err := Read(n.Path)
 	if err != nil {
-		return Record{}, err
+		n.log().Warn("the box's refusal record could not be read; starting a new one", "err", err)
+		ok = false
 	}
 	if ok && rec.Kind == r.Kind {
 		return rec, nil
 	}
-	rec = Record{Refusal: r, Since: n.now()}
+	rec = Record{Kind: r.Kind, Since: n.now()}
 	return rec, n.save(rec)
 }
 
-// Refused implements ports.Refusals.
-func (n *Notice) Refused(ctx context.Context, sha string, r ports.Refusal) error {
+// Refused implements ports.Refusals. The check and the status are told
+// apart and remembered apart: one the forge refuses is asked again on the
+// next tick, the other not repeated.
+func (n *Notice) Refused(ctx context.Context, c ports.RefusedCommit, r ports.Refusal) error {
 	rec, err := n.note(r)
-	if err != nil {
-		return err
-	}
-	if slices.Contains(rec.Told, sha) {
-		return nil
-	}
-	if n.Checks != nil {
-		if err := n.Checks.Complete(ctx, ports.NameProve, sha, ports.ConclusionFailure, checkTitle, checkSummary(r)); err != nil {
-			return fmt.Errorf("refusal: tell %s: %w", sha, err)
+	errs := []error{err}
+	if n.Checks != nil && !slices.Contains(rec.Checked, c.SHA) {
+		if err := n.Checks.Complete(ctx, ports.NameProve, c.SHA, ports.ConclusionFailure, checkTitle, checkSummary(r)); err != nil {
+			errs = append(errs, fmt.Errorf("refusal: tell %s: %w", c.SHA, err))
+		} else {
+			rec.Checked = told(rec.Checked, c.SHA)
+			errs = append(errs, n.save(rec))
 		}
 	}
-	if n.Forge != nil {
-		if err := n.wardenPending(ctx, sha); err != nil {
-			return fmt.Errorf("refusal: warden status of %s: %w", sha, err)
+	if c.WardenStatus && n.Forge != nil && n.StatusFrom != "" && !slices.Contains(rec.Pending, c.SHA) {
+		if err := n.wardenPending(ctx, c.SHA); err != nil {
+			errs = append(errs, fmt.Errorf("refusal: warden status of %s: %w", c.SHA, err))
+		} else {
+			rec.Pending = told(rec.Pending, c.SHA)
+			errs = append(errs, n.save(rec))
 		}
 	}
-	rec.Told = append(rec.Told, sha)
-	if len(rec.Told) > maxTold {
-		rec.Told = rec.Told[len(rec.Told)-maxTold:]
+	return errors.Join(errs...)
+}
+
+// told is list with sha, bounded.
+func told(list []string, sha string) []string {
+	list = append(list, sha)
+	if len(list) > maxTold {
+		list = list[len(list)-maxTold:]
 	}
-	return n.save(rec)
+	return list
 }
 
 // wardenPending posts warden's status as pending on sha, under the context
 // the trusted branch's config names, only where that config turns the
 // status on and nothing is posted under it on sha: warden's run replaces
-// it, and a status warden never posts would wait for good.
+// it, and a status warden never posts would wait for good. Between reading
+// and posting someone may post: the forge offers no compare-and-set.
 func (n *Notice) wardenPending(ctx context.Context, sha string) error {
-	if n.StatusFrom == "" {
-		return nil
-	}
 	statusContext, on, err := n.wardenStatus(ctx, n.StatusFrom)
 	if err != nil || !on {
 		return err
@@ -168,7 +215,8 @@ func (n *Notice) wardenStatus(ctx context.Context, ref string) (string, bool, er
 }
 
 // EndIf ends the record at path when it is a refusal of kind: a check that
-// covers only that guard passed, which says nothing of the others.
+// covers only that guard passed, which says nothing of the others. A record
+// that cannot be read is left, and its error returned.
 func EndIf(path, kind string) error {
 	rec, ok, err := Read(path)
 	if err != nil || !ok || rec.Kind != kind {
@@ -192,46 +240,71 @@ func (n *Notice) now() time.Time {
 	return n.Now().UTC()
 }
 
-// Read is the record at path; ok is false when the box refuses nothing.
+func (n *Notice) log() ports.Logger {
+	if n.Log == nil {
+		return obs.Discard()
+	}
+	return n.Log
+}
+
+// Read is the record at path; ok is false when the box refuses nothing. It
+// reads a regular file only, never through a link, never blocking on a
+// pipe, and at most maxRecord bytes.
 func Read(path string) (Record, bool, error) {
-	body, err := os.ReadFile(filepath.Clean(path))
-	if errors.Is(err, os.ErrNotExist) {
+	f, err := openRecord(path)
+	if errors.Is(err, fs.ErrNotExist) {
 		return Record{}, false, nil
 	}
 	if err != nil {
 		return Record{}, false, fmt.Errorf("refusal: read %s: %w", path, err)
 	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return Record{}, false, fmt.Errorf("refusal: read %s: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return Record{}, false, fmt.Errorf("refusal: read %s: %w", path, errNotARecord)
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxRecord+1))
+	if err != nil {
+		return Record{}, false, fmt.Errorf("refusal: read %s: %w", path, err)
+	}
+	if len(raw) > maxRecord {
+		return Record{}, false, fmt.Errorf("refusal: read %s: larger than %d bytes", path, maxRecord)
+	}
 	var rec Record
-	if err := json.Unmarshal(body, &rec); err != nil {
+	if err := json.Unmarshal(raw, &rec); err != nil {
 		return Record{}, false, fmt.Errorf("refusal: read %s: %w", path, err)
 	}
 	return rec, true, nil
 }
 
-// save writes the record whole or not at all. It is readable by whoever
-// may read the box's directory: it says nothing the forge does not show.
+// save writes the record whole or not at all: a temporary file beside it,
+// renamed over it, so a link at the path is replaced, never written
+// through. The directory is kiln's, made private; one that is a link is
+// refused.
 func (n *Notice) save(rec Record) error {
 	dir := filepath.Dir(n.Path)
-	if err := os.MkdirAll(dir, 0o750); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("refusal: %w", err)
 	}
-	body, err := json.MarshalIndent(rec, "", "  ")
+	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+		return fmt.Errorf("refusal: %s is not a directory of kiln's", dir)
+	}
+	body, err := json.Marshal(rec)
 	if err != nil {
 		return fmt.Errorf("refusal: %w", err)
 	}
-	tmp, err := os.CreateTemp(dir, ".refusal-*.json")
+	tmp, err := os.CreateTemp(dir, ".refusal-*")
 	if err != nil {
 		return fmt.Errorf("refusal: %w", err)
 	}
 	name := tmp.Name()
 	defer func() { _ = os.Remove(name) }()
-	if _, err := tmp.Write(append(body, '\n')); err != nil {
+	if _, err := tmp.Write(body); err != nil {
 		_ = tmp.Close()
 		return fmt.Errorf("refusal: write %s: %w", name, err)
-	}
-	if err := tmp.Chmod(0o644); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("refusal: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("refusal: %w", err)

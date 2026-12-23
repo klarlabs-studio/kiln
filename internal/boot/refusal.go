@@ -14,6 +14,7 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/github"
 	"go.klarlabs.de/kiln/internal/infrastructure/obs"
 	"go.klarlabs.de/kiln/internal/infrastructure/refusal"
+	"go.klarlabs.de/kiln/internal/infrastructure/store"
 )
 
 // ReportRefusal says, for a box whose boot a guard refused (cause), that
@@ -50,7 +51,11 @@ func reportRefusal(ctx context.Context, opts Options, branchesOnly bool, cause e
 	if err != nil {
 		return err
 	}
-	notice := &refusal.Notice{Path: refusal.PathFor(resolveDB(env.DB, dir))}
+	path, err := refusal.PathFor(env.ToolGuardDir, dir)
+	if err != nil {
+		return err
+	}
+	notice := &refusal.Notice{Path: path, Log: log}
 	if err := notice.Note(r); err != nil {
 		return err
 	}
@@ -64,7 +69,13 @@ func reportRefusal(ctx context.Context, opts Options, branchesOnly bool, cause e
 	}
 	notice.Checks, notice.Forge = checks.NewGitHub(client, log), client
 	notice.StatusFrom = watchedBranch(pipeline)
-	return apprefusal.Report(ctx, client, notice, pipeline, branchesOnly, r)
+	// The ledger is a local file and the prover's decision a rule: neither
+	// runs a tool.
+	box := apprefusal.Box{
+		Ledger: store.NewFile(resolveDB(env.DB, dir)),
+		Own:    buildProver(env, execx.NewSystem()),
+	}
+	return apprefusal.Report(ctx, client, notice, box, pipeline, branchesOnly, r)
 }
 
 // errNoForge says a refusing box cannot tell the forge: it has no token or
@@ -95,9 +106,18 @@ func refusalClient(ctx context.Context, env envconfig.Env, dir, remote string, f
 	return client, nil
 }
 
+// BoxDir is the directory of the box opts names, resolved as Build
+// resolves it, running nothing.
+func BoxDir(opts Options) (string, error) {
+	env := envconfig.Load()
+	if opts.Env != nil {
+		env = *opts.Env
+	}
+	return resolveDir(opts.Dir, env.Dir)
+}
+
 // RefusalRecord is the refusal on record for the box opts names, and its
-// directory, resolved as Build resolves it; ok is false when it records
-// none.
+// directory; ok is false when it records none.
 func RefusalRecord(opts Options) (rec refusal.Record, dir string, ok bool, err error) {
 	env := envconfig.Load()
 	if opts.Env != nil {
@@ -106,7 +126,11 @@ func RefusalRecord(opts Options) (rec refusal.Record, dir string, ok bool, err e
 	if dir, err = resolveDir(opts.Dir, env.Dir); err != nil {
 		return refusal.Record{}, "", false, err
 	}
-	rec, ok, err = refusal.Read(refusal.PathFor(resolveDB(env.DB, dir)))
+	path, err := refusal.PathFor(env.ToolGuardDir, dir)
+	if err != nil {
+		return refusal.Record{}, dir, false, err
+	}
+	rec, ok, err = refusal.Read(path)
 	return rec, dir, ok, err
 }
 
