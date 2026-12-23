@@ -24,6 +24,17 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **A box that refuses to build says so (#351).** On 2026-12-22 every box
+  on a machine refused trusted runs for two hours, rightly, after the
+  operator installed a script on `PATH` during an untrusted run, and only
+  the boxes' own logs said so: pull requests simply had no check. A
+  refusing box now fails `Kiln / Prove` on each commit it would have
+  proven that waits on it (never one it already built or that failed on
+  its own merits), with the reason in general terms and what clears it.
+  All of it through GitHub's API: no tool on the machine runs.
+  `kiln box list` and `kiln doctor` show the refusal and since when; one
+  that every box shares is said once, with `kiln box ack-tools --all`.
+  Nothing is acknowledged automatically, and no guard is loosened.
 - **A republish serves repositories where warden posts its own status
   (#200).** Republishing an earlier run's signed note (#188) refused for any
   commit whose `.warden.yaml` turns on `status:`, because only a gate run

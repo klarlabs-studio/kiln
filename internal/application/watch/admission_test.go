@@ -40,6 +40,37 @@ func (l *loadSeries) count() int {
 	return l.reads
 }
 
+// fakeClock is the admission's clock for a test that asks how long a tick
+// waited, not how long the machine took to run it: every wait returns at
+// once and moves the clock by exactly its length.
+type fakeClock struct {
+	mu     sync.Mutex
+	now    time.Time
+	waited time.Duration
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *fakeClock) After(d time.Duration) <-chan time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+	c.waited += d
+	ch := make(chan time.Time, 1)
+	ch <- c.now
+	return ch
+}
+
+func (c *fakeClock) total() time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.waited
+}
+
 // admitting configures the fixture's watcher to hold a build while the load is
 // at or above 2 per core, polling fast and giving up after wait.
 func admitting(f *fixture, load ports.MachineLoad, wait time.Duration) *bytes.Buffer {
@@ -92,9 +123,13 @@ func TestALoadThatStaysHighDefersTheBuildToTheNextTick(t *testing.T) {
 	slots := &fakeSlots{free: 1}
 	f.watcher.Admission.Slots = slots
 	load := &loadSeries{values: []float64{5}}
-	logs := admitting(f, load, 20*time.Millisecond)
+	const bound = 20 * time.Millisecond
+	logs := admitting(f, load, bound)
+	// The tick's git work takes what the machine gives it; only the time the
+	// admission waits is the code's, so that is what is measured.
+	clock := &fakeClock{now: time.Unix(0, 0)}
+	f.watcher.Admission.Clock = clock
 
-	start := time.Now()
 	res, err := f.watcher.Once(t.Context(), false)
 	if err != nil {
 		t.Fatalf("a loaded machine must not fail the tick: %v", err)
@@ -110,8 +145,8 @@ func TestALoadThatStaysHighDefersTheBuildToTheNextTick(t *testing.T) {
 	if strings.Count(logs.String(), "waiting for the machine load to drop") != 1 {
 		t.Errorf("want one wait in the tick:\n%s", logs.String())
 	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Errorf("the tick took %s; the wait is bounded at 20ms", elapsed)
+	if waited := clock.total(); waited < bound || waited >= 2*bound {
+		t.Errorf("the tick waited %s for the load; want one wait of the %s bound", waited, bound)
 	}
 	if !strings.Contains(logs.String(), "deferring to the next tick: machine load") {
 		t.Errorf("box log does not say the build was deferred for load:\n%s", logs.String())
