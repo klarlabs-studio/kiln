@@ -16,7 +16,7 @@ import (
 // remoteNotes is a scripted answer to "has the note reached the remote":
 // published means the remote holds the box's note, whichever gate wrote it.
 // Each gate writes a new note, and warden posts its own status, so kiln never
-// pushes one itself.
+// pushes one itself in a gate run.
 type remoteNotes struct {
 	published bool
 	err       error
@@ -237,8 +237,9 @@ func TestAPublicationFailureIsRetriedByRepublishing(t *testing.T) {
 		t.Errorf("immediately after: verdict = %v, want Republish", v)
 	}
 	// Without the note's id recorded there is nothing to republish: the
-	// gate, on the backoff.
+	// gate, on the backoff. A note that does not verify is never recorded.
 	h2 := withNotes(newHarness(t), &remoteNotes{published: false})
+	h2.noteVerdict = ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: "unsigned"}
 	if _, err := h2.engine.Execute(t.Context(), req(t, isolation.EventPullRequest, false, ref)); err == nil {
 		t.Fatal("want the publication failure")
 	}

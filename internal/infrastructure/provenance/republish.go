@@ -187,7 +187,12 @@ const defaultStatusContext = "warden/gate"
 // object checked against its id (gitobj, #241); found is false when the
 // commit has none.
 func (n *Notes) wardenConfig(ctx context.Context, repoDir, sha string) ([]byte, bool, error) {
-	store := gitobj.Store{Runner: n.Runner, Dir: repoDir}
+	return wardenConfigAt(ctx, gitobj.Store{Runner: n.Runner, Dir: repoDir}, sha)
+}
+
+// wardenConfigAt is commit's warden config file in store, read verified;
+// found is false when the commit has none.
+func wardenConfigAt(ctx context.Context, store gitobj.Store, sha string) ([]byte, bool, error) {
 	for _, name := range []string{".warden.yaml", ".warden.yml"} {
 		body, found, err := store.File(ctx, sha, name)
 		if err != nil {
@@ -213,9 +218,15 @@ func (n *Notes) WardenStatusContext(ctx context.Context, repoDir, sha string) (s
 	if err != nil || !found {
 		return defaultStatusContext, false, err
 	}
+	return statusSetting(body, "the commit's")
+}
+
+// statusSetting is the context and the explicit status.enabled of a warden
+// config's body; whose names the config in an error.
+func statusSetting(body []byte, whose string) (string, bool, error) {
 	var cfg wardenStatusConfig
 	if err := yaml.Unmarshal(body, &cfg); err != nil {
-		return "", false, fmt.Errorf("read the commit's warden config: %w", err)
+		return "", false, fmt.Errorf("read %s warden config: %w", whose, err)
 	}
 	statusContext := cfg.Status.Context
 	if statusContext == "" {

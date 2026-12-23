@@ -195,7 +195,7 @@ func (e *Engine) treeReuseRefusal(ctx context.Context, req Request, policy isola
 		return "cannot tell whether warden posts its own status for this commit"
 	}
 	if posts, err := e.Republisher.WardenPostsStatus(ctx, req.Dir, req.SHA); err != nil || posts {
-		return "warden posts its own status for this commit, and only a gate run posts it"
+		return "warden posts its own status for this commit, and posts none for a proof reused from another commit (#355)"
 	}
 	if e.expectsPublishedNote(policy) && e.lastFailedOnPublication(req) {
 		return "the last run's note did not reach " + remoteOf(req) +

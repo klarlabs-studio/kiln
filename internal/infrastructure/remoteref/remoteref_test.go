@@ -208,6 +208,34 @@ func TestFetchBringsTheObjectsFromThePinnedURL(t *testing.T) {
 	}
 }
 
+// The default branch's tip, as the remote's HEAD names it, can be fetched
+// too (#200): warden reads its status setting there (ADR 0015 §2.6), and a
+// box need not know the branch's name. Only HEAD itself: no expression of
+// it, and still no refspec.
+func TestFetchBringsTheDefaultBranchsTip(t *testing.T) {
+	upstream := gittest.New(t)
+	upstream.Commit("first", "app.txt", "one\n")
+	box := upstream.Clone(t)
+	later := upstream.Commit("later", "app.txt", "two\n")
+	refsBefore := box.Git("for-each-ref")
+
+	r := Remote{Name: "origin", URL: upstream.Dir, Runner: execx.NewSystem()}
+	if err := r.Fetch(t.Context(), box.Dir, "origin", "HEAD"); err != nil {
+		t.Fatal(err)
+	}
+	if typ := box.Git("cat-file", "-t", later); typ != "commit" {
+		t.Errorf("the default branch's tip is not in the clone: %q", typ)
+	}
+	if after := box.Git("for-each-ref"); after != refsBefore {
+		t.Errorf("Fetch wrote refs:\n%s\nwant\n%s", after, refsBefore)
+	}
+	for _, bad := range []string{"HEAD^", "HEAD:refs/heads/x", "HEAD~1", "FETCH_HEAD", "head"} {
+		if err := r.Fetch(t.Context(), box.Dir, "origin", bad); err == nil {
+			t.Errorf("Fetch(%q): no error", bad)
+		}
+	}
+}
+
 // The clone's own configuration steers nothing (review of #275): an
 // insteadOf that rewrites the pinned URL to another repository, an HTTP
 // proxy with TLS checks off, a credential helper that runs a command.

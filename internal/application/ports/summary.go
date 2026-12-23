@@ -74,6 +74,21 @@ const unpublishedRecovery = "The change passed the gate. Its warden note was wri
 	"hold different notes for the same commit. Reconcile refs/notes/warden in the box's clone " +
 	"(see docs/operating.md, \"Provenance not published\"); the next retry completes."
 
+// statusUnpublishedRecovery is what a reader of a republish whose warden
+// status did not land needs (#200).
+const statusUnpublishedRecovery = "The change passed the gate in an earlier run, and its signed warden note is " +
+	"on the remote. Warden could not post its own status for it (`warden status publish`); its reason is " +
+	"in the box's log.\n\n" +
+	"Kiln does not republish this commit again: its next attempt runs the gate, whose run posts the " +
+	"status, and this check turns green."
+
+// statusUnconfirmedRecovery is added where the forge shows the status as
+// success nonetheless (warden ADR 0015 §2.3).
+const statusUnconfirmedRecovery = "The forge shows warden's status as success for this commit nonetheless, " +
+	"and warden did not confirm it. If the note on the remote changed while warden posted it, and " +
+	"warden's correction did not land, that success is stale: it no longer stands for the note. Kiln " +
+	"never posts that status itself. A passing gate run posts it again; if the gate fails, replace it by hand."
+
 // hostFailedRecovery is what a reader of a check the host failed needs.
 const hostFailedRecovery = "The gate failed because the build machine did: its disk was full, the container " +
 	"runtime's disk was read-only, or the docker daemon could not be reached. Nothing was learnt about this " +
@@ -120,6 +135,15 @@ func ReusedProofTitle(proven string) string {
 // output is in the box's log.
 func ProveSummary(skipped bool, reason string, err error) (Conclusion, string, string) {
 	switch {
+	case errors.Is(err, ErrStatusUnpublished):
+		// Red, like an unpublished note: a required warden status is
+		// missing, or may not stand for the note. The title says the change
+		// is fine; the body says what is wrong and what happens next (#200).
+		body := "```\n" + strings.TrimSpace(run.WithoutOutput(err)) + "\n```\n\n" + statusUnpublishedRecovery
+		if errors.Is(err, ErrStatusUnconfirmed) {
+			body += "\n\n" + statusUnconfirmedRecovery
+		}
+		return ConclusionFailure, "gate passed, warden's status not posted", body
 	case errors.Is(err, ErrProvenanceUnpublished):
 		// A failure, not a success with a footnote. The change passed, but a
 		// green check here would repeat #79: the commit reads as ungated

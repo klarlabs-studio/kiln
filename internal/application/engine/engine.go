@@ -195,6 +195,16 @@ type Engine struct {
 	// the status on, records it as unknown.
 	StatusConfig ports.WardenStatusConfig
 	Statuses     ports.CommitStatuses
+	// DefaultBranchStatus names the context a republish's status was
+	// posted under, read where warden reads it: the default branch's tip,
+	// never the commit (#200, warden ADR 0015 §2.6). Nil records the
+	// status as unknown.
+	DefaultBranchStatus ports.DefaultBranchStatusConfig
+	// StatusPublisher posts warden's own status for a republished note,
+	// where the commit's warden posts one (#200, warden status publish).
+	// Nil, or one that cannot, keeps such a commit's republish refused:
+	// its next attempt is the gate.
+	StatusPublisher ports.StatusPublisher
 	// statusWait is the wait before the forge is read a second time; nil
 	// waits on a timer. Tests replace it, so they never sleep.
 	statusWait func(ctx context.Context, d time.Duration) error
@@ -985,18 +995,42 @@ const notePushTimeout = 2 * time.Minute
 //
 // Warden pushes from inside the gate, whose environment holds no kiln
 // token, so on a box whose remote is HTTPS with kiln's token its push fails.
-// Kiln's own git holds the token and pushes instead. Not where warden posts
-// its own status: warden posts it only from a run in which it pushed the note,
-// so a note kiln pushed would leave it missing, and unpublished is returned.
+// Kiln's own git holds the token and pushes instead.
 //
 // The note is verified first, as that exact object, and the box must still
-// hold it afterwards: a note the gate's own steps wrote is not warden's.
+// hold it afterwards: a note the gate's own steps wrote is not warden's. Only
+// then is it recorded on r, whatever happens next, so a republish of a run
+// that fails here pushes this note and no other.
+//
+// Where the commit's warden posts its own status, kiln pushes nothing here
+// and returns unpublished: warden posts that status only from a run in which
+// it pushed the note, so a note kiln pushed in this run would leave the
+// status missing. The recorded note is the one a republish then pushes,
+// asking warden to post its status for it (#200).
 func (e *Engine) publishNote(
 	ctx context.Context, req Request, r *run.Run, policy isolation.Policy, note string, unpublished error, log ports.Logger,
 ) error {
-	if posts, err := e.Republisher.WardenPostsStatus(ctx, req.Dir, req.SHA); err != nil || posts {
+	posts, postsErr := e.Republisher.WardenPostsStatus(ctx, req.Dir, req.SHA)
+	if err := e.trustOwnNote(ctx, req, policy, note); err != nil {
+		if postsErr != nil || posts {
+			return unpublished
+		}
+		return err
+	}
+	r.Note = note
+	if postsErr != nil || posts {
+		log.Info("warden posts its own status for this commit; kiln leaves the note for a republish",
+			"remote", remoteOf(req), "note", note)
 		return unpublished
 	}
+	log.Info("warden could not push its note; kiln publishes it", "remote", remoteOf(req), "note", note)
+	return e.pushNote(ctx, req, note, notePushTimeout)
+}
+
+// trustOwnNote says why kiln may not push note, the box's note this run's
+// gate wrote, or nil when it may: that exact object verifies, and the box
+// still holds it afterwards.
+func (e *Engine) trustOwnNote(ctx context.Context, req Request, policy isolation.Policy, note string) error {
 	untrusted := func(why string) error {
 		return fmt.Errorf("%w: kiln does not publish the box's note %s for %s: %w: %s",
 			ports.ErrProvenanceUnpublished, note, run.ShortSHA(req.SHA), errNoteUntrusted, why)
@@ -1010,11 +1044,7 @@ func (e *Engine) publishNote(
 	if now, err := e.Republisher.LocalNote(ctx, req.Dir, req.SHA); err != nil || now != note {
 		return untrusted("it changed while it was verified")
 	}
-	// Recorded whatever happens next, so a republish of a run that fails here
-	// pushes this note and no other.
-	r.Note = note
-	log.Info("warden could not push its note; kiln publishes it", "remote", remoteOf(req), "note", note)
-	return e.pushNote(ctx, req, note, notePushTimeout)
+	return nil
 }
 
 // expectsPublishedNote says whether this run's gate is one whose note must

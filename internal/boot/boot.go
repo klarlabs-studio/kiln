@@ -265,6 +265,7 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 	// The source summary names the repository by the pinned URL, never the
 	// clone's (#242, #220).
 	wardenProvenance.RemoteURL = deps.Remote.URL
+	wardenProvenance.Canonical = CanonicalRemoteURL
 	wardenProvenance.Signer, wardenProvenance.SSHKey = env.WardenSigner, env.WardenSSHKey
 	wardenProvenance.Log = log
 	// The commit key's skip and the source summary take them too, from a
@@ -303,6 +304,14 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		// counted: it never changes the verdict (#343, warden ADR 0015).
 		StatusConfig: notes,
 		Statuses:     commitStatuses(deps.GitHub),
+		// A republished note gets warden's own status where warden posts
+		// one, from a warden that can post it for an existing note, against
+		// the pinned remote (#200, warden ADR 0015).
+		StatusPublisher: wardenProvenance,
+		// What the forge shows for that status is read under the context
+		// warden posted it under: the default branch tip's, asked of the
+		// pinned remote, never the commit's own (#200, ADR 0015 §2.6).
+		DefaultBranchStatus: provenance.DefaultBranchStatus{Runner: runner, Remote: deps.Remote},
 		// Every note kiln publishes or accepts is verified as that exact
 		// object first (#206, #210).
 		NoteVerifier: wardenProvenance,

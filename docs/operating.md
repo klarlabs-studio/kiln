@@ -1804,14 +1804,57 @@ doubling to hourly):
 - `warden verify --require-signed --key <KILN_TRUSTED_KEYS>` accepts the box's
   note for that exact commit: signed by a pinned key, full scope, not an
   external or affected-scope note;
-- the commit's `.warden.yaml` does not turn on warden's own `status:`, which
-  warden posts only from a run in which it published the note itself. A config
-  that `extends:` another without saying is treated as posting.
+- where the commit's `.warden.yaml` turns on warden's own `status:` (which a
+  gate run posts only when it published the note itself; a config that
+  `extends:` another without saying counts as posting), the box can ask
+  warden to post it for the existing note: a warden with `warden status
+  publish` (v0.50.0 and later), the box's pinned remote URL, and
+  `KILN_TRUSTED_KEYS` (#200). Otherwise the commit goes to the gate.
+
+Where warden posts its status, the gate run whose warden could not push its
+note records that note, after the same checks as a note kiln would push (that
+exact object verifies, and the box still holds it), and pushes nothing itself:
+a note kiln pushed in that run would leave warden's status missing. The
+republish pushes it.
+
+Before it pushes anything, kiln checks that the clone's remote is the box's
+pinned repository: its fetch URL (`git remote get-url`) and every URL a push
+goes to (`git remote get-url --push --all`, with git's URL rewriting
+applied). Otherwise the republish is refused and the commit goes to the gate.
+Once the note is confirmed on the remote, kiln reads the default branch's tip
+from the pinned remote, and warden's status setting there, once. It then asks
+warden for the status: `warden status publish --commit <sha> --remote <name>
+--key <KILN_TRUSTED_KEYS> --trusted-anchor <tip>` (and `--retired-key` for
+`KILN_RETIRED_KEYS`), so warden reads its setting from the same commit kiln
+read it from, even if the default branch moves meanwhile. If kiln could not
+read the tip, warden is asked without `--trusted-anchor` and reads it itself. Warden takes
+the remote by name and asks git for its URL, so kiln checks its fetch and push
+URLs once more right before. Warden verifies the note on the remote again, reads
+whether and under which context to post from that default-branch commit
+(never the commit's own config), posts, and reads the note once more (warden
+ADR 0015). Warden's words are in the box's log, never in the check, with the
+user information of any URL in them replaced by `REDACTED`.
+
+Then kiln reads what the forge shows for that status, as it does after a gate
+(#343), under the same context warden used: the anchored tip's, read verified,
+never the commit's own, which a fork could set to another required check's
+name. The result is recorded on the run; where kiln could not read the tip it
+is recorded as unknown.
+
+A status that does not land fails the run, with the `Kiln / Prove` title
+`gate passed, warden's status not posted`, and the commit goes to the gate,
+whose run posts it. Where warden failed but the forge shows the status as
+success anyway, the check says so: warden cannot have confirmed it, and if the
+note changed while warden posted and its correction failed too, that success is
+stale (warden ADR 0015 §2.3). Kiln never posts warden's status itself. A
+passing gate run posts it again; if the gate fails, replace it by hand.
 
 The tool and git guards run before any of the checks that execute warden or
 git, as for a gate. A refusal is recorded on the failed run
 (`republish_refused`), so the next tick runs the gate on its backoff instead of
-asking again. The republish takes no build slot and is bounded to two minutes. It fetches the
+asking again. The republish takes no build slot. Its work on the remote and
+the forge shares one two-minute deadline: the push, the read that confirms it
+and, where warden posts its status, the post and the reads after it. It fetches the
 remote's notes, adds this commit's note on top in a scratch ref
 (`refs/notes/kiln-republish`) and pushes that as a fast-forward, never forced.
 The box's own `refs/notes/warden` is not rewritten. It then reads the remote's

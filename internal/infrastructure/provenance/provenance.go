@@ -28,6 +28,7 @@ import (
 
 	"go.klarlabs.de/kiln/internal/domain/isolation"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
+	"go.klarlabs.de/kiln/internal/infrastructure/gitcred"
 	"go.klarlabs.de/kiln/internal/infrastructure/sshkey"
 )
 
@@ -49,6 +50,10 @@ type Warden struct {
 	// RemoteURL is the operator's pinned remote (#220), which a source
 	// summary names the commit's repository by. Empty names none.
 	RemoteURL string
+	// Canonical puts a remote URL in the form RemoteURL is in, so a clone's
+	// remote can be compared with it (boot.CanonicalRemoteURL). Nil
+	// compares them as they are.
+	Canonical func(url string) string
 	// Signer and SSHKey are the signer warden signs a source summary with:
 	// "" or "local" for warden's own key, "ssh" with SSHKey for an SSH key
 	// (KILN_WARDEN_SIGNER, KILN_WARDEN_SSH_KEY). warden reads its signer from
@@ -225,7 +230,7 @@ func (w *Warden) verifyIn(ctx context.Context, repoDir, sha string) ports.Proven
 		// Warden's words go to the box's log, not the reason: the reason is
 		// the prove check's summary when the gate then passes (#307).
 		if detail := strings.TrimSpace(res.Stderr); detail != "" && w.Log != nil {
-			w.Log.Warn("warden verify refused the note", "exit", code, "said", detail)
+			w.Log.Warn("warden verify refused the note", "exit", code, "said", gitcred.RedactURLsIn(detail))
 		}
 		return ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: fmt.Sprintf("warden verify exited %d: %s", code, verdictHint(code))}
 	}
@@ -459,7 +464,8 @@ func (w *Warden) retiredArgs(ctx context.Context, sub, use string, takes func(he
 	return out
 }
 
-// helpFor is `warden <sub> -h`, kept once warden answered with a usage that
+// helpFor is `warden <sub> -h` (sub may name a nested command, such as
+// "status publish"), kept once warden answered with a usage that
 // names its -key flag; anything else is asked again next time.
 func (w *Warden) helpFor(ctx context.Context, sub string) string {
 	w.mu.Lock()
@@ -468,7 +474,7 @@ func (w *Warden) helpFor(ctx context.Context, sub string) string {
 		return h
 	}
 	w.mu.Unlock()
-	res, _ := w.Runner.Run(ctx, execx.Cmd{Name: w.Binary, Args: []string{sub, "-h"}, Dir: os.TempDir()})
+	res, _ := w.Runner.Run(ctx, execx.Cmd{Name: w.Binary, Args: append(strings.Fields(sub), "-h"), Dir: os.TempDir()})
 	text := res.Stdout + res.Stderr
 	if hasFlag(text, "key") {
 		w.mu.Lock()
