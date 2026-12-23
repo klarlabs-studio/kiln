@@ -9,7 +9,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    # release/**: a patch release cut from a tag gets the whole suite before
+    # its tag, not only the release workflow's own test job.
+    branches: [main, "release/**"]
     paths-ignore: ["**.md", "docs/**", "LICENSE"]
   pull_request:
     branches: [main]
