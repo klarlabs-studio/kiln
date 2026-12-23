@@ -22,9 +22,13 @@ var (
 
 // fakeRepo scripts the git calls a worktree needs so a prove test does not
 // have to touch the disk. Tests that care about the checkout itself use a real
-// repository instead.
+// repository instead. Every git command succeeds silently, but for the
+// question the checkout asks of its new worktree: where its git directories
+// are.
 func fakeRepo() *execx.Fake {
-	return execx.NewFake()
+	return execx.NewFake().On("git rev-parse --path-format=absolute --git-common-dir", execx.Response{
+		Stdout: "/repo/.git\n/repo/.git/worktrees/tree\n",
+	})
 }
 
 func TestProveRunsTheGateInAWorktree(t *testing.T) {

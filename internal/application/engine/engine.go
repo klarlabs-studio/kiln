@@ -744,8 +744,8 @@ func (e *Engine) RunScheduled(ctx context.Context, req Request, tasks []config.N
 	if e.Worktrees == nil {
 		return r, fmt.Errorf("engine: no worktree provider configured")
 	}
-	err := e.Worktrees.With(ctx, req.Dir, req.SHA, func(dir string) error {
-		return e.runTasks(ctx, req, r, scheduledPolicy, tasks, dir, log)
+	err := e.Worktrees.With(ctx, req.Dir, req.SHA, func(tree ports.Checkout) error {
+		return e.runTasks(ctx, req, r, scheduledPolicy, tasks, tree, log)
 	})
 	if err != nil {
 		return e.failed(r, err, log)
@@ -820,8 +820,8 @@ func (e *Engine) doTasks(
 	// The task runner's own execer, rather than a second one on the engine:
 	// there is exactly one subprocess seam in this path and duplicating it
 	// would mean a test could stub one and not the other.
-	return e.Worktrees.With(ctx, req.Dir, req.SHA, func(dir string) error {
-		return e.runTasks(ctx, req, r, func(config.NamedTask) isolation.Policy { return policy }, wanted, dir, log)
+	return e.Worktrees.With(ctx, req.Dir, req.SHA, func(tree ports.Checkout) error {
+		return e.runTasks(ctx, req, r, func(config.NamedTask) isolation.Policy { return policy }, wanted, tree, log)
 	})
 }
 
@@ -829,8 +829,9 @@ func (e *Engine) doTasks(
 func (e *Engine) runTasks(
 	ctx context.Context, req Request, r *run.Run,
 	policyFor func(config.NamedTask) isolation.Policy,
-	wanted []config.NamedTask, dir string, log ports.Logger,
+	wanted []config.NamedTask, tree ports.Checkout, log ports.Logger,
 ) error {
+	dir := tree.Dir
 	var failed []string
 	for _, nt := range wanted {
 		policy := policyFor(nt)
@@ -843,7 +844,7 @@ func (e *Engine) runTasks(
 		err := e.withPhaseTimeout(ctx, "task "+nt.Name, func(ctx context.Context) error {
 			result = e.Tasks.Run(ctx, ports.TaskRequest{
 				Name: nt.Name, Task: nt.Task,
-				Dir: dir, SHA: req.SHA, Ref: req.Ref, Event: req.Event.String(),
+				Dir: dir, Git: tree.Git, SHA: req.SHA, Ref: req.Ref, Event: req.Event.String(),
 				Watched: req.Pipeline.Watch.Ref,
 				Policy:  policy, ServiceEnv: req.ServiceEnv,
 				// Tee: the operator watching a terminal sees it live, and the
@@ -883,7 +884,7 @@ func (e *Engine) runTasks(
 		// half-applied fix, which is worse than no pull request.
 		if spec := nt.Task.PullRequest; spec != nil && result.Err == nil {
 			proposal, perr := e.Tasks.Propose(ctx, ports.TaskRequest{
-				Name: nt.Name, Task: nt.Task, Dir: dir, SHA: req.SHA,
+				Name: nt.Name, Task: nt.Task, Dir: dir, Git: tree.Git, SHA: req.SHA,
 				Ref: req.Ref, Event: req.Event.String(), Policy: policy,
 				Watched: req.Pipeline.Watch.Ref,
 			}, *spec, e.Proposer)

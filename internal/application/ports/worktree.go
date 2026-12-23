@@ -15,9 +15,27 @@ import (
 type Worktrees interface {
 	// With creates a worktree for sha, calls fn with its path, and removes it
 	// afterwards whether or not fn succeeded.
-	With(ctx context.Context, repoDir, sha string, fn func(dir string) error) error
+	With(ctx context.Context, repoDir, sha string, fn func(Checkout) error) error
 	// Reap removes worktrees left behind by a process that died before it
 	// could clean up, and reports how many it took. A box runs for months; a
 	// worktree leaked on every crash is a disk that fills up quietly.
 	Reap(ctx context.Context, repoDir string, olderThan time.Duration) (int, error)
+}
+
+// Checkout is a commit checked out for a run.
+type Checkout struct {
+	// Dir is the worktree.
+	Dir string
+	// Git is where its git directories are, as the checkout found them.
+	Git GitDirs
+}
+
+// GitDirs are the git directories of a worktree registered in a clone:
+// Common, the clone's, and Private, the worktree's own corner of it. A
+// confined command reads Common and writes Private. They are learnt when
+// the tree is checked out, before anything runs in it, and never read back
+// from the worktree's .git file, which a run may rewrite.
+type GitDirs struct {
+	Common  string
+	Private string
 }

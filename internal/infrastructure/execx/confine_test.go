@@ -6,7 +6,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func TestParseConfineMode(t *testing.T) {
@@ -44,7 +46,7 @@ func linkedWorktree(t *testing.T) (root, common, private string) {
 
 func TestPlanWritesOnlyTheWorktreeTheScratchAndWhatItIsGiven(t *testing.T) {
 	root, common, private := linkedWorktree(t)
-	c := Confinement{Root: root, Writable: []string{"/var/kiln/go-build-untrusted"}}
+	c := Confinement{Root: root, Writable: []string{"/var/kiln/go-build-untrusted"}, GitCommon: common, GitPrivate: private}
 
 	p, err := c.plan("/usr/bin/sh", []string{"-c", "true"}, []string{"PATH=/usr/bin"}, "/tmp/scratch", "/home/op")
 	if err != nil {
@@ -155,5 +157,78 @@ func TestConfineStatusNamesTheMode(t *testing.T) {
 	t.Setenv(confineModeEnv, "off")
 	if s := ConfineStatus(); !strings.HasPrefix(s, "off") {
 		t.Errorf("ConfineStatus = %q", s)
+	}
+}
+
+// #350 review: the worktree is the run's to write, its .git file with it.
+// The git directories a confinement grants are the ones the checkout found,
+// passed in; whatever the worktree's .git says by the time a command runs
+// grants nothing, and is never read.
+func TestPlanGrantsTheGitDirectoriesItIsGivenNeverWhatTheWorktreeNames(t *testing.T) {
+	root, named, namedPrivate := linkedWorktree(t) // what a setup wrote
+	common := filepath.Join(t.TempDir(), "clone", ".git")
+	private := filepath.Join(common, "worktrees", "tree")
+
+	for name, c := range map[string]struct {
+		confine        Confinement
+		wantRO, wantRW string
+	}{
+		"a registered tree":        {Confinement{Root: root, GitCommon: common, GitPrivate: private}, common, private},
+		"no git directories given": {confine: Confinement{Root: root}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, err := c.confine.plan("/bin/sh", nil, nil, "/tmp/s", "/home/op")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, dir := range append(slices.Clone(p.RO), p.RW...) {
+				if dir == named || dir == namedPrivate {
+					t.Errorf("granted %s, which only the worktree's .git names", dir)
+				}
+			}
+			if c.wantRO != "" && (!slices.Contains(p.RO, c.wantRO) || slices.Contains(p.RW, c.wantRO)) {
+				t.Errorf("RO %q RW %q: want %s read only", p.RO, p.RW, c.wantRO)
+			}
+			if c.wantRW != "" && !slices.Contains(p.RW, c.wantRW) {
+				t.Errorf("RW %q lacks %s", p.RW, c.wantRW)
+			}
+		})
+	}
+}
+
+// A pipe where the worktree's .git was does not block the plan: it is
+// never opened.
+func TestPlanNeverOpensTheWorktreesGit(t *testing.T) {
+	root := t.TempDir()
+	if err := syscall.Mkfifo(filepath.Join(root, ".git"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := Confinement{Root: root}.plan("/bin/sh", nil, nil, "/tmp/s", "/home/op")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(30 * time.Second):
+		// A backstop, not a timing: an open of the pipe never returns.
+		t.Fatal("the plan is blocked on the worktree's .git")
+	}
+}
+
+// The git directories are grants like any other: absolute, and never the
+// home directory or above it.
+func TestPlanRefusesGitDirectoriesThatAreRelativeOrHoldTheHome(t *testing.T) {
+	for _, c := range []Confinement{
+		{GitCommon: "/home"}, {GitCommon: "/"}, {GitCommon: "clone/.git"},
+		{GitPrivate: "/home/op"}, {GitPrivate: "/"}, {GitPrivate: "worktrees/tree"},
+	} {
+		c.Root = t.TempDir()
+		if _, err := c.plan("/bin/sh", nil, nil, "/tmp/s", "/home/op"); err == nil {
+			t.Errorf("%+v was accepted", c)
+		}
 	}
 }

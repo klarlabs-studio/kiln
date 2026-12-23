@@ -6,8 +6,26 @@ All notable changes to kiln are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.14.3] - unreleased
+
+### Security
+
+- **On Linux, a confined command's git directories are the ones its checkout
+  found.** kiln learns a worktree's git directory and the clone's common
+  directory when it checks the tree out, before anything runs in it, and
+  passes both to the Landlock confinement of every command of a run without
+  secrets: setup, the gate, nox and tasks. It no longer reads them from the
+  worktree's `.git` file at each command, and both go through the same
+  home-directory check as every other grant. macOS, and Linux with
+  `KILN_CONFINE=off` or without Landlock, confine nothing and are unchanged.
+
+## [0.14.2] - 2026-12-13
+
 ### Fixed
 
+- **Go and `golang.org/x/net` bumped for GO-2026-7052, -7051 and -7049
+  (#178).**
+- **kiln's release signing identity is restricted to tag pushes (#177).**
 - **A tool re-linked to the same, untouched file no longer stops every box.**
   Codex's app-server daemon re-creates `~/.local/bin/codex` now and then,
   pointing at the same release. Each time, trusted runs on every box
@@ -1462,7 +1480,9 @@ Where it loses to the alternatives, and to whom, is written down in
 [`docs/competitive.md`](docs/competitive.md) rather than left for an operator
 to discover.
 
-[Unreleased]: https://github.com/klarlabs-studio/kiln/compare/v0.14.1...HEAD
+[Unreleased]: https://github.com/klarlabs-studio/kiln/compare/v0.14.3...HEAD
+[0.14.3]: https://github.com/klarlabs-studio/kiln/compare/v0.14.2...v0.14.3
+[0.14.2]: https://github.com/klarlabs-studio/kiln/compare/v0.14.1...v0.14.2
 [0.14.1]: https://github.com/klarlabs-studio/kiln/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/klarlabs-studio/kiln/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/klarlabs-studio/kiln/compare/v0.12.0...v0.13.0

@@ -34,6 +34,13 @@ type Confinement struct {
 	// Writable are further directories the command may write, such as the
 	// untrusted Go build cache. Each is created if it does not exist.
 	Writable []string
+	// GitCommon and GitPrivate are the git directories of a worktree
+	// registered in the clone: the clone's, which the command reads, and
+	// the worktree's own corner of it, which it writes. The caller learns
+	// both when it checks the tree out, before anything runs there; they
+	// are never read from Root, which the command writes.
+	GitCommon  string
+	GitPrivate string
 }
 
 const (
@@ -137,13 +144,21 @@ func (c Confinement) plan(cmdPath string, args, env []string, scratch, home stri
 		p.RW = append(p.RW, w)
 	}
 
-	if common, private, ok := worktreeGitDirs(c.Root); ok {
-		// Read: git, go's VCS stamping and warden all read the repository.
-		// Write only the worktree's own corner of it (its index and HEAD),
-		// never the shared config, hooks, refs or objects a trusted run
-		// reads next (#141).
-		p.RO = append(p.RO, common)
-		p.RW = append(p.RW, private)
+	// Read: git, go's VCS stamping and warden all read the repository.
+	// Write only the worktree's own corner of it (its index and HEAD),
+	// never the shared config, hooks, refs or objects a trusted run reads
+	// next (#141).
+	if c.GitCommon != "" {
+		if !filepath.IsAbs(c.GitCommon) || contains(c.GitCommon, home) {
+			return confinePlan{}, fmt.Errorf("execx: confine git directory %q must be absolute and must not contain the home directory", c.GitCommon)
+		}
+		p.RO = append(p.RO, filepath.Clean(c.GitCommon))
+	}
+	if c.GitPrivate != "" {
+		if !filepath.IsAbs(c.GitPrivate) || contains(c.GitPrivate, home) {
+			return confinePlan{}, fmt.Errorf("execx: confine git directory %q must be absolute and must not contain the home directory", c.GitPrivate)
+		}
+		p.RW = append(p.RW, filepath.Clean(c.GitPrivate))
 	}
 
 	p.RO = append(p.RO, systemReadOnly...)
@@ -179,32 +194,6 @@ func contains(dir, inner string) bool {
 	}
 	rel, err := filepath.Rel(filepath.Clean(dir), filepath.Clean(inner))
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
-// worktreeGitDirs reads a linked worktree's .git file: the worktree's private
-// git directory and the repository's common one.
-func worktreeGitDirs(root string) (common, private string, ok bool) {
-	raw, err := os.ReadFile(filepath.Join(root, ".git"))
-	if err != nil {
-		return "", "", false
-	}
-	gitdir, found := strings.CutPrefix(strings.TrimSpace(string(raw)), "gitdir:")
-	if !found {
-		return "", "", false
-	}
-	private = strings.TrimSpace(gitdir)
-	if !filepath.IsAbs(private) {
-		private = filepath.Join(root, private)
-	}
-	rel, err := os.ReadFile(filepath.Join(private, "commondir"))
-	if err != nil {
-		return "", "", false
-	}
-	common = strings.TrimSpace(string(rel))
-	if !filepath.IsAbs(common) {
-		common = filepath.Join(private, common)
-	}
-	return filepath.Clean(common), filepath.Clean(private), true
 }
 
 // goroot finds the Go installation the command will use: GOROOT if set,

@@ -70,18 +70,19 @@ func (w *Warden) Prove(ctx context.Context, req ports.ProveRequest) error {
 		}
 	}
 
-	return worktree.With(ctx, w.Runner, req.RepoDir, req.SHA, func(dir string) error {
-		if err := materialize(req.RepoDir, dir, req.Materialize, req.Policy); err != nil {
+	return worktree.WithTree(ctx, w.Runner, req.RepoDir, req.SHA, func(tree *worktree.Tree) error {
+		if err := materialize(req.RepoDir, tree.Path, req.Materialize, req.Policy); err != nil {
 			return err
 		}
-		if err := w.runSetup(ctx, req, dir); err != nil {
+		if err := w.runSetup(ctx, req, tree); err != nil {
 			return err
 		}
-		return w.runGate(ctx, req, dir)
+		return w.runGate(ctx, req, tree)
 	})
 }
 
-func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, dir string) error {
+func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, tree *worktree.Tree) error {
+	dir := tree.Path
 	env := w.env(req)
 
 	if _, err := w.Runner.Run(ctx, execx.Cmd{
@@ -106,7 +107,7 @@ func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, dir string
 		Env:     env,
 		Stdout:  req.Output,
 		Stderr:  req.Output,
-		Confine: w.confinement(req, dir),
+		Confine: w.confinement(req, tree),
 	}); err != nil {
 		if code, isExit := execx.ExitCode(err); isExit {
 			if code == wardenEnvironment && strings.TrimSpace(req.Setup) == "" {
@@ -133,7 +134,7 @@ func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, dir string
 		Env:     env,
 		Stdout:  req.Output,
 		Stderr:  req.Output,
-		Confine: w.confinement(req, dir),
+		Confine: w.confinement(req, tree),
 	}); err != nil {
 		if _, isExit := execx.ExitCode(err); isExit {
 			return fmt.Errorf("%w: nox scan reported findings: %w", ports.ErrGateFailed, err)
@@ -149,7 +150,8 @@ func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, dir string
 // it: an install that could not reach the registry has said nothing about the
 // change, and telling its author otherwise is the misreport the exit-code
 // split below exists to prevent.
-func (w *Warden) runSetup(ctx context.Context, req ports.ProveRequest, dir string) error {
+func (w *Warden) runSetup(ctx context.Context, req ports.ProveRequest, tree *worktree.Tree) error {
+	dir := tree.Path
 	if strings.TrimSpace(req.Setup) == "" {
 		return nil
 	}
@@ -160,7 +162,7 @@ func (w *Warden) runSetup(ctx context.Context, req ports.ProveRequest, dir strin
 		Env:     w.env(req),
 		Stdout:  req.Output,
 		Stderr:  req.Output,
-		Confine: w.confinement(req, dir),
+		Confine: w.confinement(req, tree),
 	}); err != nil {
 		return fmt.Errorf("%w: prove.setup failed: %w", ports.ErrToolMissing, err)
 	}
@@ -170,11 +172,14 @@ func (w *Warden) runSetup(ctx context.Context, req ports.ProveRequest, dir strin
 // confinement keeps an untrusted run's commands off the operator's disk: the
 // worktree and the untrusted Go cache are all they may write (#66 split 7).
 // A trusted run gets nil; its commands need the operator's credentials.
-func (w *Warden) confinement(req ports.ProveRequest, dir string) *execx.Confinement {
+//
+// The tree's git directories come from its checkout, never from its .git,
+// which the run writes: setup could point that anywhere.
+func (w *Warden) confinement(req ports.ProveRequest, tree *worktree.Tree) *execx.Confinement {
 	if !req.Policy.Confined() {
 		return nil
 	}
-	c := &execx.Confinement{Root: dir}
+	c := &execx.Confinement{Root: tree.Path, GitCommon: tree.GitCommon, GitPrivate: tree.GitPrivate}
 	if cache := gocache.UntrustedDir(w.GoCache); cache != "" {
 		c.Writable = []string{cache}
 	}

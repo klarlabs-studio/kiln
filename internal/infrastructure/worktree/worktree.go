@@ -30,6 +30,12 @@ type Tree struct {
 	Path string
 	// SHA is the commit it holds.
 	SHA string
+	// GitCommon and GitPrivate are the tree's git directories: the clone's,
+	// and the tree's own corner of it. Found when the tree is checked out,
+	// before anything runs in it; a run may rewrite the tree's .git file,
+	// so they are never read back from it.
+	GitCommon  string
+	GitPrivate string
 
 	repo   string
 	runner execx.Runner
@@ -63,17 +69,54 @@ func Add(ctx context.Context, r execx.Runner, repoDir, sha string) (*Tree, error
 	// dir is what Close removes, which keeps cleanup a single RemoveAll.
 	target := dir + "/tree"
 
-	if _, err := r.Run(ctx, execx.Cmd{
+	_, err = r.Run(ctx, execx.Cmd{
 		Name: "git",
 		Args: []string{"worktree", "add", "--detach", "--force", target, sha},
 		Dir:  repoDir,
-	}); err != nil {
+	})
+	var git gitDirs
+	if err == nil {
+		git, err = registeredDirs(ctx, r, target)
+		if err != nil {
+			_, _ = r.Run(context.WithoutCancel(ctx), execx.Cmd{Name: "git", Args: []string{"worktree", "remove", "--force", target}, Dir: repoDir})
+		}
+	}
+	if err != nil {
 		_ = owner.Release()
 		_ = os.RemoveAll(dir)
 		return nil, fmt.Errorf("worktree: check out %s: %w", sha, err)
 	}
 
-	return &Tree{Path: target, SHA: sha, repo: repoDir, runner: r, owner: owner}, nil
+	return &Tree{Path: target, SHA: sha, GitCommon: git.common, GitPrivate: git.private, repo: repoDir, runner: r, owner: owner}, nil
+}
+
+// gitDirs are a registered worktree's git directories (Tree.GitCommon,
+// Tree.GitPrivate).
+type gitDirs struct{ common, private string }
+
+// registeredDirs asks git, in the tree it has just added and before
+// anything runs there, where its git directories are, and checks the
+// answer: the tree's own directory is one of the common directory's
+// worktrees.
+func registeredDirs(ctx context.Context, r execx.Runner, target string) (gitDirs, error) {
+	res, err := r.Run(ctx, execx.Cmd{
+		Name: "git",
+		Args: []string{"rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir"},
+		Dir:  target,
+	})
+	if err != nil {
+		return gitDirs{}, err
+	}
+	// One path per line: a path may hold spaces.
+	lines := strings.Split(strings.TrimRight(res.Stdout, "\n"), "\n")
+	if len(lines) != 2 {
+		return gitDirs{}, fmt.Errorf("unexpected rev-parse output %q", res.Stdout)
+	}
+	common, private := filepath.Clean(lines[0]), filepath.Clean(lines[1])
+	if !filepath.IsAbs(common) || filepath.Dir(private) != filepath.Join(common, "worktrees") {
+		return gitDirs{}, fmt.Errorf("unexpected git directories %q, %q", common, private)
+	}
+	return gitDirs{common: common, private: private}, nil
 }
 
 // Close removes the worktree and its temp directory. It is idempotent, and it
@@ -117,7 +160,12 @@ func (t *Tree) Close(ctx context.Context) error {
 // With runs fn inside a worktree at sha and cleans up afterwards, even when fn
 // panics. Every caller in Kiln uses this rather than Add/Close directly: a
 // forgotten Close leaks a checkout, and this shape makes forgetting impossible.
-func With(ctx context.Context, r execx.Runner, repoDir, sha string, fn func(dir string) error) (err error) {
+func With(ctx context.Context, r execx.Runner, repoDir, sha string, fn func(dir string) error) error {
+	return WithTree(ctx, r, repoDir, sha, func(t *Tree) error { return fn(t.Path) })
+}
+
+// WithTree is With handing fn the whole Tree, its git directories with it.
+func WithTree(ctx context.Context, r execx.Runner, repoDir, sha string, fn func(*Tree) error) (err error) {
 	tree, addErr := Add(ctx, r, repoDir, sha)
 	if addErr != nil {
 		return addErr
@@ -130,7 +178,7 @@ func With(ctx context.Context, r execx.Runner, repoDir, sha string, fn func(dir 
 			err = cErr
 		}
 	}()
-	return fn(tree.Path)
+	return fn(tree)
 }
 
 // ResolveSHA turns a commit-ish into a full object id. `kiln run --sha HEAD`
