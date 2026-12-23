@@ -51,6 +51,9 @@ func runBox(ctx context.Context, args []string, io IO) error {
 			"sudo, and changes nothing itself")
 	boxHome := fs.String("box-home", "", "install --user: the box user's home (default /Users/<user>, /var/lib/<user> on Linux)")
 	scriptPath := fs.String("script", "", "install --user: write the script here instead of printing it")
+	shareUser := fs.Bool("share-user", false,
+		"install --user: run the box as a user other boxes run as too, on purpose (ADR 0017 amendment 1); "+
+			"their units must say so too")
 	dockerHost := fs.String("docker-host", "",
 		"install --user, repin: the engine the box user starts, a unix socket in its home "+
 			"(unix:///Users/<box user>/.colima/default/docker.sock), "+"or the default socket; repin: or none")
@@ -76,6 +79,9 @@ func runBox(ctx context.Context, args []string, io IO) error {
 
 	if *runAs != "" && action != "install" {
 		return failWith(ExitUsage, "--user is for `kiln box install` only")
+	}
+	if *shareUser && (action != "install" || *runAs == "") {
+		return failWith(ExitUsage, "--share-user is for `kiln box install --user`")
 	}
 	if *dockerHost != "" && action != "repin" && (action != "install" || *runAs == "") {
 		return failWith(ExitUsage, "--docker-host is for `kiln box install --user` and `kiln box repin`")
@@ -119,6 +125,7 @@ func runBox(ctx context.Context, args []string, io IO) error {
 				return wrapExit(ExitConfig, err)
 			}
 			o.User, o.BoxHome, o.WithoutDocker, o.DockerHost = *runAs, *boxHome, *withoutDocker, *dockerHost
+			o.ShareUser = *shareUser
 			// The installed box's own settings are moved as they are; only
 			// what was named on this command line replaces them.
 			fs.Visit(func(f *flag.Flag) {

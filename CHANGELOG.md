@@ -269,6 +269,17 @@ All notable changes to kiln are documented here. The format follows
 
 ### Added
 
+- **Boxes can share a user on purpose (ADR 0017 amendment 1).** `kiln box
+  install --user X --share-user` installs a box as a user other boxes run
+  as too, and marks its unit `KILN_SHARED_USER=1`. Without the flag the
+  install refuses, as before, and names it. With it, every other box of
+  that user must carry the mark: one installed as its user's only box is
+  reinstalled with the flag first. Another name of the same uid is refused
+  whatever the flag. The root script checks the same. Doctor reports a
+  group whose units all carry the mark, and names the boxes that lack it.
+  Inside a group, each box's runs can still write the others' clones,
+  ledgers and guard records, and the boxes share one warden key and one
+  engine.
 - **kiln counts passing gates whose `warden/gate` status isn't `success`
   (#343, warden ADR 0015 §1).** After a gate that ran and passed, where the
   commit's `.warden.yaml` sets `status.enabled: true`, kiln reads the commit's

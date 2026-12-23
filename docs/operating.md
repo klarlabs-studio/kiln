@@ -789,8 +789,13 @@ sudo /bin/sh /var/root/kiln-migrate-<name>.sh         # you run the privileged p
 sudo -H -u _kiln-<name> kiln doctor --dir /Users/_kiln-<name>/boxes/<name>
 ```
 
-A shared user (`--user _kiln` for several boxes) still works, but lets one
-box's runs write another's clone and records (ADR 0017).
+Boxes share a user only on purpose: `--user _kiln-sign --share-user`
+installs a box as a user other boxes run as too, and every box of that user
+must have been installed with the flag (its unit carries
+`KILN_SHARED_USER=1`). Without the flag kiln refuses. Within such a group each
+box's runs can write the others' clones, ledgers and guard records, and they
+share one warden key and one engine (ADR 0017 amendment 1). Another name of
+the same uid is refused whatever the flag.
 
 kiln never runs `sudo` and changes nothing itself, not even your clone.
 Review and run root's copy of the script, not the one kiln wrote: that one is
@@ -915,7 +920,8 @@ What changes for the box:
 box that still runs as you, as root or as any login account, and about a tool
 directory of the box user's that another account owns while boxes still run
 as you. It names boxes that share a uid, whatever the user is called, the
-ones still running as you included. A system account is cleared as a box's
+ones still running as you included, and reports a group that shares its user
+on purpose (every unit marked) instead of warning. A system account is cleared as a box's
 own user only when it is what the install script makes: not in `admin` or
 `wheel` (`sudo`, `docker`, `lxd` or `disk` on Linux), a no-login shell, a
 home it owns, and no other service running as it. A unit doctor cannot read
