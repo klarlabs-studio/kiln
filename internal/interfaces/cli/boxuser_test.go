@@ -262,7 +262,7 @@ func TestBoxUserExplicitFlagsOverrideTheUnitAndSaySo(t *testing.T) {
 var shellBuiltins = []string{
 	"if", "then", "else", "elif", "fi", "for", "do", "done", "while", "until", "case", "esac", "in",
 	"!", "[", "]", "echo", "exit", "set", "export", "trap", "umask", "printf", ":", "return", "true", "false", "shift",
-	"die", "warn", "as_box", "as_operator", "rollback", "copy_credential", "{", "}", ";;", "break", "continue", "cd", "pwd",
+	"die", "warn", "as_box", "as_operator", "rollback", "copy_credential", "pin_box_key", "{", "}", ";;", "break", "continue", "cd", "pwd",
 }
 
 var (
@@ -595,7 +595,6 @@ func TestBoxUserScriptPreflightsBeforeCuttingOver(t *testing.T) {
 		`as_box /bin/test -r "$APP_KEY" || die`,
 		`as_box /bin/test -S "$DOCKER_SOCKET" || die`,
 		`as_box /bin/test -x "$EXE" || die`,
-		`warn "unless the warden key of $BOX_USER`,
 		`still run as $OPERATOR`,
 		`as_operator /bin/test -w`,
 	} {

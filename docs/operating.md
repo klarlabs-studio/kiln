@@ -822,14 +822,31 @@ your home as you. In order, the script:
 6. copies the checkout to `/Users/<box user>/boxes/<name>` (your clone stays).
    setuid bits are dropped, a symlink under `.kiln` is refused, and the
    remote moves to HTTPS;
-7. writes the LaunchDaemon without starting it;
-8. **preflights**. It refuses without the GitHub App, without a Docker
+7. where the installed box already trusts warden keys (`KILN_TRUSTED_KEYS`),
+   has warden make the box user's own signing key and pins it. It finds the
+   box's warden (`KILN_WARDEN`, else `warden`) once on the box's `PATH`, as
+   the box user, who reads it into a copy in the script's own temporary
+   directory, which the box user can read and not write. The script hashes
+   that copy and runs it (`warden key show`, in the box's checkout, with
+   only `HOME` and the box's `PATH`). If warden fails, or prints anything
+   but one fingerprint (16 hex digits, or `SHA256:` and 43 base64
+   characters where the checkout's gate signs with an SSH key), it stops. It pins that
+   fingerprint in the new unit's `KILN_TRUSTED_KEYS`, ahead of the keys the
+   box already trusts, and prints it with the warden's path and SHA-256:
+   check those are the warden you installed. The private key stays in the
+   box user's home; the script never reads it. Remove a key from the
+   installed box's unit before generating to stop the box trusting it. A
+   box that trusts no warden key gets none: it never skipped a gate on a
+   note, and on macOS a fork run a maintainer approved can read the box
+   user's key store ([threat model](threat-model.md) B2-I2);
+8. writes the LaunchDaemon without starting it;
+9. **preflights**. It refuses without the GitHub App, without a Docker
    socket the box user can write (unless `--without-docker`), or without a
-   kiln binary it can run. It warns about the warden key, the slots and
-   tool directories you can write;
-9. then, last, moves the LaunchAgent's plist to `~/Library/kiln-migrated/`
-   (out of launchd's reach), stops it while holding the box's lock so no
-   tick is cut short, and starts the LaunchDaemon.
+   kiln binary it can run. It warns about the slots and tool directories
+   you can write;
+10. then, last, moves the LaunchAgent's plist to `~/Library/kiln-migrated/`
+    (out of launchd's reach), stops it while holding the box's lock so no
+    tick is cut short, and starts the LaunchDaemon.
 
 Any failure puts back what changed: the old unit, and your home's recorded
 mode. A set-aside unit is never left in `LaunchAgents` or `LaunchDaemons`. The
@@ -862,8 +879,18 @@ What changes for the box:
   root-owned.
 - **Logs**: the unit names no output file. kiln opens `.kiln/box.log`
   itself as the box user, refusing a symlink (`KILN_BOX_LOG`).
-- **Warden**: the box user has its own warden key; add its public key to
-  `KILN_TRUSTED_KEYS`, or the box re-proves instead of skipping.
+- **Warden**: the box user has its own warden key, pinned by the script
+  (step 7) next to the keys the box trusted before, where it trusted any.
+  `kiln doctor`, run as the box user, reads the keys and the warden from
+  the box's unit (its system unit before any user's, saying so when both
+  name the checkout) and says which pinned key is the box's own (the one
+  its warden signs its gate with) and which are others', by fingerprint,
+  and warns when its own is missing; it says so when it could read no unit
+  and asked this shell's warden and keys, or found no keys at all. The warden that named the key ran from the box's `PATH`,
+  whose directories you can still write while any box runs as you (below).
+  After the last box has moved and those directories are closed (root-owned
+  tools), run `sudo -H -u _kiln-<name> kiln doctor --dir …` for each box
+  once more and check its keys.
 - **Slots and caches** live in the box user's cache directory. Move all boxes
   of a machine together, or point `KILN_SLOT_DIR` at a directory both users
   can write while some still run as you.
