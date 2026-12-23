@@ -32,8 +32,10 @@ const (
 var plainStepName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 
 var (
-	stepStatuses = map[string]bool{"pass": true, "fail": true, "needs_approval": true, "not_run": true, "error": true}
-	stepOutcomes = map[string]bool{"": true, "executed": true, "cached": true, "predicted": true, "skipped": true}
+	// advisory is a step warden ran as advisory (warden 0.51.0, its ADR
+	// 0017, #358): shown, never a pass or a failure.
+	stepStatuses = map[string]bool{"pass": true, "fail": true, "needs_approval": true, "not_run": true, "error": true, "advisory": true}
+	stepOutcomes = map[string]bool{"": true, "executed": true, "cached": true, "predicted": true, "skipped": true, "advisory": true}
 )
 
 // timingsRead is what kiln took from the document: its steps and batches,
@@ -115,8 +117,12 @@ func parseTimings(body []byte, phase time.Duration) timingsRead {
 		out.Batches = append(out.Batches, run.BatchTiming{Index: b.Index, Parallel: b.Parallel, DurationMS: b.DurationMS})
 	}
 	for i, s := range d.Timings.Steps {
-		if !stepStatuses[s.Status] || !stepOutcomes[s.Outcome] {
-			return timingsRead{Dropped: "a step's status or outcome is not one warden reports"}
+		// A word kiln does not know, a later warden's, loses only that
+		// step's status and outcome: its time and the other steps are
+		// still checked and kept, and no text of the document's is (#358).
+		status, outcome := s.Status, s.Outcome
+		if !stepStatuses[status] || !stepOutcomes[outcome] {
+			status, outcome = "", ""
 		}
 		if s.DurationMS != nil && (*s.DurationMS < 0 || *s.DurationMS > bound) {
 			return timingsRead{Dropped: "a step's duration is outside the Warden phase kiln measured"}
@@ -133,7 +139,7 @@ func parseTimings(body []byte, phase time.Duration) timingsRead {
 		}
 		seen[name] = true
 		out.Steps = append(out.Steps, run.StepTiming{
-			Step: name, Batch: s.Batch, Status: s.Status, Outcome: s.Outcome, DurationMS: s.DurationMS,
+			Step: name, Batch: s.Batch, Status: status, Outcome: outcome, DurationMS: s.DurationMS,
 		})
 	}
 	return out

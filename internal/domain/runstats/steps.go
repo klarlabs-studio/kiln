@@ -36,9 +36,11 @@ type StepStat struct {
 	Step string
 	// Runs listed the step; Executed ran it; NotExecuted passed it without
 	// doing its work (cached, predicted, skipped); NotReached never got to
-	// it, an earlier step having failed. GateFailed and GateInconclusive
-	// are the runs listing it whose gate failed, or reached no verdict.
-	Runs, Executed, NotExecuted, NotReached, GateFailed, GateInconclusive int
+	// it, an earlier step having failed; Advisory ran it as an advisory
+	// step, whose result decides nothing (#358). GateFailed and
+	// GateInconclusive are the runs listing it whose gate failed, or
+	// reached no verdict.
+	Runs, Executed, NotExecuted, NotReached, Advisory, GateFailed, GateInconclusive int
 	// P50 and P90 are over the step's measured durations, nearest rank.
 	P50, P90 time.Duration
 }
@@ -87,6 +89,8 @@ func SummarizeSteps(runs []*run.Run, from, to time.Time, untrusted bool) StepSum
 			switch {
 			case st.Status == "not_run":
 				stat.NotReached++
+			case st.Outcome == "advisory":
+				stat.Advisory++
 			case st.Outcome == "executed":
 				stat.Executed++
 			case st.Outcome != "":

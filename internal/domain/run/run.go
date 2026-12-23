@@ -275,10 +275,11 @@ type Timing struct {
 type StepTiming struct {
 	Step  string `json:"step"`
 	Batch int    `json:"batch"`
-	// Status is pass, fail, needs_approval, not_run or error.
+	// Status is pass, fail, needs_approval, not_run, error or advisory
+	// (#358); empty when warden reported a word kiln does not know.
 	Status string `json:"status"`
-	// Outcome is executed, cached, predicted or skipped; empty for a step
-	// that did not run.
+	// Outcome is executed, cached, predicted, skipped or advisory; empty
+	// for a step that did not run, or with a word kiln does not know.
 	Outcome string `json:"outcome,omitempty"`
 	// DurationMS is nil for a step that did not run; zero is a real
 	// measurement (a cache hit).
