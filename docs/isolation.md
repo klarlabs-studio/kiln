@@ -333,9 +333,10 @@ audit session. The uid is the boundary. **Residuals, decided:**
 - **One uid for several boxes.** Boxes of the same user (`_kiln`) share the
   uid, so a sweep after one box's untrusted run stops a detached helper
   another box's trusted run started meanwhile (a build daemon), and that
-  build may fail. Integrity holds; availability does not. A user per box
-  removes it (#262, ADR 0017: `kiln box install --user auto` installs a box as
-  its own `_kiln-<name>`).
+  build may fail. A shared uid also lets one box's untrusted run write into
+  another box's clone ([threat model](threat-model.md)). A user per box
+  removes both (#262, ADR 0017: `kiln box install --user auto` installs a box
+  as its own `_kiln-<name>`).
 - **Record deletion.** The sweep record is in the box user's cache, so a
   run can delete it, and a process it left behind then outlives every
   later sweep. Sweeping without a record would stop the other boxes of a
