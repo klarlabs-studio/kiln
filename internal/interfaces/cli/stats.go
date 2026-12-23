@@ -70,6 +70,7 @@ type stepJSON struct {
 	Executed         int    `json:"executed"`
 	NotExecuted      int    `json:"not_executed"`
 	NotReached       int    `json:"not_reached"`
+	Advisory         int    `json:"advisory"`
 	GateFailed       int    `json:"gate_failed"`
 	GateInconclusive int    `json:"gate_inconclusive"`
 	P50              string `json:"p50"`
@@ -81,7 +82,7 @@ func toStepsJSON(s runstats.StepSummary) *stepsJSON {
 		BatchShare: s.BatchShare, Steps: []stepJSON{}}
 	for _, st := range s.Steps {
 		out.Steps = append(out.Steps, stepJSON{Step: st.Step, Runs: st.Runs, Executed: st.Executed,
-			NotExecuted: st.NotExecuted, NotReached: st.NotReached, GateFailed: st.GateFailed,
+			NotExecuted: st.NotExecuted, NotReached: st.NotReached, Advisory: st.Advisory, GateFailed: st.GateFailed,
 			GateInconclusive: st.GateInconclusive,
 			P50:              st.P50.String(), P90: st.P90.String()})
 	}
@@ -309,8 +310,12 @@ func printStepLines(io IO, steps []runstats.StepStat) {
 		width = max(width, len(st.Step))
 	}
 	for _, st := range steps {
-		line := fmt.Sprintf("    %-*s   p50 %s, p90 %s; %d runs: %d executed, %d cached, predicted or skipped, %d not reached; "+
-			"the gate failed in %d", width, st.Step, st.P50, st.P90, st.Runs, st.Executed, st.NotExecuted, st.NotReached, st.GateFailed)
+		line := fmt.Sprintf("    %-*s   p50 %s, p90 %s; %d runs: %d executed, %d cached, predicted or skipped, %d not reached",
+			width, st.Step, st.P50, st.P90, st.Runs, st.Executed, st.NotExecuted, st.NotReached)
+		if st.Advisory > 0 {
+			line += fmt.Sprintf(", %d advisory (decides nothing)", st.Advisory)
+		}
+		line += fmt.Sprintf("; the gate failed in %d", st.GateFailed)
 		if st.GateInconclusive > 0 {
 			line += fmt.Sprintf(", was inconclusive in %d", st.GateInconclusive)
 		}
