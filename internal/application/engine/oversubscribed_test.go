@@ -19,11 +19,13 @@ type fakeLoad struct {
 	mu      sync.Mutex
 	perCore float64
 	err     error
+	reads   int
 }
 
 func (f *fakeLoad) PerCore() (float64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.reads++
 	return f.perCore, f.err
 }
 
@@ -31,6 +33,29 @@ func (f *fakeLoad) set(v float64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.perCore = v
+}
+
+// hold sets the load to v and returns once the engine has read it: a
+// condition, not a stretch of real time, which a loaded machine's sampler
+// could sleep through (#347). ctx ends the wait.
+func (f *fakeLoad) hold(ctx context.Context, v float64) {
+	f.mu.Lock()
+	f.perCore = v
+	seen := f.reads
+	f.mu.Unlock()
+	for {
+		f.mu.Lock()
+		read := f.reads > seen
+		f.mu.Unlock()
+		if read {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Millisecond):
+		}
+	}
 }
 
 // loadHarness is the ordinary harness with a load reading and a threshold of
@@ -91,9 +116,8 @@ func TestAGateFailureOnAnOversubscribedMachineIsTheMachines(t *testing.T) {
 func TestTheLoadIsSampledWhileTheGateRuns(t *testing.T) {
 	load := &fakeLoad{perCore: 0.5}
 	h := loadHarness(t, load)
-	h.engine.Prover = ports.ProveFunc(func(context.Context, ports.ProveRequest) error {
-		load.set(6)
-		time.Sleep(60 * time.Millisecond)
+	h.engine.Prover = ports.ProveFunc(func(ctx context.Context, _ ports.ProveRequest) error {
+		load.hold(ctx, 6)
 		load.set(0.5)
 		return ports.ErrGateFailed
 	})
@@ -182,10 +206,10 @@ func (f *fakeCPU) burn(d time.Duration) {
 // (#211). With few, the load is other work arriving while it runs.
 func gateLoads(h *harness, load *fakeLoad, cpu *fakeCPU, cores float64) {
 	h.engine.GateCPU = cpu
-	h.engine.Prover = ports.ProveFunc(func(context.Context, ports.ProveRequest) error {
+	h.engine.Prover = ports.ProveFunc(func(ctx context.Context, _ ports.ProveRequest) error {
 		h.proved++
-		load.set(7)
 		started := time.Now()
+		load.hold(ctx, 7)
 		time.Sleep(30 * time.Millisecond)
 		cpu.burn(time.Duration(cores * float64(time.Since(started))))
 		load.set(0.5)
