@@ -34,7 +34,10 @@ func sharedLock(t *testing.T) (*UserRunLock, *clock) {
 	home := filepath.Join(base, "home")
 	c := &clock{now: time.Unix(1_000_000, 0)}
 	return &UserRunLock{
-		Path: path, Home: home, Owner: os.Getuid(), Grace: time.Hour, Now: c.Now,
+		Path: path, Home: home, Owner: os.Getuid(), Every: 10 * time.Minute, Now: c.Now,
+		Boxes: func() []string {
+			return []string{"/boxes/a", "/boxes/b", "/boxes/c", "/boxes/d", "/boxes/e", "/boxes/x"}
+		},
 	}, c
 }
 
@@ -169,13 +172,18 @@ func TestABusyLockKeepsTheWaitingBoxsTurn(t *testing.T) {
 	}
 	_ = cl.Release()
 
-	// d waits, then never comes back: past the grace its turn lapses.
+	// d waits, then never comes back: three of its ticks later its turn
+	// lapses, and the free lock goes to whoever asks.
 	x, _ := u.Acquire("/boxes/x", "kiln watch /boxes/x")
 	if _, err := u.Acquire("/boxes/d", "kiln watch /boxes/d"); !errors.Is(err, ports.ErrUserBusy) {
 		t.Fatalf("d: %v", err)
 	}
 	_ = x.Release()
-	c.now = c.now.Add(u.Grace + time.Minute)
+	c.now = c.now.Add(2 * u.Every)
+	if _, err := u.Acquire("/boxes/e", "kiln watch /boxes/e"); !errors.Is(err, ports.ErrUserBusy) {
+		t.Fatalf("e, two of d's ticks later: err = %v, want d's turn still kept", err)
+	}
+	c.now = c.now.Add(u.Every + time.Minute)
 	e, err := u.Acquire("/boxes/e", "kiln watch /boxes/e")
 	if err != nil {
 		t.Fatalf("e, after d's turn lapsed: %v", err)
@@ -188,4 +196,53 @@ func must(t *testing.T, err error) {
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A turn is only ever a box's: a ticket dated in the future, by its start or
+// by its last ask, or naming a directory that is no marked box of the user,
+// holds nobody up.
+func TestOnlyABoxsHonestTicketHoldsATurn(t *testing.T) {
+	for name, forge := range map[string]func(t *testing.T, path string, now time.Time){
+		"asked in the future": func(t *testing.T, path string, now time.Time) {
+			must(t, os.WriteFile(path, []byte("since="+now.Add(-time.Hour).UTC().Format(time.RFC3339)+"\nkey=/boxes/b\nevery=10m0s\n"), 0o600))
+			must(t, os.Chtimes(path, now.Add(24*time.Hour), now.Add(24*time.Hour)))
+		},
+		"waiting since the future": func(t *testing.T, path string, now time.Time) {
+			must(t, os.WriteFile(path, []byte("since="+now.Add(time.Hour).UTC().Format(time.RFC3339)+"\nkey=/boxes/b\nevery=10m0s\n"), 0o600))
+			must(t, os.Chtimes(path, now, now))
+		},
+		"no box of the user": func(t *testing.T, path string, now time.Time) {
+			must(t, os.WriteFile(path, []byte("since="+now.Add(-time.Hour).UTC().Format(time.RFC3339)+"\nkey=/boxes/made-up\nevery=10m0s\n"), 0o600))
+			must(t, os.Chtimes(path, now, now))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			u, c := sharedLock(t)
+			dir := filepath.Join(u.Home, ".kiln", "turns")
+			must(t, os.MkdirAll(dir, 0o700))
+			forge(t, filepath.Join(dir, "forged"), c.now)
+			h, err := u.Acquire("/boxes/a", "kiln watch /boxes/a")
+			if err != nil {
+				t.Fatalf("a forged ticket held the free lock: %v", err)
+			}
+			_ = h.Release()
+		})
+	}
+}
+
+// However long a ticket says its box's tick is, kiln keeps a turn an hour
+// at most.
+func TestATurnLapsesWithinTheHourWhateverItsTicketSays(t *testing.T) {
+	u, c := sharedLock(t)
+	dir := filepath.Join(u.Home, ".kiln", "turns")
+	must(t, os.MkdirAll(dir, 0o700))
+	path := filepath.Join(dir, "slow")
+	must(t, os.WriteFile(path, []byte("since="+c.now.UTC().Format(time.RFC3339)+"\nkey=/boxes/b\nevery=24h0m0s\n"), 0o600))
+	must(t, os.Chtimes(path, c.now, c.now))
+	c.now = c.now.Add(MaxTurnGrace + time.Minute)
+	h, err := u.Acquire("/boxes/a", "kiln watch /boxes/a")
+	if err != nil {
+		t.Fatalf("a turn outlived the hour: %v", err)
+	}
+	_ = h.Release()
 }

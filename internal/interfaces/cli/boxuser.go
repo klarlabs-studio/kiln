@@ -983,16 +983,6 @@ func (p *boxUserPlan) slotSteps(w func(string, ...any), t tools) {
 	p.queueFileSteps(w, t)
 }
 
-// queueFileSteps makes .seq, .turn and the salt (#288) afresh on every
-// install: under a name only root holds, then renamed over the name without
-// following a link there (mv -h on macOS, -T on Linux). Nothing that stands
-// under the name is ever chmodded, chowned or written in place: a box user
-// can make any name in the directory first, a hard link to a file of
-// root's included (review of #290). A directory planted under the name is
-// renamed aside first, so the file never lands inside it. What stands under
-// the name after is checked: root's regular file, or the script stops. The
-// salt, which keys the line's place names, is new each install: places from
-// before it are swept as anyone's stale ones.
 // userLockSteps makes the shared user's run lock (ADR 0017 amendment 1): a
 // file of root's the box user can open to lock but neither delete nor
 // replace, so the runs of the group take turns whatever one of them does.
@@ -1024,6 +1014,16 @@ func (p *boxUserPlan) userLockSteps(w func(string, ...any), t tools) {
 	w("\n")
 }
 
+// queueFileSteps makes .seq, .turn and the salt (#288) afresh on every
+// install: under a name only root holds, then renamed over the name without
+// following a link there (mv -h on macOS, -T on Linux). Nothing that stands
+// under the name is ever chmodded, chowned or written in place: a box user
+// can make any name in the directory first, a hard link to a file of
+// root's included (review of #290). A directory planted under the name is
+// renamed aside first, so the file never lands inside it. What stands under
+// the name after is checked: root's regular file, or the script stops. The
+// salt, which keys the line's place names, is new each install: places from
+// before it are swept as anyone's stale ones.
 func (p *boxUserPlan) queueFileSteps(w func(string, ...any), t tools) {
 	noFollow := "-fh"
 	if p.goos == "linux" {

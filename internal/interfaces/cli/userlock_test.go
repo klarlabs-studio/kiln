@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -148,5 +149,26 @@ func TestASharedUserWithoutRootsLockFileFailsTheRun(t *testing.T) {
 	}
 	if !strings.Contains(errOut, "not root's alone") {
 		t.Errorf("stderr should say the lock file is missing: %q", errOut)
+	}
+}
+
+// Only the user's marked boxes hold turns: their directories come from
+// root's units, the user's own units marked KILN_SHARED_USER=1.
+func TestTheTurnsAreTheMarkedBoxesOfTheUser(t *testing.T) {
+	system := t.TempDir()
+	prev := boxSystemUnitDirs
+	boxSystemUnitDirs = []string{system}
+	t.Cleanup(func() { boxSystemUnitDirs = prev })
+	for box, mark := range map[string]string{"a": "1", "b": "1", "c": ""} {
+		writeUnit(t, filepath.Join(system, boxLabelPrefix+box+".plist"),
+			sharedPlist("/Users/_kiln-sign/boxes/"+box, mark))
+	}
+	got := markedBoxDirs("_kiln-sign")
+	slices.Sort(got)
+	if want := []string{"/Users/_kiln-sign/boxes/a", "/Users/_kiln-sign/boxes/b"}; !slices.Equal(got, want) {
+		t.Errorf("turns for %v, want the marked boxes %v", got, want)
+	}
+	if got := markedBoxDirs("_kiln-other"); len(got) != 0 {
+		t.Errorf("another user's turns: %v", got)
 	}
 }

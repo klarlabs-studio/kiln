@@ -22,10 +22,6 @@ import (
 // fails rather than going on without it.
 var ErrUnsafeUserLock = errors.New("the user's run lock file is not root's alone")
 
-// DefaultTurnGrace is how long a box that found the lock busy keeps its turn
-// without asking again: two half-hour ticks.
-const DefaultTurnGrace = time.Hour
-
 // UserRunLock is the run lock of a user several boxes run as (ADR 0017
 // amendment 1). Every run of the user holds it from before the repository
 // lock until it ends, so no two runs of the group overlap: one box's sweep
@@ -40,18 +36,31 @@ const DefaultTurnGrace = time.Hour
 type UserRunLock struct {
 	// Path is root's lock file.
 	Path string
+	// User is the user whose lock it is.
+	User string
 	// Home is the user's home: the holder record and the turns live in
 	// its .kiln directory.
 	Home string
 	// Owner is the uid that must own Path and every directory above it:
 	// root's, 0. A test sets its own.
 	Owner int
-	// Grace is how long a waiting box keeps its turn without asking again.
-	// Zero means DefaultTurnGrace.
-	Grace time.Duration
 	// Now is the clock turns are dated by. Nil is the machine's.
 	Now func() time.Time
+	// Every is this box's tick (KILN_TICK_EVERY), written in its ticket: a
+	// turn lapses three ticks after the box last asked, never later than
+	// MaxTurnGrace. Zero: unknown, MaxTurnGrace.
+	Every time.Duration
+	// Boxes are the directories of the user's marked units, read from
+	// root's units: only they hold turns. Nil holds none.
+	Boxes func() []string
 }
+
+// MaxTurnGrace bounds how long a box keeps its turn without asking again,
+// whatever its ticket says.
+const MaxTurnGrace = time.Hour
+
+// turnTicks is how many of its own ticks a box keeps its turn for.
+const turnTicks = 3
 
 // SharedUserLockPath is root's run lock file for user on this system.
 func SharedUserLockPath(user string) string {
@@ -172,53 +181,70 @@ func openRootOwned(path string, owner int) (*os.File, error) {
 	return e.File, nil
 }
 
-// turn is a box waiting for the lock: since when, as its ticket says, and
-// when it last asked, the ticket's modification time.
+// firstTurn is the box that has waited longest for the lock, other than
+// key, if it still holds its turn. A ticket counts only when it names a
+// marked box of the user, is dated no later than now (its start and its
+// last ask, the file's modification time), and was asked again within its
+// grace.
 func (u *UserRunLock) firstTurn(dir, key string) (string, time.Time, bool) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return "", time.Time{}, false
 	}
+	boxes := u.boxes()
 	now := u.now()
 	var first string
 	var since time.Time
 	for _, e := range entries {
 		info, err := e.Info()
-		if err != nil || !info.Mode().IsRegular() || now.Sub(info.ModTime()) > u.grace() {
+		if err != nil || !info.Mode().IsRegular() || info.ModTime().After(now) {
 			continue
 		}
-		who, when, ok := readTurn(filepath.Join(dir, e.Name()))
-		if !ok || who == key {
+		t, ok := readTurn(filepath.Join(dir, e.Name()))
+		if !ok || t.key == key || !boxes[t.key] || t.since.After(now) || now.Sub(info.ModTime()) > t.grace() {
 			continue
 		}
-		if first == "" || when.Before(since) {
-			first, since = who, when
+		if first == "" || t.since.Before(since) {
+			first, since = t.key, t.since
 		}
 	}
 	if first == "" {
 		return "", time.Time{}, false
 	}
-	if mine, when, ok := readTurn(turnPath(dir, key)); ok && mine == key && !when.After(since) {
+	if mine, ok := readTurn(turnPath(dir, key)); ok && mine.key == key && !mine.since.After(since) {
 		return "", time.Time{}, false
 	}
 	return first, since, true
 }
 
 // keepTurn records that key asked now, keeping the time it first asked.
+// A ticket for a directory that is no marked box is ignored when read.
 // Best effort: a turn not kept only costs the box its age.
 func (u *UserRunLock) keepTurn(dir, key string) {
 	path := turnPath(dir, key)
 	now := u.now()
-	if _, _, ok := readTurn(path); !ok {
+	if _, ok := readTurn(path); !ok {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return
 		}
-		body := "since=" + now.UTC().Format(time.RFC3339) + "\nkey=" + key + "\n"
+		body := "since=" + now.UTC().Format(time.RFC3339) + "\nkey=" + key + "\nevery=" + u.Every.String() + "\n"
 		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 			return
 		}
 	}
 	_ = os.Chtimes(path, now, now)
+}
+
+// boxes is the set of the user's marked boxes.
+func (u *UserRunLock) boxes() map[string]bool {
+	set := map[string]bool{}
+	if u.Boxes == nil {
+		return set
+	}
+	for _, b := range u.Boxes() {
+		set[filepath.Clean(b)] = true
+	}
+	return set
 }
 
 func (u *UserRunLock) now() time.Time {
@@ -228,35 +254,45 @@ func (u *UserRunLock) now() time.Time {
 	return u.Now()
 }
 
-func (u *UserRunLock) grace() time.Duration {
-	if u.Grace <= 0 {
-		return DefaultTurnGrace
-	}
-	return u.Grace
-}
-
 func turnPath(dir, key string) string {
 	sum := sha256.Sum256([]byte(key))
 	return filepath.Join(dir, hex.EncodeToString(sum[:8]))
 }
 
-func readTurn(path string) (string, time.Time, bool) {
+// turn is what a ticket says: the box, since when it waits, and its tick.
+type turn struct {
+	key   string
+	since time.Time
+	every time.Duration
+}
+
+// grace is how long the turn holds without the box asking again: three of
+// its ticks, bounded by MaxTurnGrace.
+func (t turn) grace() time.Duration {
+	if t.every <= 0 || t.every > MaxTurnGrace/turnTicks {
+		return MaxTurnGrace
+	}
+	return turnTicks * t.every
+}
+
+func readTurn(path string) (turn, bool) {
 	data, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
-		return "", time.Time{}, false
+		return turn{}, false
 	}
-	var key string
-	var since time.Time
+	var t turn
 	for line := range strings.SplitSeq(string(data), "\n") {
 		k, v, _ := strings.Cut(line, "=")
 		switch k {
 		case "key":
-			key = v
+			t.key = v
 		case "since":
-			since, _ = time.Parse(time.RFC3339, v)
+			t.since, _ = time.Parse(time.RFC3339, v)
+		case "every":
+			t.every, _ = time.ParseDuration(v)
 		}
 	}
-	return key, since, key != "" && !since.IsZero()
+	return t, t.key != "" && !t.since.IsZero()
 }
 
 // writeUserHolder records who holds the lock, for the message a busy run
@@ -290,5 +326,5 @@ func ForThisUser() (*UserRunLock, error) {
 	if err != nil {
 		return nil, fmt.Errorf("KILN_SHARED_USER=1 needs the user's home for its run lock: %w", err)
 	}
-	return &UserRunLock{Path: SharedUserLockPath(me.Username), Home: home}, nil
+	return &UserRunLock{Path: SharedUserLockPath(me.Username), Home: home, User: me.Username}, nil
 }

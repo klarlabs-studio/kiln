@@ -800,9 +800,11 @@ the same uid is refused whatever the flag.
 The boxes of a group work one at a time. Every run of the user takes the
 user's run lock first, before the repository lock and the fetch, and holds
 it until it ends: a box's tick, `kiln run`, an agent's run, kilnd, and a
-republish inside a tick. That carries one guarantee: no process of one box's
-run is alive while another box of the group works, so a trusted run of the
-group never starts beside a run without secrets of a sibling.
+republish inside a tick. So the group's runs don't overlap: each starts after
+the one before it has ended, its cleanup included. What a run leaves behind
+is found through the sweep record kiln keeps for it, with the limits
+[isolation.md](isolation.md) lists for a box on its own user ("Record
+deletion").
 - **The lock** is a file root makes when a box joins the user
   (`/Library/Application Support/kiln/locks/<user>.lock` on macOS,
   `/var/lib/kiln/locks/<user>.lock` on Linux): root's, mode 0644, in a
@@ -813,10 +815,12 @@ group never starts beside a run without secrets of a sibling.
   `kiln doctor` says so.
 - **A busy lock** ends a box's tick at once: it says who holds the lock, and
   the box keeps its turn. When the lock is free, the box that has waited
-  longest goes first. A turn not asked for again within an hour lapses.
+  longest goes first. A turn lapses when its box hasn't asked again for three
+  of its own ticks, and after an hour at most. Only the user's marked boxes,
+  as root's units name them, hold turns.
 - **Sweeps** of the user's processes happen only inside the lock. A trusted run
-  sweeps from every pending record of the user, so whatever a killed run of
-  any box of the group left is stopped before anything is compared.
+  sweeps from every pending record of the user, its own box's and the
+  others', before anything is compared.
 - **Holding the lock on purpose:** any run of the group can hold the lock for
   as long as it runs, a run without secrets included. That delays the group's
   other builds, and gives no access to anything.

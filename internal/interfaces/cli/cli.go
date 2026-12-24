@@ -332,9 +332,35 @@ var takeUserLock = func(dir, command string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
+	u.Every = envconfig.Load().TickEvery
+	u.Boxes = func() []string { return markedBoxDirs(u.User) }
 	h, err := u.Acquire(filepath.Clean(dir), command)
 	if err != nil {
 		return nil, err
 	}
 	return func() { _ = h.Release() }, nil
+}
+
+// markedBoxDirs are the directories of the boxes whose system unit runs as
+// user and carries KILN_SHARED_USER=1: the boxes that hold turns for the
+// user's run lock. Read from root's units, which no run writes; a unit that
+// cannot be read holds no turn.
+func markedBoxDirs(user string) []string {
+	units, err := listSystemUnits(boxSystemUnitDirs)
+	if err != nil {
+		return nil
+	}
+	var dirs []string
+	for _, unit := range units {
+		if runAs, err := unitUser(unit); err != nil || runAs != user {
+			continue
+		}
+		if env, err := unitEnvironment(unit); err != nil || env[sharedUserVar] != "1" {
+			continue
+		}
+		if dir, err := unitWorkdir(unit); err == nil && filepath.IsAbs(dir) {
+			dirs = append(dirs, filepath.Clean(dir))
+		}
+	}
+	return dirs
 }

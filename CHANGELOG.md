@@ -287,9 +287,11 @@ All notable changes to kiln are documented here. The format follows
   when a box joins the user, which the box user can lock but not delete or
   replace; kiln refuses to run without it, and doctor and `kiln box install
   --share-user` say so. A tick that finds the lock busy ends at once and
-  keeps its turn; the box that waited longest goes next. Sweeps of the
-  user's processes happen only inside the lock, and a trusted run sweeps
-  what any box's killed run left before anything is compared.
+  keeps its turn; the box that waited longest goes next, and a turn lapses
+  after three of its box's ticks, an hour at most. Sweeps of the user's
+  processes happen only inside the lock, and a trusted run sweeps from every
+  pending record of the user, not only its own box's, before anything is
+  compared.
 - **A plain `kiln box install` refuses a box that runs as its own user.** It
   wrote an agent beside the box's system unit, so the box ran twice, once
   with your HOME. Its unit is root's: `kiln box repin` changes its engine,
