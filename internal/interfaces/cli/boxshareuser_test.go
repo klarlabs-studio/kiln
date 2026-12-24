@@ -11,9 +11,10 @@ import (
 	"go.klarlabs.de/kiln/internal/gittest"
 )
 
-// sharedPlist is a moved box's unit for dir, run as user, with
+// sharedPlist is a moved box's unit for dir, run as _kiln-sign, with
 // KILN_SHARED_USER set to mark ("" leaves it out).
-func sharedPlist(dir, user, mark string) string {
+func sharedPlist(dir, mark string) string {
+	const user = "_kiln-sign"
 	env := "<key>PATH</key><string>/usr/bin</string>"
 	if mark != "" {
 		env += "<key>KILN_SHARED_USER</key><string>" + mark + "</string>"
@@ -35,7 +36,7 @@ func groupHost(t *testing.T, mark string) (home string) {
 	boxUserUID = fakeUIDs(map[string]int{"_kiln-sign": 412, "_kiln-alias": 412})
 	t.Cleanup(func() { boxSystemUnitDirs, boxUserUID = prev, prevUID })
 	writeUnit(t, filepath.Join(system, boxLabelPrefix+"other.plist"),
-		sharedPlist("/Users/_kiln-sign/boxes/other", "_kiln-sign", mark))
+		sharedPlist("/Users/_kiln-sign/boxes/other", mark))
 	return home
 }
 
@@ -93,7 +94,7 @@ func TestTheRootScriptsUniquenessStepAllowsAMarkedGroup(t *testing.T) {
 	unit := func(t *testing.T, goos, mark string) string {
 		dir := t.TempDir()
 		if goos == "darwin" {
-			writeUnit(t, filepath.Join(dir, boxLabelPrefix+"other.plist"), sharedPlist("/srv/other", "_kiln-sign", mark))
+			writeUnit(t, filepath.Join(dir, boxLabelPrefix+"other.plist"), sharedPlist("/srv/other", mark))
 			return dir
 		}
 		body := "[Service]\nUser=_kiln-sign\n"
@@ -143,7 +144,7 @@ func TestDoctorReportsADeliberateGroup(t *testing.T) {
 				map[string]boxAccount{"_kiln-sign": dedicated("/Users/_kiln-sign", 412)})
 			for i, box := range []string{"a", "b"} {
 				writeUnit(t, filepath.Join(h.systemDirs[0], boxLabelPrefix+box+".plist"),
-					sharedPlist("/Users/_kiln-sign/boxes/"+box, "_kiln-sign", c.marks[i]))
+					sharedPlist("/Users/_kiln-sign/boxes/"+box, c.marks[i]))
 			}
 			var r doctorReport
 			r.checkBoxUsers(h)
@@ -195,4 +196,64 @@ func TestBoxInstallTakesShareUser(t *testing.T) {
 	if !strings.Contains(string(raw), "SHARE_USER=1\n") || !strings.Contains(string(raw), sharedUserVar) {
 		t.Errorf("the script does not share the user:\n%s", raw)
 	}
+}
+
+// movedSharedBox is a box moved to the shared user _kiln-sign: its system
+// unit carries the mark. It returns the checkout and the unit.
+func movedSharedBox(t *testing.T) (repo, unit string) {
+	t.Helper()
+	system := t.TempDir()
+	prev, prevHome := boxSystemUnitDirs, boxUserHome
+	boxSystemUnitDirs = []string{system}
+	boxUserHome = func(name string) (string, error) { return "/Users/" + name, nil }
+	t.Cleanup(func() { boxSystemUnitDirs, boxUserHome = prev, prevHome })
+	r := gittest.New(t)
+	r.Commit("first", "a.txt", "a\n")
+	label := boxLabelPrefix + sanitise(filepath.Base(r.Dir))
+	unit = filepath.Join(system, label+".plist")
+	writeUnit(t, unit, sharedPlist(r.Dir, "1"))
+	return r.Dir, unit
+}
+
+// Neither kiln box repin nor a plain reinstall changes a moved box's mark:
+// repin prints steps for its two engine values alone, and a plain install
+// refuses a box that runs from a system unit instead of writing an agent
+// beside it. The mark is changed only on purpose, by a move.
+func TestTheMarkIsNeverDroppedSilently(t *testing.T) {
+	t.Run("repin", func(t *testing.T) {
+		operatorHome(t)
+		recordingStubs(t)
+		repo, unit := movedSharedBox(t)
+		before, _ := os.ReadFile(unit)
+		out, errOut, code := capture(t, "box", "repin", "--docker-host", "unix:///Users/_kiln-sign/.colima/default/docker.sock", "--dir", repo)
+		if code != ExitOK {
+			t.Fatalf("code %d:\n%s%s", code, out, errOut)
+		}
+		if strings.Contains(out, sharedUserVar) {
+			t.Errorf("repin touches %s:\n%s", sharedUserVar, out)
+		}
+		if after, _ := os.ReadFile(unit); string(after) != string(before) {
+			t.Error("repin changed the unit itself")
+		}
+	})
+	t.Run("a plain reinstall", func(t *testing.T) {
+		home := operatorHome(t)
+		calls := recordingStubs(t)
+		stubDocker(t, "", nil)
+		repo, unit := movedSharedBox(t)
+		before, _ := os.ReadFile(unit)
+		_, errOut, code := capture(t, "box", "install", "--dir", repo)
+		if code == ExitOK || !strings.Contains(errOut, "runs as its own user") {
+			t.Errorf("code %d, stderr %q: want a refusal, the box runs from its system unit", code, errOut)
+		}
+		if after, _ := os.ReadFile(unit); string(after) != string(before) {
+			t.Error("the system unit changed")
+		}
+		if entries, _ := os.ReadDir(filepath.Join(home, "Library", "LaunchAgents")); len(entries) > 0 {
+			t.Errorf("an agent was written beside the moved box: %v", entries)
+		}
+		if raw, err := os.ReadFile(calls); err == nil {
+			t.Errorf("install ran tools:\n%s", raw)
+		}
+	})
 }

@@ -138,6 +138,15 @@ func runBox(ctx context.Context, args []string, io IO) error {
 			})
 			return agent.installAsUser(ctx, io, o, *scriptPath)
 		}
+		// A box that runs from a system unit, as its own user, is not
+		// installed again as you: an agent beside it would run the same box
+		// twice, once with your HOME, and its unit (its engine, its mark of a
+		// shared user) is root's to change, never by this.
+		if unit := daemonUnitFor(agent.label); unit != "" {
+			return failWith(ExitConfig, "%s runs as its own user from the system unit %s: kiln box install "+
+				"would add a second schedule for it as you. Change its engine with kiln box repin; remove it "+
+				"with kiln box uninstall", agent.label, unit)
+		}
 		// The engine is pinned for the box here, once (#262).
 		if err := agent.pinDocker(ctx); err != nil {
 			return wrapExit(ExitConfig, err)

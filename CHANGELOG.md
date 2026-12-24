@@ -280,6 +280,11 @@ All notable changes to kiln are documented here. The format follows
   Inside a group, each box's runs can still write the others' clones,
   ledgers and guard records, and the boxes share one warden key and one
   engine.
+- **A plain `kiln box install` refuses a box that runs as its own user.** It
+  wrote an agent beside the box's system unit, so the box ran twice, once
+  with your HOME. Its unit is root's: `kiln box repin` changes its engine,
+  `kiln box uninstall` prints how to remove it, and neither touches its
+  `KILN_SHARED_USER` mark.
 - **kiln counts passing gates whose `warden/gate` status isn't `success`
   (#343, warden ADR 0015 §1).** After a gate that ran and passed, where the
   commit's `.warden.yaml` sets `status.enabled: true`, kiln reads the commit's
