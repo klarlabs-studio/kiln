@@ -83,8 +83,10 @@ func TestGateFailureIsDistinguishable(t *testing.T) {
 	if !errors.Is(err, ports.ErrGateFailed) {
 		t.Fatalf("err = %v, want ports.ErrGateFailed", err)
 	}
-	if !strings.Contains(err.Error(), "lint failed") {
-		t.Errorf("error should quote the gate, got %v", err)
+	// What warden printed is in the box log, not in the reason: its stderr
+	// can hold only a warning while a step failed (#362).
+	if strings.Contains(err.Error(), "lint failed") || !strings.Contains(err.Error(), "box log") {
+		t.Errorf("error should point to the box log, not quote warden's stderr: %v", err)
 	}
 }
 

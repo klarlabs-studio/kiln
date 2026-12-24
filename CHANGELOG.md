@@ -72,6 +72,13 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **A failed gate is reported by the step that failed (#362).** The FAIL
+  line, the box log's reason, the run record and the check named warden's
+  stderr, which can hold only a warning (the deprecated `hooks:` key) while
+  a test failed. They now name the failed steps, as warden's timings mark
+  them, and the command's exit; with no timings, the exit and that the
+  gate's output is in the box log. What warden printed stays in the box
+  log, where it streams as the gate runs.
 - **A gate with an advisory step keeps its step timings (#358).** warden
   0.51.0 writes `advisory` as the status and outcome of an advisory step,
   and kiln dropped the whole timings document for the unknown word. kiln
