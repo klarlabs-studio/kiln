@@ -216,6 +216,9 @@ type Env struct {
 	// two accounts sharing one machine, or a test that must not queue behind
 	// the real box it runs on.
 	SlotDir string
+	// SharedUser is KILN_SHARED_USER=1: other boxes run as this user too
+	// (ADR 0017 amendment 1), and every run takes the user's run lock.
+	SharedUser bool
 	// ToolGuardDir is where the tool guard keeps its records
 	// (KILN_TOOLGUARD_DIR). Empty selects <user cache dir>/kiln/toolguard.
 	// Every box of one user must see the same directory: a fork on one
@@ -302,6 +305,7 @@ func Load() Env {
 		AdmitWait:            duration(os.Getenv("KILN_ADMIT_WAIT"), DefaultAdmitWait),
 		TickEvery:            duration(os.Getenv("KILN_TICK_EVERY"), 0),
 		SlotDir:              strings.TrimSpace(os.Getenv("KILN_SLOT_DIR")),
+		SharedUser:           strings.TrimSpace(os.Getenv("KILN_SHARED_USER")) == "1",
 		ToolGuardDir:         strings.TrimSpace(os.Getenv("KILN_TOOLGUARD_DIR")),
 		GitGuardDir:          strings.TrimSpace(os.Getenv("KILN_GITGUARD_DIR")),
 		RetryDir:             strings.TrimSpace(os.Getenv("KILN_RETRY_DIR")),

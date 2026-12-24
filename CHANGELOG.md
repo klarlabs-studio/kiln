@@ -280,6 +280,13 @@ All notable changes to kiln are documented here. The format follows
   Inside a group, each box's runs can still write the others' clones,
   ledgers and guard records, and the boxes share one warden key and one
   engine.
+- **The boxes of a shared user build one at a time.** A run of a box marked
+  `KILN_SHARED_USER=1` takes the user's run lock (`~/.kiln/user.lock`, a
+  kernel lock) before its place in line and its build slot, and gives it
+  back after the slot. So one box's cleanup of the user's processes never
+  stops a sibling's build. A held lock is waited for within the slot wait,
+  then the run is deferred to the next tick, naming the holder. The same
+  holds for `kiln run`, scheduled tasks and kilnd.
 - **A plain `kiln box install` refuses a box that runs as its own user.** It
   wrote an agent beside the box's system unit, so the box ran twice, once
   with your HOME. Its unit is root's: `kiln box repin` changes its engine,

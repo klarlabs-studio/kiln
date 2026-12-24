@@ -797,6 +797,16 @@ box's runs can write the others' clones, ledgers and guard records, and they
 share one warden key and one engine (ADR 0017 amendment 1). Another name of
 the same uid is refused whatever the flag.
 
+The boxes of a group build one at a time: each run takes the user's run lock
+(`~/.kiln/user.lock`, a kernel lock the system drops when the run ends)
+before its place in line and its build slot, and gives it back after the
+slot, once the run's cleanup is done. So one box's cleanup never stops a
+sibling's build. A run that finds the lock held waits, within the slot wait
+(15 minutes), and is then deferred to the next tick with a line naming the
+holder. Any run of the group can hold the lock on purpose, a run without
+secrets included: that blocks the group's builds, and gives no access to
+anything.
+
 kiln never runs `sudo` and changes nothing itself, not even your clone.
 Review and run root's copy of the script, not the one kiln wrote: that one is
 yours, and anything running as you could change it in between. The box's

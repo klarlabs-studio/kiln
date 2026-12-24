@@ -241,3 +241,17 @@ func TestTheDefaultStartThresholdIsBelowTheInconclusiveOne(t *testing.T) {
 		t.Errorf("DefaultAdmitLoad %v must be below DefaultOversubscribedLoad %v", DefaultAdmitLoad, DefaultOversubscribedLoad)
 	}
 }
+
+// KILN_SHARED_USER=1 is the mark `kiln box install --share-user` writes; only
+// that exact value turns the user's run lock on.
+func TestSharedUserIsOnlyTheExactMark(t *testing.T) {
+	for _, c := range []struct {
+		value string
+		want  bool
+	}{{"1", true}, {" 1 ", true}, {"", false}, {"0", false}, {"yes", false}, {"true", false}} {
+		t.Setenv("KILN_SHARED_USER", c.value)
+		if got := Load().SharedUser; got != c.want {
+			t.Errorf("KILN_SHARED_USER=%q: SharedUser = %v, want %v", c.value, got, c.want)
+		}
+	}
+}

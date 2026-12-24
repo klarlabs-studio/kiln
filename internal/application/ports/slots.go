@@ -17,6 +17,19 @@ type BuildSlot interface {
 // with the commit, the machine is simply full.
 var ErrNoBuildSlot = errors.New("no build slot free on this machine")
 
+// ErrUserBusy reports that another run of the same user holds the user's run
+// lock (ADR 0017 amendment 1). It comes wrapped together with ErrNoBuildSlot,
+// so every caller defers on it as it does on a full machine.
+var ErrUserBusy = errors.New("another run of this user holds its run lock")
+
+// UserRunLock is the run lock of a user several boxes run as: one run of the
+// user at a time.
+type UserRunLock interface {
+	// TryAcquire takes the lock without waiting, or returns ErrUserBusy
+	// (wrapped with ErrNoBuildSlot) naming the holder.
+	TryAcquire(holder string) (BuildSlot, error)
+}
+
 // BuildSlots bounds how many kiln builds run on one machine at once, across
 // every repository and every process.
 //
