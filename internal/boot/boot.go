@@ -337,6 +337,9 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		// What crashed publishes left on the engine goes before the guard
 		// compares, while the run holds the publish lock (ADR 0017).
 		Builders: publish.Builders{Runner: runner, Docker: "docker", Log: log},
+		// Every image's Dockerfile and context are checked in the commit's
+		// tree before the first is published (#374).
+		PlanCheck: planCheck(env, runner),
 		Containers: &containerguard.Guard{Runner: runner, Engine: dockerEngine, Paths: func() []string {
 			return watchedOutsideTheClone(gitGuard, tools)
 		}},
@@ -710,6 +713,15 @@ func toolNames(env envconfig.Env) []string {
 		names = append(names, "git-lfs")
 	}
 	return names
+}
+
+// planCheck checks a publish's plan before anything is published (#374);
+// a rehearsal (KILN_DRY) builds nothing and checks nothing.
+func planCheck(env envconfig.Env, runner execx.Runner) ports.PlanCheck {
+	if env.Dry {
+		return nil
+	}
+	return publish.PlanCheck{Runner: runner}
 }
 
 // checkoutFilters are the filter drivers a checkout runs (#238): none, or

@@ -72,6 +72,15 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **A release no longer stops halfway (#374).** A tag run from a box
+  checkout whose `.kiln.yaml` differs from the tagged commit's is refused
+  before anything is proved or built, naming each difference; it used to
+  build under the checkout's plan, publish what both plans shared and fail
+  on an image only the checkout still named, under a tag that already
+  existed. And before the first artifact is published, every image's
+  Dockerfile and context are looked up in the commit's tree: a plan that
+  cannot finish publishes nothing, and the run names every missing path.
+
 - **A failed gate is reported by the step that failed (#362).** The FAIL
   line, the box log's reason, the run record and the check named warden's
   stderr, which can hold only a warning (the deprecated `hooks:` key) while
