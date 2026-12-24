@@ -143,3 +143,66 @@ func TestRemoveAllRemovesEveryPublishBuilderAndWhatItLeft(t *testing.T) {
 		t.Errorf("a listing that failed = %v, want its error", err)
 	}
 }
+
+// Without docker, or with its engine down, there is nothing to remove: no
+// error, so a trusted start logs no warning. A real failure still errs.
+func TestRemoveAllHasNothingToRemoveWithoutAnEngine(t *testing.T) {
+	missing := execx.NewFake()
+	missing.Missing = map[string]bool{"docker": true}
+	if err := (Builders{Runner: missing, Docker: "docker", Log: obs.Discard()}).RemoveAll(t.Context()); err != nil || len(missing.Calls()) != 0 {
+		t.Errorf("without docker = %v after %d command(s), want nothing", err, len(missing.Calls()))
+	}
+	down := execx.NewFake()
+	down.Default = execx.Response{ExitCode: 1, Stderr: "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?"}
+	if err := (Builders{Runner: down, Docker: "docker", Log: obs.Discard()}).RemoveAll(t.Context()); err != nil || len(down.Calls()) != 1 {
+		t.Errorf("engine down = %v after %d command(s), want nothing after the first", err, len(down.Calls()))
+	}
+}
+
+// deadlines records whether each command ran under a deadline, and how far.
+type deadlines struct {
+	*execx.Fake
+	longest time.Duration
+	none    bool
+}
+
+func (d *deadlines) Run(ctx context.Context, c execx.Cmd) (execx.Result, error) {
+	dl, ok := ctx.Deadline()
+	if !ok {
+		d.none = true
+	} else if left := time.Until(dl); left > d.longest {
+		d.longest = left
+	}
+	return d.Fake.Run(ctx, c)
+}
+
+// RemoveAll runs while its caller holds the publish lock: a docker CLI that
+// hangs must not hold every build of the boxes. Its own bound, as the
+// container guard's, whatever the caller's context.
+func TestRemoveAllIsBounded(t *testing.T) {
+	r := &deadlines{Fake: execx.NewFake()}
+	if err := (Builders{Runner: r, Docker: "docker", Log: obs.Discard()}).RemoveAll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if r.none || r.longest > removeAllTimeout || removeAllTimeout > time.Minute {
+		t.Errorf("commands ran without a bound (none=%v, longest %s, bound %s)", r.none, r.longest, removeAllTimeout)
+	}
+}
+
+// A publish whose builder name cannot be made never takes the lock, so it
+// cannot keep it.
+func TestABuilderThatCannotBeNamedKeepsNoLock(t *testing.T) {
+	fake := dockerFake(t)
+	h := &heldAt{f: fake, taken: -1, release: -1}
+	read := readRandom
+	readRandom = func([]byte) (int, error) { return 0, errors.New("no entropy") }
+	t.Cleanup(func() { readRandom = read })
+	p := newPublisher(fake)
+	p.PublishLock = h
+	if err := publishWith(t, p, cfg(config.TagSHA, config.TagLatest)); err == nil {
+		t.Fatal("a publish without a builder name succeeded")
+	}
+	if h.taken >= 0 && h.release < 0 {
+		t.Error("the lock was taken and kept")
+	}
+}

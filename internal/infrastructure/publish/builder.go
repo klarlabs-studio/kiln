@@ -13,12 +13,14 @@ import (
 	"time"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
+	"go.klarlabs.de/kiln/internal/infrastructure/containerguard"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 )
 
 // builderPrefix names the BuildKit builders kiln makes for a publish:
 // kiln-publish-<pid>-<random>. Only builders with this name are ever
-// removed, and only once the process that made them is gone.
+// removed: by a publish once the process that made them is gone, and by a
+// trusted start, which holds the publish lock, whatever their process.
 const builderPrefix = "kiln-publish-"
 
 // noBuilder is what BUILDX_BUILDER names for a release that builds no image:
@@ -87,6 +89,11 @@ func openBuilder(ctx context.Context, r execx.Runner, docker string, log ports.L
 	if err != nil {
 		return nil, err
 	}
+	// Named before the lock is taken: nothing after it returns early.
+	suffix := make([]byte, 4)
+	if _, err := readRandom(suffix); err != nil {
+		return nil, fmt.Errorf("%w: %w", errNoOwnBuilder, err)
+	}
 	var held ports.BuildSlot
 	if opts.lock != nil {
 		held, err = opts.lock.Take(ctx, "publish "+strconv.Itoa(os.Getpid()), publishLockPoll, func(busy error) {
@@ -97,10 +104,6 @@ func openBuilder(ctx context.Context, r execx.Runner, docker string, log ports.L
 		}
 	}
 	removeLeftovers(ctx, r, docker, log)
-	suffix := make([]byte, 4)
-	if _, err := rand.Read(suffix); err != nil {
-		return nil, fmt.Errorf("%w: %w", errNoOwnBuilder, err)
-	}
 	b := &ownBuilder{
 		name:   builderPrefix + strconv.Itoa(os.Getpid()) + "-" + hex.EncodeToString(suffix),
 		runner: r, docker: docker, log: log, held: held,
@@ -175,6 +178,15 @@ type PublishLock interface {
 	Take(ctx context.Context, holder string, poll time.Duration, wait func(error)) (ports.BuildSlot, error)
 }
 
+// readRandom names a builder; a test makes it fail.
+var readRandom = rand.Read
+
+// removeAllTimeout bounds RemoveAll, as the container guard's own bound
+// does its check: it runs while the publish lock is held, so a docker CLI
+// that hangs must not hold every build of the boxes. The guard after it
+// still decides.
+const removeAllTimeout = 30 * time.Second
+
 // DefaultBuildKitImage is the BuildKit image a publish's builder runs:
 // buildx's own default, pinned by digest, so a moved tag or a planted local
 // image of that name never builds a release. Raised with buildx's.
@@ -193,9 +205,20 @@ type Builders struct {
 // none is live. Containers and volumes go by name too, for a builder whose
 // record buildx lost. Every failure is returned; what stays, the container
 // guard refuses.
+//
+// Without docker, or with its engine down, there is nothing to remove, and
+// nothing is said.
 func (b Builders) RemoveAll(ctx context.Context) error {
+	if _, err := b.Runner.LookPath(b.Docker); err != nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), removeAllTimeout)
+	defer cancel()
 	var errs []error
 	builders, err := b.list(ctx, "buildx", "ls", "--format", "{{.Name}}")
+	if containerguard.EngineDown(err) {
+		return nil
+	}
 	if err != nil {
 		errs = append(errs, err)
 	}
