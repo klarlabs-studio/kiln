@@ -271,11 +271,11 @@ type Timing struct {
 	PeakRSSUntrusted bool `json:"peak_rss_untrusted,omitempty"`
 }
 
-// StepTiming is one gate step as warden timed it (#192).
 // StepUnknown is a step's status or outcome when warden wrote a word kiln
 // does not know (a later warden's): kept as unknown, never read as passed.
 const StepUnknown = "unknown"
 
+// StepTiming is one gate step as warden timed it (#192).
 type StepTiming struct {
 	Step  string `json:"step"`
 	Batch int    `json:"batch"`

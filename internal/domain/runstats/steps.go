@@ -96,17 +96,19 @@ func SummarizeSteps(runs []*run.Run, from, to time.Time, untrusted bool) StepSum
 			}
 			// "" is how a record from before warden ADR 0019 kept a word
 			// kiln did not know (#358).
-			if st.Status == run.StepUnknown || st.Status == "" || st.Outcome == run.StepUnknown {
-				stat.Unknown++
-			}
+			// An unknown step counts only as unknown (and as failed, when its
+			// status says so): never as executed, skipped, advisory or not
+			// reached.
 			switch {
+			case st.Status == run.StepUnknown || st.Status == "" || st.Outcome == run.StepUnknown:
+				stat.Unknown++
 			case st.Status == "not_run":
 				stat.NotReached++
 			case st.Outcome == "advisory":
 				stat.Advisory++
 			case st.Outcome == "executed":
 				stat.Executed++
-			case st.Outcome != "" && st.Outcome != run.StepUnknown:
+			case st.Outcome != "":
 				stat.NotExecuted++
 			}
 			if st.DurationMS != nil {

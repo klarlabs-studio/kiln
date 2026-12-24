@@ -140,7 +140,27 @@ func TestAFailedTimedOutOrUnknownStepIsCounted(t *testing.T) {
 	if len(s.Steps) != 1 {
 		t.Fatalf("steps = %+v", s.Steps)
 	}
-	if st := s.Steps[0]; st.Runs != 7 || st.Failed != 3 || st.Unknown != 3 || st.Executed != 5 || st.NotExecuted != 0 {
-		t.Errorf("slow = %+v, want 7 runs: 3 failed, 3 unknown, 5 executed, none skipped", st)
+	if st := s.Steps[0]; st.Runs != 7 || st.Failed != 3 || st.Unknown != 3 || st.Executed != 4 || st.NotExecuted != 0 {
+		t.Errorf("slow = %+v, want 7 runs: 3 failed, 3 unknown, 4 executed, none skipped", st)
+	}
+}
+
+// A step whose status kiln did not know counts only as unknown, whatever its
+// outcome: one warden says it executed is not shown as executed (warden ADR
+// 0019 review).
+func TestAStepWithAnUnknownStatusCountsOnlyAsUnknown(t *testing.T) {
+	runs := []*run.Run{
+		timed("r1", run.PhaseSucceeded, false, "1s", []int64{400}, step("slow", "unknown", "executed", ms(100))),
+		timed("r2", run.PhaseSucceeded, false, "1s", []int64{400}, step("slow", "unknown", "cached", ms(0))),
+		timed("r3", run.PhaseSucceeded, false, "1s", []int64{400}, step("slow", "unknown", "advisory", ms(100))),
+	}
+	s := SummarizeSteps(runs, at(-1), at(100), false)
+	if len(s.Steps) != 1 {
+		t.Fatalf("steps = %+v", s.Steps)
+	}
+	st := s.Steps[0]
+	if st.Runs != 3 || st.Unknown != 3 || st.Executed != 0 || st.NotExecuted != 0 || st.Advisory != 0 ||
+		st.NotReached != 0 || st.Failed != 0 {
+		t.Errorf("slow = %+v, want 3 runs, all unknown and nothing else", st)
 	}
 }
