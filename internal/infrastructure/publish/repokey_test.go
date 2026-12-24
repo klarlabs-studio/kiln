@@ -167,7 +167,7 @@ func TestRepositoryKeyIsCheckedBeforeTheBuildAndHeldOnlyAfterThePush(t *testing.
 		}
 	}()
 	ids.onRead = func() {
-		reads = append(reads, fake.Ran("docker build") || fake.Ran("docker push"))
+		reads = append(reads, fake.Ran("docker buildx build") || fake.Ran("docker push"))
 		pushedBeforeRead = fake.Ran("docker push")
 	}
 

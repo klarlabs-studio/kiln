@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"go.klarlabs.de/kiln/internal/application/engine"
+	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/boot"
 	"go.klarlabs.de/kiln/internal/domain/config"
 	"go.klarlabs.de/kiln/internal/domain/isolation"
@@ -217,8 +218,9 @@ func (f *facade) Run(ctx context.Context, in mcpsrv.RunRequest) (mcpsrv.RunOutpu
 		busyErr,
 		func() error {
 			entry := handEntry(ctx, d, holder, ref, sha, in.Event)
-			return withBuildSlot(ctx, d, entry, func() error {
+			return withBuildSlot(ctx, d, entry, func(slot ports.BuildSlot) error {
 				r, execErr := d.Engine.Execute(ctx, engine.Request{
+					Slot:     slot,
 					SHA:      sha,
 					Event:    in.Event,
 					Fork:     fork,

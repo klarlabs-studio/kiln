@@ -1330,10 +1330,50 @@ written by a box build and never read by the trimmer — the external script tha
 used to trim it can go.
 
 
+### A publish builds on a builder of its own
+
+Publishing builds start without earlier build state. Each publish that builds
+an image makes a BuildKit builder of its own, `kiln-publish-<pid>-<random>` on
+the `docker-container` driver, builds on it, and removes it when the publish
+ends, failed or cancelled:
+- **Fresh:** the builder holds no build cache and no `RUN --mount=type=cache`
+  contents from any earlier build, on any builder.
+- **Base images:** pulled by the builder as the Dockerfile names them; pin them
+  by digest to build from exactly the image you reviewed. Images in the
+  engine's local store are not used.
+- **goreleaser:** a release whose `.goreleaser.yaml` builds images (`dockers`,
+  `dockers_v2`, `docker_manifests`, or a hook running `docker build` or
+  `buildx`) gets the builder as `BUILDX_BUILDER`, set to load what it builds
+  into the engine. A release that builds none gets `BUILDX_BUILDER` naming a
+  builder that doesn't exist, so an image build it starts anyway fails
+  instead of using the default builder.
+- **No fallback:** a publish that can't make its builder fails before building.
+- **Image:** the builder runs BuildKit pinned by digest: buildx's own default
+  image, `DefaultBuildKitImage` in `internal/infrastructure/publish`. kiln's
+  maintainers raise the pin in a release, when buildx raises its default.
+  `KILN_BUILDKIT_IMAGE` names another image, with its digest
+  (`name@sha256:<64 hex>`); one without a digest fails the publish before a
+  builder is made. Whoever sets it raises it.
+- **Not restarted:** the builder's container has restart policy `no`, so the
+  engine doesn't start it again after a restart.
+- **The publish lock:** a publish holds a lock while its builder lives, and a
+  trusted run holds it for its start checks, so the checks never run beside a
+  live builder. It is a file, `publish`, beside the build slots, shared by
+  every box that shares them. A build takes it with its slot: one that finds
+  it held waits in line and keeps its place, as for a busy slot, and a tick
+  defers the same way. An untrusted run gives it back at once; a republish
+  takes it for its start checks only.
+- **Cost:** while a publish runs, no other build of the boxes sharing the
+  slots starts, trusted or not, even with a slot free.
+- **Killed publishes:** a publish killed before it could clean up leaves its
+  builder. The next trusted run's start removes every `kiln-publish-*`
+  builder, with its container and state volume, while it holds the lock; the
+  next publish also removes those whose process is gone. Nothing else on the
+  engine is removed.
+
 ### A publish builds with its own caches
 
-Every build a publish starts (`goreleaser release`, `docker build`,
-`docker buildx build`) gets caches of its own, made after the gate passed and
+Every build a publish starts (`goreleaser release`, `docker buildx build`) gets caches of its own, made after the gate passed and
 removed when the publish ends, failed or cancelled:
 - **What's fresh:** Go's module cache, Cargo's home, npm's cache, and on
   macOS Go's build cache. On Linux a release keeps the box's trusted Go build
@@ -2058,8 +2098,10 @@ the PR author just generated.
 **Nothing appears in GitHub Checks** — no token, or the repository could not be
 identified. `kiln doctor` says which.
 
-**`docker buildx build` fails on multi-arch** — the default `docker` driver
-cannot build multi-platform. `docker buildx create --use`.
+**A publish fails making its builder** — the engine must run the
+`docker-container` driver: `docker buildx create --driver docker-container`
+has to work as the box's user, and the box must be able to pull
+`moby/buildkit`. A publish never falls back to the default builder.
 
 **A worktree was left behind** — should not happen; cleanup runs even on
 cancellation. `git worktree prune` clears the bookkeeping if it does.

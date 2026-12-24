@@ -153,7 +153,7 @@ prove: {from: warden}
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := executeRun(t.Context(), deps, IO{Out: io.Discard, Err: io.Discard},
+	if err := executeRun(t.Context(), deps, IO{Out: io.Discard, Err: io.Discard}, nil,
 		isolation.EventPullRequest, sha, false, "refs/pull/7/head"); err != nil {
 		t.Fatalf("same-repo run: %v", err)
 	}

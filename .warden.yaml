@@ -12,7 +12,11 @@ commands:
   # linter is still starting. Neither flag loosens a check; they stop the gate
   # reporting contention and starvation as a verdict on the code.
   lint: "golangci-lint run --allow-parallel-runners --timeout=15m ./..."
-  test: "go test -race ./..."
+  # -timeout=30m: go test's default is ten minutes of WALL CLOCK per
+  # package, and a gate on a loaded machine ran cli's tests into it while
+  # they passed. A hang guard, not a speed limit, as lint's --timeout and
+  # coverfloor's: a failing or hanging test still fails.
+  test: "go test -race -timeout=30m ./..."
   vet: "go vet ./..."
   # The coverage floors CI enforces (.coverctl.yaml), for the floored
   # packages this push changes (#316), measured as CI measures (-coverpkg

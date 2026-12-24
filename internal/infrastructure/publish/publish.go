@@ -42,6 +42,13 @@ var ErrToolMissing = errors.New("required tool missing")
 type Docker struct {
 	Runner execx.Runner
 	Log    ports.Logger
+	// PublishLock is held while the publish's builder lives (ADR 0017):
+	// a trusted run's start checks never see it, and never remove it as a
+	// leftover. Nil takes none.
+	PublishLock PublishLock
+	// BuildKitImage is the image the builder runs (KILN_BUILDKIT_IMAGE),
+	// pinned by digest. Empty is kiln's pin, DefaultBuildKitImage.
+	BuildKitImage string
 	// FreshDir is where each image build's own empty caches are made; empty
 	// is the system's temporary directory.
 	FreshDir string
@@ -130,11 +137,16 @@ func (d *Docker) Publish(ctx context.Context, req ports.PublishRequest) (ports.P
 		return ports.PublishResult{}, err
 	}
 	defer closeFresh(set, d.Log)
+	builder, err := openBuilder(ctx, d.Runner, d.Docker, d.Log, false, builderOpts{lock: d.PublishLock, image: d.BuildKitImage})
+	if err != nil {
+		return ports.PublishResult{}, err
+	}
+	defer builder.Close()
 
 	var result ports.PublishResult
 	err = worktree.WithFiltered(ctx, d.Runner, req.RepoDir, req.SHA, d.Filters, func(dir string) error {
 		var inner error
-		result, inner = d.build(ctx, req, plan, dir, set)
+		result, inner = d.build(ctx, req, plan, dir, set, builder.name)
 		return inner
 	})
 	return result, err
@@ -155,15 +167,15 @@ func (d *Docker) preflight() error {
 	return nil
 }
 
-func (d *Docker) build(ctx context.Context, req ports.PublishRequest, plan Plan, dir string, set *freshcache.Set) (ports.PublishResult, error) {
+func (d *Docker) build(ctx context.Context, req ports.PublishRequest, plan Plan, dir string, set *freshcache.Set, builder string) (ports.PublishResult, error) {
 	multiArch := len(plan.Platforms) > 1
 
 	var digest string
 	var err error
 	if multiArch {
-		digest, err = d.buildxPush(ctx, req, plan, dir, set)
+		digest, err = d.buildxPush(ctx, req, plan, dir, set, builder)
 	} else {
-		digest, err = d.classicBuildPush(ctx, req, plan, dir, set)
+		digest, err = d.classicBuildPush(ctx, req, plan, dir, set, builder)
 	}
 	if err != nil {
 		return ports.PublishResult{}, err
@@ -463,10 +475,11 @@ func buildEnv(plan Plan) ([]string, error) {
 	return append(os.Environ(), "DOCKER_BUILDKIT=1"), nil
 }
 
-// classicBuildPush is the single-platform path: plain `docker build`, one push
-// per tag, then read the digest the registry assigned.
-func (d *Docker) classicBuildPush(ctx context.Context, req ports.PublishRequest, plan Plan, dir string, set *freshcache.Set) (string, error) {
-	args := []string{"build", "--platform", plan.Platforms[0], "-f", plan.Dockerfile}
+// classicBuildPush is the single-platform path: a build on the publish's own
+// builder, loaded into the engine, one push per tag, then read the digest the
+// registry assigned.
+func (d *Docker) classicBuildPush(ctx context.Context, req ports.PublishRequest, plan Plan, dir string, set *freshcache.Set, builder string) (string, error) {
+	args := []string{"buildx", "build", "--builder", builder, "--load", "--platform", plan.Platforms[0], "-f", plan.Dockerfile}
 	args = append(args, plan.BuildArgFlags()...)
 	args = append(args, plan.SecretFlags()...)
 	for _, ref := range plan.Refs() {
@@ -505,7 +518,7 @@ func (d *Docker) classicBuildPush(ctx context.Context, req ports.PublishRequest,
 // buildxPush is the multi-platform path. A multi-arch image cannot exist in
 // the local daemon's image store, so buildx builds and pushes in one step and
 // reports the manifest-list digest through a metadata file.
-func (d *Docker) buildxPush(ctx context.Context, req ports.PublishRequest, plan Plan, dir string, set *freshcache.Set) (string, error) {
+func (d *Docker) buildxPush(ctx context.Context, req ports.PublishRequest, plan Plan, dir string, set *freshcache.Set, builder string) (string, error) {
 	metaFile, err := os.CreateTemp("", "kiln-buildx-*.json")
 	if err != nil {
 		return "", fmt.Errorf("publish: create metadata file: %w", err)
@@ -515,7 +528,7 @@ func (d *Docker) buildxPush(ctx context.Context, req ports.PublishRequest, plan 
 	defer func() { _ = os.Remove(metaPath) }()
 
 	args := []string{
-		"buildx", "build",
+		"buildx", "build", "--builder", builder,
 		"--platform", strings.Join(plan.Platforms, ","),
 		"-f", plan.Dockerfile,
 		"--label", "org.opencontainers.image.revision=" + req.SHA,
@@ -544,8 +557,7 @@ func (d *Docker) buildxPush(ctx context.Context, req ports.PublishRequest, plan 
 		})
 		return err
 	}); err != nil {
-		return "", fmt.Errorf("publish: docker buildx build (multi-platform builds need a docker-container builder: "+
-			"`docker buildx create --use`): %w", err)
+		return "", fmt.Errorf("publish: docker buildx build: %w", err)
 	}
 
 	return readBuildxDigest(metaPath)

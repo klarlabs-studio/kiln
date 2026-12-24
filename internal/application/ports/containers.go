@@ -21,3 +21,10 @@ type ContainerGuard interface {
 	// for the box at repoDir.
 	Clean(ctx context.Context, repoDir string) error
 }
+
+// PublishBuilders removes what publishes left on the docker engine: their
+// builders, containers and state volumes. It does not ask whether a publish
+// still runs: only the publish lock's holder may call it.
+type PublishBuilders interface {
+	RemoveAll(ctx context.Context) error
+}

@@ -41,11 +41,18 @@ import (
 type Goreleaser struct {
 	Runner execx.Runner
 	Log    ports.Logger
+	// PublishLock and BuildKitImage are as for Docker: the lock held while
+	// the release's builder lives, and the image it runs.
+	PublishLock   PublishLock
+	BuildKitImage string
 	// FreshDir is where each release's own empty caches are made; empty is
 	// the system's temporary directory.
 	FreshDir string
 	// Binary is the goreleaser executable (KILN_GORELEASER).
 	Binary string
+	// Docker makes and removes the release's own builder when it builds
+	// images.
+	Docker string
 	// Filters are the filter drivers its checkout may run (#238).
 	Filters worktree.Filters
 	// Cosign is checked for presence; the signing itself is configured in
@@ -112,7 +119,7 @@ func NewGoreleaser(r execx.Runner, log ports.Logger, token string, dry bool) *Go
 	if log == nil {
 		log = obs.Discard()
 	}
-	return &Goreleaser{Runner: r, Log: log, Binary: "goreleaser", Cosign: "cosign", Token: token, Dry: dry}
+	return &Goreleaser{Runner: r, Log: log, Binary: "goreleaser", Cosign: "cosign", Docker: "docker", Token: token, Dry: dry}
 }
 
 // ErrUnsignedRelease reports a `.goreleaser.yaml` with no signing configured.
@@ -181,6 +188,13 @@ func (g *Goreleaser) release(ctx context.Context, req ports.PublishRequest, dir 
 	if err := CheckReleaseSigning(filepath.Join(dir, cfgPath)); err != nil {
 		return ports.PublishResult{}, err
 	}
+	builder, err := g.builderFor(ctx, filepath.Join(dir, cfgPath))
+	if err != nil {
+		return ports.PublishResult{}, err
+	}
+	if builder != nil {
+		defer builder.Close()
+	}
 
 	args := []string{"release", "--clean", "--config", cfgPath}
 	if g.Dry {
@@ -198,6 +212,10 @@ func (g *Goreleaser) release(ctx context.Context, req ports.PublishRequest, dir 
 	}
 
 	env := set.Env(gocache.Env(os.Environ(), g.GoCache))
+	// The images goreleaser builds, and whatever buildx or bake its hooks
+	// start, build on the release's own builder; a release that declares no
+	// image names one that does not exist.
+	env = append(env, "BUILDX_BUILDER="+builderName(builder))
 	token := g.Token
 	if g.Tokens != nil && !g.Dry {
 		minted, err := g.Tokens(ctx)
@@ -394,4 +412,29 @@ func fileDigest(path string) (string, error) {
 	}
 	sum := sha256.Sum256(data)
 	return "sha256:" + hex.EncodeToString(sum[:]), nil
+}
+
+// builderFor makes the release's own builder when its configuration builds
+// images, and nil when it builds none.
+func (g *Goreleaser) builderFor(ctx context.Context, cfg string) (*ownBuilder, error) {
+	text, err := os.ReadFile(filepath.Clean(cfg))
+	if err != nil {
+		return nil, fmt.Errorf("publish: read %s: %w", cfg, err)
+	}
+	if !buildsImages.Match(text) {
+		return nil, nil
+	}
+	docker := g.Docker
+	if docker == "" {
+		docker = "docker"
+	}
+	return openBuilder(ctx, g.Runner, docker, g.Log, true, builderOpts{lock: g.PublishLock, image: g.BuildKitImage})
+}
+
+// builderName is what BUILDX_BUILDER names for a release.
+func builderName(b *ownBuilder) string {
+	if b == nil {
+		return noBuilder
+	}
+	return b.name
 }

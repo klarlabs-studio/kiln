@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sync"
 	"time"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
@@ -51,6 +52,10 @@ type Gate struct {
 	SlotWait time.Duration
 	// Poll is how often a waiting build looks again. Zero uses DefaultPoll.
 	Poll time.Duration
+	// Publish is the publish lock an admitted build takes with its slot,
+	// for its start checks (ports.PublishLock). A held lock is a busy slot:
+	// the build gives the slot back and waits in line. Nil takes none.
+	Publish ports.PublishLock
 	// Log says why a build is waiting. Nil discards.
 	Log ports.Logger
 	// Clock is what the waits are timed and charged by. Nil is the
@@ -144,6 +149,20 @@ type Waits struct {
 type admitted struct {
 	ports.BuildSlot
 	waits Waits
+}
+
+// HoldsPublishLock reports whether the slot was admitted with the publish
+// lock and still holds it.
+func (a admitted) HoldsPublishLock() bool {
+	sc, ok := a.BuildSlot.(ports.StartChecks)
+	return ok && sc.HoldsPublishLock()
+}
+
+// EndStartChecks gives back the publish lock the slot was admitted with.
+func (a admitted) EndStartChecks() {
+	if sc, ok := a.BuildSlot.(ports.StartChecks); ok {
+		sc.EndStartChecks()
+	}
 }
 
 // WaitsOf is what the build holding slot waited for, when Admit handed it
@@ -328,7 +347,7 @@ func (w *waiter) look(ctx context.Context, ticket ports.QueueTicket) (ports.Buil
 	w.load = load
 
 	if len(ahead) == 0 && !high {
-		slot, err := g.trySlot(w.holder)
+		slot, err := g.trySlotAndLock(w.holder)
 		if err == nil && w.loadWaited > 0 {
 			w.log.Info("machine load dropped; starting", "waited", w.loadWaited.Round(time.Second))
 		}
@@ -451,6 +470,49 @@ func (g Gate) probeSlot() error {
 		return nil
 	}
 	return g.Slots.Probe()
+}
+
+// trySlotAndLock is a free slot with the publish lock: both or neither.
+func (g Gate) trySlotAndLock(holder string) (ports.BuildSlot, error) {
+	slot, err := g.trySlot(holder)
+	if err != nil || g.Publish == nil {
+		return slot, err
+	}
+	held, err := g.Publish.TryTake(holder)
+	if err != nil {
+		_ = slot.Release()
+		return nil, err
+	}
+	return &withPublishLock{BuildSlot: slot, lock: held}, nil
+}
+
+// withPublishLock is a build slot admitted with the publish lock, which its
+// run gives back when its start checks end (ports.StartChecks).
+type withPublishLock struct {
+	ports.BuildSlot
+	mu   sync.Mutex
+	lock ports.BuildSlot
+}
+
+func (s *withPublishLock) HoldsPublishLock() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lock != nil
+}
+
+func (s *withPublishLock) EndStartChecks() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lock != nil {
+		_ = s.lock.Release()
+		s.lock = nil
+	}
+}
+
+// Release gives back the lock, if the checks never ended, and the slot.
+func (s *withPublishLock) Release() error {
+	s.EndStartChecks()
+	return s.BuildSlot.Release()
 }
 
 func (g Gate) trySlot(holder string) (ports.BuildSlot, error) {

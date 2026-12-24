@@ -423,6 +423,10 @@ func engineDown(err error) bool {
 		strings.Contains(exit.Stderr, "failed to connect to the docker API")
 }
 
+// EngineDown reports a docker CLI that reached no engine: for another
+// caller that, like the guard, has nothing to look at then.
+func EngineDown(err error) bool { return engineDown(err) }
+
 func short(id string) string {
 	if len(id) > 12 {
 		return id[:12]

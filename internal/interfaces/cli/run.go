@@ -71,8 +71,8 @@ func runRun(ctx context.Context, args []string, io IO) error {
 	return withRepoLock(deps.Dir, "kiln run --sha "+run.ShortSHA(resolved), busyRefusal,
 		func() error {
 			entry := handEntry(ctx, deps, holder, defaultRef(*ref, parsedEvent, prNum), resolved, parsedEvent)
-			return withBuildSlot(ctx, deps, entry, func() error {
-				return executeRun(ctx, deps, io, parsedEvent, resolved,
+			return withBuildSlot(ctx, deps, entry, func(slot ports.BuildSlot) error {
+				return executeRun(ctx, deps, io, slot, parsedEvent, resolved,
 					resolveFork(ctx, deps, parsedEvent, *fork, prNum),
 					defaultRef(*ref, parsedEvent, prNum))
 			})
@@ -81,10 +81,11 @@ func runRun(ctx context.Context, args []string, io IO) error {
 
 // executeRun is the body of a locked run.
 func executeRun(
-	ctx context.Context, deps *boot.Deps, io IO,
+	ctx context.Context, deps *boot.Deps, io IO, slot ports.BuildSlot,
 	event isolation.Event, sha string, fork bool, ref string,
 ) error {
 	r, execErr := deps.Engine.Execute(ctx, engine.Request{
+		Slot:     slot,
 		SHA:      sha,
 		Event:    event,
 		Fork:     fork,

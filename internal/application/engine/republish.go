@@ -88,7 +88,9 @@ func (e *Engine) Republish(ctx context.Context, req Request) (*run.Run, error) {
 	// warden verify and git run with the box's credentials from here on, so
 	// the guards come first, as in Execute: nothing an untrusted run
 	// planted — a binary on PATH, git configuration — runs before them.
-	if err := e.trustedMayStart(ctx, req.Dir); err != nil {
+	err = e.trustedMayStart(ctx, req.Dir, req.Slot, log)
+	endStartChecks(req.Slot)
+	if err != nil {
 		return e.failed(r, err, log)
 	}
 	why, postStatus := e.proofRefusal(ctx, req, policy, failed.Note)

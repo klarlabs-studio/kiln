@@ -177,10 +177,11 @@ two different builds collide on one tag.
 
 ### `platforms`
 
-One platform uses `docker build` and `docker push`. More than one switches to
-`docker buildx build --push`, which needs a `docker-container` builder
-(`docker buildx create --use`) — a multi-arch image cannot exist in the local
-daemon's image store, so buildx builds and pushes in a single step.
+Every publish builds on a BuildKit builder of its own (see "A publish builds
+on a builder of its own" in [operating.md](operating.md)). One platform is
+built, loaded into the engine and pushed with `docker push`. More than one is
+built and pushed in a single `docker buildx build --push`: a multi-arch image
+cannot exist in the engine's image store.
 
 ### `sign`
 

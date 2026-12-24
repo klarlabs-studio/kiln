@@ -130,6 +130,9 @@ type Env struct {
 	// cosign's default, the public Sigstore instance.
 	CosignSigningConfig string
 	CosignTrustedRoot   string
+	// BuildKitImage is the image a publish's builder runs
+	// (KILN_BUILDKIT_IMAGE), named with its digest. Empty is kiln's pin.
+	BuildKitImage string
 	// Token authorizes GitHub Checks and the PR fork lookup. Without it, Kiln
 	// posts no Checks and treats every pull request as a fork.
 	Token string
@@ -275,6 +278,7 @@ func Load() Env {
 
 		CosignSigningConfig: strings.TrimSpace(os.Getenv("KILN_COSIGN_SIGNING_CONFIG")),
 		CosignTrustedRoot:   strings.TrimSpace(os.Getenv("KILN_COSIGN_TRUSTED_ROOT")),
+		BuildKitImage:       strings.TrimSpace(os.Getenv("KILN_BUILDKIT_IMAGE")),
 
 		Token:      firstNonEmpty(os.Getenv("GITHUB_TOKEN"), os.Getenv("GH_TOKEN")),
 		Repository: os.Getenv("GITHUB_REPOSITORY"),
