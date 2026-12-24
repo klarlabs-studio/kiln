@@ -84,6 +84,14 @@ All notable changes to kiln are documented here. The format follows
   A symbolic link is followed within the commit's tree; one that ends
   nowhere, leaves the repository or loops is named.
 
+- **A step that timed out is a failure, and one kiln can't read is unknown
+  (warden ADR 0019).** A step warden stopped at its timeout (`timed_out`) is
+  counted as failed in `kiln status --stats --steps` and named in a failed
+  gate's reason ("step slow timed out"). A status or outcome kiln doesn't
+  know is kept as `unknown` for that one word: a known `fail` beside it is no
+  longer lost, and the step is shown as unknown, never as passed or skipped.
+  The stats show failed and unknown counts per step, in text and JSON.
+
 - **A failed gate is reported by the step that failed (#362).** The FAIL
   line, the box log's reason, the run record and the check named warden's
   stderr, which can hold only a warning (the deprecated `hooks:` key) while

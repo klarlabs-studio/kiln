@@ -1434,6 +1434,9 @@ an older one records none, as before. `--steps` shows, for each step:
 - p50 and p90 of its duration;
 - how often it executed, didn't (cached, predicted or skipped), or was never
   reached;
+- how often it failed (failed, errored, or timed out: warden ADR 0019), and
+  how often warden reported a status or outcome this kiln does not know. Such
+  a step is shown as unknown, never as passed, executed or skipped;
 - in how many of those runs the gate failed, or reached no verdict
   (inconclusive: a held lock, a missing tool, a cancelled or timed-out run).
   That's the gate's own verdict, from warden's exit, not the run's: a gate that
@@ -1451,9 +1454,10 @@ figures. Their gate writes the document and could report any numbers.
   removed after the run.
 - It's opened without following a link or blocking on a FIFO, and accepted
   only as a regular file of the gate's user with one link, up to 256 KiB.
-- It's dropped whole unless its schema, statuses and counts check out, and
-  every step and batch, and the batches together, fit in the Warden phase that
-  kiln timed itself.
+- It's dropped whole unless its schema and counts check out, and every step
+  and batch, and the batches together, fit in the Warden phase that kiln timed
+  itself. A status or outcome kiln doesn't know (a later warden's) is recorded
+  as `unknown` for that step alone, never as the document's own word.
 - A step name that isn't a plain word is recorded as `step-<n>`.
 
 Missing or dropped timings never change a run's result; `KILN_LOG_LEVEL=debug`
