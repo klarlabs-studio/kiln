@@ -22,9 +22,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+
+	"go.klarlabs.de/kiln/internal/infrastructure/envconfig"
 
 	"go.klarlabs.de/kiln/internal/application/admission"
 	"go.klarlabs.de/kiln/internal/application/engine"
@@ -459,6 +462,14 @@ func (s *Server) execute(ctx context.Context, job github.Job, pr int, budget tim
 		return mcpsrv.RunOutput{}, fmt.Errorf("resolve %s: %w", job.SHA, err)
 	}
 
+	// On a shared user, the user's run lock first, as every entry point
+	// takes it (ADR 0017 amendment 1).
+	userLock, err := s.userLock(ctx, d.Dir)
+	if err != nil {
+		return mcpsrv.RunOutput{}, err
+	}
+	defer func() { _ = userLock.Release() }()
+
 	l, err := s.repoLock(ctx)
 	if err != nil {
 		return mcpsrv.RunOutput{}, err
@@ -577,6 +588,32 @@ func (s *Server) repoLock(ctx context.Context) (*lock.Lock, error) {
 		select {
 		case <-ctx.Done():
 			return nil, fmt.Errorf("gave up waiting for the repository lock: %w", ctx.Err())
+		case <-time.After(poll):
+		}
+	}
+}
+
+// userLock waits for the user's run lock on a shared user, like repoLock,
+// bounded by ctx. Elsewhere it holds nothing (a nil *lock.UserHeld releases
+// nothing).
+func (s *Server) userLock(ctx context.Context, dir string) (*lock.UserHeld, error) {
+	if !envconfig.SharedUserMarked() {
+		return nil, nil
+	}
+	u, err := lock.ForThisUser()
+	if err != nil {
+		return nil, err
+	}
+	const poll = 2 * time.Second
+	for {
+		h, err := u.Acquire(filepath.Clean(dir), "kilnd "+dir)
+		if !errors.Is(err, ports.ErrUserBusy) {
+			return h, err
+		}
+		s.Log.Debug("waiting for the user's run lock", "busy", err)
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("gave up waiting for the user's run lock: %w", ctx.Err())
 		case <-time.After(poll):
 		}
 	}

@@ -33,11 +33,6 @@ type Gate struct {
 	// Slots bounds concurrent builds across the machine. Nil means no
 	// limit.
 	Slots ports.BuildSlots
-	// User is the run lock of a user other boxes run as too
-	// (KILN_SHARED_USER, ADR 0017 amendment 1): one run of the user at a
-	// time, so one box's sweep never stops a sibling's build. Nil: no
-	// such lock.
-	User ports.UserRunLock
 	// Queue orders the builds waiting to start. Nil means no order: each
 	// build behaves as if it were first in line, which is what a test that
 	// is not about order should get.
@@ -103,40 +98,16 @@ func (systemClock) After(d time.Duration) <-chan time.Time { return time.After(d
 // commit: nothing ran.
 //
 // kv is logged with every line, to say which build is waiting.
-//
-// On a user other boxes run as too, the user's run lock comes first: before
-// the line and the slot, and given back after the slot (ADR 0017 amendment
-// 1). A build waiting for it holds no place in line, so two runs of one user
-// never wait on each other crosswise. Its wait is part of SlotWait.
 func (g Gate) Admit(ctx context.Context, entry ports.QueueEntry, kv ...any) (ports.BuildSlot, error) {
-	log := g.logger().With(kv...)
-	user, userWaited, err := g.takeUser(ctx, entry.Holder, log)
-	if err != nil {
-		return nil, err
-	}
-	slot, err := g.admit(ctx, entry, userWaited, log)
-	if err != nil {
-		if user != nil {
-			_ = user.Release()
-		}
-		return nil, err
-	}
-	slot.user = user
-	return slot, nil
-}
-
-// admit is Admit once the user's run lock is held: the line, the load and
-// the slot. userWaited is already charged to SlotWait.
-func (g Gate) admit(ctx context.Context, entry ports.QueueEntry, userWaited time.Duration, log ports.Logger) (admitted, error) {
 	ticket, err := g.join(ctx, entry)
 	if errors.Is(err, ports.ErrSuperseded) {
-		log.Info("superseded: a newer revision of this ref is already in line; not building")
+		g.logger().With(kv...).Info("superseded: a newer revision of this ref is already in line; not building")
 	}
 	if err != nil {
-		return admitted{}, err
+		return nil, err
 	}
 
-	w := waiter{gate: g, holder: entry.Holder, keyed: entry.Keyed(), log: log, slotWaited: userWaited}
+	w := waiter{gate: g, holder: entry.Holder, keyed: entry.Keyed(), log: g.logger().With(kv...)}
 	slot, err := w.wait(ctx, ticket)
 	switch {
 	case err == nil:
@@ -149,59 +120,15 @@ func (g Gate) admit(ctx context.Context, entry ports.QueueEntry, userWaited time
 		}
 		return admitted{BuildSlot: slot, waits: Waits{Load: w.loadWaited, Slot: w.slotWaited}}, nil
 	case errors.Is(err, ports.ErrNoBuildSlot), errors.Is(err, ports.ErrMachineLoaded):
-		return admitted{}, w.deferral(ticket, err)
+		return nil, w.deferral(ticket, err)
 	case ctx.Err() != nil:
 		// A box stopped while it waited: its revision keeps the place for
 		// when the box comes back (#180).
 		_ = ticket.Keep()
-		return admitted{}, err
+		return nil, err
 	default:
 		_ = ticket.Leave()
-		return admitted{}, err
-	}
-}
-
-// takeUser waits for the user's run lock, for at most SlotWait, and returns
-// it with the time waited. Nil without a User lock.
-//
-// A run of the same user can hold the lock on purpose, a run without
-// secrets included: it blocks its group's builds that long and gains no
-// access by it (ADR 0017 amendment 1). Hence the bound, and a deferral that
-// names the holder.
-func (g Gate) takeUser(ctx context.Context, holder string, log ports.Logger) (ports.BuildSlot, time.Duration, error) {
-	if g.User == nil {
-		return nil, 0, nil
-	}
-	clock := g.clock()
-	var waited time.Duration
-	said := false
-	last := clock.Now()
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, waited, err
-		}
-		lock, err := g.User.TryAcquire(holder)
-		if !errors.Is(err, ports.ErrUserBusy) {
-			if err == nil && waited > 0 {
-				log.Info("the user's run lock is free; going on", "waited", waited.Round(time.Second))
-			}
-			return lock, waited, err
-		}
-		if !said {
-			said = true
-			log.Info("waiting for the user's run lock: another box of this user is building", "busy", err)
-		}
-		if waited >= g.SlotWait {
-			return nil, waited, &Deferral{Err: err}
-		}
-		select {
-		case <-ctx.Done():
-			return nil, waited, ctx.Err()
-		case <-clock.After(g.poll()):
-		}
-		now := clock.Now()
-		waited += now.Sub(last)
-		last = now
+		return nil, err
 	}
 }
 
@@ -213,24 +140,10 @@ type Waits struct {
 	Slot time.Duration
 }
 
-// admitted is a slot Admit handed out, with what its build waited for and
-// the user's run lock it holds, if any.
+// admitted is a slot Admit handed out, with what its build waited for.
 type admitted struct {
 	ports.BuildSlot
 	waits Waits
-	user  ports.BuildSlot
-}
-
-// Release gives the slot back, then the user's run lock: the reverse of the
-// order they were taken in.
-func (a admitted) Release() error {
-	err := a.BuildSlot.Release()
-	if a.user != nil {
-		if uerr := a.user.Release(); err == nil {
-			err = uerr
-		}
-	}
-	return err
 }
 
 // WaitsOf is what the build holding slot waited for, when Admit handed it

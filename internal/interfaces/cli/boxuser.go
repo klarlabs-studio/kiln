@@ -16,6 +16,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"go.klarlabs.de/kiln/internal/infrastructure/lock"
+
 	"go.klarlabs.de/kiln/internal/infrastructure/containerguard"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 	"go.klarlabs.de/kiln/internal/infrastructure/gitcred"
@@ -330,6 +332,10 @@ func newBoxUserPlan(a *agent, o boxUserOptions) (*boxUserPlan, error) {
 	delete(daemon.env, sharedUserVar)
 	if o.ShareUser {
 		daemon.env[sharedUserVar] = "1"
+		if err := checkUserLock(o.User); err != nil {
+			p.notes = append(p.notes, fmt.Sprintf("%s's run lock is not in place yet (%v): the script makes it, "+
+				"and until it does every run of the user's boxes fails", o.User, err))
+		}
 	}
 	if o.DockerHost != "" {
 		if o.WithoutDocker {
@@ -686,6 +692,9 @@ func (p *boxUserPlan) script() string {
 	if p.sharedSlots {
 		p.slotSteps(w, t)
 	}
+	if p.opts.ShareUser {
+		p.userLockSteps(w, t)
+	}
 	p.retrySteps(w, t)
 	p.closeHomeSteps(w, t)
 	p.boundarySteps(w, t)
@@ -984,6 +993,37 @@ func (p *boxUserPlan) slotSteps(w func(string, ...any), t tools) {
 // the name after is checked: root's regular file, or the script stops. The
 // salt, which keys the line's place names, is new each install: places from
 // before it are swept as anyone's stale ones.
+// userLockSteps makes the shared user's run lock (ADR 0017 amendment 1): a
+// file of root's the box user can open to lock but neither delete nor
+// replace, so the runs of the group take turns whatever one of them does.
+func (p *boxUserPlan) userLockSteps(w func(string, ...any), t tools) {
+	w("# 2d. The user's run lock (ADR 0017 amendment 1): a file of root's, mode 0644, in a\n")
+	w("#     directory of root's, mode 0755. The box user opens it read-only to lock it; it\n")
+	w("#     can neither delete nor replace it, so the boxes of the user take turns.\n")
+	w("USER_LOCK=%s\n", sq(lock.SharedUserLockPathFor(p.goos, p.opts.User)))
+	w("USER_LOCK_DIR=$(%s \"$USER_LOCK\")\n", t.dirname)
+	w("d=$(%s \"$USER_LOCK_DIR\")\n", t.dirname)
+	w("while :; do\n")
+	w("  [ ! -L \"$d\" ] || die \"$d, above the user's run lock, is a symlink\"\n")
+	w("  if [ -d \"$d\" ]; then\n")
+	w("    [ \"$(%s \"$d\")\" = 0 ] || die \"$d, above the user's run lock, is not owned by root\"\n", t.statOwner)
+	w("    if [ -n \"$(%s \"$d\" -maxdepth 0 -perm %s)\" ]; then die \"$d, above the user's run lock, is writable by others\"; fi\n", t.find, t.permAny)
+	w("  fi\n")
+	w("  [ \"$d\" = / ] && break\n")
+	w("  d=$(%s \"$d\")\n", t.dirname)
+	w("done\n")
+	w("[ ! -L \"$USER_LOCK_DIR\" ] || die \"$USER_LOCK_DIR is a symlink\"\n")
+	w("%s -p -m 755 \"$USER_LOCK_DIR\"\n", t.mkdir)
+	w("%s 0:0 \"$USER_LOCK_DIR\"\n", t.chown)
+	w("%s 755 \"$USER_LOCK_DIR\"\n", t.chmod)
+	w("[ ! -L \"$USER_LOCK\" ] || die \"$USER_LOCK is a symlink\"\n")
+	w("[ -e \"$USER_LOCK\" ] || : > \"$USER_LOCK\"\n")
+	w("[ -f \"$USER_LOCK\" ] || die \"$USER_LOCK is not a plain file\"\n")
+	w("%s 0:0 \"$USER_LOCK\"\n", t.chown)
+	w("%s 644 \"$USER_LOCK\"\n", t.chmod)
+	w("\n")
+}
+
 func (p *boxUserPlan) queueFileSteps(w func(string, ...any), t tools) {
 	noFollow := "-fh"
 	if p.goos == "linux" {

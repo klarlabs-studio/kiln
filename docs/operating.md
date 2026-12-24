@@ -797,15 +797,29 @@ box's runs can write the others' clones, ledgers and guard records, and they
 share one warden key and one engine (ADR 0017 amendment 1). Another name of
 the same uid is refused whatever the flag.
 
-The boxes of a group build one at a time: each run takes the user's run lock
-(`~/.kiln/user.lock`, a kernel lock the system drops when the run ends)
-before its place in line and its build slot, and gives it back after the
-slot, once the run's cleanup is done. So one box's cleanup never stops a
-sibling's build. A run that finds the lock held waits, within the slot wait
-(15 minutes), and is then deferred to the next tick with a line naming the
-holder. Any run of the group can hold the lock on purpose, a run without
-secrets included: that blocks the group's builds, and gives no access to
-anything.
+The boxes of a group work one at a time. Every run of the user takes the
+user's run lock first, before the repository lock and the fetch, and holds
+it until it ends: a box's tick, `kiln run`, an agent's run, kilnd, and a
+republish inside a tick. That carries one guarantee: no process of one box's
+run is alive while another box of the group works, so a trusted run of the
+group never starts beside a run without secrets of a sibling.
+- **The lock** is a file root makes when a box joins the user
+  (`/Library/Application Support/kiln/locks/<user>.lock` on macOS,
+  `/var/lib/kiln/locks/<user>.lock` on Linux): root's, mode 0644, in a
+  directory of root's. The box user opens it read-only to lock it and can't
+  delete or replace it. A kernel lock: the system drops it when its holder
+  ends, however it ends. kiln refuses to run for a marked user whose lock file
+  is missing, writable by anyone but root, or reached through a symlink, and
+  `kiln doctor` says so.
+- **A busy lock** ends a box's tick at once: it says who holds the lock, and
+  the box keeps its turn. When the lock is free, the box that has waited
+  longest goes first. A turn not asked for again within an hour lapses.
+- **Sweeps** of the user's processes happen only inside the lock. A trusted run
+  sweeps from every pending record of the user, so whatever a killed run of
+  any box of the group left is stopped before anything is compared.
+- **Holding the lock on purpose:** any run of the group can hold the lock for
+  as long as it runs, a run without secrets included. That delays the group's
+  other builds, and gives no access to anything.
 
 kiln never runs `sudo` and changes nothing itself, not even your clone.
 Review and run root's copy of the script, not the one kiln wrote: that one is

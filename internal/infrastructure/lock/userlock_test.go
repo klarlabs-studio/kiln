@@ -9,58 +9,183 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
 )
 
-// The user's run lock is one kernel lock in the user's home: a second run
-// of the user is told it is busy, as a full machine is (ErrNoBuildSlot), and
-// who holds it; once the first gives it back the next takes it.
-func TestTheUserRunLockAdmitsOneRunAndNamesTheHolder(t *testing.T) {
-	home := t.TempDir()
-	u := NewUserRunLock(UserRunLockPath(home))
-	if got, want := UserRunLockPath(home), filepath.Join(home, ".kiln", "user.lock"); got != want {
-		t.Errorf("path %s, want %s", got, want)
-	}
-
-	first, err := u.TryAcquire("kiln watch /boxes/vorhut vorhut")
+// sharedLock is a user run lock as root lays it out, with the test's own
+// uid standing in for root's: the lock file in a directory nobody else can
+// write, the holder record and the turns in the user's home.
+func sharedLock(t *testing.T) (*UserRunLock, *clock) {
+	t.Helper()
+	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = u.TryAcquire("kiln watch /boxes/senat-os senat-os")
-	if !errors.Is(err, ports.ErrNoBuildSlot) || !errors.Is(err, ports.ErrUserBusy) {
-		t.Fatalf("second run: err = %v, want ErrNoBuildSlot and ErrUserBusy", err)
+	dir := filepath.Join(base, "locks")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
 	}
-	if want := fmt.Sprintf("pid %d (kiln watch /boxes/vorhut vorhut)", os.Getpid()); !strings.Contains(err.Error(), want) {
+	path := filepath.Join(dir, "_kiln-sign.lock")
+	if err := os.WriteFile(path, nil, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(base, "home")
+	c := &clock{now: time.Unix(1_000_000, 0)}
+	return &UserRunLock{
+		Path: path, Home: home, Owner: os.Getuid(), Grace: time.Hour, Now: c.Now,
+	}, c
+}
+
+type clock struct{ now time.Time }
+
+func (c *clock) Now() time.Time { return c.now }
+
+// One run of the user at a time: a second is told it is busy and who holds
+// it, and takes the lock once the first gives it back. The lock file is
+// only read: it is mode 0444 here, and root's in real life.
+func TestTheUserRunLockAdmitsOneRunAndNamesTheHolder(t *testing.T) {
+	u, _ := sharedLock(t)
+	first, err := u.Acquire("/boxes/vorhut", "kiln watch /boxes/vorhut")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = u.Acquire("/boxes/senat-os", "kiln watch /boxes/senat-os")
+	if !errors.Is(err, ports.ErrUserBusy) {
+		t.Fatalf("second run: err = %v, want ErrUserBusy", err)
+	}
+	if want := fmt.Sprintf("pid %d (kiln watch /boxes/vorhut)", os.Getpid()); !strings.Contains(err.Error(), want) {
 		t.Errorf("second run: err = %v, want it to name %q", err, want)
 	}
-
 	if err := first.Release(); err != nil {
 		t.Fatal(err)
 	}
-	next, err := u.TryAcquire("kiln watch /boxes/senat-os senat-os")
+	next, err := u.Acquire("/boxes/senat-os", "kiln watch /boxes/senat-os")
 	if err != nil {
 		t.Fatalf("after the release: %v", err)
 	}
 	_ = next.Release()
-	info, err := os.Stat(UserRunLockPath(home))
+}
+
+// The process knows whether it holds the lock: the sweeper asks.
+func TestTheProcessKnowsWhetherItHoldsTheUserRunLock(t *testing.T) {
+	u, _ := sharedLock(t)
+	if UserLockHeld() {
+		t.Fatal("held before it was taken")
+	}
+	h, err := u.Acquire("/boxes/a", "kiln watch")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
-		t.Errorf("lock file mode %v, want 0600: only the user", info.Mode().Perm())
+	if !UserLockHeld() {
+		t.Error("not held while held")
+	}
+	_ = h.Release()
+	_ = h.Release()
+	if UserLockHeld() {
+		t.Error("held after the release")
 	}
 }
 
-// A lock that cannot be taken at all is an error, not a busy user: the run
-// fails loudly instead of building without the lock or waiting forever.
-func TestAUserRunLockThatCannotBeTakenIsAnError(t *testing.T) {
-	home := t.TempDir()
-	if err := os.WriteFile(filepath.Join(home, ".kiln"), nil, 0o600); err != nil {
+// A lock file the group could delete or replace is no lock: missing,
+// writable by group or others, a symlink, in a directory they can write or
+// reached through a symlink. Each fails the run; none is a busy user.
+func TestAUserRunLockTheGroupCouldReplaceIsRefused(t *testing.T) {
+	for name, spoil := range map[string]func(t *testing.T, u *UserRunLock){
+		"missing": func(t *testing.T, u *UserRunLock) { must(t, os.Remove(u.Path)) },
+		"group-writable file": func(t *testing.T, u *UserRunLock) {
+			must(t, os.Chmod(u.Path, 0o664))
+		},
+		"world-writable file": func(t *testing.T, u *UserRunLock) {
+			must(t, os.Chmod(u.Path, 0o646))
+		},
+		"writable directory": func(t *testing.T, u *UserRunLock) {
+			must(t, os.Chmod(filepath.Dir(u.Path), 0o777))
+		},
+		"a symlink": func(t *testing.T, u *UserRunLock) {
+			real := u.Path + ".real"
+			must(t, os.Rename(u.Path, real))
+			must(t, os.Symlink(real, u.Path))
+		},
+		"a symlinked directory": func(t *testing.T, u *UserRunLock) {
+			dir := filepath.Dir(u.Path)
+			real := dir + ".real"
+			must(t, os.Rename(dir, real))
+			must(t, os.Symlink(real, dir))
+		},
+		"another owner": func(t *testing.T, u *UserRunLock) { u.Owner = os.Getuid() + 1 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			u, _ := sharedLock(t)
+			spoil(t, u)
+			// Doctor asks the check alone, without opening the file.
+			if err := CheckRootOwned(u.Path, u.Owner); !errors.Is(err, ErrUnsafeUserLock) {
+				t.Errorf("CheckRootOwned = %v, want ErrUnsafeUserLock", err)
+			}
+			h, err := u.Acquire("/boxes/a", "kiln watch")
+			if err == nil {
+				_ = h.Release()
+				t.Fatal("took a lock the group could replace")
+			}
+			if !errors.Is(err, ErrUnsafeUserLock) || errors.Is(err, ports.ErrUserBusy) {
+				t.Errorf("err = %v, want ErrUnsafeUserLock and no busy user", err)
+			}
+		})
+	}
+}
+
+// A box that found the lock busy keeps its turn: when the lock is free, the
+// box that has waited longest takes it, and a later one is told whose turn
+// it is. A turn not asked for again within the grace lapses.
+func TestABusyLockKeepsTheWaitingBoxsTurn(t *testing.T) {
+	u, c := sharedLock(t)
+	a, err := u.Acquire("/boxes/a", "kiln watch /boxes/a")
+	if err != nil {
 		t.Fatal(err)
 	}
-	_, err := NewUserRunLock(UserRunLockPath(home)).TryAcquire("kiln watch")
-	if err == nil || errors.Is(err, ports.ErrUserBusy) || errors.Is(err, ports.ErrNoBuildSlot) {
-		t.Fatalf("err = %v, want a plain error", err)
+	if _, err := u.Acquire("/boxes/b", "kiln watch /boxes/b"); !errors.Is(err, ports.ErrUserBusy) {
+		t.Fatalf("b: %v", err)
+	}
+	c.now = c.now.Add(10 * time.Minute)
+	if _, err := u.Acquire("/boxes/c", "kiln watch /boxes/c"); !errors.Is(err, ports.ErrUserBusy) {
+		t.Fatalf("c: %v", err)
+	}
+	_ = a.Release()
+
+	c.now = c.now.Add(time.Minute)
+	_, err = u.Acquire("/boxes/c", "kiln watch /boxes/c")
+	if !errors.Is(err, ports.ErrUserBusy) || !strings.Contains(err.Error(), "/boxes/b") {
+		t.Fatalf("c, with b waiting longer: err = %v, want busy naming b's turn", err)
+	}
+	b, err := u.Acquire("/boxes/b", "kiln watch /boxes/b")
+	if err != nil {
+		t.Fatalf("b, which waited longest: %v", err)
+	}
+	_ = b.Release()
+	cl, err := u.Acquire("/boxes/c", "kiln watch /boxes/c")
+	if err != nil {
+		t.Fatalf("c, after b's turn: %v", err)
+	}
+	_ = cl.Release()
+
+	// d waits, then never comes back: past the grace its turn lapses.
+	x, _ := u.Acquire("/boxes/x", "kiln watch /boxes/x")
+	if _, err := u.Acquire("/boxes/d", "kiln watch /boxes/d"); !errors.Is(err, ports.ErrUserBusy) {
+		t.Fatalf("d: %v", err)
+	}
+	_ = x.Release()
+	c.now = c.now.Add(u.Grace + time.Minute)
+	e, err := u.Acquire("/boxes/e", "kiln watch /boxes/e")
+	if err != nil {
+		t.Fatalf("e, after d's turn lapsed: %v", err)
+	}
+	_ = e.Release()
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
 	}
 }

@@ -480,3 +480,9 @@ func CanonicalDir(dir string) string {
 	}
 	return filepath.Clean(dir)
 }
+
+// SharedUserMarked reports KILN_SHARED_USER=1 without loading the rest of
+// the environment: the user's run lock is taken before anything else.
+func SharedUserMarked() bool {
+	return strings.TrimSpace(os.Getenv("KILN_SHARED_USER")) == "1"
+}

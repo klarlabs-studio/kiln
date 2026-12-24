@@ -15,7 +15,6 @@ import (
 	"go.klarlabs.de/kiln/internal/domain/forge"
 	"go.klarlabs.de/kiln/internal/domain/isolation"
 	"go.klarlabs.de/kiln/internal/domain/run"
-	"go.klarlabs.de/kiln/internal/infrastructure/lock"
 	"go.klarlabs.de/kiln/internal/infrastructure/publish"
 	"go.klarlabs.de/kiln/internal/infrastructure/worktree"
 )
@@ -103,8 +102,8 @@ func executeRun(
 
 // busyRefusal is the shared "somebody else has it" answer for the commands
 // that were asked for explicitly and must not silently do nothing.
-func busyRefusal(h lock.Holder) error {
-	return failWith(ExitBusy, "%v: %s", lock.ErrBusy, h)
+func busyRefusal(h fmt.Stringer) error {
+	return failWith(ExitBusy, "%v", busyErr(h))
 }
 
 // resolveFork decides the fork flag.
