@@ -552,7 +552,7 @@ source:
   keys: ["<the gate's current key>"]
   retiredKeys:
     - key: "<the retired key, base64 ed25519>"
-      lastSigned: <the full id of the last commit it signed for>
+      lastSigned: <the full id of the last commit it signed for, SHA-1 or SHA-256>
 ```
 
 A summary the retired key signed counts only for `lastSigned` or an ancestor
