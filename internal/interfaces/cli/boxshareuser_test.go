@@ -2,13 +2,16 @@ package cli
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"go.klarlabs.de/kiln/internal/gittest"
+	"go.klarlabs.de/kiln/internal/infrastructure/lock"
 )
 
 // sharedPlist is a moved box's unit for dir, run as _kiln-sign, with
@@ -256,4 +259,110 @@ func TestTheMarkIsNeverDroppedSilently(t *testing.T) {
 			t.Errorf("install ran tools:\n%s", raw)
 		}
 	})
+}
+
+// Root makes the shared user's run lock when a box joins the user: a file
+// of root's, mode 0644, in a directory of root's, mode 0755, under
+// ancestors of root's nobody else can write and no symlink. A box with its
+// own user gets none.
+func TestJoiningASharedUserMakesRootsRunLock(t *testing.T) {
+	home := groupHost(t, "1")
+	p, err := groupPlan(t, home, "_kiln-sign", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := p.script()
+	for _, want := range []string{
+		"USER_LOCK='/Library/Application Support/kiln/locks/_kiln-sign.lock'\n",
+		"above the user's run lock, is a symlink",
+		"above the user's run lock, is not owned by root",
+		"above the user's run lock, is writable by others",
+		`/usr/sbin/chown 0:0 "$USER_LOCK_DIR"`,
+		`/bin/chmod 755 "$USER_LOCK_DIR"`,
+		`/usr/sbin/chown 0:0 "$USER_LOCK"`,
+		`/bin/chmod 644 "$USER_LOCK"`,
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("the script lacks %q", want)
+		}
+	}
+	if i, j := strings.Index(script, "USER_LOCK="), strings.Index(script, "# 7. The new unit"); i < 0 || j < 0 || i > j {
+		t.Error("the run lock must exist before the unit that needs it")
+	}
+	path := filepath.Join(t.TempDir(), "s.sh")
+	if err := os.WriteFile(path, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("/bin/sh", "-n", path).CombinedOutput(); err != nil { //nolint:gosec // syntax check only, never run
+		t.Errorf("sh -n: %v\n%s", err, out)
+	}
+
+	own, err := groupPlan(t, groupHost(t, ""), "_kiln-foo", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(own.script(), "USER_LOCK=") {
+		t.Error("a box with its own user got a run lock")
+	}
+}
+
+// Doctor checks root's run lock for every user a marked box runs as, a
+// group of one included: without it the user's runs fail.
+func TestDoctorChecksASharedUsersRunLock(t *testing.T) {
+	for name, c := range map[string]struct {
+		boxes []string
+		lock  error
+	}{
+		"group, lock in place": {boxes: []string{"a", "b"}},
+		"group, no lock":       {boxes: []string{"a", "b"}, lock: lock.ErrUnsafeUserLock},
+		"one box, no lock":     {boxes: []string{"a"}, lock: lock.ErrUnsafeUserLock},
+	} {
+		t.Run(name, func(t *testing.T) {
+			saved := checkUserLock
+			var asked []string
+			checkUserLock = func(user string) error { asked = append(asked, user); return c.lock }
+			t.Cleanup(func() { checkUserLock = saved })
+			h := host287(t, map[string]int{"op": 501, "_kiln-sign": 412},
+				map[string]boxAccount{"_kiln-sign": dedicated("/Users/_kiln-sign", 412)})
+			for _, box := range c.boxes {
+				writeUnit(t, filepath.Join(h.systemDirs[0], boxLabelPrefix+box+".plist"),
+					sharedPlist("/Users/_kiln-sign/boxes/"+box, "1"))
+			}
+			var r doctorReport
+			r.checkBoxUsers(h)
+			out := r.String()
+			if len(asked) != 1 || asked[0] != "_kiln-sign" {
+				t.Errorf("checked the run lock of %v, want [_kiln-sign]", asked)
+			}
+			if got := reportHas(out, "FAIL", "run lock"); got != (c.lock != nil) {
+				t.Errorf("fails on the run lock = %v, want %v:\n%s", got, c.lock != nil, out)
+			}
+		})
+	}
+}
+
+// box install --share-user says when the user's run lock is not in place:
+// the script makes it, and until then the user's runs fail.
+func TestShareUserSaysWhenTheRunLockIsMissing(t *testing.T) {
+	for name, c := range map[string]struct {
+		lock error
+		note bool
+	}{
+		"missing":  {lock: lock.ErrUnsafeUserLock, note: true},
+		"in place": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			saved := checkUserLock
+			checkUserLock = func(string) error { return c.lock }
+			t.Cleanup(func() { checkUserLock = saved })
+			p, err := groupPlan(t, groupHost(t, "1"), "_kiln-sign", true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := slices.ContainsFunc(p.notes, func(n string) bool { return strings.Contains(n, "run lock is not in place") })
+			if got != c.note {
+				t.Errorf("notes %q: a note on the run lock = %v, want %v", p.notes, got, c.note)
+			}
+		})
+	}
 }
