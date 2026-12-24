@@ -45,6 +45,10 @@ type UserRunLock struct {
 	// Owner is the uid that must own Path and every directory above it:
 	// root's, 0. A test sets its own.
 	Owner int
+	// top is the directory the check of Path's directories stops at: "",
+	// the real lock's, is /. A test stops at its own temporary directory,
+	// whose ancestors (Linux's /tmp) anyone may write.
+	top string
 	// Now is the clock turns are dated by. Nil is the machine's.
 	Now func() time.Time
 	// Every is this box's tick (KILN_TICK_EVERY), written in its ticket: a
@@ -107,7 +111,7 @@ type UserHeld struct {
 // holder or that box; this box's turn is kept until it asks again. A lock
 // file that is not root's alone is ErrUnsafeUserLock.
 func (u *UserRunLock) Acquire(key, command string) (*UserHeld, error) {
-	if err := CheckRootOwned(u.Path, u.Owner); err != nil {
+	if err := checkRootOwnedUpTo(u.Path, u.Owner, u.top); err != nil {
 		return nil, err
 	}
 	turns := filepath.Join(u.Home, ".kiln", "turns")
@@ -156,6 +160,12 @@ func (h *UserHeld) Release() error {
 // be owner's (root's directories above it count too), not writable by group
 // or others, and no symlink.
 func CheckRootOwned(path string, owner int) error {
+	return checkRootOwnedUpTo(path, owner, "")
+}
+
+// checkRootOwnedUpTo is CheckRootOwned, its walk up stopping at top ("" is
+// /).
+func checkRootOwnedUpTo(path string, owner int, top string) error {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return fmt.Errorf("%w: %s: %w (root makes it when a box moves onto a shared user)", ErrUnsafeUserLock, path, err)
@@ -172,7 +182,7 @@ func CheckRootOwned(path string, owner int) error {
 			return fmt.Errorf("%w: %s must be a directory of root's that nobody else can write, not a symlink",
 				ErrUnsafeUserLock, dir)
 		}
-		if dir == filepath.Dir(dir) {
+		if dir == filepath.Dir(dir) || (top != "" && dir == filepath.Clean(top)) {
 			return nil
 		}
 	}

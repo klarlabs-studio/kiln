@@ -34,7 +34,7 @@ func sharedLock(t *testing.T) (*UserRunLock, *clock) {
 	home := filepath.Join(base, "home")
 	c := &clock{now: time.Unix(1_000_000, 0)}
 	return &UserRunLock{
-		Path: path, Home: home, Owner: os.Getuid(), Every: 10 * time.Minute, Now: c.Now,
+		Path: path, Home: home, Owner: os.Getuid(), top: base, Every: 10 * time.Minute, Now: c.Now,
 		Boxes: func() []string {
 			return []string{"/boxes/a", "/boxes/b", "/boxes/c", "/boxes/d", "/boxes/e", "/boxes/x"}
 		},
@@ -123,8 +123,8 @@ func TestAUserRunLockTheGroupCouldReplaceIsRefused(t *testing.T) {
 			u, _ := sharedLock(t)
 			spoil(t, u)
 			// Doctor asks the check alone, without opening the file.
-			if err := CheckRootOwned(u.Path, u.Owner); !errors.Is(err, ErrUnsafeUserLock) {
-				t.Errorf("CheckRootOwned = %v, want ErrUnsafeUserLock", err)
+			if err := checkRootOwnedUpTo(u.Path, u.Owner, u.top); !errors.Is(err, ErrUnsafeUserLock) {
+				t.Errorf("the check alone = %v, want ErrUnsafeUserLock", err)
 			}
 			h, err := u.Acquire("/boxes/a", "kiln watch")
 			if err == nil {
@@ -257,4 +257,32 @@ func TestATurnLapsesWithinTheHourWhateverItsTicketSays(t *testing.T) {
 		t.Fatalf("a turn outlived the hour: %v", err)
 	}
 	_ = h.Release()
+}
+
+// The real lock is checked up to /: a world-writable directory anywhere above
+// it refuses, as Linux's /tmp does above a test's temporary directory.
+func TestTheRealCheckGoesUpToTheRoot(t *testing.T) {
+	u, _ := sharedLock(t)
+	parent := filepath.Dir(u.top)
+	info, err := os.Lstat(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm()&0o022 == 0 {
+		// Make an ancestor others can write, inside the test's own tree.
+		top := filepath.Join(u.top, "open")
+		must(t, os.Mkdir(top, 0o755))
+		must(t, os.Chmod(top, 0o777))
+		dir := filepath.Join(top, "locks")
+		must(t, os.Mkdir(dir, 0o755))
+		path := filepath.Join(dir, "x.lock")
+		must(t, os.WriteFile(path, nil, 0o444))
+		if err := checkRootOwnedUpTo(path, u.Owner, u.top); !errors.Is(err, ErrUnsafeUserLock) {
+			t.Errorf("a writable ancestor below the top was accepted: %v", err)
+		}
+		return
+	}
+	if err := CheckRootOwned(u.Path, u.Owner); !errors.Is(err, ErrUnsafeUserLock) {
+		t.Errorf("a writable ancestor above the test's directory was accepted: %v", err)
+	}
 }
