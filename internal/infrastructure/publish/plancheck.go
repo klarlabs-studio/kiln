@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
+	"strconv"
 	"strings"
 
 	"go.klarlabs.de/kiln/internal/domain/config"
@@ -60,12 +62,8 @@ func (c PlanCheck) CheckPlan(ctx context.Context, repoDir, sha string, artifacts
 			if found[i] == l.want {
 				continue
 			}
-			what := "a file"
-			if l.want == "tree" {
-				what = "a directory"
-			}
-			problems = append(problems, fmt.Sprintf("image %s: %s %s is not %s in commit %s",
-				l.image, l.field, l.given, what, run.ShortSHA(sha)))
+			problems = append(problems, fmt.Sprintf("image %s: %s %s %s",
+				l.image, l.field, l.given, notFound(found[i], l.want, sha)))
 		}
 	}
 	if len(problems) > 0 {
@@ -91,8 +89,20 @@ func inTree(given string) (string, error) {
 	return clean, nil
 }
 
-// types is the object type each path names in the commit's tree, empty
-// for one it does not name.
+// The answers `git cat-file --batch-check --follow-symlinks` gives for a
+// link it cannot follow within the tree, each with the length of the line
+// after it (#374 review).
+const (
+	linkDangling = "dangling" // its target is not in the tree
+	linkOutside  = "symlink"  // its target is outside the repository
+	linkLoop     = "loop"     // it leads back to itself
+	linkNotDir   = "notdir"   // a path through it goes on below a file
+)
+
+// types is the object type each path names in the commit's tree, its link
+// followed within the tree as the build's worktree resolves it; one of the
+// link answers above for a link that ends nowhere; or empty for a path it
+// does not name.
 func (c PlanCheck) types(ctx context.Context, repoDir, sha string, asks []lookup) ([]string, error) {
 	var in strings.Builder
 	for _, l := range asks {
@@ -103,22 +113,79 @@ func (c PlanCheck) types(ctx context.Context, repoDir, sha string, asks []lookup
 		}
 	}
 	res, err := c.Runner.Run(ctx, execx.Cmd{
-		Name: "git", Args: []string{"cat-file", "--batch-check"}, Dir: repoDir, Stdin: strings.NewReader(in.String()),
+		Name: "git", Args: []string{"cat-file", "--batch-check", "--follow-symlinks"}, Dir: repoDir,
+		Stdin: strings.NewReader(in.String()),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("publish: look up the plan's paths in commit %s: %w", run.ShortSHA(sha), err)
 	}
-	lines := strings.Split(strings.TrimRight(res.Stdout, "\n"), "\n")
-	if len(lines) != len(asks) {
-		return nil, fmt.Errorf("publish: git answered %d lines for %d paths of commit %s", len(lines), len(asks), run.ShortSHA(sha))
-	}
-	types := make([]string, len(asks))
-	for i, line := range lines {
-		// "<oid> <type> <size>", or "<name> missing" / "<name> ambiguous".
-		fields := strings.Fields(line)
-		if len(fields) == 3 {
-			types[i] = fields[1]
-		}
+	types, err := readBatchCheck(res.Stdout, len(asks))
+	if err != nil {
+		return nil, fmt.Errorf("publish: look up the plan's paths in commit %s: %w", run.ShortSHA(sha), err)
 	}
 	return types, nil
+}
+
+// readBatchCheck reads one answer per path: "<oid> <type> <size>" for a
+// find; "<sha>:<path> missing" (or "ambiguous"), whose path may hold
+// spaces, for none; and "<link answer> <n>" followed by n bytes and a
+// newline for a link that ends nowhere. The bytes are git's, never kept.
+func readBatchCheck(out string, n int) ([]string, error) {
+	types := make([]string, 0, n)
+	for len(types) < n {
+		line, rest, ok := strings.Cut(out, "\n")
+		if !ok {
+			return nil, fmt.Errorf("git answered %d of %d paths", len(types), n)
+		}
+		out = rest
+		fields := strings.Fields(line)
+		switch {
+		case len(fields) == 3 && isObjectID(fields[0]):
+			types = append(types, fields[1])
+		case len(fields) == 2 && slices.Contains([]string{linkDangling, linkOutside, linkLoop, linkNotDir}, fields[0]):
+			size, err := strconv.Atoi(fields[1])
+			if err != nil || size < 0 || size >= len(out) || out[size] != '\n' {
+				return nil, fmt.Errorf("git answered a %s without the line it announced", fields[0])
+			}
+			out = out[size+1:]
+			types = append(types, fields[0])
+		default:
+			types = append(types, "")
+		}
+	}
+	if out != "" {
+		return nil, fmt.Errorf("git answered more than the %d paths asked", n)
+	}
+	return types, nil
+}
+
+// notFound says why a path is not what the plan needs: want is "blob" or
+// "tree", found what readBatchCheck read for it.
+func notFound(found, want, sha string) string {
+	switch found {
+	case linkDangling:
+		return "is a symbolic link to nothing in commit " + run.ShortSHA(sha)
+	case linkOutside:
+		return "is a symbolic link out of the repository"
+	case linkLoop:
+		return "is a symbolic link loop"
+	}
+	if want == "tree" {
+		return "is not a directory in commit " + run.ShortSHA(sha)
+	}
+	return "is not a file in commit " + run.ShortSHA(sha)
+}
+
+// isObjectID tells a SHA-1 or SHA-256 object id: lower-case hex, 40 or 64
+// digits, as git prints one.
+func isObjectID(s string) bool {
+	if len(s) != 40 && len(s) != 64 {
+		return false
+	}
+	for _, r := range s {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return false
+		}
+	}
+	return true
 }
