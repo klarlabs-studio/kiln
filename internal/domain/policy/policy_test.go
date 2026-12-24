@@ -256,3 +256,35 @@ func TestPolicyRefusesAMalformedRefPattern(t *testing.T) {
 		t.Error("a malformed ref glob loaded")
 	}
 }
+
+// #335: source.retiredKeys names a retired gate key with the last commit it
+// signed for: a full lower-case commit id, and a key that is not also
+// current.
+func TestRetiredSourceKeysAreValidated(t *testing.T) {
+	full := strings.Repeat("ab", 20)
+	entry := func(key, last string) string {
+		return "\n    - key: " + key + "\n      lastSigned: " + last
+	}
+	for name, c := range map[string]struct {
+		keys, retired string
+		ok            bool
+	}{
+		"valid":               {keys: "[newkey]", retired: entry("oldkey", full), ok: true},
+		"no key":              {keys: "[newkey]", retired: entry(`""`, full)},
+		"a short commit":      {keys: "[newkey]", retired: entry("oldkey", full[:12])},
+		"no commit":           {keys: "[newkey]", retired: entry("oldkey", `""`)},
+		"upper case hex":      {keys: "[newkey]", retired: entry("oldkey", strings.ToUpper(full))},
+		"a key still current": {keys: "[oldkey]", retired: entry("oldkey", full)},
+		"no current key":      {keys: "[]", retired: entry("oldkey", full)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, err := parse(t, minimal+"source:\n  keys: "+c.keys+"\n  retiredKeys:"+c.retired+"\n")
+			if (err == nil) != c.ok {
+				t.Fatalf("Parse = %v, want ok=%v", err, c.ok)
+			}
+			if c.ok && (len(p.Source.RetiredKeys) != 1 || p.Source.RetiredKeys[0].LastSigned != full) {
+				t.Errorf("retired keys = %+v", p.Source.RetiredKeys)
+			}
+		})
+	}
+}

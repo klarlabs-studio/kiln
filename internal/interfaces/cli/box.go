@@ -57,6 +57,9 @@ func runBox(ctx context.Context, args []string, io IO) error {
 	dockerHost := fs.String("docker-host", "",
 		"install --user, repin: the engine the box user starts, a unix socket in its home "+
 			"(unix:///Users/<box user>/.colima/default/docker.sock), "+"or the default socket; repin: or none")
+	leftEngineGone := fs.Bool("left-engine-gone", false,
+		"install: the engine the box's unit names now is gone for good (Docker Desktop removed, the VM "+
+			"deleted), so kiln does not check what still runs there; refused while it answers")
 	withoutDocker := fs.Bool("without-docker", false,
 		"install --user: the box needs no Docker engine; the script warns instead of refusing without one")
 	kubeconfig := fs.String("kubeconfig", "",
@@ -110,6 +113,7 @@ func runBox(ctx context.Context, args []string, io IO) error {
 		return wrapExit(ExitConfig, err)
 	}
 	agent.keepSSH = *keepSSH
+	agent.leftEngineGone = *leftEngineGone
 	if err := agent.useKubeconfig(*kubeconfig); err != nil {
 		return wrapExit(ExitConfig, err)
 	}
@@ -126,6 +130,7 @@ func runBox(ctx context.Context, args []string, io IO) error {
 			}
 			o.User, o.BoxHome, o.WithoutDocker, o.DockerHost = *runAs, *boxHome, *withoutDocker, *dockerHost
 			o.ShareUser = *shareUser
+			o.LeftEngineGone = *leftEngineGone
 			// The installed box's own settings are moved as they are; only
 			// what was named on this command line replaces them.
 			fs.Visit(func(f *flag.Flag) {
@@ -191,12 +196,15 @@ func boxDir(dir string) (string, error) {
 // agent is one scheduled tick, described in whatever the platform's init
 // system wants.
 type agent struct {
-	repo  string
-	every time.Duration
-	exe   string
-	label string
-	unit  string
-	goos  string
+	// leftEngineGone: the engine the installed unit names is gone for good
+	// (--left-engine-gone), so it is not checked; refused while it answers.
+	leftEngineGone bool
+	repo           string
+	every          time.Duration
+	exe            string
+	label          string
+	unit           string
+	goos           string
 	// branchesOnly runs `poll` rather than `watch`: the tracked branch, no
 	// pull requests, no tags, and no GitHub token needed for any of it.
 	branchesOnly bool

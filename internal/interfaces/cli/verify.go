@@ -138,6 +138,9 @@ func applyPolicy(opts *verify.Options, p policy.Policy) {
 	opts.Issuer = p.Signature.Issuer
 	opts.AllowedBuilders = p.Provenance.Builders
 	opts.SourceKeys = p.Source.Keys
+	for _, r := range p.Source.RetiredKeys {
+		opts.RetiredSourceKeys = append(opts.RetiredSourceKeys, verify.RetiredKey{Key: r.Key, LastSigned: r.LastSigned})
+	}
 	opts.AllowedGates = p.Source.Gates
 	opts.RequiredLevels = p.Source.Levels
 	opts.SourceRequired = p.Source.Required
