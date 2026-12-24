@@ -26,6 +26,10 @@ import (
 
 // Request is what a surface asks for.
 type Request struct {
+	// Slot is the build slot the run was admitted with. One admitted with
+	// the publish lock gives it back when the start checks end
+	// (ports.StartChecks); nil, or a slot without it, has none to give.
+	Slot ports.BuildSlot
 	// SHA is the commit to build. Already resolved: the engine does not read
 	// git refs, so "HEAD" must be turned into an object id before it gets here.
 	SHA string
@@ -239,6 +243,10 @@ type Engine struct {
 	// Containers keeps a trusted run from starting while a container can
 	// write what it reads (#262). Nil skips it.
 	Containers ports.ContainerGuard
+	// Builders removes publishes' leftover builders at a trusted start,
+	// before the container guard compares: only while the run holds the
+	// publish lock (ports.StartChecks). Nil removes none.
+	Builders ports.PublishBuilders
 	// GitHub opens the pull requests tasks propose. Nil pushes the branch and
 	// stops there, which is the right behaviour on a box with no token: the
 	// work is not thrown away, it just needs a human to notice it.
@@ -379,13 +387,16 @@ func (e *Engine) Execute(ctx context.Context, req Request) (*run.Run, error) {
 // refusing until the operator has looked.
 func (e *Engine) guarded(ctx context.Context, req Request, r *run.Run, policy isolation.Policy, log ports.Logger) error {
 	if policy.Secrets {
-		if err := e.trustedMayStart(ctx, req.Dir); err != nil {
+		err := e.trustedMayStart(ctx, req.Dir, req.Slot, log)
+		endStartChecks(req.Slot)
+		if err != nil {
 			e.tellRefusal(ctx, req, err, log)
 			return err
 		}
 		e.mayRun(log)
 		return e.phases(ctx, req, r, policy, log)
 	}
+	endStartChecks(req.Slot)
 	sweep, err := e.beginSweep(ctx, req, log)
 	if err != nil {
 		return err
@@ -528,7 +539,11 @@ func (e *Engine) mayRun(log ports.Logger) {
 // leftovers would reach it: a process it left running (#237), a container
 // that can write what it reads (#262), a binary on PATH (#167) or git
 // configuration (#141).
-func (e *Engine) trustedMayStart(ctx context.Context, dir string) error {
+//
+// A run holding the publish lock (slot) first removes what publishes left
+// on the engine: no publish is live while it holds the lock, and a leftover
+// builder's container is one the guard would refuse.
+func (e *Engine) trustedMayStart(ctx context.Context, dir string, slot ports.BuildSlot, log ports.Logger) error {
 	if e.Sweeper != nil {
 		if err := e.Sweeper.Clean(ctx, dir); err != nil {
 			return err
@@ -545,6 +560,12 @@ func (e *Engine) trustedMayStart(ctx context.Context, dir string) error {
 	// before the git guard, so that compares what it can no longer change
 	// (#262). One that can write PATH refuses here, so the tools the tool
 	// guard verified stay as verified.
+	if e.Builders != nil && holdsPublishLock(slot) {
+		if err := e.Builders.RemoveAll(ctx); err != nil {
+			// What is still there, the guard below refuses.
+			log.Warn("could not remove what earlier publishes left on the docker engine", "err", err)
+		}
+	}
 	if e.Containers != nil {
 		if err := e.Containers.Clean(ctx, dir); err != nil {
 			return err
@@ -1428,7 +1449,9 @@ func (e *Engine) RunScheduled(ctx context.Context, req Request, tasks []config.N
 
 	// A scheduled task may hold secrets (it opens a pull request), so the
 	// tick is held to a trusted run's rule (#141, #167).
-	if err := e.trustedMayStart(ctx, req.Dir); err != nil {
+	err := e.trustedMayStart(ctx, req.Dir, req.Slot, log)
+	endStartChecks(req.Slot)
+	if err != nil {
 		return e.failed(r, err, log)
 	}
 
@@ -1439,7 +1462,7 @@ func (e *Engine) RunScheduled(ctx context.Context, req Request, tasks []config.N
 	if e.Worktrees == nil {
 		return r, fmt.Errorf("engine: no worktree provider configured")
 	}
-	err := e.Worktrees.With(ctx, req.Dir, req.SHA, func(tree ports.Checkout) error {
+	err = e.Worktrees.With(ctx, req.Dir, req.SHA, func(tree ports.Checkout) error {
 		return e.runTasks(ctx, req, r, scheduledPolicy, tasks, tree, log)
 	})
 	if err != nil {
@@ -1672,3 +1695,18 @@ func AlreadyBuilt(s ports.Ledger, sha, ref string) bool {
 // treat it as abandoned. `kiln run` is a one-shot process, so a run left in a
 // non-terminal phase means the process died.
 const StaleAfter = 6 * time.Hour
+
+// holdsPublishLock reports whether slot was admitted with the publish lock
+// and still holds it.
+func holdsPublishLock(slot ports.BuildSlot) bool {
+	sc, ok := slot.(ports.StartChecks)
+	return ok && sc.HoldsPublishLock()
+}
+
+// endStartChecks gives back the publish lock slot was admitted with, if any:
+// the run's start checks are over.
+func endStartChecks(slot ports.BuildSlot) {
+	if sc, ok := slot.(ports.StartChecks); ok {
+		sc.EndStartChecks()
+	}
+}

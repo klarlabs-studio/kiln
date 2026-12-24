@@ -516,6 +516,7 @@ func (s *Server) execute(ctx context.Context, job github.Job, pr int, budget tim
 
 	output := &tailBuffer{max: maxLoggedOutput}
 	rec, execErr := d.Engine.Execute(ctx, engine.Request{
+		Slot:     slot,
 		SHA:      sha,
 		Event:    job.Event,
 		Fork:     fork,

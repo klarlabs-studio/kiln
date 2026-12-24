@@ -14,9 +14,13 @@ All notable changes to kiln are documented here. The format follows
   or cancelled. One-platform images are built on it too, then loaded and
   pushed as before. A goreleaser release that builds images gets it as
   `BUILDX_BUILDER`. A publish that can't make its builder fails; it never
-  builds on the default builder. The next publish removes a builder a killed
-  publish left. Base images are pulled by the builder, not taken from the
-  engine's local store.
+  builds on the default builder. Base images are pulled by the builder, not
+  taken from the engine's local store. The builder runs BuildKit pinned by
+  digest (`KILN_BUILDKIT_IMAGE` names another, with its digest) and is never
+  restarted by the engine. A publish holds a publish lock, beside the build
+  slots, while its builder lives; a trusted run holds it for its start
+  checks. A build that finds it held waits in line and keeps its place. A
+  trusted run's start removes what killed publishes left, inside the lock.
 
 - **A box that changes engine first checks the one it leaves.** `kiln box
   install` that pins another engine, and the move to a box user, ask the

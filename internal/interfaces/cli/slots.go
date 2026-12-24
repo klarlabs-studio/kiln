@@ -48,7 +48,7 @@ func handEntry(ctx context.Context, deps *boot.Deps, holder, ref, sha string, ev
 // ExitBusy — the same "not now" as a held repository, and deliberately not a
 // failure, because nothing about the commit has been judged. So is a run whose
 // place a newer revision of the same ref took while it waited (#180).
-func withBuildSlot(ctx context.Context, deps *boot.Deps, entry ports.QueueEntry, fn func() error) error {
+func withBuildSlot(ctx context.Context, deps *boot.Deps, entry ports.QueueEntry, fn func(ports.BuildSlot) error) error {
 	slot, err := admissionGate(deps).Admit(ctx, entry)
 	switch {
 	case errors.Is(err, ports.ErrNoBuildSlot), errors.Is(err, ports.ErrMachineLoaded),
@@ -59,5 +59,5 @@ func withBuildSlot(ctx context.Context, deps *boot.Deps, entry ports.QueueEntry,
 	}
 	defer func() { _ = slot.Release() }()
 
-	return fn()
+	return fn(slot)
 }

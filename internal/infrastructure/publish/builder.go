@@ -49,12 +49,53 @@ type ownBuilder struct {
 	runner execx.Runner
 	docker string
 	log    ports.Logger
+	// held is the publish lock, given back once the builder is removed.
+	held ports.BuildSlot
+}
+
+// builderOpts are what a publisher sets for its builder: the lock it holds
+// while the builder lives, and the image the builder runs.
+type builderOpts struct {
+	lock  PublishLock
+	image string
+}
+
+// publishLockPoll is how often a publish waiting for the lock looks again.
+const publishLockPoll = 2 * time.Second
+
+// pinnedImage is an image named with its digest: no space, no option.
+var pinnedImage = regexp.MustCompile(`^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$`)
+
+// buildKitImage is the image a builder runs: the override when it names a
+// digest, kiln's pin when it is empty.
+func buildKitImage(override string) (string, error) {
+	switch {
+	case override == "":
+		return DefaultBuildKitImage, nil
+	case pinnedImage.MatchString(override):
+		return override, nil
+	}
+	return "", fmt.Errorf("%w: KILN_BUILDKIT_IMAGE must name the image with its digest (name@sha256:<64 hex>), got %q",
+		errNoOwnBuilder, override)
 }
 
 // openBuilder removes what crashed publishes left, then makes this
 // publish's builder. load makes it load what it builds into the engine by
 // default, for a release tool that pushes what `docker build` loaded.
-func openBuilder(ctx context.Context, r execx.Runner, docker string, log ports.Logger, load bool) (*ownBuilder, error) {
+func openBuilder(ctx context.Context, r execx.Runner, docker string, log ports.Logger, load bool, opts builderOpts) (*ownBuilder, error) {
+	image, err := buildKitImage(opts.image)
+	if err != nil {
+		return nil, err
+	}
+	var held ports.BuildSlot
+	if opts.lock != nil {
+		held, err = opts.lock.Take(ctx, "publish "+strconv.Itoa(os.Getpid()), publishLockPoll, func(busy error) {
+			log.Info("waiting for the publish lock", "busy", busy)
+		})
+		if err != nil {
+			return nil, fmt.Errorf("%w: the publish lock: %w", errNoOwnBuilder, err)
+		}
+	}
 	removeLeftovers(ctx, r, docker, log)
 	suffix := make([]byte, 4)
 	if _, err := rand.Read(suffix); err != nil {
@@ -62,9 +103,12 @@ func openBuilder(ctx context.Context, r execx.Runner, docker string, log ports.L
 	}
 	b := &ownBuilder{
 		name:   builderPrefix + strconv.Itoa(os.Getpid()) + "-" + hex.EncodeToString(suffix),
-		runner: r, docker: docker, log: log,
+		runner: r, docker: docker, log: log, held: held,
 	}
-	args := []string{"buildx", "create", "--driver", "docker-container", "--name", b.name, "--bootstrap"}
+	// restart-policy=no: the driver's default restarts the builder with
+	// the engine, so one whose publish died would run again unowned.
+	args := []string{"buildx", "create", "--driver", "docker-container", "--name", b.name, "--bootstrap",
+		"--driver-opt", "restart-policy=no", "--driver-opt", "image=" + image}
 	if load {
 		args = append(args, "--driver-opt", "default-load=true")
 	}
@@ -85,6 +129,9 @@ func (b *ownBuilder) Close() {
 	defer cancel()
 	if _, err := b.runner.Run(ctx, execx.Cmd{Name: b.docker, Args: []string{"buildx", "rm", b.name}}); err != nil {
 		b.log.Warn("could not remove the publish's builder; the next publish removes it", "builder", b.name, "err", err)
+	}
+	if b.held != nil {
+		_ = b.held.Release()
 	}
 }
 
@@ -121,3 +168,77 @@ func removeLeftovers(ctx context.Context, r execx.Runner, docker string, log por
 // own. Read as text, generously: a false yes costs a builder, a false no
 // fails the image build on the builder that does not exist.
 var buildsImages = regexp.MustCompile(`(?m)^\s*(dockers|dockers_v2|docker_manifests|docker_digest)\s*:|buildx|docker\s+build`)
+
+// PublishLock is the lock a publish holds while its builder lives
+// (lock.PublishLock).
+type PublishLock interface {
+	Take(ctx context.Context, holder string, poll time.Duration, wait func(error)) (ports.BuildSlot, error)
+}
+
+// DefaultBuildKitImage is the BuildKit image a publish's builder runs:
+// buildx's own default, pinned by digest, so a moved tag or a planted local
+// image of that name never builds a release. Raised with buildx's.
+const DefaultBuildKitImage = "moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c"
+
+// Builders removes what publishes left on the docker engine
+// (ports.PublishBuilders).
+type Builders struct {
+	Runner execx.Runner
+	Docker string
+	Log    ports.Logger
+}
+
+// RemoveAll removes every builder kiln's publishes made, with its container
+// and state volume, whatever its pid: the caller holds the publish lock, so
+// none is live. Containers and volumes go by name too, for a builder whose
+// record buildx lost. Every failure is returned; what stays, the container
+// guard refuses.
+func (b Builders) RemoveAll(ctx context.Context) error {
+	var errs []error
+	builders, err := b.list(ctx, "buildx", "ls", "--format", "{{.Name}}")
+	if err != nil {
+		errs = append(errs, err)
+	}
+	for _, name := range builders {
+		if leftoverName.MatchString(name) {
+			errs = append(errs, b.remove(ctx, "buildx", "rm", name))
+		}
+	}
+	const engineName = "buildx_buildkit_" + builderPrefix
+	containers, err := b.list(ctx, "ps", "-a", "--filter", "name="+engineName, "--format", "{{.Names}}")
+	errs = append(errs, err)
+	for _, name := range containers {
+		if strings.HasPrefix(name, engineName) {
+			errs = append(errs, b.remove(ctx, "rm", "-f", name))
+		}
+	}
+	volumes, err := b.list(ctx, "volume", "ls", "--filter", "name="+engineName, "--format", "{{.Name}}")
+	errs = append(errs, err)
+	for _, name := range volumes {
+		if strings.HasPrefix(name, engineName) {
+			errs = append(errs, b.remove(ctx, "volume", "rm", "-f", name))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (b Builders) list(ctx context.Context, args ...string) ([]string, error) {
+	res, err := b.Runner.Run(ctx, execx.Cmd{Name: b.Docker, Args: args})
+	if err != nil {
+		return nil, fmt.Errorf("publish builders: docker %s: %w", args[0], err)
+	}
+	var names []string
+	for line := range strings.SplitSeq(res.Stdout, "\n") {
+		if name := strings.TrimSpace(line); name != "" {
+			names = append(names, name)
+		}
+	}
+	return names, nil
+}
+
+func (b Builders) remove(ctx context.Context, args ...string) error {
+	if _, err := b.Runner.Run(ctx, execx.Cmd{Name: b.Docker, Args: args}); err != nil {
+		return fmt.Errorf("publish builders: remove %s: %w", args[len(args)-1], err)
+	}
+	return nil
+}

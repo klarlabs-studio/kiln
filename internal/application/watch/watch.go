@@ -316,7 +316,16 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 			// A proof that only failed to publish is published without the
 			// gate, and without a build slot: it is a push, not a build
 			// (#188). Refused, it is a gate again, on the usual backoff.
-			if outcome, ok := w.republish(ctx, job); ok {
+			outcome, ok, busy := w.republish(ctx, job)
+			if busy != nil {
+				// A publish or a trusted start holds the publish lock: the
+				// republish waits for the next tick, as a build would.
+				w.logger().Info("deferring to the next tick: the publish lock is held",
+					"ref", job.Ref, "sha", run.ShortSHA(job.SHA), "busy", busy)
+				result.Deferred = append(result.Deferred, job)
+				continue
+			}
+			if ok {
 				result.Executed = append(result.Executed, outcome)
 				if ctx.Err() != nil {
 					return result, ctx.Err()
@@ -794,6 +803,7 @@ func (w *Watcher) execute(ctx context.Context, job Job, at attempt) Outcome {
 		"event", job.Event.String(), "fork", job.Fork)
 
 	req := engine.Request{
+		Slot:       at.slot,
 		SHA:        job.SHA,
 		Event:      job.Event,
 		Fork:       job.Fork,
@@ -818,22 +828,53 @@ func (w *Watcher) execute(ctx context.Context, job Job, at attempt) Outcome {
 
 // republish publishes the proof an earlier run of the job left on the box.
 // ok is false when the engine refused before doing anything, and the job
-// goes back to the gate.
-func (w *Watcher) republish(ctx context.Context, job Job) (Outcome, bool) {
+// goes back to the gate. A republish takes no build slot, but its start
+// checks hold the publish lock as a build's do: busy is the lock's holder
+// when it is held, and nothing ran.
+func (w *Watcher) republish(ctx context.Context, job Job) (out Outcome, ok bool, busy error) {
 	log := w.logger()
+	var slot ports.BuildSlot
+	if w.Admission.Publish != nil {
+		held, err := w.Admission.Publish.TryTake("kiln watch " + w.Dir + " republish " + job.Label)
+		if err != nil {
+			return Outcome{}, false, err
+		}
+		checks := &startChecksOnly{held: held}
+		slot = checks
+		defer func() { _ = checks.Release() }()
+	}
 	r, err := w.Engine.Republish(ctx, engine.Request{
 		SHA: job.SHA, Event: job.Event, Fork: job.Fork, Ref: job.Ref,
-		Repo: w.Repo, Dir: w.Dir, Pipeline: w.Pipeline, Output: w.Output,
+		Repo: w.Repo, Dir: w.Dir, Pipeline: w.Pipeline, Output: w.Output, Slot: slot,
 	})
 	if errors.Is(err, engine.ErrNotRepublishable) {
 		log.Info("proof not republishable; the gate runs instead", "ref", job.Ref,
 			"sha", run.ShortSHA(job.SHA), "why", err)
-		return Outcome{}, false
+		return Outcome{}, false, nil
 	}
 	if err != nil {
 		log.Error("republish failed", "ref", job.Ref, "sha", run.ShortSHA(job.SHA), "err", err)
 	}
-	return Outcome{Job: job, Run: r, Err: err}, true
+	return Outcome{Job: job, Run: r, Err: err}, true, nil
+}
+
+// startChecksOnly is the publish lock held for a run without a build slot:
+// the engine gives it back when the start checks end
+// (ports.StartChecks).
+type startChecksOnly struct{ held ports.BuildSlot }
+
+func (s *startChecksOnly) Release() error {
+	s.EndStartChecks()
+	return nil
+}
+
+func (s *startChecksOnly) HoldsPublishLock() bool { return s.held != nil }
+
+func (s *startChecksOnly) EndStartChecks() {
+	if s.held != nil {
+		_ = s.held.Release()
+		s.held = nil
+	}
 }
 
 // Every loops Once until the context is cancelled. The first tick runs
@@ -1376,7 +1417,8 @@ func (w *Watcher) runScheduled(ctx context.Context, remote ports.RemoteRefs, bus
 
 	log.Info("running scheduled tasks", "count", len(fire), "sha", run.ShortSHA(head.SHA))
 	if _, err := w.Engine.RunScheduled(ctx, engine.Request{
-		Dir: w.Dir, SHA: head.SHA, Ref: head.Ref, Repo: w.Repo, Pipeline: w.Pipeline,
+		Slot: slot,
+		Dir:  w.Dir, SHA: head.SHA, Ref: head.Ref, Repo: w.Repo, Pipeline: w.Pipeline,
 		Output: w.Output,
 	}, fire); err != nil {
 		log.Error("scheduled tasks failed", "err", err)

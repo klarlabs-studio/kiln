@@ -42,6 +42,13 @@ var ErrToolMissing = errors.New("required tool missing")
 type Docker struct {
 	Runner execx.Runner
 	Log    ports.Logger
+	// PublishLock is held while the publish's builder lives (ADR 0017):
+	// a trusted run's start checks never see it, and never remove it as a
+	// leftover. Nil takes none.
+	PublishLock PublishLock
+	// BuildKitImage is the image the builder runs (KILN_BUILDKIT_IMAGE),
+	// pinned by digest. Empty is kiln's pin, DefaultBuildKitImage.
+	BuildKitImage string
 	// FreshDir is where each image build's own empty caches are made; empty
 	// is the system's temporary directory.
 	FreshDir string
@@ -130,7 +137,7 @@ func (d *Docker) Publish(ctx context.Context, req ports.PublishRequest) (ports.P
 		return ports.PublishResult{}, err
 	}
 	defer closeFresh(set, d.Log)
-	builder, err := openBuilder(ctx, d.Runner, d.Docker, d.Log, false)
+	builder, err := openBuilder(ctx, d.Runner, d.Docker, d.Log, false, builderOpts{lock: d.PublishLock, image: d.BuildKitImage})
 	if err != nil {
 		return ports.PublishResult{}, err
 	}

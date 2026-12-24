@@ -5,6 +5,7 @@ import (
 
 	"go.klarlabs.de/kiln/internal/application/admission"
 	"go.klarlabs.de/kiln/internal/application/ports"
+	"go.klarlabs.de/kiln/internal/infrastructure/envconfig"
 	"go.klarlabs.de/kiln/internal/infrastructure/lock"
 )
 
@@ -14,12 +15,10 @@ import (
 // kilnd and every watch path wait in the same line by the same rules (#196).
 // load reads the machine's load; slotWait bounds the wait for a slot.
 func (d *Deps) Admission(load ports.MachineLoad, slotWait time.Duration) admission.Gate {
-	dir := d.Env.SlotDir
-	if dir == "" {
-		dir = lock.DefaultSlotDir()
-	}
+	dir := slotDir(d.Env)
 	return admission.Gate{
 		Slots:    lock.NewSlots(dir, d.Env.MaxParallel),
+		Publish:  lock.NewPublishLock(dir),
 		Queue:    lock.NewQueue(lock.QueueDirFor(dir)),
 		Load:     load,
 		Below:    d.Env.AdmitLoad,
@@ -27,4 +26,13 @@ func (d *Deps) Admission(load ports.MachineLoad, slotWait time.Duration) admissi
 		SlotWait: slotWait,
 		Log:      d.Log,
 	}
+}
+
+// slotDir is where the machine's build slots live, and the publish lock
+// beside them: KILN_SLOT_DIR, or the user's own.
+func slotDir(env envconfig.Env) string {
+	if env.SlotDir != "" {
+		return env.SlotDir
+	}
+	return lock.DefaultSlotDir()
 }

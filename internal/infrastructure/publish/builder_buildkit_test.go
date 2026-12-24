@@ -67,7 +67,7 @@ func TestAPublishBuildDoesNotSeeAnEarlierBuildsCacheMount(t *testing.T) {
 		t.Fatalf("control: the earlier builder's second build saw %q, want the marker: the check sees nothing", got)
 	}
 
-	own, err := openBuilder(t.Context(), r, "docker", obs.Discard(), false)
+	own, err := openBuilder(t.Context(), r, "docker", obs.Discard(), false, builderOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}

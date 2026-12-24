@@ -32,6 +32,7 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/github"
 	"go.klarlabs.de/kiln/internal/infrastructure/gocache"
 	"go.klarlabs.de/kiln/internal/infrastructure/loadavg"
+	"go.klarlabs.de/kiln/internal/infrastructure/lock"
 	"go.klarlabs.de/kiln/internal/infrastructure/obs"
 	"go.klarlabs.de/kiln/internal/infrastructure/pipelinefile"
 	"go.klarlabs.de/kiln/internal/infrastructure/procsweep"
@@ -333,6 +334,9 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		// A container such a run left on the box's docker engine is out of
 		// the sweep's reach: trusted runs wait while one can write what
 		// they read (#262).
+		// What crashed publishes left on the engine goes before the guard
+		// compares, while the run holds the publish lock (ADR 0017).
+		Builders: publish.Builders{Runner: runner, Docker: "docker", Log: log},
 		Containers: &containerguard.Guard{Runner: runner, Engine: dockerEngine, Paths: func() []string {
 			return watchedOutsideTheClone(gitGuard, tools)
 		}},
@@ -560,6 +564,8 @@ func buildPublisher(
 	// Only consulted when an artifact sets sbom: true, so a box without nox
 	// publishes exactly as it did before.
 	d.Nox = env.Nox
+	d.PublishLock = lock.NewPublishLock(slotDir(env))
+	d.BuildKitImage = env.BuildKitImage
 	return d
 }
 
@@ -657,6 +663,8 @@ func buildReleasePublisher(
 	_ = ctx
 	g := publish.NewGoreleaser(runner, log, env.Token, env.Dry)
 	g.Filters = filters
+	g.PublishLock = lock.NewPublishLock(slotDir(env))
+	g.BuildKitImage = env.BuildKitImage
 	if gh != nil && gh.Tokens != nil {
 		g.Tokens = gh.Tokens.Token
 	}

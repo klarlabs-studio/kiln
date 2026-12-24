@@ -1348,9 +1348,28 @@ ends, failed or cancelled:
   builder that doesn't exist, so an image build it starts anyway fails
   instead of using the default builder.
 - **No fallback:** a publish that can't make its builder fails before building.
+- **Image:** the builder runs BuildKit pinned by digest: buildx's own default
+  image, `DefaultBuildKitImage` in `internal/infrastructure/publish`. kiln's
+  maintainers raise the pin in a release, when buildx raises its default.
+  `KILN_BUILDKIT_IMAGE` names another image, with its digest
+  (`name@sha256:<64 hex>`); one without a digest fails the publish before a
+  builder is made. Whoever sets it raises it.
+- **Not restarted:** the builder's container has restart policy `no`, so the
+  engine doesn't start it again after a restart.
+- **The publish lock:** a publish holds a lock while its builder lives, and a
+  trusted run holds it for its start checks, so the checks never run beside a
+  live builder. It is a file, `publish`, beside the build slots, shared by
+  every box that shares them. A build takes it with its slot: one that finds
+  it held waits in line and keeps its place, as for a busy slot, and a tick
+  defers the same way. An untrusted run gives it back at once; a republish
+  takes it for its start checks only.
+- **Cost:** while a publish runs, no other build of the boxes sharing the
+  slots starts, trusted or not, even with a slot free.
 - **Killed publishes:** a publish killed before it could clean up leaves its
-  builder. The next publish of the same user removes builders named
-  `kiln-publish-*` whose process is gone, and no others.
+  builder. The next trusted run's start removes every `kiln-publish-*`
+  builder, with its container and state volume, while it holds the lock; the
+  next publish also removes those whose process is gone. Nothing else on the
+  engine is removed.
 
 ### A publish builds with its own caches
 

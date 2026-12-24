@@ -41,6 +41,10 @@ import (
 type Goreleaser struct {
 	Runner execx.Runner
 	Log    ports.Logger
+	// PublishLock and BuildKitImage are as for Docker: the lock held while
+	// the release's builder lives, and the image it runs.
+	PublishLock   PublishLock
+	BuildKitImage string
 	// FreshDir is where each release's own empty caches are made; empty is
 	// the system's temporary directory.
 	FreshDir string
@@ -424,7 +428,7 @@ func (g *Goreleaser) builderFor(ctx context.Context, cfg string) (*ownBuilder, e
 	if docker == "" {
 		docker = "docker"
 	}
-	return openBuilder(ctx, g.Runner, docker, g.Log, true)
+	return openBuilder(ctx, g.Runner, docker, g.Log, true, builderOpts{lock: g.PublishLock, image: g.BuildKitImage})
 }
 
 // builderName is what BUILDX_BUILDER names for a release.

@@ -3,6 +3,7 @@ package ports
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -10,6 +11,31 @@ import (
 // the job is done.
 type BuildSlot interface {
 	Release() error
+}
+
+// PublishLock is held by a publish for its builder's whole life, and by a
+// trusted run for its start checks: a trusted run never compares the
+// engine's containers beside a publish's live builder, and never removes a
+// live one as a leftover.
+type PublishLock interface {
+	// TryTake takes the lock for holder, or fails with ErrPublishRunning
+	// while someone else holds it.
+	TryTake(holder string) (BuildSlot, error)
+}
+
+// ErrPublishRunning reports a held publish lock. It is a busy slot to
+// admission: the build waits in line and keeps its place.
+var ErrPublishRunning = fmt.Errorf("%w: a publish or a trusted run's start checks hold the publish lock", ErrNoBuildSlot)
+
+// StartChecks is an admitted slot whose run reports the end of its start
+// checks: the slot gives back the publish lock it was admitted with, and
+// keeps the build slot.
+type StartChecks interface {
+	// HoldsPublishLock reports whether the slot still holds the lock.
+	HoldsPublishLock() bool
+	// EndStartChecks gives the publish lock back. Once is enough; more do
+	// nothing.
+	EndStartChecks()
 }
 
 // ErrNoBuildSlot reports that every build slot on the machine is taken. Like
