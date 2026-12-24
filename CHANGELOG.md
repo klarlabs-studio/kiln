@@ -277,6 +277,12 @@ All notable changes to kiln are documented here. The format follows
 
 ### Added
 
+- **`source.retiredKeys` in a verification policy (#335).** A retired gate
+  key is trusted up to the last commit it signed for (`lastSigned`): a
+  summary it signed counts only for that commit or an ancestor, which `kiln
+  verify` asks of a clone (`--dir`). Without one it refuses that summary and
+  says to pass `--dir <clone>`. The policy needs the current key in
+  `source.keys`, a full commit id, and no key in both lists.
 - **kiln counts passing gates whose `warden/gate` status isn't `success`
   (#343, warden ADR 0015 §1).** After a gate that ran and passed, where the
   commit's `.warden.yaml` sets `status.enabled: true`, kiln reads the commit's
