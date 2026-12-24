@@ -19,22 +19,37 @@ const maxFailedSteps = 5
 // test. The step names are the timings' checked ones (plain names, or the
 // step's place). The gate's whole output is in the box log, as it ran.
 type gateFailure struct {
-	steps []string
-	exit  *execx.ExitError
+	// steps failed or errored; timedOut were stopped at their timeout
+	// (warden ADR 0019).
+	steps, timedOut []string
+	exit            *execx.ExitError
 }
 
 func (g *gateFailure) Error() string {
 	summary := g.exit.Summary()
-	switch n := len(g.steps); {
-	case n == 0:
+	var parts []string
+	if len(g.steps) > 0 {
+		parts = append(parts, named(g.steps, "failed"))
+	}
+	if len(g.timedOut) > 0 {
+		parts = append(parts, named(g.timedOut, "timed out"))
+	}
+	if len(parts) == 0 {
 		return summary + "; the gate's output is in the box log"
+	}
+	return fmt.Sprintf("%s (%s)", strings.Join(parts, "; "), summary)
+}
+
+// named is "step a failed", "steps a, b failed" or "steps a, ... and 2
+// more failed", for what the steps did.
+func named(steps []string, did string) string {
+	switch n := len(steps); {
 	case n == 1:
-		return fmt.Sprintf("step %s failed (%s)", g.steps[0], summary)
+		return fmt.Sprintf("step %s %s", steps[0], did)
 	case n > maxFailedSteps:
-		return fmt.Sprintf("steps %s and %d more failed (%s)",
-			strings.Join(g.steps[:maxFailedSteps], ", "), n-maxFailedSteps, summary)
+		return fmt.Sprintf("steps %s and %d more %s", strings.Join(steps[:maxFailedSteps], ", "), n-maxFailedSteps, did)
 	default:
-		return fmt.Sprintf("steps %s failed (%s)", strings.Join(g.steps, ", "), summary)
+		return fmt.Sprintf("steps %s %s", strings.Join(steps, ", "), did)
 	}
 }
 
@@ -55,8 +70,11 @@ func reported(err error, phases *ports.ProvePhases) error {
 	g := &gateFailure{exit: ee}
 	if phases != nil {
 		for _, s := range phases.Steps {
-			if s.Status == "fail" || s.Status == "error" {
+			switch s.Status {
+			case "fail", "error":
 				g.steps = append(g.steps, s.Step)
+			case "timed_out":
+				g.timedOut = append(g.timedOut, s.Step)
 			}
 		}
 	}

@@ -79,3 +79,29 @@ func TestAFailedGateWithoutTimingsPointsToTheBoxLog(t *testing.T) {
 		t.Errorf("err = %q, want the exit and a pointer to the box log", msg)
 	}
 }
+
+// warden ADR 0019: a step stopped at its timeout failed the gate, and the
+// reason says so in its own words, beside the steps that failed.
+func TestATimedOutStepIsNamedInTheReason(t *testing.T) {
+	for name, tc := range map[string]struct{ steps, want string }{
+		"alone": {
+			steps: `{"step":"lint","batch":1,"status":"pass","outcome":"executed","duration_ms":300},` +
+				`{"step":"slow","batch":2,"status":"timed_out","outcome":"executed","duration_ms":500}`,
+			want: "step slow timed out (warden run pre-push",
+		},
+		"beside a failure": {
+			steps: `{"step":"test","batch":1,"status":"fail","outcome":"executed","duration_ms":300},` +
+				`{"step":"slow","batch":2,"status":"timed_out","outcome":"executed","duration_ms":500},` +
+				`{"step":"e2e","batch":2,"status":"timed_out","outcome":"executed","duration_ms":500}`,
+			want: "step test failed; steps slow, e2e timed out (warden run pre-push",
+		},
+	} {
+		_, err := proveTimed(t, failingGate(doc(tc.steps, `{"index":1,"duration_ms":0}`)), false)
+		if !errors.Is(err, ports.ErrGateFailed) {
+			t.Fatalf("%s: err = %v, want ErrGateFailed", name, err)
+		}
+		if !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %q, want it to say %q", name, err, tc.want)
+		}
+	}
+}

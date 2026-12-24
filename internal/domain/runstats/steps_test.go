@@ -121,3 +121,26 @@ func TestAnAdvisoryStepIsCountedApart(t *testing.T) {
 	}
 	t.Fatal("no review step")
 }
+
+// warden ADR 0019: a step counts as failed when it failed, errored or timed
+// out; one whose status or outcome kiln did not know counts as unknown,
+// never as executed, skipped or passed. A record from before ADR 0019 kept
+// such a word as "" (#358), and counts as unknown too.
+func TestAFailedTimedOutOrUnknownStepIsCounted(t *testing.T) {
+	runs := []*run.Run{
+		timed("r1", run.PhaseFailed, false, "1s", []int64{400}, step("slow", "fail", "executed", ms(100))),
+		timed("r2", run.PhaseFailed, false, "1s", []int64{400}, step("slow", "error", "executed", ms(100))),
+		timed("r3", run.PhaseFailed, false, "1s", []int64{400}, step("slow", "timed_out", "executed", ms(900))),
+		timed("r4", run.PhaseSucceeded, false, "1s", []int64{400}, step("slow", "pass", "unknown", ms(100))),
+		timed("r5", run.PhaseSucceeded, false, "1s", []int64{400}, step("slow", "unknown", "executed", ms(100))),
+		timed("r6", run.PhaseSucceeded, false, "1s", []int64{400}, step("slow", "", "", ms(100))),
+		timed("r7", run.PhaseSucceeded, false, "1s", []int64{400}, step("slow", "pass", "executed", ms(100))),
+	}
+	s := SummarizeSteps(runs, at(-1), at(100), false)
+	if len(s.Steps) != 1 {
+		t.Fatalf("steps = %+v", s.Steps)
+	}
+	if st := s.Steps[0]; st.Runs != 7 || st.Failed != 3 || st.Unknown != 3 || st.Executed != 5 || st.NotExecuted != 0 {
+		t.Errorf("slow = %+v, want 7 runs: 3 failed, 3 unknown, 5 executed, none skipped", st)
+	}
+}
