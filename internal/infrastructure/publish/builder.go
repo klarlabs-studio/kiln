@@ -214,22 +214,21 @@ func (b Builders) RemoveAll(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), removeAllTimeout)
 	defer cancel()
-	var errs []error
-	builders, err := b.list(ctx, "buildx", "ls", "--format", "{{.Name}}")
+	// The containers first: they ask the engine, which buildx's listing
+	// does not (it reads its own records and exits 0 without an engine).
+	const engineName = "buildx_buildkit_" + builderPrefix
+	containers, err := b.list(ctx, "ps", "-a", "--filter", "name="+engineName, "--format", "{{.Names}}")
 	if containerguard.EngineDown(err) {
 		return nil
 	}
-	if err != nil {
-		errs = append(errs, err)
-	}
+	errs := []error{err}
+	builders, err := b.list(ctx, "buildx", "ls", "--format", "{{.Name}}")
+	errs = append(errs, err)
 	for _, name := range builders {
 		if leftoverName.MatchString(name) {
 			errs = append(errs, b.remove(ctx, "buildx", "rm", name))
 		}
 	}
-	const engineName = "buildx_buildkit_" + builderPrefix
-	containers, err := b.list(ctx, "ps", "-a", "--filter", "name="+engineName, "--format", "{{.Names}}")
-	errs = append(errs, err)
 	for _, name := range containers {
 		if strings.HasPrefix(name, engineName) {
 			errs = append(errs, b.remove(ctx, "rm", "-f", name))

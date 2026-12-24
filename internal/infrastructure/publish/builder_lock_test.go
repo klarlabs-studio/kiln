@@ -152,10 +152,25 @@ func TestRemoveAllHasNothingToRemoveWithoutAnEngine(t *testing.T) {
 	if err := (Builders{Runner: missing, Docker: "docker", Log: obs.Discard()}).RemoveAll(t.Context()); err != nil || len(missing.Calls()) != 0 {
 		t.Errorf("without docker = %v after %d command(s), want nothing", err, len(missing.Calls()))
 	}
-	down := execx.NewFake()
-	down.Default = execx.Response{ExitCode: 1, Stderr: "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?"}
-	if err := (Builders{Runner: down, Docker: "docker", Log: obs.Discard()}).RemoveAll(t.Context()); err != nil || len(down.Calls()) != 1 {
-		t.Errorf("engine down = %v after %d command(s), want nothing after the first", err, len(down.Calls()))
+	// As the real CLI answers with no engine: buildx lists its own records
+	// and exits 0; only a command that asks the engine fails.
+	for _, stderr := range []string{
+		"failed to connect to the docker API at unix:///nowhere/docker.sock; check if the path is correct and if the daemon is running",
+		"Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?",
+	} {
+		down := execx.NewFake().
+			On("docker buildx ls", execx.Response{Stdout: "default\n" + builderPrefix + "1-0a1b2c3d\n"}).
+			On("docker ps", execx.Response{ExitCode: 1, Stderr: stderr}).
+			On("docker volume", execx.Response{ExitCode: 1, Stderr: stderr}).
+			On("docker buildx rm", execx.Response{ExitCode: 1, Stderr: stderr})
+		if err := (Builders{Runner: down, Docker: "docker", Log: obs.Discard()}).RemoveAll(t.Context()); err != nil {
+			t.Errorf("engine down = %v, want nothing to remove", err)
+		}
+		for _, c := range down.Calls() {
+			if strings.Contains(c.String(), " rm ") {
+				t.Errorf("tried to remove with no engine: %s", c.String())
+			}
+		}
 	}
 }
 
