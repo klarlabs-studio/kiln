@@ -127,7 +127,7 @@ func runUniqueStep(t *testing.T, goos, dir, boxUser string, ids map[string]int) 
 	prog := "set -eu\ndie() { echo \"$*\"; exit 1; }\n" +
 		// A name is never read as an option: id gets -- before it (#293 review).
 		"idstub() { [ \"$2\" = -- ] || { echo \"id without --: $*\"; exit 2; }; case \"$3\" in " + cases + "*) return 1 ;; esac; }\n" +
-		"BOX_USER=" + sq(boxUser) + "\nDAEMON_UNIT=" + sq(filepath.Join(dir, boxLabelPrefix+"me.unit")) + "\n" + step
+		"SHARE_USER=${SHARE_USER:-0}\nBOX_USER=" + sq(boxUser) + "\nDAEMON_UNIT=" + sq(filepath.Join(dir, boxLabelPrefix+"me.unit")) + "\n" + step
 	out, err := exec.Command("/bin/sh", "-c", prog).CombinedOutput()
 	return string(out), err
 }

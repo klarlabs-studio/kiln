@@ -241,7 +241,7 @@ func (r *doctorReport) checkBoxUsers(h boxHost) {
 	for _, unit := range agents {
 		name := boxUnitName(unit)
 		dir, _ := unitWorkdir(unit)
-		shared.add(opUID, h.user, name)
+		shared.add(opUID, h.user, name, false)
 		r.warn("box %s: runs as you (%s), so every run it starts, a fork's included, has your HOME "+
 			"and can read ~/.kube, ~/.aws, ~/.ssh and your keychain%s — move it to its own user: "+
 			"%s (ADR 0015, 0017)", name, h.user, leftBehind(h.goos, ", and"), ownUserFix(name, dir))
@@ -255,7 +255,7 @@ func (r *doctorReport) checkBoxUsers(h boxHost) {
 			continue
 		}
 		if runAs == "" || runAs == "root" {
-			shared.add(0, "root", name)
+			shared.add(0, "root", name, false)
 			r.warn("box %s: its system unit %s runs it as root — reinstall it with %s", name, unit, ownUserFix(name, unitDir(unit)))
 			continue
 		}
@@ -265,16 +265,17 @@ func (r *doctorReport) checkBoxUsers(h boxHost) {
 			r.note("box %s: runs as %s, which this machine's user database does not know (%v)", name, runAs, err)
 			continue
 		case uid == 0:
-			shared.add(0, runAs, name)
+			shared.add(0, runAs, name, false)
 			r.warn("box %s: runs as %s, which is uid 0 (root) — reinstall it with %s", name, runAs, ownUserFix(name, unitDir(unit)))
 			continue
 		case uid >= firstLoginUID(h.goos):
-			shared.add(uid, runAs, name)
+			shared.add(uid, runAs, name, false)
 			r.warn("box %s: runs as %s (uid %d), a login account, not a dedicated box user: its untrusted "+
 				"runs share that account's HOME and keychain%s — %s", name, runAs, uid, leftBehind(h.goos, ", and"), ownUserFix(name, unitDir(unit)))
 			continue
 		}
-		shared.add(uid, runAs, name)
+		env, _ := unitEnvironment(unit)
+		shared.add(uid, runAs, name, env[sharedUserVar] == "1")
 		if why := r.dedicated(h, runAs, uid); why != "" {
 			r.warn("box %s: runs as %s (uid %d), which is not a box user of its own: %s — %s",
 				name, runAs, uid, why, ownUserFix(name, unitDir(unit)))
@@ -391,9 +392,12 @@ type sharedUIDs map[int]*uidBoxes
 type uidBoxes struct {
 	names []string
 	boxes []string
+	// unmarked are the boxes whose unit does not say they share their
+	// user on purpose (KILN_SHARED_USER=1, ADR 0017 amendment 1).
+	unmarked []string
 }
 
-func (s sharedUIDs) add(uid int, user, box string) {
+func (s sharedUIDs) add(uid int, user, box string, marked bool) {
 	if uid < 0 {
 		return
 	}
@@ -406,6 +410,9 @@ func (s sharedUIDs) add(uid int, user, box string) {
 		b.names = append(b.names, user)
 	}
 	b.boxes = append(b.boxes, box)
+	if !marked {
+		b.unmarked = append(b.unmarked, box)
+	}
 }
 
 // checkSharedUsers names the uids that run more than one box: each box's
@@ -419,8 +426,25 @@ func (r *doctorReport) checkSharedUsers(users sharedUIDs) {
 		}
 		slices.Sort(b.boxes)
 		slices.Sort(b.names)
+		if len(b.unmarked) == 0 && len(b.names) == 1 {
+			r.ok("boxes %s share %s on purpose (uid %d, ADR 0017 amendment 1): within the group each one's runs can "+
+				"write the others' clones, ledgers and guard records, and they share one warden key and one engine",
+				strings.Join(b.boxes, ", "), b.names[0], uid)
+			continue
+		}
 		r.warn("boxes %s share uid %d (%s): each one's runs can write the others' clones, ledgers and guard "+
-			"records (ADR 0017) — reinstall each on its own user: kiln box install --user auto",
-			strings.Join(b.boxes, ", "), uid, strings.Join(b.names, ", "))
+			"records (ADR 0017) — reinstall each on its own user (kiln box install --user auto), or, to share "+
+			"one on purpose, each with --share-user (ADR 0017 amendment 1)%s",
+			strings.Join(b.boxes, ", "), uid, strings.Join(b.names, ", "), unmarkedNote(b))
 	}
+}
+
+// unmarkedNote names the boxes of a shared uid whose unit lacks the mark,
+// when some have it.
+func unmarkedNote(b *uidBoxes) string {
+	if len(b.unmarked) == len(b.boxes) {
+		return ""
+	}
+	slices.Sort(b.unmarked)
+	return fmt.Sprintf("; %s lack %s=1", strings.Join(b.unmarked, ", "), sharedUserVar)
 }
