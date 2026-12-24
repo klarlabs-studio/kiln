@@ -48,8 +48,11 @@ func TestAPublishWaitsForTheLock(t *testing.T) {
 		t.Errorf("the wait was told %d times, want once", told)
 	}
 
-	held, _ = p.TryTake("box-a publish")
-	defer func() { _ = held.Release() }()
+	publishing, err := p.TryTake("box-a publish")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = publishing.Release() }()
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
 	if _, err := p.Take(ctx, "box-b publish", 10*time.Millisecond, nil); !errors.Is(err, context.DeadlineExceeded) {
