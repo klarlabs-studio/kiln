@@ -295,7 +295,9 @@ All notable changes to kiln are documented here. The format follows
   when a box joins the user, which the box user can lock but not delete or
   replace; kiln refuses to run without it, and doctor and `kiln box install
   --share-user` say so. A tick that finds the lock busy ends at once and
-  keeps its turn; the box that waited longest goes next, and a turn lapses
+  keeps its turn. A free lock goes to whoever asks until a box has been
+  sent away three times in a row; then it is that box's, the
+  longest-waiting first. A turn lapses
   after three of its box's ticks, an hour at most. Sweeps of the user's
   processes happen only inside the lock, and a trusted run sweeps from every
   pending record of the user, not only its own box's, before anything is

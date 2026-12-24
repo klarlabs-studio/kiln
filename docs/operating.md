@@ -814,8 +814,10 @@ deletion").
   is missing, writable by anyone but root, or reached through a symlink, and
   `kiln doctor` says so.
 - **A busy lock** ends a box's tick at once: it says who holds the lock, and
-  the box keeps its turn. When the lock is free, the box that has waited
-  longest goes first. A turn lapses when its box hasn't asked again for three
+  the box keeps its turn. A free lock goes to whichever box asks, until a box
+  has been sent away three times in a row: from then on the free lock is
+  that box's, the longest-waiting first, so no box waits longer than three of
+  its ticks and a run. A turn lapses when its box hasn't asked again for three
   of its own ticks, and after an hour at most. Only the user's marked boxes,
   as root's units name them, hold turns.
 - **Sweeps** of the user's processes happen only inside the lock. A trusted run

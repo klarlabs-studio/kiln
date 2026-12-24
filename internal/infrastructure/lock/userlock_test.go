@@ -138,57 +138,69 @@ func TestAUserRunLockTheGroupCouldReplaceIsRefused(t *testing.T) {
 	}
 }
 
-// A box that found the lock busy keeps its turn: when the lock is free, the
-// box that has waited longest takes it, and a later one is told whose turn
-// it is. A turn not asked for again within the grace lapses.
+// A box that found the lock busy keeps its turn: once it has been sent away
+// three times in a row, a free lock is its, and a later box is told whose
+// turn it is. Until then a free lock goes to whoever asks. A turn not asked
+// for again within three of its box's ticks lapses.
 func TestABusyLockKeepsTheWaitingBoxsTurn(t *testing.T) {
 	u, c := sharedLock(t)
+	busy := func(key string) {
+		t.Helper()
+		c.now = c.now.Add(time.Second) // one ask after another, never at once
+		if _, err := u.Acquire(key, "kiln watch "+key); !errors.Is(err, ports.ErrUserBusy) {
+			t.Fatalf("%s: err = %v, want busy", key, err)
+		}
+	}
 	a, err := u.Acquire("/boxes/a", "kiln watch /boxes/a")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := u.Acquire("/boxes/b", "kiln watch /boxes/b"); !errors.Is(err, ports.ErrUserBusy) {
-		t.Fatalf("b: %v", err)
-	}
-	c.now = c.now.Add(10 * time.Minute)
-	if _, err := u.Acquire("/boxes/c", "kiln watch /boxes/c"); !errors.Is(err, ports.ErrUserBusy) {
-		t.Fatalf("c: %v", err)
-	}
+	busy("/boxes/b")
+	busy("/boxes/c")
+	busy("/boxes/b")
 	_ = a.Release()
 
+	// b was sent away twice: no reservation yet, the free lock goes to c.
+	cl, err := u.Acquire("/boxes/c", "kiln watch /boxes/c")
+	if err != nil {
+		t.Fatalf("c, with b sent away only twice: %v", err)
+	}
+	busy("/boxes/b")
+	_ = cl.Release()
+
+	// Three times: the free lock is b's.
 	c.now = c.now.Add(time.Minute)
-	_, err = u.Acquire("/boxes/c", "kiln watch /boxes/c")
+	_, err = u.Acquire("/boxes/e", "kiln watch /boxes/e")
 	if !errors.Is(err, ports.ErrUserBusy) || !strings.Contains(err.Error(), "/boxes/b") {
-		t.Fatalf("c, with b waiting longer: err = %v, want busy naming b's turn", err)
+		t.Fatalf("e, with b sent away three times: err = %v, want busy naming b's turn", err)
 	}
 	b, err := u.Acquire("/boxes/b", "kiln watch /boxes/b")
 	if err != nil {
-		t.Fatalf("b, which waited longest: %v", err)
+		t.Fatalf("b, its turn: %v", err)
 	}
 	_ = b.Release()
-	cl, err := u.Acquire("/boxes/c", "kiln watch /boxes/c")
+	// b's run reset its count: the lock is free for whoever asks.
+	el, err := u.Acquire("/boxes/e", "kiln watch /boxes/e")
 	if err != nil {
-		t.Fatalf("c, after b's turn: %v", err)
+		t.Fatalf("e, after b's turn: %v", err)
 	}
-	_ = cl.Release()
+	_ = el.Release()
 
-	// d waits, then never comes back: three of its ticks later its turn
-	// lapses, and the free lock goes to whoever asks.
+	// d is sent away three times, then never comes back: two of its ticks
+	// later its turn still holds, three ticks later it lapses.
 	x, _ := u.Acquire("/boxes/x", "kiln watch /boxes/x")
-	if _, err := u.Acquire("/boxes/d", "kiln watch /boxes/d"); !errors.Is(err, ports.ErrUserBusy) {
-		t.Fatalf("d: %v", err)
+	for range 3 {
+		busy("/boxes/d")
 	}
 	_ = x.Release()
 	c.now = c.now.Add(2 * u.Every)
-	if _, err := u.Acquire("/boxes/e", "kiln watch /boxes/e"); !errors.Is(err, ports.ErrUserBusy) {
-		t.Fatalf("e, two of d's ticks later: err = %v, want d's turn still kept", err)
-	}
+	busy("/boxes/e")
 	c.now = c.now.Add(u.Every + time.Minute)
-	e, err := u.Acquire("/boxes/e", "kiln watch /boxes/e")
+	ok, err := u.Acquire("/boxes/e", "kiln watch /boxes/e")
 	if err != nil {
 		t.Fatalf("e, after d's turn lapsed: %v", err)
 	}
-	_ = e.Release()
+	_ = ok.Release()
 }
 
 func must(t *testing.T, err error) {
@@ -204,15 +216,15 @@ func must(t *testing.T, err error) {
 func TestOnlyABoxsHonestTicketHoldsATurn(t *testing.T) {
 	for name, forge := range map[string]func(t *testing.T, path string, now time.Time){
 		"asked in the future": func(t *testing.T, path string, now time.Time) {
-			must(t, os.WriteFile(path, []byte("since="+now.Add(-time.Hour).UTC().Format(time.RFC3339)+"\nkey=/boxes/b\nevery=10m0s\n"), 0o600))
+			must(t, os.WriteFile(path, []byte("since="+now.Add(-time.Hour).UTC().Format(time.RFC3339)+"\nkey=/boxes/b\nevery=10m0s\nasks=9\n"), 0o600))
 			must(t, os.Chtimes(path, now.Add(24*time.Hour), now.Add(24*time.Hour)))
 		},
 		"waiting since the future": func(t *testing.T, path string, now time.Time) {
-			must(t, os.WriteFile(path, []byte("since="+now.Add(time.Hour).UTC().Format(time.RFC3339)+"\nkey=/boxes/b\nevery=10m0s\n"), 0o600))
+			must(t, os.WriteFile(path, []byte("since="+now.Add(time.Hour).UTC().Format(time.RFC3339)+"\nkey=/boxes/b\nevery=10m0s\nasks=9\n"), 0o600))
 			must(t, os.Chtimes(path, now, now))
 		},
 		"no box of the user": func(t *testing.T, path string, now time.Time) {
-			must(t, os.WriteFile(path, []byte("since="+now.Add(-time.Hour).UTC().Format(time.RFC3339)+"\nkey=/boxes/made-up\nevery=10m0s\n"), 0o600))
+			must(t, os.WriteFile(path, []byte("since="+now.Add(-time.Hour).UTC().Format(time.RFC3339)+"\nkey=/boxes/made-up\nevery=10m0s\nasks=9\n"), 0o600))
 			must(t, os.Chtimes(path, now, now))
 		},
 	} {
@@ -237,7 +249,7 @@ func TestATurnLapsesWithinTheHourWhateverItsTicketSays(t *testing.T) {
 	dir := filepath.Join(u.Home, ".kiln", "turns")
 	must(t, os.MkdirAll(dir, 0o700))
 	path := filepath.Join(dir, "slow")
-	must(t, os.WriteFile(path, []byte("since="+c.now.UTC().Format(time.RFC3339)+"\nkey=/boxes/b\nevery=24h0m0s\n"), 0o600))
+	must(t, os.WriteFile(path, []byte("since="+c.now.UTC().Format(time.RFC3339)+"\nkey=/boxes/b\nevery=24h0m0s\nasks=9\n"), 0o600))
 	must(t, os.Chtimes(path, c.now, c.now))
 	c.now = c.now.Add(MaxTurnGrace + time.Minute)
 	h, err := u.Acquire("/boxes/a", "kiln watch /boxes/a")

@@ -10,6 +10,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -61,6 +62,17 @@ const MaxTurnGrace = time.Hour
 
 // turnTicks is how many of its own ticks a box keeps its turn for.
 const turnTicks = 3
+
+// reserveAfterAsks is how many times in a row a box must have been sent
+// away before its turn reserves the free lock. Until then a free lock goes
+// to whoever asks, so it is not left idle waiting for the first box in line
+// to tick again; from then on the box's wait is bounded at three of its
+// ticks and a run. A variable so a test can compare it with strict turns
+// (zero: a turn reserves from the first ask).
+var reserveAfterAsks = 3
+
+// maxAsks bounds the count a ticket keeps.
+const maxAsks = 100
 
 // SharedUserLockPath is root's run lock file for user on this system.
 func SharedUserLockPath(user string) string {
@@ -201,7 +213,8 @@ func (u *UserRunLock) firstTurn(dir, key string) (string, time.Time, bool) {
 			continue
 		}
 		t, ok := readTurn(filepath.Join(dir, e.Name()))
-		if !ok || t.key == key || !boxes[t.key] || t.since.After(now) || now.Sub(info.ModTime()) > t.grace() {
+		if !ok || t.key == key || !boxes[t.key] || t.since.After(now) || now.Sub(info.ModTime()) > t.grace() ||
+			t.asks < reserveAfterAsks {
 			continue
 		}
 		if first == "" || t.since.Before(since) {
@@ -223,14 +236,17 @@ func (u *UserRunLock) firstTurn(dir, key string) (string, time.Time, bool) {
 func (u *UserRunLock) keepTurn(dir, key string) {
 	path := turnPath(dir, key)
 	now := u.now()
-	if _, ok := readTurn(path); !ok {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return
-		}
-		body := "since=" + now.UTC().Format(time.RFC3339) + "\nkey=" + key + "\nevery=" + u.Every.String() + "\n"
-		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-			return
-		}
+	t, ok := readTurn(path)
+	if !ok || t.key != key {
+		t = turn{key: key, since: now}
+	}
+	t.every, t.asks = u.Every, min(t.asks+1, maxAsks)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return
+	}
+	body := fmt.Sprintf("since=%s\nkey=%s\nevery=%s\nasks=%d\n", t.since.UTC().Format(time.RFC3339), key, t.every, t.asks)
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		return
 	}
 	_ = os.Chtimes(path, now, now)
 }
@@ -259,11 +275,13 @@ func turnPath(dir, key string) string {
 	return filepath.Join(dir, hex.EncodeToString(sum[:8]))
 }
 
-// turn is what a ticket says: the box, since when it waits, and its tick.
+// turn is what a ticket says: the box, since when it waits, its tick, and
+// how many times in a row it was sent away.
 type turn struct {
 	key   string
 	since time.Time
 	every time.Duration
+	asks  int
 }
 
 // grace is how long the turn holds without the box asking again: three of
@@ -290,6 +308,8 @@ func readTurn(path string) (turn, bool) {
 			t.since, _ = time.Parse(time.RFC3339, v)
 		case "every":
 			t.every, _ = time.ParseDuration(v)
+		case "asks":
+			t.asks, _ = strconv.Atoi(v)
 		}
 	}
 	return t, t.key != "" && !t.since.IsZero()
