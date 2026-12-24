@@ -170,7 +170,10 @@ type Engine struct {
 	// would be indirection without a second caller to justify it.
 	Publisher        ports.Publisher
 	ReleasePublisher ports.Publisher
-	Provenance       ports.ProvenanceVerifier
+	// PlanCheck checks every artifact a run publishes before the first is
+	// published (#374). Nil checks nothing.
+	PlanCheck  ports.PlanCheck
+	Provenance ports.ProvenanceVerifier
 	// TreeProofs is the proof key `tree`, set only on a box whose operator
 	// set KILN_PROOF_KEY=tree (#191). Nil, the default, keys every proof by
 	// its commit, as before.
@@ -1225,7 +1228,11 @@ func (e *Engine) doPublish(
 	e.report(ctx, func() error { return e.Checks.Start(ctx, ports.NamePublish, req.SHA) }, log, ports.NamePublish)
 
 	var produced []run.Artifact
-	vsa, err := e.sourceSummary(ctx, req, r, log)
+	err := e.checkPlan(ctx, req, wanted)
+	var vsa []byte
+	if err == nil {
+		vsa, err = e.sourceSummary(ctx, req, r, log)
+	}
 	if err == nil {
 		produced, err = e.publishAll(ctx, req, r, wanted, e.provenanceInput(req, r, policy, gate), vsa, log)
 	}
@@ -1301,6 +1308,18 @@ func (e *Engine) publishAll(
 			"digest", res.Digest, "signed", res.Signed, "attested", res.Attested)
 	}
 	return produced, nil
+}
+
+// checkPlan checks every artifact the run publishes before the first is
+// published (#374): a plan that cannot finish publishes nothing.
+func (e *Engine) checkPlan(ctx context.Context, req Request, wanted []config.Artifact) error {
+	if e.PlanCheck == nil {
+		return nil
+	}
+	if err := e.PlanCheck.CheckPlan(ctx, req.Dir, req.SHA, wanted); err != nil {
+		return fmt.Errorf("publish: the plan cannot finish, nothing was published: %w", err)
+	}
+	return nil
 }
 
 // sourceSummary fetches warden's verdict for the commit, once per run.

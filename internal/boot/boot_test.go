@@ -243,6 +243,11 @@ func TestDryUsesTheRehearsalPublisher(t *testing.T) {
 	if _, ok := deps.Engine.Publisher.(*publish.Dry); !ok {
 		t.Errorf("publisher = %T, want *publish.Dry", deps.Engine.Publisher)
 	}
+	// A rehearsal builds nothing, so it has no plan to check (#374): it
+	// prints the plan of a repository that has no Dockerfile yet.
+	if deps.Engine.PlanCheck != nil {
+		t.Errorf("a rehearsal checks the plan's paths (%T)", deps.Engine.PlanCheck)
+	}
 }
 
 func TestForkUnknownIsUntrusted(t *testing.T) {
@@ -344,6 +349,9 @@ func TestBuildWiresThePipelineSource(t *testing.T) {
 			}
 			if deps.Engine.CommitPipeline == nil || deps.Engine.Checkout == nil {
 				t.Error("the engine cannot read the checkout at run start, or a commit's pipeline")
+			}
+			if deps.Engine.PlanCheck == nil {
+				t.Error("the engine publishes without checking the whole plan first (#374)")
 			}
 		})
 	}

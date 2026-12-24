@@ -176,7 +176,8 @@ func TestTheWatchedRefComesFromTheCheckout(t *testing.T) {
 }
 
 // Pull requests, same-repo or fork, keep the checkout's pipeline: their
-// heads are only being built. So do tags and other branches.
+// heads are only being built. So do other branches. A tag keeps it too,
+// once its commit's plan agrees (tagplan_test.go, #374).
 func TestOnlyAPushToTheWatchedRefRunsItsCommitsPipeline(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -187,7 +188,6 @@ func TestOnlyAPushToTheWatchedRefRunsItsCommitsPipeline(t *testing.T) {
 		{"same-repo pull request", isolation.EventPullRequest, false, "refs/pull/7/head"},
 		{"fork pull request", isolation.EventPullRequest, true, "refs/pull/8/head"},
 		{"fork claiming the watched ref", isolation.EventPush, true, "refs/heads/main"},
-		{"tag", isolation.EventTag, false, "refs/tags/v1.0.0"},
 		{"another branch", isolation.EventPush, false, "refs/heads/feature"},
 	}
 	for _, tc := range cases {

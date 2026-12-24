@@ -75,6 +75,13 @@ type Publisher interface {
 	Publish(ctx context.Context, req PublishRequest) (PublishResult, error)
 }
 
+// PlanCheck tells, before anything is published, whether every artifact a
+// run publishes can be built at its commit (#374): a release that stops
+// halfway leaves part of a version under a tag that already exists.
+type PlanCheck interface {
+	CheckPlan(ctx context.Context, repoDir, sha string, artifacts []config.Artifact) error
+}
+
 // PublishFunc adapts a function to Publisher, for tests.
 type PublishFunc func(ctx context.Context, req PublishRequest) (PublishResult, error)
 
