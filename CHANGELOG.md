@@ -32,6 +32,15 @@ kiln is pre-1.0, so these come in a minor release.
 
   `kiln box install --dir <checkout>` records both and keeps every other
   setting. `kiln doctor` names a box that lacks either.
+- **A push to the watched branch builds with its own commit's `.kiln.yaml`
+  (ADR 0009, #219).** Until now every run followed the box checkout's file,
+  and kiln never moves the checkout. Now a trusted push to the watched branch
+  follows the plan its commit carries (the checkout's `watch:` block aside);
+  pull requests, scheduled tasks, tags and the watch settings still follow the
+  checkout's. A box whose checkout lags its branch would build pushes and pull
+  requests under different plans: bring each checkout to its branch before
+  the upgrade. The box log warns on every run while it lags.
+  `KILN_PIPELINE_FROM=operator` keeps every run on the checkout's file.
 - **A remote URL that carries a credential stops the box at boot (#288
   review).** A password, or any user name over https, in `KILN_REMOTE_URLS`,
   `KILN_REMOTE_URL` or the clone's remotes is refused. The box authenticates
@@ -83,17 +92,20 @@ After `brew upgrade --cask kiln` (or replacing the binary) on a box machine:
 2. **Run `kiln doctor --dir <checkout>` in each box before anything else.**
    It names each box whose unit lacks the repository or the engine pin, a
    remote URL with a credential, and a classic signing key.
-3. **Reinstall every box, in one sitting:** `kiln box install --dir
+3. **Bring each box checkout to its watched branch** (`git -C <checkout>
+   merge --ff-only origin/<branch>` after a fetch), so its plan is the one
+   its pushes will now follow.
+4. **Reinstall every box, in one sitting:** `kiln box install --dir
    <checkout>` as before (with `--user` for a box that already runs as its
    own user). A box left on its old unit waits, or builds no checks.
-4. **Run `kiln doctor` again** per box: the engine pinned, the repository
+5. **Run `kiln doctor` again** per box: the engine pinned, the repository
    named, the notes push probe passing (#204). A box still running as the
    operator gets a warning, which is expected until it moves.
-5. **Boxes whose publishes used per-user registry settings:** put them in
+6. **Boxes whose publishes used per-user registry settings:** put them in
    the box's environment before the next release.
-6. **Boxes with Git LFS content their builds need:** set
+7. **Boxes with Git LFS content their builds need:** set
    `KILN_GIT_FILTERS=lfs`.
-7. **Moving a box to its own user** is separate, and optional for this
+8. **Moving a box to its own user** is separate, and optional for this
    upgrade: `kiln box install --user auto` (or `--share-user` for a group)
    writes a root script to review and run. See operating.md, *A box user of
    its own*.
@@ -429,6 +441,24 @@ From the threat model ([`docs/threat-model.md`](docs/threat-model.md)):
 
 ### Changed
 
+- **A push to the watched ref runs its own pipeline, read at run start
+  (#219, ADR 0009).** A trusted push to the watched branch, whose commit is
+  on that branch's first-parent history at the remote, follows the
+  `.kiln.yaml` its commit carries; its `watch:` block stays the checkout's. A
+  commit without one follows the checkout's file, and one whose file kiln
+  cannot read fails the run. Everything else follows the checkout's file,
+  read when the run starts rather than when the process did. Every run logs
+  which file governed it and why, and warns while the checkout lags the
+  watched branch. `KILN_PIPELINE_FROM=operator` pins every run to the
+  checkout; `commit` keeps ADR 0005's opt-in.
+- **Boxes take turns for the build slot (#217, ADR 0010).** The box whose
+  build started last goes behind every other box waiting at the same
+  priority, and waits for another box's reservation until that box is due
+  back: its tick start plus `KILN_TICK_EVERY`, which `kiln box install` now
+  writes from `--every`. The yield ends as soon as another box's build
+  starts, so a box that does not come back holds the slot idle at most until
+  it was due. Priority is unchanged: a box's watched branch still goes ahead
+  of another box's pull request.
 - **Publishing builds start without earlier build state.** Each publish that
   builds an image makes a BuildKit builder of its own (`kiln-publish-*`, on
   the `docker-container` driver) and removes it when the publish ends, failed
