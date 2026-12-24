@@ -116,3 +116,39 @@ func TestStatusStatsStepsShowsAnAdvisoryStep(t *testing.T) {
 		t.Errorf("the JSON does not count the advisory step:\n%s", out)
 	}
 }
+
+// warden ADR 0019: a step that failed, errored or timed out is shown as
+// failed, and one whose status or outcome kiln did not know as unknown,
+// never as executed or skipped.
+func TestStatusStatsStepsShowsFailedAndUnknownSteps(t *testing.T) {
+	repo := repoWith(t, "")
+	ledger := store.NewFile(filepath.Join(repo.Dir, ".kiln", "state.json"))
+	now := time.Now().UTC().Truncate(time.Second)
+	d := int64(400)
+	for i, st := range [][2]string{{"timed_out", "executed"}, {"pass", "unknown"}} {
+		r := &run.Run{
+			ID: string(rune('a' + i)), SHA: string(rune('a' + i)), Ref: "refs/heads/main", Repo: "o/r", Event: "push",
+			Phase: run.PhaseSucceeded, StartedAt: now.Add(-20 * time.Minute), FinishedAt: now.Add(-10 * time.Minute),
+			Timing: &run.Timing{Warden: "2s", StepsGate: "passed", Batches: []run.BatchTiming{{Index: 1, DurationMS: 500}},
+				Steps: []run.StepTiming{{Step: "slow", Batch: 1, Status: st[0], Outcome: st[1], DurationMS: &d}}},
+		}
+		if err := ledger.Save(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	text, errOut, code := capture(t, "status", "--stats", "--steps", "--window", "4h")
+	if code != ExitOK {
+		t.Fatalf("code %d: %s", code, errOut)
+	}
+	want := "2 runs: 1 executed, 0 cached, predicted or skipped, 0 not reached, 1 failed, " +
+		"1 unknown (a status or outcome this kiln does not know); the gate failed in 0"
+	if !strings.Contains(text, want) {
+		t.Errorf("missing %q:\n%s", want, text)
+	}
+	out, _, _ := capture(t, "status", "--stats", "--steps", "--window", "4h", "--json")
+	for _, field := range []string{"failed", "unknown"} {
+		if !strings.Contains(out, `"`+field+`": 1`) && !strings.Contains(out, `"`+field+`":1`) {
+			t.Errorf("the JSON does not count the %s step:\n%s", field, out)
+		}
+	}
+}

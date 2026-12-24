@@ -33,8 +33,10 @@ var plainStepName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 
 var (
 	// advisory is a step warden ran as advisory (warden 0.51.0, its ADR
-	// 0017, #358): shown, never a pass or a failure.
-	stepStatuses = map[string]bool{"pass": true, "fail": true, "needs_approval": true, "not_run": true, "error": true, "advisory": true}
+	// 0017, #358): shown, never a pass or a failure. timed_out is a step
+	// warden stopped at its timeout (its ADR 0019): a failure.
+	stepStatuses = map[string]bool{"pass": true, "fail": true, "needs_approval": true, "not_run": true, "error": true,
+		"advisory": true, "timed_out": true}
 	stepOutcomes = map[string]bool{"": true, "executed": true, "cached": true, "predicted": true, "skipped": true, "advisory": true}
 )
 
@@ -117,12 +119,16 @@ func parseTimings(body []byte, phase time.Duration) timingsRead {
 		out.Batches = append(out.Batches, run.BatchTiming{Index: b.Index, Parallel: b.Parallel, DurationMS: b.DurationMS})
 	}
 	for i, s := range d.Timings.Steps {
-		// A word kiln does not know, a later warden's, loses only that
-		// step's status and outcome: its time and the other steps are
-		// still checked and kept, and no text of the document's is (#358).
+		// A word kiln does not know, a later warden's, is kept as unknown,
+		// that word alone: the step's other word, its time and the other
+		// steps are still checked and kept, and no text of the document's
+		// is (#358, warden ADR 0019).
 		status, outcome := s.Status, s.Outcome
-		if !stepStatuses[status] || !stepOutcomes[outcome] {
-			status, outcome = "", ""
+		if !stepStatuses[status] {
+			status = run.StepUnknown
+		}
+		if !stepOutcomes[outcome] {
+			outcome = run.StepUnknown
 		}
 		if s.DurationMS != nil && (*s.DurationMS < 0 || *s.DurationMS > bound) {
 			return timingsRead{Dropped: "a step's duration is outside the Warden phase kiln measured"}

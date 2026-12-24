@@ -185,25 +185,46 @@ func TestAnAdvisoryStepIsReadAsAdvisory(t *testing.T) {
 	}
 }
 
-// #358: a status or outcome kiln does not know (a later warden's) loses
-// only that word: the step stays, with no status or outcome, and so do the
-// others. No text of the document's reaches the ledger.
-func TestAnUnknownStatusOrOutcomeDropsOnlyThatWord(t *testing.T) {
+// #358, warden ADR 0019: a status or outcome kiln does not know (a later
+// warden's) is kept as "unknown", that word alone: the step stays, never
+// read as passed, its other word and the other steps are kept, and no text
+// of the document's reaches the ledger.
+func TestAnUnknownStatusOrOutcomeIsKeptAsUnknown(t *testing.T) {
 	steps := `{"step":"lint","batch":1,"status":"pass","outcome":"executed","duration_ms":300},` +
 		`{"step":"a","batch":1,"status":"great\u001b]0;pwned","outcome":"executed","duration_ms":5},` +
-		`{"step":"b","batch":1,"status":"pass","outcome":"free","duration_ms":6}`
-	batches := `{"index":1,"steps":["lint","a","b"],"parallel":true,"started_at":"","finished_at":"","duration_ms":310}`
+		`{"step":"b","batch":1,"status":"pass","outcome":"free","duration_ms":6},` +
+		`{"step":"c","batch":1,"status":"fail","outcome":"later","duration_ms":7}`
+	batches := `{"index":1,"steps":["lint","a","b","c"],"parallel":true,"started_at":"","finished_at":"","duration_ms":310}`
 	got := readTimings(writeDoc(t, doc(steps, batches)), time.Second)
 	if got.Dropped != "" {
 		t.Fatalf("dropped the whole document: %s", got.Dropped)
 	}
-	if len(got.Steps) != 3 || got.Steps[0].Status != "pass" || got.Steps[0].Outcome != "executed" {
+	if len(got.Steps) != 4 || got.Steps[0].Status != "pass" || got.Steps[0].Outcome != "executed" {
 		t.Fatalf("steps = %+v", got.Steps)
 	}
-	if a := got.Steps[1]; a.Status != "" || a.Outcome != "" || *a.DurationMS != 5 {
-		t.Errorf("an unknown status: %+v, want the step without status or outcome", a)
+	for i, want := range [][2]string{1: {"unknown", "executed"}, 2: {"pass", "unknown"}, 3: {"fail", "unknown"}} {
+		if i == 0 {
+			continue
+		}
+		s := got.Steps[i]
+		if s.Status != want[0] || s.Outcome != want[1] || s.DurationMS == nil {
+			t.Errorf("step %s = %+v, want status %q and outcome %q", s.Step, s, want[0], want[1])
+		}
 	}
-	if b := got.Steps[2]; b.Status != "" || b.Outcome != "" || *b.DurationMS != 6 {
-		t.Errorf("an unknown outcome: %+v, want the step without status or outcome", b)
+}
+
+// warden ADR 0019: a step warden stopped at its timeout is timed_out, a
+// status kiln keeps as it is.
+func TestATimedOutStepIsRead(t *testing.T) {
+	steps := `{"step":"lint","batch":1,"status":"pass","outcome":"executed","duration_ms":300},` +
+		`{"step":"slow","batch":2,"status":"timed_out","outcome":"executed","duration_ms":600}`
+	batches := `{"index":1,"steps":["lint"],"parallel":false,"started_at":"","finished_at":"","duration_ms":310},` +
+		`{"index":2,"steps":["slow"],"parallel":false,"started_at":"","finished_at":"","duration_ms":610}`
+	got := readTimings(writeDoc(t, doc(steps, batches)), time.Second)
+	if got.Dropped != "" {
+		t.Fatalf("dropped: %s", got.Dropped)
+	}
+	if len(got.Steps) != 2 || got.Steps[1].Status != "timed_out" || got.Steps[1].Outcome != "executed" {
+		t.Errorf("steps = %+v, want slow timed_out and executed", got.Steps)
 	}
 }

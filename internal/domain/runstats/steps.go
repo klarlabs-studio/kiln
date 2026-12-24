@@ -41,6 +41,10 @@ type StepStat struct {
 	// GateInconclusive are the runs listing it whose gate failed, or
 	// reached no verdict.
 	Runs, Executed, NotExecuted, NotReached, Advisory, GateFailed, GateInconclusive int
+	// Failed failed, errored or timed out (warden ADR 0019); Unknown had a
+	// status or outcome kiln did not know, never counted as executed or
+	// skipped.
+	Failed, Unknown int
 	// P50 and P90 are over the step's measured durations, nearest rank.
 	P50, P90 time.Duration
 }
@@ -86,7 +90,18 @@ func SummarizeSteps(runs []*run.Run, from, to time.Time, untrusted bool) StepSum
 			case "inconclusive":
 				stat.GateInconclusive++
 			}
+			switch st.Status {
+			case "fail", "error", "timed_out":
+				stat.Failed++
+			}
+			// "" is how a record from before warden ADR 0019 kept a word
+			// kiln did not know (#358).
+			// An unknown step counts only as unknown (and as failed, when its
+			// status says so): never as executed, skipped, advisory or not
+			// reached.
 			switch {
+			case st.Status == run.StepUnknown || st.Status == "" || st.Outcome == run.StepUnknown:
+				stat.Unknown++
 			case st.Status == "not_run":
 				stat.NotReached++
 			case st.Outcome == "advisory":
