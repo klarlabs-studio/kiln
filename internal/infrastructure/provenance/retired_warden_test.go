@@ -8,6 +8,7 @@ import (
 
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/gittest"
+	"go.klarlabs.de/kiln/internal/infrastructure/attest"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 	"go.klarlabs.de/kiln/internal/infrastructure/prove"
 	"go.klarlabs.de/kiln/internal/infrastructure/runnerid"
@@ -101,8 +102,9 @@ func TestCommitKeyRetiredKeysWithARealWarden(t *testing.T) {
 // key pinned with last_signed at a, at b, at a later c, or not pinned. The
 // three places kiln asks agree, for each commit: Verify (the commit key's
 // skip), VerifyNote (the exact note, in kiln's scratch) and
-// SourceAttestation (the summary). Accepted at or before the bound,
-// refused after it and without the pin.
+// SourceAttestation (the summary, accepted only as a trusted one: warden
+// signs a summary without the retired key too, but not as trusted).
+// Accepted at or before the bound, refused after it and without the pin.
 //
 // Opt-in: KILN_TEST_WARDEN names a warden with warden#510 (after v0.49.0);
 // an older one skips, saying so.
@@ -171,12 +173,33 @@ func TestARetiredKeysBoundWithARealWarden(t *testing.T) {
 				want := bound.accepts[commit.name]
 				verify := w.Verify(t.Context(), box.Dir, commit.sha, trusting)
 				note := w.VerifyNote(t.Context(), box.Dir, commit.sha, commit.note, trusting)
-				_, summaryErr := w.SourceAttestation(t.Context(), box.Dir, commit.sha, "refs/heads/main", commit.note)
-				if verify.Skip() != want || note.Skip() != want || (summaryErr == nil) != want {
-					t.Errorf("commit %s: Verify %v (%s), VerifyNote %v (%s), SourceAttestation accepted %v (%v); want all %v",
-						commit.name, verify.Skip(), verify.Reason, note.Skip(), note.Reason, summaryErr == nil, summaryErr, want)
+				summary, summaryErr := w.SourceAttestation(t.Context(), box.Dir, commit.sha, "refs/heads/main", commit.note)
+				trusted := summaryErr == nil && trustedSummary(t, summary.VSA)
+				if verify.Skip() != want || note.Skip() != want || trusted != want {
+					t.Errorf("commit %s: Verify %v (%s), VerifyNote %v (%s), SourceAttestation trusted %v (%v); want all %v",
+						commit.name, verify.Skip(), verify.Reason, note.Skip(), note.Reason, trusted, summaryErr, want)
 				}
 			}
 		})
 	}
+}
+
+// trustedSummary says whether warden's signed summary passed with the
+// trusted level: a note the trusted or a bound retired key signed.
+func trustedSummary(t *testing.T, vsa []byte) bool {
+	t.Helper()
+	_, stmt, err := attest.ParseEnvelope(vsa)
+	if err != nil {
+		t.Errorf("the summary does not parse: %v", err)
+		return false
+	}
+	if stmt.Predicate.VerificationResult != "PASSED" {
+		return false
+	}
+	for _, level := range stmt.Predicate.VerifiedLevels {
+		if level == "WARDEN_SOURCE_TRUSTED" {
+			return true
+		}
+	}
+	return false
 }
