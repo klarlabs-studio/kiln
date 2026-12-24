@@ -45,6 +45,17 @@ run logs which pipeline governed it (`pipeline from="commit <sha>"` or
 edits). A checkout behind the watched ref is reported
 on every run; kiln never moves it.
 
+A tag follows the checkout's plan, and only when the tagged commit carries
+the same one (#374). If the commit's `.kiln.yaml` differs from the
+checkout's in anything but `watch:`, the tag run is refused before anything
+is proved or built, and the error names each difference: an image, task or
+service only one plan has or that differs, or a section (`on`, `prove`) that
+differs. Bring the checkout to the plan the tag is to be built with, then run
+the tag again. A tagged commit with no `.kiln.yaml` has nothing to compare:
+the checkout's plan governs and the run says so. One whose file kiln cannot
+read is refused. A box pinned to its checkout (`KILN_PIPELINE_FROM=operator`)
+compares nothing.
+
 `KILN_PIPELINE_FROM=operator` pins every run to the checkout, and so does
 naming a file with `--pipeline`, unless the box also sets
 `KILN_PIPELINE_FROM=commit`, which wins. Branch protection on the watched ref
