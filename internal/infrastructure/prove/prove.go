@@ -228,7 +228,7 @@ func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, tree *work
 		}
 		switch verdict := wardenVerdict(code); {
 		case errors.Is(verdict, ports.ErrGateFailed):
-			return markNoTimeout(blameHost(fmt.Errorf("%w: %w", verdict, err), gateTail), gateStdout, gateStderr)
+			return markNoTimeout(blameHost(fmt.Errorf("%w: %w", verdict, reported(err, phases)), gateTail), gateStdout, gateStderr)
 		case errors.Is(verdict, ports.ErrGatePassedUnpublished):
 			unpublished = fmt.Errorf("%w: %w", verdict, err)
 		default:
