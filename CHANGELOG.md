@@ -6,307 +6,131 @@ All notable changes to kiln are documented here. The format follows
 
 ## [Unreleased]
 
-### Changed
+## [0.15.0] - (the date of the tag)
 
-- **Publishing builds start without earlier build state.** Each publish that
-  builds an image makes a BuildKit builder of its own (`kiln-publish-*`, on
-  the `docker-container` driver) and removes it when the publish ends, failed
-  or cancelled. One-platform images are built on it too, then loaded and
-  pushed as before. A goreleaser release that builds images gets it as
-  `BUILDX_BUILDER`. A publish that can't make its builder fails; it never
-  builds on the default builder. Base images are pulled by the builder, not
-  taken from the engine's local store. The builder runs BuildKit pinned by
-  digest (`KILN_BUILDKIT_IMAGE` names another, with its digest) and is never
-  restarted by the engine. A publish holds a publish lock, beside the build
-  slots, while its builder lives; a trusted run holds it for its start
-  checks. A build that finds it held waits in line and keeps its place. A
-  trusted run's start removes what killed publishes left, inside the lock.
+This release lets a box run as its own user, alone or in a group of boxes
+that share one (ADR 0015, ADR 0017 and its amendment 1). It also hardens
+every trusted decision against a clone an untrusted run could write.
+Publishing builds start from nothing of earlier builds, and a release no
+longer stops halfway. Several changes alter what a box does without being
+asked, and two stop a box until its operator acts, so read the upgrade notes
+and the box checklist before rolling it out.
 
-- **A box that changes engine first checks the one it leaves.** `kiln box
-  install` that pins another engine, and the move to a box user, ask the
-  engine the box's unit named so far with the same check a trusted run
-  makes, and refuse while a container there can write the box's files or
-  kiln cannot look into it: once the unit names another engine, nothing
-  checks that one. Containers that touch nothing of the box's do not stop
-  it. For an engine gone for good, `--left-engine-gone` skips the check,
-  and is refused while that engine still answers.
-- **A box that moves to its own user can name the engine that user will
-  start (ADR 0017).** The move's preflight refused without a Docker socket
-  the box user could write, and that user only exists once the script has
-  run, so a box that needs docker could not move; a second `kiln box
-  install --user` after the move found no box to install. `kiln box install
-  --user … --docker-host unix:///Users/_kiln-<box>/…/docker.sock` now pins
-  that engine (a unix socket in the box user's home, or the default
-  socket), and the preflight warns instead of refusing while it does not
-  answer yet; trusted runs wait until it does. `kiln box repin
-  --docker-host <socket>|none` prints the root steps that change only the
-  engine of a box that has moved, and runs none of them.
-- **`kiln box install --user` pins the box user's own warden key (ADR 0017).** The root script left pinning that key to the owner, by hand, in a
-  root-owned unit, and until then the box re-proved every commit. The script
-  now, for a box whose unit trusted warden keys, finds the box's warden
-  (`KILN_WARDEN`, else `warden`) once on its `PATH` as the box user, has
-  the box user read it into a copy it can read and not write, hashes that
-  copy and runs it to have warden make the key (in the box's checkout, with
-  only `HOME` and that `PATH`), checks warden succeeded, reads only the
-  fingerprint (exactly 16 hex digits, or it stops before writing the unit),
-  and pins it in the unit's `KILN_TRUSTED_KEYS` ahead of the keys the box
-  trusted. It prints the fingerprint with the warden's path and SHA-256.
-  The private key is never read. A box that trusted no key gets none, as
-  before. To stop a box trusting a key it trusted before, remove that key
-  from its unit before generating the script. `kiln doctor` now reads the
-  pinned keys from the box's unit and says which is the box's own and which
-  are others', by fingerprint, and warns when its own is missing.
-- **A publish builds with its own caches, and without the tools' per-user
-  configuration (behaviour change).** `goreleaser release`, `docker build` and
-  `docker buildx build` get a fresh Go module cache, Cargo home and npm cache
-  (and, on macOS, Go build cache), made after the gate and removed when the
-  publish ends. Go's user env file and npm's user and global `npmrc` aren't
-  read. **A release that relied on them for a private registry, proxy or token
-  must now get those settings from the box's environment** (`GOPRIVATE`,
-  `GOPROXY`, `CARGO_REGISTRIES_<NAME>_*`, `npm_config_registry`, or the
-  project's `.npmrc` with `${VAR}`): see operating.md, *A publish builds with
-  its own caches*. A publish that can't make its caches fails rather than
-  using the shared ones. The worktree collector removes caches a killed
-  publish left behind.
+### Upgrade notes (behaviour changes for box operators)
 
+kiln is pre-1.0, so these come in a minor release.
 
-### Fixed
+- **Every box needs one `kiln box install` after the upgrade.** Two settings
+  now come only from the box's unit, and every unit installed before this
+  release lacks them:
+  - **The repository** (`KILN_REMOTE_URL`, #220, #236). Without it, a box
+    names no repository: its checks are off, every pull request is treated
+    as a fork, push and tag claims are refused, and a branch build publishes
+    only its `sha-` tag.
+  - **The docker engine** (`KILN_DOCKER_ENGINE`, #262, #270). Without it,
+    trusted runs wait.
 
-- **A release no longer stops halfway (#374).** A tag run from a box
-  checkout whose `.kiln.yaml` differs from the tagged commit's is refused
-  before anything is proved or built, naming each difference, the order
-  of the images included, since publishing stops at the first failure; it used to
-  build under the checkout's plan, publish what both plans shared and fail
-  on an image only the checkout still named, under a tag that already
-  existed. And before the first artifact is published, every image's
-  Dockerfile and context are looked up in the commit's tree: a plan that
-  cannot finish publishes nothing, and the run names every missing path.
-  A symbolic link is followed within the commit's tree; one that ends
-  nowhere, leaves the repository or loops is named.
+  `kiln box install --dir <checkout>` records both and keeps every other
+  setting. `kiln doctor` names a box that lacks either.
+- **A remote URL that carries a credential stops the box at boot (#288
+  review).** A password, or any user name over https, in `KILN_REMOTE_URLS`,
+  `KILN_REMOTE_URL` or the clone's remotes is refused. The box authenticates
+  with its token or GitHub App.
+- **Publishing builds start from nothing of earlier builds.**
+  - Each image publish makes a BuildKit builder of its own (the
+    `docker-container` driver, BuildKit pinned by digest) and removes it
+    afterwards. The engine must be able to pull that image, and base images
+    come from the registry, not the engine's local store.
+  - `goreleaser`, `docker build` and `docker buildx build` get fresh Go,
+    Cargo and npm caches, and don't read Go's user env file or npm's user
+    `npmrc`. A release that took a private registry, proxy or token from
+    those files needs it in the box's environment instead (`GOPRIVATE`,
+    `GOPROXY`, `npm_config_registry`, …).
+  - Expect cold builds.
+- **A tag whose commit carries another `.kiln.yaml` is refused (#374).** A
+  tag builds with the box checkout's plan. A tag whose commit's plan differs
+  (`watch:` aside) is now refused before anything runs, naming each
+  difference; bring the checkout to the tag's plan and run the tag again.
+  Before the first artifact is published, every image's Dockerfile and
+  context are looked up in the commit, and a plan that can't finish
+  publishes nothing.
+- **Git LFS paths are checked out as their pointers (#238).** A box whose
+  builds need the objects sets `KILN_GIT_FILTERS=lfs`. Your global
+  `core.autocrlf` and git attributes no longer change what a build sees, and
+  a partial (blobless) clone can't be checked out.
+- **A box that refuses to build fails `Kiln / Prove` (#351)** on each commit
+  waiting on it, with the reason and what clears it, instead of leaving
+  pull requests without a check.
+- **A trusted run waits while a container on the box's engine can write
+  what it reads (#262):** a writable mount of the clone, the git
+  configuration, `PATH` or kiln's records, or a privileged, host-pid or
+  socket-mounting container.
+- **Signing keys encrypted to classic X25519 recipients still sign, with a
+  warning (#272).** `kiln signing init` refuses a classic recipient;
+  rotate the key as [docs/signing-key-rotation.md](docs/signing-key-rotation.md)
+  describes.
+- **A plain `kiln box install` refuses a box that runs as its own user.**
+  Reinstall it with `--user`.
 
-- **A failed gate is reported by the step that failed (#362).** The FAIL
-  line, the box log's reason, the run record and the check named warden's
-  stderr, which can hold only a warning (the deprecated `hooks:` key) while
-  a test failed. They now name the failed steps, as warden's timings mark
-  them, and the command's exit; with no timings, the exit and that the
-  gate's output is in the box log. What warden printed stays in the box
-  log, where it streams as the gate runs.
-- **A gate with an advisory step keeps its step timings (#358).** warden
-  0.51.0 writes `advisory` as the status and outcome of an advisory step,
-  and kiln dropped the whole timings document for the unknown word. kiln
-  now reads it, and `kiln status --stats --steps` counts the step as
-  advisory, never as executed, passed or failed. A status or outcome kiln
-  does not know loses only that word; the step's time and the other steps
-  are kept.
-- **A box that refuses to build says so (#351).** On 2026-12-22 every box
-  on a machine refused trusted runs for two hours, rightly, after the
-  operator installed a script on `PATH` during an untrusted run, and only
-  the boxes' own logs said so: pull requests simply had no check. A
-  refusing box now fails `Kiln / Prove` on each commit it would have
-  proven that waits on it (never one it already built or that failed on
-  its own merits), with the reason in general terms and what clears it.
-  All of it through GitHub's API: no tool on the machine runs.
-  `kiln box list` and `kiln doctor` show the refusal and since when; one
-  that every box shares is said once, with `kiln box ack-tools --all`.
-  Nothing is acknowledged automatically, and no guard is loosened.
-- **A gate run whose note kiln pushes gets warden's status too (#355).**
-  Where the commit's `.warden.yaml` turns on warden's own `status:` and
-  warden could not push its note from inside the gate, the run recorded the
-  note and failed, and the next tick's republish posted the status. The
-  same run now publishes it, through the republish's own steps: the clone's
-  fetch and push URLs checked to be the box's pinned repository, the note
-  pushed and confirmed, the default branch's tip read once and given to
-  `warden status publish` as its anchor, the status read back, all under one
-  two-minute deadline. That saves a tick and the interim failed `Kiln /
-  Prove` check. A status that does not land fails the run with the note
-  out, counted as a provenance failure, so exactly one republish asks again
-  before the gate does. A box that cannot ask behaves as before. A proof
-  reused from another commit's tree still refuses where warden posts its
-  status.
-- **A republish serves repositories where warden posts its own status
-  (#200).** Republishing an earlier run's signed note (#188) refused for any
-  commit whose `.warden.yaml` turns on `status:`, because only a gate run
-  that pushed its note posted `warden/gate`, so those repositories paid a
-  full gate rerun for every failed note push. With warden v0.50.0 or later,
-  the box's pinned remote and `KILN_TRUSTED_KEYS`, kiln now asks
-  `warden status publish` to post the status once the note is confirmed on
-  the remote. The gate run whose warden could not push records its verified
-  note and pushes nothing itself; the republish pushes it, after checking
-  that the clone's fetch and push URLs are the box's pinned repository, and
-  the push, the post and the reads after it share one two-minute deadline.
-  Warden verifies the note there again and decides the context
-  from the repository's default branch, never the commit's own config
-  (warden ADR 0015): from the tip kiln read from the pinned remote, given
-  as `--trusted-anchor`, so both read the same commit. Kiln then reads the
-  status from the forge under that same context and records it on the run. A
-  status that does not land fails the run and sends the commit to the gate;
-  where the forge shows success that warden did not confirm, the failed
-  check says it may be stale. Kiln never posts the status itself. A box with
-  an older warden refuses as before. Warden's words in the box's log no
-  longer carry the user information of a URL they name, for `warden verify`
-  too.
-- **`prove.nox: true` scans after a gate whose note could not be
-  published (#350).** When warden passed the gate but could not push its
-  note, the nox scan did not run and the prove passed without it. The scan
-  now runs, and a finding fails the prove.
-- **On Linux, the gate of a run without secrets works again (#345).** Since
-  0.14.0, Landlock keeps the clone's `.git` read-only for these runs, and
-  warden registers its validation worktree there: every such gate failed,
-  closed (nothing passed that shouldn't, and the confinement held). Their
-  gate now works in a repository of its own: the commit's verified objects,
-  the clone's object store read only through alternates, the refs and notes
-  a gate reads copied in, and no credentials. The checkout reads the verified
-  objects alone, and kiln takes nothing from that repository, its note
-  included, so a confined same-repository pull request on Linux gets kiln's
-  own check but no signed note and no `warden/gate`, and its merge's push
-  runs the gate again (see docs/isolation.md). A setup that moves HEAD away from the
-  commit fails the run before the gate. A symbolic ref such as
-  `refs/remotes/origin/HEAD` is copied as a symbolic ref. The git
-  directories a confined command may use are the ones its checkout found,
-  for the gate, setup, nox and tasks alike. The clone's `.git` is unchanged
-  by the run. A gate whose git is refused a worktree under `.git` is now the
-  box's failure, not the commit's. macOS is unchanged.
+### Upgrading boxes
 
-- **`keep:` copies only regular files, and no longer stalls on a named pipe.**
-  A named pipe matched by a `keep:` pattern made the copy wait for a writer
-  that never came. Kept files are now opened without waiting and without
-  following a link, and anything that is not a regular file is reported by
-  name and skipped; the other matches are still kept. Files with more than one
-  link, such as the binaries cargo puts in `target/release/`, are kept as
-  before.
+After `brew upgrade --cask kiln` (or replacing the binary) on a box machine:
 
-- **A warden killed by a signal is no longer a failed gate (#332).** When the
-  out-of-memory killer, jetsam, an operator or a step of the gate kills warden
-  itself, kiln recorded a failed gate. It now records that no verdict was
-  reached: the check stays red but says "gate inconclusive: warden was killed"
-  and names the signal, `kiln run` exits 3, and the run counts as the box's
-  failure, retried with backoff and daily after 6 in a row. The step statistics
-  count it as inconclusive.
+1. **warden first.** Every gate feature this release reads needs warden
+   v0.49.0 or later (timings, tree keys); status publishing needs v0.50.0,
+   advisory steps v0.51.0, and retired keys on the commit key a warden with
+   warden#510. kiln's own CI runs v0.52.0.
+2. **Run `kiln doctor --dir <checkout>` in each box before anything else.**
+   It names each box whose unit lacks the repository or the engine pin, a
+   remote URL with a credential, and a classic signing key.
+3. **Reinstall every box, in one sitting:** `kiln box install --dir
+   <checkout>` as before (with `--user` for a box that already runs as its
+   own user). A box left on its old unit waits, or builds no checks.
+4. **Run `kiln doctor` again** per box: the engine pinned, the repository
+   named, the notes push probe passing (#204). A box still running as the
+   operator gets a warning, which is expected until it moves.
+5. **Boxes whose publishes used per-user registry settings:** put them in
+   the box's environment before the next release.
+6. **Boxes with Git LFS content their builds need:** set
+   `KILN_GIT_FILTERS=lfs`.
+7. **Moving a box to its own user** is separate, and optional for this
+   upgrade: `kiln box install --user auto` (or `--share-user` for a group)
+   writes a root script to review and run. See operating.md, *A box user of
+   its own*.
 
-- **`kiln status` says whose failure a run was (refs #194).** The ledger
-  records a failed run's cause (the commit's, the box's, publication only,
-  superseded), and `--json` had it, but the text said only "failed". A failed
-  run now shows its cause and how the watch loop retries it, and
-  `kiln status --list` shows the cause next to "failed".
+**The way back:** before a box has moved, put the 0.14.x binary back; the
+reinstalled unit's new settings are ignored by it. A box that has moved goes
+back through its move's rollback first. Proof notes, the ledger and signing
+keys work both ways.
 
-- **The tree key reads the forge's push history past its first page, and
-  says when it measures from history instead (#282).** kiln read only the
-  first 100 entries of GitHub's repository activity for the push that
-  brought a commit to its ref. A push older than that fell back to a base
-  from history, as near as the commit's first parent, without a word. kiln
-  now follows the activity's next pages, up to 10 (the ref's latest 1000
-  changes), and only to pages on the API it was configured with, since each
-  request carries its token. Past the cap it stops and measures from
-  history, as when the forge cannot be asked. Every such fallback (no forge,
-  no ref, the forge erring, no such push, past the cap) is now logged at
-  Info with why; before, an error was logged at Debug and the rest not at
-  all.
+### What stays open
 
-- **The fair-turn tests in `watch` no longer depend on how fast the machine
-  is (#223).** `TestADeferredRevisionKeepsItsPlaceAcrossTicksAndGetsTheSlot`
-  failed once in CI with the builds in the wrong order. That was the test,
-  not the line: it took a's "waiting for a build slot" from an earlier tick
-  as this tick's, so c joined while a was still fetching. a's kept place was
-  then a reservation, which holds nobody up (#180), so c built first. a's
-  place was not lost; it built next. Two clocks were left after the wait
-  for this tick's line: the wait polled the log against 10 s, and the box
-  meant to be waiting gave up after a 1-minute slot wait. Under load either
-  could run out before the next box joined. The wait now wakes on the log's
-  writes and fails when the box's tick returned without the line. A box the
-  test lets into a slot it frees itself waits until the test frees it.
-  Production code is unchanged.
+From the threat model ([`docs/threat-model.md`](docs/threat-model.md)):
 
-- **The keychain timeout tests no longer depend on how fast the machine is
-  (#309, #296).** Two tests failed the pre-push gate under load with nothing
-  wrong in the code. One timed a hung keychain read against its 5 s deadline
-  and allowed 2 s of slack; at a load of about 22 the timer fired 10 s late.
-  The other ran a shell-script stand-in for `security` under the production
-  5 s deadline, which a slow fork missed. The keychain lookups in credstore
-  and signingkey now take their deadline from a seam that is
-  `context.WithTimeout` at the same 5 s in production. The tests end it by
-  hand once the stand-in is waiting, and a stand-in reached without that
-  deadline fails at once, so a lookup that is no longer bounded fails the
-  test in milliseconds instead of hanging it. Separate tests read the
-  default deadline off the context: the real clock, 5 s after the call. The
-  CLI's stand-in runs under a deadline only the test ends. No production
-  timeout changed.
-
-- **A gate failure under load with no timeout in its output is the commit's,
-  not inconclusive (#304).** Kiln marked every gate rejection on an
-  oversubscribed machine inconclusive and retried it, so a commit with a real
-  lint finding or dependency conflict was re-proved for days and never turned
-  conclusively red. 61% of the inconclusive runs on one busy machine showed no
-  wall-clock symptom at all. Kiln now reads the gate's whole output, and
-  nox's, each stream line by line: a rejection under load stays inconclusive
-  only when a line shows a timeout, deadline, kill, signal, lost worker,
-  memory or file-handle exhaustion, a refused or reset connection, or a Node
-  network error (`ETIMEDOUT`, `ECONNRESET`, `EAI_AGAIN`, a socket hang up).
-
-- **A gate the build host failed under is inconclusive, not the commit's
-  failure (#298).** When the gate's output shows the disk full, the
-  container runtime's disk read-only, or the docker daemon unreachable, the
-  run is recorded as the machine's failure: `Kiln / Prove` stays red but
-  says "gate inconclusive: the build host failed", and the commit is retried
-  on the box's backoff (15 minutes, doubling to hourly) rather than after
-  24 hours. A read-only path a test hits on its own stays the commit's. The
-  check and the ledger name a fixed cause, never the gate's output line. A
-  commit that keeps failing for the box's reasons (6 times in a row under the
-  same inputs) falls back from the hourly to the daily retry.
-
-- **Box gates run at the default QoS on macOS (#212).** The launchd units
-  `kiln box install` writes asked for `ProcessType` `Background`, which
-  confines the box and its gates to efficiency cores with throttled I/O and
-  coalesced timers; time-bounded tests in a gate (netrun's 5 s git bound)
-  failed below the oversubscription mark and counted as real failures. Units
-  now ask for `Standard`. **Boxes installed before keep `Background` until
-  installed again**; `kiln doctor` names them.
-
-- **Doctor and box install probe warden's own notes push (#204).** Where a
-  commit's `.warden.yaml` sets `status.enabled`, warden pushes the note
-  itself with the operator's credentials, and kiln never pushes for it; but
-  doctor's probe used kiln's token, so it reported green while every gate
-  ended "gate passed, provenance not published". Doctor now also dry-runs
-  warden's push as warden makes it (no kiln token, no terminal, no SSH
-  agent) and fails when it cannot get through; `kiln box install` warns.
-
-- **A launchd job that exits mid-check no longer fails the sweep (#291).**
-  The check for jobs the box user scheduled lists the user's launchd domain,
-  then prints each job; a transient agent (Spotlight's `mdworker`) that
-  exited in between printed as an error and failed the whole check, at
-  random, on a busy Mac. A job that fails to print is now looked for again:
-  one the domain no longer lists is skipped, and one still listed, or one
-  whose domain cannot be read again, stays an error. The run's end and a
-  trusted start now sweep, check scheduled jobs, then sweep again, so what a
-  job started while the check ran does not survive it (#292 review).
-- **The shared slots' quarantine is root's alone (#290 re-review).** A
-  `.kiln-aside` that is already there is used only when it is root's own
-  directory, mode 0700, and not a link; the install script stops otherwise.
-  The last rename onto `queue` is pinned to `mv -fh` (`-fT` on Linux) by a
-  test that plants a symlink to a directory there.
-- **The root script's uniqueness step reads names and units strictly (#293
-  review).** `id -u --` before every user name, so one with a leading dash
-  is never an option, and a launchd unit must be a dictionary with a
-  `Label`: `plutil -lint` alone accepts a bare-text string.
-
-- **Doctor's box-user checks tell the truth (#287).** A unit doctor cannot
-  read is said so, no longer reported as running as root. Boxes are grouped
-  by the uid they run as, the operator's own agents included, so today's
-  boxes on one login account are named together, and two names of one uid
-  are caught. A uid below the login range is no longer enough to clear a
-  box user: doctor re-checks what the install script does (not an
-  administrator, a no-login shell, a home it owns) and that the user runs
-  no other service. On Linux the login-account warning names Landlock, not
-  a missing sweep. An engine whose box user is unknown is a note, not an ok,
-  and the fix line quotes a directory the shell would split.
-- **No two boxes share a uid (reviews of #285 and #289).** `kiln box install
-  --user` refuses a user another box's unit runs as, whether named with
-  `--user` or `auto`, and compares uids, not names: a second name for the
-  uid (another RecordName, a duplicate UniqueID) is refused too. A unit it
-  cannot read, or a unit directory it cannot list, refuses instead of
-  passing. The root script checks the same by uid (`id -u`) when it runs,
-  and stops on a unit it cannot read or, on macOS, parse. Doctor does not
-  clear a box user whose other services it cannot read, and a symlinked home
-  is not the box user's own.
+- **A box running as the operator (B2-I3, #237, #262).** This release ships
+  the means, not the result: until a box runs as its own user, what an
+  untrusted run leaves behind, the operator's credentials and one uid shared
+  by every box stay in reach, and the process sweep is off.
+- **Within a group of boxes on a shared user** (ADR 0017 amendment 1): the
+  boxes of a group can reach each other's clones, key and engine; between
+  groups they can't.
+- **Record deletion:** a run can delete its sweep record, and a process it
+  left behind then outlives later sweeps; the guards' kept hashes still
+  catch what it writes to watched files. A user per box would allow a sweep
+  without a record, which kiln does not do yet.
+- **The docker socket from a gate (B2-E2):** what a gate does through the
+  socket while it runs is not covered; on Linux a container is outside the
+  run's Landlock domain.
+- **Runs without secrets on macOS (#339)** still use the box user's `HOME`
+  and caches; publishing runs no longer read them.
+- **Caches scoped by trust beyond Go (#195):** design.
+- **The signing key's rotation (#272)** is the owner's step.
+- **warden pushes notes with the operator's credentials (#204)** where
+  `status.enabled` is set, until warden can use a box credential.
+- **Key rotation or private Rekor for admission (B5-S3)** is on RollOps' side.
+- **Accepted residuals:** a gate exhausting the box (B2-D1), who triggered a
+  run (B3-R1), repository names visible between boxes (#288), and the shared
+  build slots' order and timing between boxes (B2-D2).
 
 ### Added
 
@@ -602,6 +426,552 @@ All notable changes to kiln are documented here. The format follows
   proven commit's note on the remote and a warden configuration that does
   not post its own status. The `Kiln / Prove` check names the proven commit
   and the ledger records it as `proven_by`. Default behaviour is unchanged.
+
+### Changed
+
+- **Publishing builds start without earlier build state.** Each publish that
+  builds an image makes a BuildKit builder of its own (`kiln-publish-*`, on
+  the `docker-container` driver) and removes it when the publish ends, failed
+  or cancelled. One-platform images are built on it too, then loaded and
+  pushed as before. A goreleaser release that builds images gets it as
+  `BUILDX_BUILDER`. A publish that can't make its builder fails; it never
+  builds on the default builder. Base images are pulled by the builder, not
+  taken from the engine's local store. The builder runs BuildKit pinned by
+  digest (`KILN_BUILDKIT_IMAGE` names another, with its digest) and is never
+  restarted by the engine. A publish holds a publish lock, beside the build
+  slots, while its builder lives; a trusted run holds it for its start
+  checks. A build that finds it held waits in line and keeps its place. A
+  trusted run's start removes what killed publishes left, inside the lock.
+
+- **A box that changes engine first checks the one it leaves.** `kiln box
+  install` that pins another engine, and the move to a box user, ask the
+  engine the box's unit named so far with the same check a trusted run
+  makes, and refuse while a container there can write the box's files or
+  kiln cannot look into it: once the unit names another engine, nothing
+  checks that one. Containers that touch nothing of the box's do not stop
+  it. For an engine gone for good, `--left-engine-gone` skips the check,
+  and is refused while that engine still answers.
+- **A box that moves to its own user can name the engine that user will
+  start (ADR 0017).** The move's preflight refused without a Docker socket
+  the box user could write, and that user only exists once the script has
+  run, so a box that needs docker could not move; a second `kiln box
+  install --user` after the move found no box to install. `kiln box install
+  --user … --docker-host unix:///Users/_kiln-<box>/…/docker.sock` now pins
+  that engine (a unix socket in the box user's home, or the default
+  socket), and the preflight warns instead of refusing while it does not
+  answer yet; trusted runs wait until it does. `kiln box repin
+  --docker-host <socket>|none` prints the root steps that change only the
+  engine of a box that has moved, and runs none of them.
+- **`kiln box install --user` pins the box user's own warden key (ADR 0017).** The root script left pinning that key to the owner, by hand, in a
+  root-owned unit, and until then the box re-proved every commit. The script
+  now, for a box whose unit trusted warden keys, finds the box's warden
+  (`KILN_WARDEN`, else `warden`) once on its `PATH` as the box user, has
+  the box user read it into a copy it can read and not write, hashes that
+  copy and runs it to have warden make the key (in the box's checkout, with
+  only `HOME` and that `PATH`), checks warden succeeded, reads only the
+  fingerprint (exactly 16 hex digits, or it stops before writing the unit),
+  and pins it in the unit's `KILN_TRUSTED_KEYS` ahead of the keys the box
+  trusted. It prints the fingerprint with the warden's path and SHA-256.
+  The private key is never read. A box that trusted no key gets none, as
+  before. To stop a box trusting a key it trusted before, remove that key
+  from its unit before generating the script. `kiln doctor` now reads the
+  pinned keys from the box's unit and says which is the box's own and which
+  are others', by fingerprint, and warns when its own is missing.
+- **A publish builds with its own caches, and without the tools' per-user
+  configuration (behaviour change).** `goreleaser release`, `docker build` and
+  `docker buildx build` get a fresh Go module cache, Cargo home and npm cache
+  (and, on macOS, Go build cache), made after the gate and removed when the
+  publish ends. Go's user env file and npm's user and global `npmrc` aren't
+  read. **A release that relied on them for a private registry, proxy or token
+  must now get those settings from the box's environment** (`GOPRIVATE`,
+  `GOPROXY`, `CARGO_REGISTRIES_<NAME>_*`, `npm_config_registry`, or the
+  project's `.npmrc` with `${VAR}`): see operating.md, *A publish builds with
+  its own caches*. A publish that can't make its caches fails rather than
+  using the shared ones. The worktree collector removes caches a killed
+  publish left behind.
+
+### Fixed
+
+- **A release no longer stops halfway (#374).** A tag run from a box
+  checkout whose `.kiln.yaml` differs from the tagged commit's is refused
+  before anything is proved or built, naming each difference, the order
+  of the images included, since publishing stops at the first failure; it used to
+  build under the checkout's plan, publish what both plans shared and fail
+  on an image only the checkout still named, under a tag that already
+  existed. And before the first artifact is published, every image's
+  Dockerfile and context are looked up in the commit's tree: a plan that
+  cannot finish publishes nothing, and the run names every missing path.
+  A symbolic link is followed within the commit's tree; one that ends
+  nowhere, leaves the repository or loops is named.
+
+- **A failed gate is reported by the step that failed (#362).** The FAIL
+  line, the box log's reason, the run record and the check named warden's
+  stderr, which can hold only a warning (the deprecated `hooks:` key) while
+  a test failed. They now name the failed steps, as warden's timings mark
+  them, and the command's exit; with no timings, the exit and that the
+  gate's output is in the box log. What warden printed stays in the box
+  log, where it streams as the gate runs.
+- **A gate with an advisory step keeps its step timings (#358).** warden
+  0.51.0 writes `advisory` as the status and outcome of an advisory step,
+  and kiln dropped the whole timings document for the unknown word. kiln
+  now reads it, and `kiln status --stats --steps` counts the step as
+  advisory, never as executed, passed or failed. A status or outcome kiln
+  does not know loses only that word; the step's time and the other steps
+  are kept.
+- **A box that refuses to build says so (#351).** On 2026-12-22 every box
+  on a machine refused trusted runs for two hours, rightly, after the
+  operator installed a script on `PATH` during an untrusted run, and only
+  the boxes' own logs said so: pull requests simply had no check. A
+  refusing box now fails `Kiln / Prove` on each commit it would have
+  proven that waits on it (never one it already built or that failed on
+  its own merits), with the reason in general terms and what clears it.
+  All of it through GitHub's API: no tool on the machine runs.
+  `kiln box list` and `kiln doctor` show the refusal and since when; one
+  that every box shares is said once, with `kiln box ack-tools --all`.
+  Nothing is acknowledged automatically, and no guard is loosened.
+- **A gate run whose note kiln pushes gets warden's status too (#355).**
+  Where the commit's `.warden.yaml` turns on warden's own `status:` and
+  warden could not push its note from inside the gate, the run recorded the
+  note and failed, and the next tick's republish posted the status. The
+  same run now publishes it, through the republish's own steps: the clone's
+  fetch and push URLs checked to be the box's pinned repository, the note
+  pushed and confirmed, the default branch's tip read once and given to
+  `warden status publish` as its anchor, the status read back, all under one
+  two-minute deadline. That saves a tick and the interim failed `Kiln /
+  Prove` check. A status that does not land fails the run with the note
+  out, counted as a provenance failure, so exactly one republish asks again
+  before the gate does. A box that cannot ask behaves as before. A proof
+  reused from another commit's tree still refuses where warden posts its
+  status.
+- **A republish serves repositories where warden posts its own status
+  (#200).** Republishing an earlier run's signed note (#188) refused for any
+  commit whose `.warden.yaml` turns on `status:`, because only a gate run
+  that pushed its note posted `warden/gate`, so those repositories paid a
+  full gate rerun for every failed note push. With warden v0.50.0 or later,
+  the box's pinned remote and `KILN_TRUSTED_KEYS`, kiln now asks
+  `warden status publish` to post the status once the note is confirmed on
+  the remote. The gate run whose warden could not push records its verified
+  note and pushes nothing itself; the republish pushes it, after checking
+  that the clone's fetch and push URLs are the box's pinned repository, and
+  the push, the post and the reads after it share one two-minute deadline.
+  Warden verifies the note there again and decides the context
+  from the repository's default branch, never the commit's own config
+  (warden ADR 0015): from the tip kiln read from the pinned remote, given
+  as `--trusted-anchor`, so both read the same commit. Kiln then reads the
+  status from the forge under that same context and records it on the run. A
+  status that does not land fails the run and sends the commit to the gate;
+  where the forge shows success that warden did not confirm, the failed
+  check says it may be stale. Kiln never posts the status itself. A box with
+  an older warden refuses as before. Warden's words in the box's log no
+  longer carry the user information of a URL they name, for `warden verify`
+  too.
+- **`prove.nox: true` scans after a gate whose note could not be
+  published (#350).** When warden passed the gate but could not push its
+  note, the nox scan did not run and the prove passed without it. The scan
+  now runs, and a finding fails the prove.
+- **On Linux, the gate of a run without secrets works again (#345).** Since
+  0.14.0, Landlock keeps the clone's `.git` read-only for these runs, and
+  warden registers its validation worktree there: every such gate failed,
+  closed (nothing passed that shouldn't, and the confinement held). Their
+  gate now works in a repository of its own: the commit's verified objects,
+  the clone's object store read only through alternates, the refs and notes
+  a gate reads copied in, and no credentials. The checkout reads the verified
+  objects alone, and kiln takes nothing from that repository, its note
+  included, so a confined same-repository pull request on Linux gets kiln's
+  own check but no signed note and no `warden/gate`, and its merge's push
+  runs the gate again (see docs/isolation.md). A setup that moves HEAD away from the
+  commit fails the run before the gate. A symbolic ref such as
+  `refs/remotes/origin/HEAD` is copied as a symbolic ref. The git
+  directories a confined command may use are the ones its checkout found,
+  for the gate, setup, nox and tasks alike. The clone's `.git` is unchanged
+  by the run. A gate whose git is refused a worktree under `.git` is now the
+  box's failure, not the commit's. macOS is unchanged.
+
+- **`keep:` copies only regular files, and no longer stalls on a named pipe.**
+  A named pipe matched by a `keep:` pattern made the copy wait for a writer
+  that never came. Kept files are now opened without waiting and without
+  following a link, and anything that is not a regular file is reported by
+  name and skipped; the other matches are still kept. Files with more than one
+  link, such as the binaries cargo puts in `target/release/`, are kept as
+  before.
+
+- **A warden killed by a signal is no longer a failed gate (#332).** When the
+  out-of-memory killer, jetsam, an operator or a step of the gate kills warden
+  itself, kiln recorded a failed gate. It now records that no verdict was
+  reached: the check stays red but says "gate inconclusive: warden was killed"
+  and names the signal, `kiln run` exits 3, and the run counts as the box's
+  failure, retried with backoff and daily after 6 in a row. The step statistics
+  count it as inconclusive.
+
+- **`kiln status` says whose failure a run was (refs #194).** The ledger
+  records a failed run's cause (the commit's, the box's, publication only,
+  superseded), and `--json` had it, but the text said only "failed". A failed
+  run now shows its cause and how the watch loop retries it, and
+  `kiln status --list` shows the cause next to "failed".
+
+- **The tree key reads the forge's push history past its first page, and
+  says when it measures from history instead (#282).** kiln read only the
+  first 100 entries of GitHub's repository activity for the push that
+  brought a commit to its ref. A push older than that fell back to a base
+  from history, as near as the commit's first parent, without a word. kiln
+  now follows the activity's next pages, up to 10 (the ref's latest 1000
+  changes), and only to pages on the API it was configured with, since each
+  request carries its token. Past the cap it stops and measures from
+  history, as when the forge cannot be asked. Every such fallback (no forge,
+  no ref, the forge erring, no such push, past the cap) is now logged at
+  Info with why; before, an error was logged at Debug and the rest not at
+  all.
+
+- **The fair-turn tests in `watch` no longer depend on how fast the machine
+  is (#223).** `TestADeferredRevisionKeepsItsPlaceAcrossTicksAndGetsTheSlot`
+  failed once in CI with the builds in the wrong order. That was the test,
+  not the line: it took a's "waiting for a build slot" from an earlier tick
+  as this tick's, so c joined while a was still fetching. a's kept place was
+  then a reservation, which holds nobody up (#180), so c built first. a's
+  place was not lost; it built next. Two clocks were left after the wait
+  for this tick's line: the wait polled the log against 10 s, and the box
+  meant to be waiting gave up after a 1-minute slot wait. Under load either
+  could run out before the next box joined. The wait now wakes on the log's
+  writes and fails when the box's tick returned without the line. A box the
+  test lets into a slot it frees itself waits until the test frees it.
+  Production code is unchanged.
+
+- **The keychain timeout tests no longer depend on how fast the machine is
+  (#309, #296).** Two tests failed the pre-push gate under load with nothing
+  wrong in the code. One timed a hung keychain read against its 5 s deadline
+  and allowed 2 s of slack; at a load of about 22 the timer fired 10 s late.
+  The other ran a shell-script stand-in for `security` under the production
+  5 s deadline, which a slow fork missed. The keychain lookups in credstore
+  and signingkey now take their deadline from a seam that is
+  `context.WithTimeout` at the same 5 s in production. The tests end it by
+  hand once the stand-in is waiting, and a stand-in reached without that
+  deadline fails at once, so a lookup that is no longer bounded fails the
+  test in milliseconds instead of hanging it. Separate tests read the
+  default deadline off the context: the real clock, 5 s after the call. The
+  CLI's stand-in runs under a deadline only the test ends. No production
+  timeout changed.
+
+- **A gate failure under load with no timeout in its output is the commit's,
+  not inconclusive (#304).** Kiln marked every gate rejection on an
+  oversubscribed machine inconclusive and retried it, so a commit with a real
+  lint finding or dependency conflict was re-proved for days and never turned
+  conclusively red. 61% of the inconclusive runs on one busy machine showed no
+  wall-clock symptom at all. Kiln now reads the gate's whole output, and
+  nox's, each stream line by line: a rejection under load stays inconclusive
+  only when a line shows a timeout, deadline, kill, signal, lost worker,
+  memory or file-handle exhaustion, a refused or reset connection, or a Node
+  network error (`ETIMEDOUT`, `ECONNRESET`, `EAI_AGAIN`, a socket hang up).
+
+- **A gate the build host failed under is inconclusive, not the commit's
+  failure (#298).** When the gate's output shows the disk full, the
+  container runtime's disk read-only, or the docker daemon unreachable, the
+  run is recorded as the machine's failure: `Kiln / Prove` stays red but
+  says "gate inconclusive: the build host failed", and the commit is retried
+  on the box's backoff (15 minutes, doubling to hourly) rather than after
+  24 hours. A read-only path a test hits on its own stays the commit's. The
+  check and the ledger name a fixed cause, never the gate's output line. A
+  commit that keeps failing for the box's reasons (6 times in a row under the
+  same inputs) falls back from the hourly to the daily retry.
+
+- **Box gates run at the default QoS on macOS (#212).** The launchd units
+  `kiln box install` writes asked for `ProcessType` `Background`, which
+  confines the box and its gates to efficiency cores with throttled I/O and
+  coalesced timers; time-bounded tests in a gate (netrun's 5 s git bound)
+  failed below the oversubscription mark and counted as real failures. Units
+  now ask for `Standard`. **Boxes installed before keep `Background` until
+  installed again**; `kiln doctor` names them.
+
+- **Doctor and box install probe warden's own notes push (#204).** Where a
+  commit's `.warden.yaml` sets `status.enabled`, warden pushes the note
+  itself with the operator's credentials, and kiln never pushes for it; but
+  doctor's probe used kiln's token, so it reported green while every gate
+  ended "gate passed, provenance not published". Doctor now also dry-runs
+  warden's push as warden makes it (no kiln token, no terminal, no SSH
+  agent) and fails when it cannot get through; `kiln box install` warns.
+
+- **A launchd job that exits mid-check no longer fails the sweep (#291).**
+  The check for jobs the box user scheduled lists the user's launchd domain,
+  then prints each job; a transient agent (Spotlight's `mdworker`) that
+  exited in between printed as an error and failed the whole check, at
+  random, on a busy Mac. A job that fails to print is now looked for again:
+  one the domain no longer lists is skipped, and one still listed, or one
+  whose domain cannot be read again, stays an error. The run's end and a
+  trusted start now sweep, check scheduled jobs, then sweep again, so what a
+  job started while the check ran does not survive it (#292 review).
+- **The shared slots' quarantine is root's alone (#290 re-review).** A
+  `.kiln-aside` that is already there is used only when it is root's own
+  directory, mode 0700, and not a link; the install script stops otherwise.
+  The last rename onto `queue` is pinned to `mv -fh` (`-fT` on Linux) by a
+  test that plants a symlink to a directory there.
+- **The root script's uniqueness step reads names and units strictly (#293
+  review).** `id -u --` before every user name, so one with a leading dash
+  is never an option, and a launchd unit must be a dictionary with a
+  `Label`: `plutil -lint` alone accepts a bare-text string.
+
+- **Doctor's box-user checks tell the truth (#287).** A unit doctor cannot
+  read is said so, no longer reported as running as root. Boxes are grouped
+  by the uid they run as, the operator's own agents included, so today's
+  boxes on one login account are named together, and two names of one uid
+  are caught. A uid below the login range is no longer enough to clear a
+  box user: doctor re-checks what the install script does (not an
+  administrator, a no-login shell, a home it owns) and that the user runs
+  no other service. On Linux the login-account warning names Landlock, not
+  a missing sweep. An engine whose box user is unknown is a note, not an ok,
+  and the fix line quotes a directory the shell would split.
+- **No two boxes share a uid (reviews of #285 and #289).** `kiln box install
+  --user` refuses a user another box's unit runs as, whether named with
+  `--user` or `auto`, and compares uids, not names: a second name for the
+  uid (another RecordName, a duplicate UniqueID) is refused too. A unit it
+  cannot read, or a unit directory it cannot list, refuses instead of
+  passing. The root script checks the same by uid (`id -u`) when it runs,
+  and stops on a unit it cannot read or, on macOS, parse. Doctor does not
+  clear a box user whose other services it cannot read, and a symlinked home
+  is not the box user's own.
+
+- **Shared slots, hardened further (#288).** Place names in a shared line
+  hash the repository and ref with a per-machine salt (root's, `_kiln`
+  group, 0640, made afresh on every install) instead of plain SHA-256, so a
+  user outside the group can no longer confirm a guessed repository name
+  from them; every `_kiln` member reads the salt, so other boxes still can.
+  kiln refuses a shared line whose salt it cannot trust, a hard-linked one
+  included. The root script never follows, chmods, chowns or moves onto a
+  name in the shared directory: the `queue` directory, `.seq`, `.turn` and
+  `.salt` are each made as root's own temporary entry, given owner and mode
+  there, and renamed over the name (`mv -fh`, `-fT` on Linux); whatever stood
+  there is moved into a root-only quarantine beside the slot directory
+  (`.kiln-aside`), never to a name a box could plant; and what stands under
+  the name after each move is checked, or the script stops (reviews of #290).
+  The line is made afresh on every install, so its reservations are swept
+  once. The docs say what one box can still do to another
+  there: order and timing, never integrity.
+
+- **A trusted run no longer fails because another box was writing its git
+  guard record (#263).** Every box of a user reads every git guard record
+  before a trusted run, and an unreadable one refuses the run. The record
+  was rewritten in place when a run without secrets started, so a trusted
+  run on another box that read it mid-write failed with "unexpected end of
+  JSON input": about 3% of checks in a tight loop, more under load. Records
+  are now replaced whole (written beside, then renamed), and one deleted
+  between the listing and the read is skipped. `KILN_GITGUARD_DIR` moves
+  the records, as `KILN_TOOLGUARD_DIR` does the tool guard's. kilnd's tests
+  now keep theirs in their own directory: before, they wrote them into the
+  cache of the user running the suite, which every live box of that user
+  reads, and failed at random under load (`TestAWebhookBuildIsBoundedByItsBuildBudget`).
+
+- **A substituted object in the clone no longer reaches a build (#241).**
+  git does not check an object's hash when it reads it, and an untrusted run
+  on macOS can write the clone's objects: a planted loose file, or a pack
+  whose `.idx` points an id at another object, was checked out as the
+  commit's content. A checkout now gets a store of its own holding exactly
+  the commit's objects, packed from the clone and indexed by `index-pack`,
+  which computes every id from the bytes: a substituted object comes out
+  under another id, and the checkout refuses. Every git kiln starts also has
+  `core.commitGraph=false` and `core.multiPackIndex=false`, so a planted
+  commit-graph or multi-pack-index cannot name another tree or object, and
+  `GIT_NO_LAZY_FETCH=1`, so a promisor remote a run configured is never
+  contacted (and its `uploadpack` command never run) for an object a run
+  deleted.
+  kiln's own reads of the clone that a trusted decision rests on now hash
+  every object themselves (`gitobj`: `git cat-file --batch` supplies the
+  bytes, kiln checks each against its id, from the commit down to the
+  blob): the `.kiln.yaml` that governs a trusted push (ADR 0005/0009), the
+  `.warden.yaml` that decides a republish, the history that excuses a task
+  whose script a commit predates, the merge, parents and first-parent line
+  the equivalent key checks, and a new kiln-side tree check for the tree
+  key (warden compares trees as the clone shows them, so a substituted
+  commit object naming the proven commit's tree would have lent a proof to
+  files no gate judged). Before, an untrusted run could substitute
+  main's unchanged `.kiln.yaml` blob, and the next trusted push ran its
+  `run:` with the box's secrets.
+
+- **The source-summary signer is checked against the gate's effective key
+  (#252).** `kiln doctor` asked only the checkout's own `.warden.yaml`,
+  so a signer inherited through `extends:` went unnoticed, and a child that
+  overrode one was misread. It now asks warden which key it signs the
+  checkout's gate with (`warden key show` there) and warns when the summary
+  signer is warden's own key while the gate signs with an SSH key, or when
+  the two SSH keys differ. `kiln watch --repos` now refuses
+  `KILN_WARDEN_SIGNER=ssh`: the setting is per process, so one key would
+  sign every repository's summaries. Run one box per repository instead.
+
+- **The tree key asks warden to exclude a candidate only when warden can
+  (#260).** kiln read any `-exclude` line in `warden verify -h` as tree-key
+  support. Since warden#448, `-exclude` is the equivalent key's alone, and
+  warden refuses it with `--proof-key tree`, so every excluding tree verify
+  failed and the candidate search of ADR 0011 ended at the first candidate
+  with warden's usage error. kiln now reads which keys a flag's own usage
+  scopes it to ("with --proof-key tree: …", "tree or equivalent: …") and
+  sends `--exclude` only for those. With today's warden the tree key does not
+  exclude and says so; the equivalent key's check is per key too. Safe
+  before and after: a refusal always ran the gate.
+
+- **A process an untrusted run leaves outside its process group no longer
+  outlives the run on a macOS box with its own user (#237).** A step that
+  called `setsid()` escaped the group kill and could rewrite the clone after
+  the git and tool guards compared. Before they compare, kiln now stops every
+  process of the box user that started during the run and hangs off launchd
+  rather than kiln or anything older, and lists again until none remain. A
+  sweep that cannot prove that, or a kiln that died mid-run, keeps trusted
+  runs out until a later sweep does. A box running as the operator cannot
+  tell the run's processes from the operator's, so it does not sweep; its
+  runs and `kiln doctor` say so.
+  What a sweep cannot stop is covered too: the git guard keeps its hashes
+  after an untrusted run and checks them before every trusted run, as the
+  tool guard does, so a deferred write (a job the run scheduled) stops the
+  next trusted run; and trusted runs refuse while the box user has a
+  crontab, queued `at` jobs or a launchd job it loaded itself. Only kiln or
+  an older process of the box user holds a process (a child of the running
+  cron does not), and a pid is killed only while a fresh listing still
+  shows the same process. A run that deletes its sweep record escapes the
+  sweep; it stays open (#262), since sweeping without one would stop the
+  other boxes sharing the box uid. A record from before the machine booted
+  is dropped unswept.
+  **For a box:** an operator's own edit of a watched git file (`.git/config`,
+  the box user's `~/.gitconfig`) now also stops trusted runs until its
+  record is deleted, as the refusal says; `kiln box install`'s own move of
+  the remote to HTTPS does not. Add the box user to
+  `/usr/lib/cron/cron.deny`.
+
+- **A pull request head that keeps failing waits behind fresh work (#203).**
+  A head whose runs failed for the box's reasons (a timeout, an
+  oversubscribed or inconclusive gate) was re-proved hourly at the priority
+  of fresh pull requests, so a box with many failing heads took as many turns
+  of the machine as one with work likely to pass. From its second such run
+  (a commit its gate rejected, or a superseded run, does not count) a pull
+  request head now takes a place behind every fresh pull request in the
+  admission line; it still builds when nothing fresher waits. The
+  default branch and tags are never demoted, and a retried head still goes
+  before a box's scheduled tasks (#196): the line is trunk, then pull
+  requests, then retried heads, then scheduled tasks, with fixed on-disk
+  values (0–3). Ships in the same release as #196, whose scheduled tasks
+  briefly held the value a retried head now has. Growing the retry interval
+  past an hour is left to #194.
+- **A pull request head that moved on is not built, and a run of one is
+  cancelled (#245).** A tick asks the remote once and then runs its jobs one
+  by one, each waiting for the build slot: a pull request whose head moved
+  meanwhile still built its old head and held the machine's only slot for a
+  whole run whose result counted for nothing (25 minutes on one box). A pull
+  request job now asks the remote again when it gets its slot, and gives the
+  slot straight back when the head moved; while it runs, it asks every
+  minute and a head that moved cancels the run. The run is recorded as
+  `superseded`, not as the commit's failure, and backs nothing off; the new
+  head is built on the next tick, and the old commit's checks are completed
+  even though its run was cancelled. Only a run the check actually cancelled
+  is relabelled: one that finished as the head moved keeps its record, and
+  a run the git or tool guard caught keeps its tamper finding. The check asks
+  the remote for the pull request's own ref, so it works while the remote's
+  main is ahead of the last fetch; a remote that cannot be asked, or has no
+  such ref, does not stop the build. Branch and tag builds are not cancelled.
+- **Scheduled tasks and kilnd runs wait in the machine's line (#196).**
+  Both skipped admission: a scheduled task ran inside the tick before any
+  job, with no build slot and no load check, and a kilnd run took no slot at
+  all, so a nightly full build or a webhook build competed with whatever held
+  the slot. Scheduled tasks now run after the tick's builds, behind every
+  build in line (a new lowest priority), holding a slot; deferred, they are
+  not marked as fired, so the next tick asks again. kilnd waits like
+  `kiln run`; a machine still full answers `POST /v1/run` with 503 and
+  `Retry-After: 60`. A webhook build, which nobody resends, asks again every
+  minute, keeping its place, for up to an hour; once admitted it has a
+  full hour to build, so a build admitted late is not cut short mid-gate; a newer revision
+  of its ref ends it. **Behaviour changes:** scheduled tasks now run only
+  when the tick's discovery and builds succeeded (a failed tick asks again
+  next tick), and a job deferred only because docker is not answering does
+  not defer them.
+- **A trusted vendor's notarized self-update no longer stops every box
+  (#224).** Claude Code, Docker Desktop and Ollama updated themselves during
+  untrusted runs on 2026-12-16 and 17, and each time every box refused
+  trusted runs until `kiln box ack-tools`. On macOS an operator can now name
+  the Developer ID teams to trust, with `KILN_TOOLGUARD_VENDOR_TEAMS` or
+  `kiln box install --trust-vendor-team TEAMID`. A recorded binary replaced
+  by that team's code under the same identifier then passes, provided:
+  - the code is hardened and notarized;
+  - its pages match the code directory, read from one pinned descriptor;
+  - `codesign` verifies that code directory by cdhash, for the slice this
+    machine runs;
+  - for an app bundle, the sealed version is not lower.
+
+  Accepted updates are logged with their team ID and recorded, and
+  `kiln box ack-tools` and `kiln box status` list them. Everything else
+  still refuses. Nothing changes until a team is named. Records taken by
+  earlier versions refuse until they are re-taken. See
+  [ADR 0014](docs/adr/0014-a-vendor-signed-update-is-not-a-planted-tool.md).
+- **A gate that oversubscribes the machine by itself is no longer retried
+  every hour.** Kiln could not tell load the gate caused from other work, so a
+  gate whose own parallelism took the machine past `KILN_OVERSUBSCRIBED_LOAD`
+  came back inconclusive and was retried every hour, recreating the load each
+  time (lexora: 20 runs in 7 hours). Kiln now measures the CPU the gate's own
+  process tree used. A run counts against the gate only when the machine was
+  below the threshold at the start and the gate used at least half of its CPU.
+  Other work's load, even when it arrives mid-gate, is retried as before.
+  After 3 such runs in a row of one commit, under the same inputs, the watch
+  loop rechecks the commit only once a day. The check reads "gate
+  inconclusive: the gate oversubscribes the machine by itself", names the fix
+  (cap the gate's parallelism) and stays red. A new commit or new inputs are
+  gated again, and `kiln run` still retries by hand. `kiln status` shows the
+  load and the gate's share; doctor lists the held-back heads (#211).
+- **A deferred build keeps its place in the machine's line.** A watcher that
+  waited its bound and deferred gave up its turn. Its next tick joined at the
+  back, so an eligible pull request could be passed over tick after tick
+  while other boxes took the only slot. A place now belongs to the revision
+  of a ref and survives deferral, restart and a killed box as a reservation
+  that holds nobody up. The default branch and release tags go ahead of pull
+  requests. A newer head of a ref, newer by the ref's history, takes over the
+  older one's place, and the older one is not built. The same revision asking
+  again supersedes nothing, an older one yields (unless a tick just fetched it
+  and nobody waits in the place, as after a rewind), and a tick that only
+  reserves never displaces a build waiting. A repository whose build starts sends its other
+  reservations behind the boxes already waiting, so boxes take turns. Ticks
+  report `queued` with the places ahead (#180).
+- **Joining the build queue no longer waits blindly on its lock.** A stopped
+  process holding it delayed every join on the machine indefinitely. Every
+  queue operation now gives up with its caller's context or after 10 seconds,
+  whichever is first. A build that gives up still stops holding its place
+  (#205).
+
+- **A proof that could not be published is published, not re-gated (#188).**
+  When a gate passed and only the push of its signed note failed, the next
+  attempt ran the whole gate again; on netrun that was about 20 minutes per
+  retry. The next tick now publishes the note the box holds, without a build
+  slot. It does so only for a trusted, prove-only run under unchanged inputs
+  whose recorded note (by object id) the box still holds and `warden verify`
+  accepts as signed by a pinned key and full scope, after the tool and git
+  guards,
+  and only where the commit's `.warden.yaml` does not have warden post its
+  own status. The note is added on top of the remote's notes and pushed
+  without force. `Kiln / Prove` is posted only after the remote holds that
+  same note. Anything else runs the gate on the usual backoff, and a refusal
+  is recorded so it is not asked again. Runs record
+  `timing` (queue, gate, publication) in the ledger.
+
+- **A box publishes its proof notes without an SSH agent (#193).** A box
+  whose remote was `git@github.com:` passed its gate and could not push
+  `refs/notes/warden` under launchd ("Permission denied (publickey)") because
+  the login agent did not hold its passphrase-protected key, and each failure
+  reran the whole gate. `kiln box install` now moves a github.com SSH remote
+  (fetch and push URL) to HTTPS, and refuses when git rewrites it back.
+  Kiln's own git reaches it with kiln's token (stored, `GITHUB_TOKEN`, or a
+  GitHub App installation token), given only to those commands and never to
+  the gate. When warden's push fails, kiln pushes the note warden wrote in
+  that run, on top of the remote's notes and never forced, unless warden posts
+  its own status. `--keep-ssh` keeps SSH for a key that needs no agent.
+  `kiln doctor` dry-runs the push with no terminal and no agent, flags a
+  remote only the agent gets through, and never prints a URL's credentials.
+  Existing boxes are not changed: see "Moving an existing box off SSH" in
+  `docs/operating.md`. A personal token now needs Contents: write.
+
+- **A box waiting for the machine's load no longer holds the build slot.**
+  A build took the slot first and then waited for the load to drop, so one
+  box held a 10-core Mac's only slot for 2h29m while fourteen others waited
+  behind it. Builds now wait in a first-come line shared by every box and
+  process of the user (`<slot dir>/queue`). The build at the head reads the
+  load and takes a slot only when it can start at once. While it waits for
+  the load it keeps its place and holds no slot. A box with a backlog rejoins
+  at the back after each job, so boxes take turns. A high load while a
+  slot is held counts as waiting for the slot, since the running build
+  causes it. `kiln run` and MCP
+  `kiln_run` use the same admission and now also wait for the load
+  (`KILN_ADMIT_LOAD`, `KILN_ADMIT_WAIT`). A run still held at the end exits
+  75 (#182).
 
 ### Security
 
@@ -952,253 +1322,6 @@ All notable changes to kiln are documented here. The format follows
 - **A fork's gate is never signed with the box's warden key.** It runs with a
   fresh, empty `WARDEN_CONFIG_DIR`, so warden signs its note with a throwaway
   key, and it never records a tree-scoped proof (warden ADR 0010 §6).
-
-### Fixed
-
-- **Shared slots, hardened further (#288).** Place names in a shared line
-  hash the repository and ref with a per-machine salt (root's, `_kiln`
-  group, 0640, made afresh on every install) instead of plain SHA-256, so a
-  user outside the group can no longer confirm a guessed repository name
-  from them; every `_kiln` member reads the salt, so other boxes still can.
-  kiln refuses a shared line whose salt it cannot trust, a hard-linked one
-  included. The root script never follows, chmods, chowns or moves onto a
-  name in the shared directory: the `queue` directory, `.seq`, `.turn` and
-  `.salt` are each made as root's own temporary entry, given owner and mode
-  there, and renamed over the name (`mv -fh`, `-fT` on Linux); whatever stood
-  there is moved into a root-only quarantine beside the slot directory
-  (`.kiln-aside`), never to a name a box could plant; and what stands under
-  the name after each move is checked, or the script stops (reviews of #290).
-  The line is made afresh on every install, so its reservations are swept
-  once. The docs say what one box can still do to another
-  there: order and timing, never integrity.
-
-- **A trusted run no longer fails because another box was writing its git
-  guard record (#263).** Every box of a user reads every git guard record
-  before a trusted run, and an unreadable one refuses the run. The record
-  was rewritten in place when a run without secrets started, so a trusted
-  run on another box that read it mid-write failed with "unexpected end of
-  JSON input": about 3% of checks in a tight loop, more under load. Records
-  are now replaced whole (written beside, then renamed), and one deleted
-  between the listing and the read is skipped. `KILN_GITGUARD_DIR` moves
-  the records, as `KILN_TOOLGUARD_DIR` does the tool guard's. kilnd's tests
-  now keep theirs in their own directory: before, they wrote them into the
-  cache of the user running the suite, which every live box of that user
-  reads, and failed at random under load (`TestAWebhookBuildIsBoundedByItsBuildBudget`).
-
-- **A substituted object in the clone no longer reaches a build (#241).**
-  git does not check an object's hash when it reads it, and an untrusted run
-  on macOS can write the clone's objects: a planted loose file, or a pack
-  whose `.idx` points an id at another object, was checked out as the
-  commit's content. A checkout now gets a store of its own holding exactly
-  the commit's objects, packed from the clone and indexed by `index-pack`,
-  which computes every id from the bytes: a substituted object comes out
-  under another id, and the checkout refuses. Every git kiln starts also has
-  `core.commitGraph=false` and `core.multiPackIndex=false`, so a planted
-  commit-graph or multi-pack-index cannot name another tree or object, and
-  `GIT_NO_LAZY_FETCH=1`, so a promisor remote a run configured is never
-  contacted (and its `uploadpack` command never run) for an object a run
-  deleted.
-  kiln's own reads of the clone that a trusted decision rests on now hash
-  every object themselves (`gitobj`: `git cat-file --batch` supplies the
-  bytes, kiln checks each against its id, from the commit down to the
-  blob): the `.kiln.yaml` that governs a trusted push (ADR 0005/0009), the
-  `.warden.yaml` that decides a republish, the history that excuses a task
-  whose script a commit predates, the merge, parents and first-parent line
-  the equivalent key checks, and a new kiln-side tree check for the tree
-  key (warden compares trees as the clone shows them, so a substituted
-  commit object naming the proven commit's tree would have lent a proof to
-  files no gate judged). Before, an untrusted run could substitute
-  main's unchanged `.kiln.yaml` blob, and the next trusted push ran its
-  `run:` with the box's secrets.
-
-- **The source-summary signer is checked against the gate's effective key
-  (#252).** `kiln doctor` asked only the checkout's own `.warden.yaml`,
-  so a signer inherited through `extends:` went unnoticed, and a child that
-  overrode one was misread. It now asks warden which key it signs the
-  checkout's gate with (`warden key show` there) and warns when the summary
-  signer is warden's own key while the gate signs with an SSH key, or when
-  the two SSH keys differ. `kiln watch --repos` now refuses
-  `KILN_WARDEN_SIGNER=ssh`: the setting is per process, so one key would
-  sign every repository's summaries. Run one box per repository instead.
-
-- **The tree key asks warden to exclude a candidate only when warden can
-  (#260).** kiln read any `-exclude` line in `warden verify -h` as tree-key
-  support. Since warden#448, `-exclude` is the equivalent key's alone, and
-  warden refuses it with `--proof-key tree`, so every excluding tree verify
-  failed and the candidate search of ADR 0011 ended at the first candidate
-  with warden's usage error. kiln now reads which keys a flag's own usage
-  scopes it to ("with --proof-key tree: …", "tree or equivalent: …") and
-  sends `--exclude` only for those. With today's warden the tree key does not
-  exclude and says so; the equivalent key's check is per key too. Safe
-  before and after: a refusal always ran the gate.
-
-- **A process an untrusted run leaves outside its process group no longer
-  outlives the run on a macOS box with its own user (#237).** A step that
-  called `setsid()` escaped the group kill and could rewrite the clone after
-  the git and tool guards compared. Before they compare, kiln now stops every
-  process of the box user that started during the run and hangs off launchd
-  rather than kiln or anything older, and lists again until none remain. A
-  sweep that cannot prove that, or a kiln that died mid-run, keeps trusted
-  runs out until a later sweep does. A box running as the operator cannot
-  tell the run's processes from the operator's, so it does not sweep; its
-  runs and `kiln doctor` say so.
-  What a sweep cannot stop is covered too: the git guard keeps its hashes
-  after an untrusted run and checks them before every trusted run, as the
-  tool guard does, so a deferred write (a job the run scheduled) stops the
-  next trusted run; and trusted runs refuse while the box user has a
-  crontab, queued `at` jobs or a launchd job it loaded itself. Only kiln or
-  an older process of the box user holds a process (a child of the running
-  cron does not), and a pid is killed only while a fresh listing still
-  shows the same process. A run that deletes its sweep record escapes the
-  sweep; it stays open (#262), since sweeping without one would stop the
-  other boxes sharing the box uid. A record from before the machine booted
-  is dropped unswept.
-  **For a box:** an operator's own edit of a watched git file (`.git/config`,
-  the box user's `~/.gitconfig`) now also stops trusted runs until its
-  record is deleted, as the refusal says; `kiln box install`'s own move of
-  the remote to HTTPS does not. Add the box user to
-  `/usr/lib/cron/cron.deny`.
-
-- **A pull request head that keeps failing waits behind fresh work (#203).**
-  A head whose runs failed for the box's reasons (a timeout, an
-  oversubscribed or inconclusive gate) was re-proved hourly at the priority
-  of fresh pull requests, so a box with many failing heads took as many turns
-  of the machine as one with work likely to pass. From its second such run
-  (a commit its gate rejected, or a superseded run, does not count) a pull
-  request head now takes a place behind every fresh pull request in the
-  admission line; it still builds when nothing fresher waits. The
-  default branch and tags are never demoted, and a retried head still goes
-  before a box's scheduled tasks (#196): the line is trunk, then pull
-  requests, then retried heads, then scheduled tasks, with fixed on-disk
-  values (0–3). Ships in the same release as #196, whose scheduled tasks
-  briefly held the value a retried head now has. Growing the retry interval
-  past an hour is left to #194.
-- **A pull request head that moved on is not built, and a run of one is
-  cancelled (#245).** A tick asks the remote once and then runs its jobs one
-  by one, each waiting for the build slot: a pull request whose head moved
-  meanwhile still built its old head and held the machine's only slot for a
-  whole run whose result counted for nothing (25 minutes on one box). A pull
-  request job now asks the remote again when it gets its slot, and gives the
-  slot straight back when the head moved; while it runs, it asks every
-  minute and a head that moved cancels the run. The run is recorded as
-  `superseded`, not as the commit's failure, and backs nothing off; the new
-  head is built on the next tick, and the old commit's checks are completed
-  even though its run was cancelled. Only a run the check actually cancelled
-  is relabelled: one that finished as the head moved keeps its record, and
-  a run the git or tool guard caught keeps its tamper finding. The check asks
-  the remote for the pull request's own ref, so it works while the remote's
-  main is ahead of the last fetch; a remote that cannot be asked, or has no
-  such ref, does not stop the build. Branch and tag builds are not cancelled.
-- **Scheduled tasks and kilnd runs wait in the machine's line (#196).**
-  Both skipped admission: a scheduled task ran inside the tick before any
-  job, with no build slot and no load check, and a kilnd run took no slot at
-  all, so a nightly full build or a webhook build competed with whatever held
-  the slot. Scheduled tasks now run after the tick's builds, behind every
-  build in line (a new lowest priority), holding a slot; deferred, they are
-  not marked as fired, so the next tick asks again. kilnd waits like
-  `kiln run`; a machine still full answers `POST /v1/run` with 503 and
-  `Retry-After: 60`. A webhook build, which nobody resends, asks again every
-  minute, keeping its place, for up to an hour; once admitted it has a
-  full hour to build, so a build admitted late is not cut short mid-gate; a newer revision
-  of its ref ends it. **Behaviour changes:** scheduled tasks now run only
-  when the tick's discovery and builds succeeded (a failed tick asks again
-  next tick), and a job deferred only because docker is not answering does
-  not defer them.
-- **A trusted vendor's notarized self-update no longer stops every box
-  (#224).** Claude Code, Docker Desktop and Ollama updated themselves during
-  untrusted runs on 2026-12-16 and 17, and each time every box refused
-  trusted runs until `kiln box ack-tools`. On macOS an operator can now name
-  the Developer ID teams to trust, with `KILN_TOOLGUARD_VENDOR_TEAMS` or
-  `kiln box install --trust-vendor-team TEAMID`. A recorded binary replaced
-  by that team's code under the same identifier then passes, provided:
-  - the code is hardened and notarized;
-  - its pages match the code directory, read from one pinned descriptor;
-  - `codesign` verifies that code directory by cdhash, for the slice this
-    machine runs;
-  - for an app bundle, the sealed version is not lower.
-
-  Accepted updates are logged with their team ID and recorded, and
-  `kiln box ack-tools` and `kiln box status` list them. Everything else
-  still refuses. Nothing changes until a team is named. Records taken by
-  earlier versions refuse until they are re-taken. See
-  [ADR 0014](docs/adr/0014-a-vendor-signed-update-is-not-a-planted-tool.md).
-- **A gate that oversubscribes the machine by itself is no longer retried
-  every hour.** Kiln could not tell load the gate caused from other work, so a
-  gate whose own parallelism took the machine past `KILN_OVERSUBSCRIBED_LOAD`
-  came back inconclusive and was retried every hour, recreating the load each
-  time (lexora: 20 runs in 7 hours). Kiln now measures the CPU the gate's own
-  process tree used. A run counts against the gate only when the machine was
-  below the threshold at the start and the gate used at least half of its CPU.
-  Other work's load, even when it arrives mid-gate, is retried as before.
-  After 3 such runs in a row of one commit, under the same inputs, the watch
-  loop rechecks the commit only once a day. The check reads "gate
-  inconclusive: the gate oversubscribes the machine by itself", names the fix
-  (cap the gate's parallelism) and stays red. A new commit or new inputs are
-  gated again, and `kiln run` still retries by hand. `kiln status` shows the
-  load and the gate's share; doctor lists the held-back heads (#211).
-- **A deferred build keeps its place in the machine's line.** A watcher that
-  waited its bound and deferred gave up its turn. Its next tick joined at the
-  back, so an eligible pull request could be passed over tick after tick
-  while other boxes took the only slot. A place now belongs to the revision
-  of a ref and survives deferral, restart and a killed box as a reservation
-  that holds nobody up. The default branch and release tags go ahead of pull
-  requests. A newer head of a ref, newer by the ref's history, takes over the
-  older one's place, and the older one is not built. The same revision asking
-  again supersedes nothing, an older one yields (unless a tick just fetched it
-  and nobody waits in the place, as after a rewind), and a tick that only
-  reserves never displaces a build waiting. A repository whose build starts sends its other
-  reservations behind the boxes already waiting, so boxes take turns. Ticks
-  report `queued` with the places ahead (#180).
-- **Joining the build queue no longer waits blindly on its lock.** A stopped
-  process holding it delayed every join on the machine indefinitely. Every
-  queue operation now gives up with its caller's context or after 10 seconds,
-  whichever is first. A build that gives up still stops holding its place
-  (#205).
-
-- **A proof that could not be published is published, not re-gated (#188).**
-  When a gate passed and only the push of its signed note failed, the next
-  attempt ran the whole gate again; on netrun that was about 20 minutes per
-  retry. The next tick now publishes the note the box holds, without a build
-  slot. It does so only for a trusted, prove-only run under unchanged inputs
-  whose recorded note (by object id) the box still holds and `warden verify`
-  accepts as signed by a pinned key and full scope, after the tool and git
-  guards,
-  and only where the commit's `.warden.yaml` does not have warden post its
-  own status. The note is added on top of the remote's notes and pushed
-  without force. `Kiln / Prove` is posted only after the remote holds that
-  same note. Anything else runs the gate on the usual backoff, and a refusal
-  is recorded so it is not asked again. Runs record
-  `timing` (queue, gate, publication) in the ledger.
-
-- **A box publishes its proof notes without an SSH agent (#193).** A box
-  whose remote was `git@github.com:` passed its gate and could not push
-  `refs/notes/warden` under launchd ("Permission denied (publickey)") because
-  the login agent did not hold its passphrase-protected key, and each failure
-  reran the whole gate. `kiln box install` now moves a github.com SSH remote
-  (fetch and push URL) to HTTPS, and refuses when git rewrites it back.
-  Kiln's own git reaches it with kiln's token (stored, `GITHUB_TOKEN`, or a
-  GitHub App installation token), given only to those commands and never to
-  the gate. When warden's push fails, kiln pushes the note warden wrote in
-  that run, on top of the remote's notes and never forced, unless warden posts
-  its own status. `--keep-ssh` keeps SSH for a key that needs no agent.
-  `kiln doctor` dry-runs the push with no terminal and no agent, flags a
-  remote only the agent gets through, and never prints a URL's credentials.
-  Existing boxes are not changed: see "Moving an existing box off SSH" in
-  `docs/operating.md`. A personal token now needs Contents: write.
-
-- **A box waiting for the machine's load no longer holds the build slot.**
-  A build took the slot first and then waited for the load to drop, so one
-  box held a 10-core Mac's only slot for 2h29m while fourteen others waited
-  behind it. Builds now wait in a first-come line shared by every box and
-  process of the user (`<slot dir>/queue`). The build at the head reads the
-  load and takes a slot only when it can start at once. While it waits for
-  the load it keeps its place and holds no slot. A box with a backlog rejoins
-  at the back after each job, so boxes take turns. A high load while a
-  slot is held counts as waiting for the slot, since the running build
-  causes it. `kiln run` and MCP
-  `kiln_run` use the same admission and now also wait for the load
-  (`KILN_ADMIT_LOAD`, `KILN_ADMIT_WAIT`). A run still held at the end exits
-  75 (#182).
 
 ## [0.14.3] - 2026-12-23
 

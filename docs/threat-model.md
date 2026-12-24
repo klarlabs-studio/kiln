@@ -327,13 +327,16 @@ is red before the fix.
    #143), which #147 fixed by giving kilnd and MCP one claim check,
    `boot.CheckClaim`.
 
-### Status as of 2026-12-20: what stays open
+### Status as of 2026-12-24 (v0.15.0): what stays open
 
 Every ranked risk above and every #66 split is fixed. What is not:
 
 | Item | Status |
 |---|---|
-| **B2-I3, #237, #262**: a box running as the operator | **Pending the fleet's move.** The code is in `main`: a box as its own user (ADR 0015), a user per box with shared build slots (ADR 0017: #283, #284, #286, #290, #294), and the process sweep and scheduled-job check (#258, #292, #294). The sweep is off for a login account, and every box still runs as the operator, so what an untrusted run leaves behind, the operator's credentials, and one uid shared by every box stay live until each box is reinstalled with `kiln box install --user auto`. |
+| **B2-I3, #237, #262**: a box running as the operator | **Pending the fleet's move.** The code is in `main`: a box as its own user (ADR 0015), a user per box with shared build slots (ADR 0017: #283, #284, #286, #290, #294), the process sweep and scheduled-job check (#258, #292, #294), and boxes that share a user on purpose, one at a time under a lock of root's (ADR 0017 amendment 1: #365, #368). The sweep is off for a login account, and every box still runs as the operator, so what an untrusted run leaves behind, the operator's credentials, and one uid shared by every box stay live until each box is reinstalled with `kiln box install --user auto`. |
+| **Within a group of boxes on a shared user** (ADR 0017 amendment 1) | **Accepted** with the amendment: a group's boxes can reach each other's clones, warden key and engine; their runs don't overlap. Between groups the rows of ADR 0017 hold. |
+| **Record deletion** (#262) | **Open**, see [isolation.md](isolation.md): a run can delete its sweep record, and a process it left behind then outlives later sweeps; the guards' kept hashes still catch what it writes to watched files. A user per box would allow a sweep without a record, which kiln does not do yet. |
+| **#339**: runs without secrets on macOS use the box user's `HOME` and caches | **Partial**: publishing runs build with fresh caches and their own BuildKit builder (#340, #372); a scratch `HOME` for runs without secrets on macOS is open. |
 | **B2-E2**: the docker socket from a gate | **Partial**, see its row. Admission (#149), service hardening (#133) and `containerguard` (#262) cover what a container left behind can do to a trusted run, not what a gate does through the socket while it runs; untested. |
 | **B2-D1**: a gate exhausts the box | **Accepted residual** (availability). |
 | **B3-R1**: who triggered a run | **Accepted residual** for single-operator use. |
