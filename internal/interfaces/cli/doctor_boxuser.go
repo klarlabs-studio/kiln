@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+
+	"go.klarlabs.de/kiln/internal/infrastructure/lock"
 )
 
 // boxHost is what doctor needs to say which user each box runs as.
@@ -421,6 +423,9 @@ func (s sharedUIDs) add(uid int, user, box string, marked bool) {
 func (r *doctorReport) checkSharedUsers(users sharedUIDs) {
 	for _, uid := range slices.Sorted(maps.Keys(users)) {
 		b := users[uid]
+		if len(b.unmarked) < len(b.boxes) && len(b.names) == 1 {
+			r.checkRunLock(b.names[0])
+		}
 		if len(b.boxes) < 2 {
 			continue
 		}
@@ -447,4 +452,19 @@ func unmarkedNote(b *uidBoxes) string {
 	}
 	slices.Sort(b.unmarked)
 	return fmt.Sprintf("; %s lack %s=1", strings.Join(b.unmarked, ", "), sharedUserVar)
+}
+
+// checkUserLock checks root's run lock file for user. A variable so a test
+// can say what root left.
+var checkUserLock = func(user string) error {
+	return lock.CheckRootOwned(lock.SharedUserLockPath(user), 0)
+}
+
+// checkRunLock: a user a marked box runs as needs root's run lock, or its
+// runs fail (ADR 0017 amendment 1).
+func (r *doctorReport) checkRunLock(user string) {
+	if err := checkUserLock(user); err != nil {
+		r.fail("%s's run lock: %v — the boxes of %s fail every run until root makes it: run the move script "+
+			"(kiln box install --user %s --share-user --script) again", user, err, user, user)
+	}
 }

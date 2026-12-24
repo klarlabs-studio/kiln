@@ -104,7 +104,7 @@ func runWatch(ctx context.Context, args []string, io IO, branchesOnly bool) erro
 	}
 
 	return withRepoLock(deps.Dir, "kiln "+name,
-		func(h lock.Holder) error {
+		func(h fmt.Stringer) error {
 			// Overlap is expected under cron and is not a fault. Exiting
 			// non-zero here would page somebody every time a build outran the
 			// schedule.
@@ -251,7 +251,7 @@ func watchOne(ctx context.Context, io IO, dir string, opts watchOptions) error {
 		return finishTick(ctx, watcher, io, opts.branchesOnly, true)
 	}
 	return withRepoLock(deps.Dir, "kiln "+opts.name,
-		func(h lock.Holder) error {
+		func(h fmt.Stringer) error {
 			io.printf("   busy: already working here (%s)\n", h)
 			return nil
 		},
@@ -440,7 +440,7 @@ func bootWatch(ctx context.Context, io IO, opts boot.Options, branchesOnly, dryR
 		return nil, err
 	}
 	_ = withRepoLock(dir, "kiln watch (telling a refusal)",
-		func(lock.Holder) error { return nil },
+		func(fmt.Stringer) error { return nil },
 		func() error {
 			if rerr := boot.ReportRefusal(ctx, opts, branchesOnly, err); rerr != nil {
 				io.printf("refused  not every commit was told: %v\n", rerr)
