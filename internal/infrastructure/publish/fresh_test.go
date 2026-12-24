@@ -21,7 +21,10 @@ import (
 // git's worktree, cosign's signatures, and docker's push and inspect. Every
 // other command a publish starts must run with the run's fresh caches; a new
 // one that does not fails TestEveryBuildAPublishStartsHasFreshCaches.
-var notBuilding = []string{"git ", "cosign ", "docker push ", "docker image inspect "}
+// The publish's own builder is made, listed and removed by commands that
+// build nothing; its builds are checked like any other.
+var notBuilding = []string{"git ", "cosign ", "docker push ", "docker image inspect ",
+	"docker buildx ls ", "docker buildx create ", "docker buildx rm "}
 
 func isFresh(t *testing.T, c execx.Cmd, parent string) bool {
 	t.Helper()
@@ -59,6 +62,9 @@ func publishAll(t *testing.T, parent string) []execx.Cmd {
 	for _, platforms := range [][]string{{"linux/amd64"}, {"linux/amd64", "linux/arm64"}} {
 		df := dockerFake(t)
 		df.On("docker buildx build", execx.Response{Fn: func(c execx.Cmd) (execx.Result, error) {
+			if !slices.Contains(c.Args, "--metadata-file") {
+				return execx.Result{}, nil // one platform: loaded, pushed, inspected
+			}
 			payload, _ := json.Marshal(map[string]string{"containerimage.digest": digest})
 			return execx.Result{}, os.WriteFile(metadataPath(c.Args), payload, 0o600)
 		}})
@@ -90,13 +96,13 @@ func TestEveryBuildAPublishStartsHasFreshCaches(t *testing.T) {
 		if !isFresh(t, c, parent) {
 			t.Errorf("%s ran without the run's fresh caches", c.String())
 		}
-		for _, b := range []string{"goreleaser release", "docker build", "docker buildx build"} {
+		for _, b := range []string{"goreleaser release", "docker buildx build"} {
 			if strings.HasPrefix(line, b+" ") {
 				built[b] = true
 			}
 		}
 	}
-	for _, b := range []string{"goreleaser release", "docker build", "docker buildx build"} {
+	for _, b := range []string{"goreleaser release", "docker buildx build"} {
 		if !built[b] {
 			t.Errorf("%s never ran: the test no longer covers it", b)
 		}
@@ -178,7 +184,7 @@ func TestAPublishWithoutItsSetFailsAndBuildsNothing(t *testing.T) {
 	}); err == nil || !strings.Contains(err.Error(), "fresh caches") {
 		t.Errorf("image: err = %v, want it refused", err)
 	}
-	if df.Find("docker build") != nil {
+	if df.Find("docker buildx build") != nil {
 		t.Error("docker built without fresh caches")
 	}
 }

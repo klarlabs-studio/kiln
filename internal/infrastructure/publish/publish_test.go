@@ -104,7 +104,7 @@ func TestPublishTagsEveryPlannedReference(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	build := fake.Find("docker build")
+	build := fake.Find("docker buildx build")
 	if build == nil {
 		t.Fatalf("no build: %s", fake.Transcript())
 	}
@@ -133,7 +133,7 @@ func TestPublishBuildsFromAWorktreeNotTheCheckout(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	build := fake.Find("docker build")
+	build := fake.Find("docker buildx build")
 	if build.Dir == repo.Dir {
 		t.Error("built from the operator's checkout instead of a pinned worktree")
 	}

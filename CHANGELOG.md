@@ -8,6 +8,16 @@ All notable changes to kiln are documented here. The format follows
 
 ### Changed
 
+- **Publishing builds start without earlier build state.** Each publish that
+  builds an image makes a BuildKit builder of its own (`kiln-publish-*`, on
+  the `docker-container` driver) and removes it when the publish ends, failed
+  or cancelled. One-platform images are built on it too, then loaded and
+  pushed as before. A goreleaser release that builds images gets it as
+  `BUILDX_BUILDER`. A publish that can't make its builder fails; it never
+  builds on the default builder. The next publish removes a builder a killed
+  publish left. Base images are pulled by the builder, not taken from the
+  engine's local store.
+
 - **A box that changes engine first checks the one it leaves.** `kiln box
   install` that pins another engine, and the move to a box user, ask the
   engine the box's unit named so far with the same check a trusted run

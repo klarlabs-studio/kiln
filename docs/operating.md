@@ -1293,10 +1293,31 @@ written by a box build and never read by the trimmer — the external script tha
 used to trim it can go.
 
 
+### A publish builds on a builder of its own
+
+Publishing builds start without earlier build state. Each publish that builds
+an image makes a BuildKit builder of its own, `kiln-publish-<pid>-<random>` on
+the `docker-container` driver, builds on it, and removes it when the publish
+ends, failed or cancelled:
+- **Fresh:** the builder holds no build cache and no `RUN --mount=type=cache`
+  contents from any earlier build, on any builder.
+- **Base images:** pulled by the builder as the Dockerfile names them; pin them
+  by digest to build from exactly the image you reviewed. Images in the
+  engine's local store are not used.
+- **goreleaser:** a release whose `.goreleaser.yaml` builds images (`dockers`,
+  `dockers_v2`, `docker_manifests`, or a hook running `docker build` or
+  `buildx`) gets the builder as `BUILDX_BUILDER`, set to load what it builds
+  into the engine. A release that builds none gets `BUILDX_BUILDER` naming a
+  builder that doesn't exist, so an image build it starts anyway fails
+  instead of using the default builder.
+- **No fallback:** a publish that can't make its builder fails before building.
+- **Killed publishes:** a publish killed before it could clean up leaves its
+  builder. The next publish of the same user removes builders named
+  `kiln-publish-*` whose process is gone, and no others.
+
 ### A publish builds with its own caches
 
-Every build a publish starts (`goreleaser release`, `docker build`,
-`docker buildx build`) gets caches of its own, made after the gate passed and
+Every build a publish starts (`goreleaser release`, `docker buildx build`) gets caches of its own, made after the gate passed and
 removed when the publish ends, failed or cancelled:
 - **What's fresh:** Go's module cache, Cargo's home, npm's cache, and on
   macOS Go's build cache. On Linux a release keeps the box's trusted Go build
@@ -2021,8 +2042,10 @@ the PR author just generated.
 **Nothing appears in GitHub Checks** — no token, or the repository could not be
 identified. `kiln doctor` says which.
 
-**`docker buildx build` fails on multi-arch** — the default `docker` driver
-cannot build multi-platform. `docker buildx create --use`.
+**A publish fails making its builder** — the engine must run the
+`docker-container` driver: `docker buildx create --driver docker-container`
+has to work as the box's user, and the box must be able to pull
+`moby/buildkit`. A publish never falls back to the default builder.
 
 **A worktree was left behind** — should not happen; cleanup runs even on
 cancellation. `git worktree prune` clears the bookkeeping if it does.

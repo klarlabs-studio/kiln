@@ -149,7 +149,7 @@ func TestPublish_BuildCarriesTheSecretFlag(t *testing.T) {
 		t.Fatalf("Publish: %v\n%s", err, fake.Transcript())
 	}
 
-	build := fake.Find("docker build")
+	build := fake.Find("docker buildx build")
 	if build == nil {
 		t.Fatalf("no build ran: %s", fake.Transcript())
 	}
