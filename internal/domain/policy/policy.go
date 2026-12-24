@@ -14,6 +14,9 @@
 package policy
 
 import (
+	"bytes"
+	"crypto/ed25519"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -193,13 +196,18 @@ func (p Policy) validate() error {
 	if len(p.Source.RetiredKeys) > 0 && len(p.Source.Keys) == 0 {
 		return errors.New("policy: source.retiredKeys needs source.keys, the gate's current key")
 	}
-	for _, r := range p.Source.RetiredKeys {
+	for i, r := range p.Source.RetiredKeys {
+		raw, ok := edKey(r.Key)
 		switch {
 		case strings.TrimSpace(r.Key) == "":
 			return errors.New("policy: source.retiredKeys has an entry without a key")
+		case !ok:
+			return fmt.Errorf("policy: source.retiredKeys entry %d: the key is not a base64 ed25519 public key (32 bytes), "+
+				"the form source.keys takes", i+1)
 		case !fullCommit.MatchString(r.LastSigned):
-			return fmt.Errorf("policy: source.retiredKeys: lastSigned %q is not a full commit id (40 lower-case hex digits)", r.LastSigned)
-		case slices.Contains(p.Source.Keys, r.Key):
+			return fmt.Errorf("policy: source.retiredKeys: lastSigned %q is not a full commit id "+
+				"(40 or 64 lower-case hex digits)", r.LastSigned)
+		case slices.ContainsFunc(p.Source.Keys, func(k string) bool { cur, ok := edKey(k); return ok && bytes.Equal(cur, raw) }):
 			return errors.New("policy: a key in source.retiredKeys is also in source.keys, where it is trusted without a bound")
 		}
 	}
@@ -261,5 +269,13 @@ type RetiredKey struct {
 	LastSigned string `yaml:"lastSigned"`
 }
 
-// fullCommit is a full SHA-1 commit id, as warden records lastSigned.
-var fullCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
+// fullCommit is a full commit id, SHA-1 or SHA-256, as warden records
+// lastSigned.
+var fullCommit = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
+
+// edKey decodes a gate key as the verifier does: base64, 32 bytes of ed25519
+// public key, surrounding space ignored.
+func edKey(s string) ([]byte, bool) {
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(s))
+	return raw, err == nil && len(raw) == ed25519.PublicKeySize
+}
