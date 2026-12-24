@@ -256,3 +256,17 @@ func TestTailKeepsTheEndOfALongOutput(t *testing.T) {
 		t.Errorf("tail = %q", got)
 	}
 }
+
+// The measurement's go test has a hang guard, not go's default ten minutes:
+// that is wall clock, and a gate on a loaded machine ran into it while every
+// test passed (PR 2's gate, 2026-12-24). Thirty minutes stops a hang, not a
+// slow machine, as lint's --timeout=15m does (.warden.yaml).
+func TestTheMeasurementHasAHangGuard(t *testing.T) {
+	args := testArgs([]string{"./internal/boot/..."}, "/tmp/p.out", []string{"./internal/boot"})
+	if !slices.Contains(args, "-timeout=30m") {
+		t.Errorf("go %v: want -timeout=30m", args)
+	}
+	if args[0] != "test" || !slices.Contains(args, "-coverpkg=./internal/boot/...") || args[len(args)-1] != "./internal/boot" {
+		t.Errorf("go %v: the measurement changed", args)
+	}
+}

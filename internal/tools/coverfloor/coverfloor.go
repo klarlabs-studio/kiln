@@ -111,9 +111,7 @@ func run(out, errOut io.Writer) int {
 	for _, f := range check {
 		coverpkg = append(coverpkg, "./"+f.Dir+"/...")
 	}
-	args := append([]string{"test", "-count=1", "-coverpkg=" + strings.Join(coverpkg, ","),
-		"-coverprofile=" + profile.Name()}, pkgs...)
-	cmd := exec.Command("go", args...)
+	cmd := exec.Command("go", testArgs(coverpkg, profile.Name(), pkgs)...)
 	var testOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &testOut, &testOut
 	if err := cmd.Run(); err != nil {
@@ -351,4 +349,17 @@ func names(floors []floor) string {
 		n = append(n, f.Name)
 	}
 	return strings.Join(n, ", ")
+}
+
+// measureTimeout bounds the measurement's go test. go's default is ten
+// minutes of wall clock, and a gate on a loaded machine ran into it while
+// every test passed. Thirty minutes stops a hang, not a slow machine: the
+// same reasoning as lint's --timeout=15m in .warden.yaml.
+const measureTimeout = "30m"
+
+// testArgs is the measurement's go test: every test that reaches a floor,
+// with -coverpkg over the floors.
+func testArgs(coverpkg []string, profile string, pkgs []string) []string {
+	return append([]string{"test", "-count=1", "-timeout=" + measureTimeout,
+		"-coverpkg=" + strings.Join(coverpkg, ","), "-coverprofile=" + profile}, pkgs...)
 }
