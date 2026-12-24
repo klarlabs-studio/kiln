@@ -58,6 +58,13 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **A failed gate is reported by the step that failed (#362).** The FAIL
+  line, the box log's reason, the run record and the check named warden's
+  stderr, which can hold only a warning (the deprecated `hooks:` key) while
+  a test failed. They now name the failed steps, as warden's timings mark
+  them, and the command's exit; with no timings, the exit and that the
+  gate's output is in the box log. What warden printed stays in the box
+  log, where it streams as the gate runs.
 - **A gate with an advisory step keeps its step timings (#358).** warden
   0.51.0 writes `advisory` as the status and outcome of an advisory step,
   and kiln dropped the whole timings document for the unknown word. kiln
@@ -288,6 +295,20 @@ All notable changes to kiln are documented here. The format follows
   Inside a group, each box's runs can still write the others' clones,
   ledgers and guard records, and the boxes share one warden key and one
   engine.
+- **The boxes of a shared user work one at a time.** Every run of a box
+  marked `KILN_SHARED_USER=1` takes the user's run lock first, before the
+  repository lock and the fetch, and holds it until it ends: ticks, `kiln
+  run`, agent runs, kilnd and republishes. The lock is a file root makes
+  when a box joins the user, which the box user can lock but not delete or
+  replace; kiln refuses to run without it, and doctor and `kiln box install
+  --share-user` say so. A tick that finds the lock busy ends at once and
+  keeps its turn. A free lock goes to whoever asks until a box has been
+  sent away three times in a row; then it is that box's, the
+  longest-waiting first. A turn lapses
+  after three of its box's ticks, an hour at most. Sweeps of the user's
+  processes happen only inside the lock, and a trusted run sweeps from every
+  pending record of the user, not only its own box's, before anything is
+  compared.
 - **A plain `kiln box install` refuses a box that runs as its own user.** It
   wrote an agent beside the box's system unit, so the box ran twice, once
   with your HOME. Its unit is root's: `kiln box repin` changes its engine,

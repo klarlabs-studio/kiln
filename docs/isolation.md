@@ -342,8 +342,10 @@ audit session. The uid is the boundary. **Residuals, decided:**
   later sweep. Sweeping without a record would stop the other boxes of a
   shared uid (above), so this stays open with the guards' records, which
   a run can delete the same way (#167): their kept hashes still catch what
-  such a process writes to watched git files or `PATH`. A user per box, or
-  the VM, removes it (#262).
+  such a process writes to watched git files or `PATH`. This holds for a
+  box on its own user and for a group of boxes on a shared user alike: a
+  user per box would allow a sweep without a record, which kiln does not do
+  yet (#262).
 - A job in the box user's launchd domain that respawns is refused, not
   removed: the operator removes it.
 

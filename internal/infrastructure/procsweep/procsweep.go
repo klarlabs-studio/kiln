@@ -32,6 +32,7 @@ import (
 
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
+	"go.klarlabs.de/kiln/internal/infrastructure/lock"
 )
 
 // Proc is one process as a listing gives it.
@@ -63,6 +64,10 @@ type Sweeper struct {
 	// names. Only tests set it, so a real sweep on a developer's machine
 	// cannot reach anything but the processes the test started.
 	Scope func(Proc) bool
+	// Shared is a user other boxes run as too (KILN_SHARED_USER=1).
+	Shared bool
+	// Held says whether this process holds the user's run lock.
+	Held func() bool
 
 	list func() ([]Proc, error)
 	kill func(pid int, sig syscall.Signal) error
@@ -118,6 +123,21 @@ func (s *Sweeper) available() error {
 	return nil
 }
 
+// ErrSweepWithoutLock is a sweep asked for on a shared user by a process
+// that does not hold the user's run lock.
+var ErrSweepWithoutLock = errors.New("procsweep: on a user other boxes run as too, " +
+	"only a run holding the user's run lock sweeps")
+
+// locked refuses a sweep on a shared user by a process without the user's
+// run lock: inside it no other run of the user is alive, outside it the
+// sweep could stop a sibling's work.
+func (s *Sweeper) locked() error {
+	if s.Shared && (s.Held == nil || !s.Held()) {
+		return ErrSweepWithoutLock
+	}
+	return nil
+}
+
 // record is what a pending sweep keeps on disk.
 type record struct {
 	Repo  string    `json:"repo"`
@@ -128,6 +148,9 @@ type record struct {
 // run starts, so a kiln that dies mid-run leaves it for the next trusted run.
 func (s *Sweeper) Begin(_ context.Context, repoDir string) (ports.RunSweep, error) {
 	if err := s.available(); err != nil {
+		return nil, err
+	}
+	if err := s.locked(); err != nil {
 		return nil, err
 	}
 	// A second early: the kernel's start time and this clock are read apart.
@@ -157,6 +180,12 @@ func (s *Sweeper) Begin(_ context.Context, repoDir string) (ports.RunSweep, erro
 func (s *Sweeper) Clean(ctx context.Context, repoDir string) error {
 	if err := s.available(); err != nil {
 		return nil //nolint:nilerr // a box that cannot sweep refuses nothing; Begin says so on every run
+	}
+	if err := s.locked(); err != nil {
+		return fmt.Errorf("%w: %w", ports.ErrRunLeftovers, err)
+	}
+	if s.Shared {
+		return s.cleanAll(ctx)
 	}
 	path := s.recordPath(repoDir)
 	rec, err := readRecord(path)
@@ -213,6 +242,9 @@ type runSweep struct {
 // scheduled jobs, which no sweep stops, then the sweep again: a job that
 // fired between the two started what neither saw (#292 review).
 func (r *runSweep) Finish(ctx context.Context) error {
+	if err := r.s.locked(); err != nil {
+		return err
+	}
 	if err := r.sweep(ctx); err != nil {
 		return err
 	}
@@ -389,7 +421,10 @@ func writeRecord(path string, r record) error {
 // under the box user's cache on a macOS box with its own user, one that
 // says it cannot sweep (and touches nothing) on a macOS box running as a
 // login account, and nil elsewhere, where Landlock confines the leftovers.
-func ForThisBox() ports.ProcessSweeper {
+//
+// shared is a user other boxes run as too: its sweeps happen only inside the
+// user's run lock, and a trusted start sweeps every pending record.
+func ForThisBox(shared bool) ports.ProcessSweeper {
 	if runtime.GOOS != "darwin" {
 		return nil
 	}
@@ -402,6 +437,7 @@ func ForThisBox() ports.ProcessSweeper {
 		return unavailable{err: fmt.Errorf("%w: no cache directory for its records: %w", ports.ErrSweepUnavailable, err)}
 	}
 	s.Dir = filepath.Join(base, "kiln", "sweep")
+	s.Shared, s.Held = shared, lock.UserLockHeld
 	return s
 }
 
@@ -411,3 +447,59 @@ type unavailable struct{ err error }
 
 func (u unavailable) Begin(context.Context, string) (ports.RunSweep, error) { return nil, u.err }
 func (unavailable) Clean(context.Context, string) error                     { return nil }
+
+// cleanAll is Clean on a shared user: the sweep from the earliest pending
+// record of any box of the user. Inside the user's run lock no other run of
+// the user is alive, so every record names a run that died, whichever box
+// it was: a trusted run sweeps what it left before anything is compared.
+func (s *Sweeper) cleanAll(ctx context.Context) error {
+	paths, err := filepath.Glob(filepath.Join(s.Dir, "*.json"))
+	if err != nil {
+		return fmt.Errorf("%w: procsweep: %w", ports.ErrRunLeftovers, err)
+	}
+	var first string
+	var start time.Time
+	var rest []string
+	for _, path := range paths {
+		rec, err := readRecord(path)
+		switch {
+		case err != nil:
+			return fmt.Errorf("%w: its sweep record %s cannot be read: %w", ports.ErrRunLeftovers, path, err)
+		case s.bootedSince(rec.Start):
+			if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return fmt.Errorf("%w: procsweep: %w", ports.ErrRunLeftovers, err)
+			}
+			continue
+		}
+		if first == "" || rec.Start.Before(start) {
+			if first != "" {
+				rest = append(rest, first)
+			}
+			first, start = path, rec.Start
+		} else {
+			rest = append(rest, path)
+		}
+	}
+	if first != "" {
+		run := &runSweep{s: s, path: first, start: start}
+		if err := run.sweep(ctx); err != nil {
+			return fmt.Errorf("%w: %w; stop them, and the next trusted run sweeps again", ports.ErrRunLeftovers, err)
+		}
+	}
+	if err := s.noneScheduled(ctx); err != nil {
+		return fmt.Errorf("%w: %w", ports.ErrRunLeftovers, err)
+	}
+	if first != "" {
+		run := &runSweep{s: s, path: first, start: start}
+		if err := run.sweep(ctx); err != nil {
+			return fmt.Errorf("%w: %w; stop them, and the next trusted run sweeps again", ports.ErrRunLeftovers, err)
+		}
+	}
+	// The earliest record's sweep covered every later run's start too.
+	for _, path := range rest {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("%w: procsweep: %w", ports.ErrRunLeftovers, err)
+		}
+	}
+	return nil
+}

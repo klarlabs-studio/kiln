@@ -161,7 +161,7 @@ func records(t *testing.T, s *Sweeper) int {
 // This test process runs as a login account (or on Linux): ForThisBox
 // either has nothing to do or says it cannot sweep, and records nothing.
 func TestForThisBoxOnALoginAccountSweepsNothing(t *testing.T) {
-	s := ForThisBox()
+	s := ForThisBox(false)
 	if s == nil {
 		return
 	}
