@@ -1,11 +1,13 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"go.klarlabs.de/kiln/internal/infrastructure/containerguard"
 	"go.klarlabs.de/kiln/internal/testpath"
 )
 
@@ -54,6 +56,11 @@ func TestMain(m *testing.M) {
 	// /usr/bin/security by absolute path, so PATH cannot stand a script in for
 	// it. Every test that wants one uses withStubKeychain.
 	securityBinary = filepath.Join(dir, "no-security")
+	// Nor the docker engine of the user running the suite, which may be the
+	// live boxes': install asks the engine a box leaves. Resolving one only
+	// reads docker's configuration. Tests of the check stand their own in
+	// (askedEngines).
+	leftEngineClean = func(context.Context, containerguard.Engine, string) error { return nil }
 	// Doctor reads the installed boxes' units and looks for ~/.kube/config
 	// (#181), and box install resolves paths against HOME. The developer's
 	// real home — with live boxes and, often, a production kubeconfig —
