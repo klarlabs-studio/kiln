@@ -175,6 +175,10 @@ type Options struct {
 	// to reading the note out of a local clone, which is strictly weaker and
 	// needs a machine that has one.
 	SourceKeys []string
+	// RetiredSourceKeys are gate keys no longer current (#335): a summary
+	// one signed counts only for its LastSigned commit or an ancestor,
+	// which the clone at RepoDir says.
+	RetiredSourceKeys []RetiredKey
 	// AllowedGates are verifier IDs whose summary is acceptable. Empty accepts
 	// any, and says so rather than implying a check happened.
 	AllowedGates []string
@@ -528,11 +532,19 @@ func (v *Verifier) checkCarriedSummary(ctx context.Context, opts Options, builtF
 			continue
 		}
 		keyID, ok := envelope.VerifiedBy(opts.SourceKeys)
+		retiredNote := ""
 		if !ok {
-			lastDetail = "the source summary is not signed by any pinned gate key"
-			continue
+			var detail string
+			keyID, retiredNote, detail, ok = v.retiredSigner(ctx, opts, envelope, builtFrom)
+			if !ok {
+				lastDetail = detail
+				continue
+			}
 		}
 		if detail, ok := acceptSummary(summary, keyID, builtFrom, opts); ok {
+			if retiredNote != "" {
+				detail += "; " + retiredNote
+			}
 			return Link{"source gate", Pass, detail}
 		} else {
 			lastDetail = detail
@@ -769,4 +781,47 @@ func (v *Verifier) carriedAttestations(ctx context.Context, opts Options) (execx
 	}
 	envelopes, err := layoutEnvelopes(opts.Bundle)
 	return execx.Result{Stdout: envelopes}, err
+}
+
+// RetiredKey is a retired gate key, base64 ed25519, and the last commit it
+// signed a summary for.
+type RetiredKey struct {
+	Key        string
+	LastSigned string
+}
+
+// retiredSigner looks for a retired gate key that signed the envelope
+// (#335). Its summary counts only for the key's last signed commit or an
+// ancestor of it, which the clone's commit graph says; without a clone the
+// summary is refused and the detail says to pass one. note describes the
+// key for an accepted summary; detail is why it was refused.
+func (v *Verifier) retiredSigner(ctx context.Context, opts Options, envelope attest.Envelope, builtFrom string) (keyID, note, detail string, ok bool) {
+	detail = "the source summary is not signed by any pinned gate key"
+	for _, r := range opts.RetiredSourceKeys {
+		id, signed := envelope.VerifiedBy([]string{r.Key})
+		if !signed {
+			continue
+		}
+		last := short(r.LastSigned)
+		if opts.RepoDir == "" {
+			return "", "", fmt.Sprintf("the source summary is signed by a retired gate key, trusted only up to %s; "+
+				"checking that %s is %s or an ancestor of it needs the commit graph: pass --dir <clone>",
+				last, short(builtFrom), last), false
+		}
+		_, err := v.Runner.Run(ctx, execx.Cmd{Name: "git",
+			Args: []string{"merge-base", "--is-ancestor", builtFrom, r.LastSigned}, Dir: opts.RepoDir})
+		var exit *execx.ExitError
+		switch {
+		case err == nil:
+			return id, fmt.Sprintf("signed by a retired gate key, trusted up to %s; this commit is %s or an ancestor of it", last, last), "", true
+		case errors.As(err, &exit) && exit.Code == 1:
+			return "", "", fmt.Sprintf("the source summary is signed by a retired gate key, trusted only up to %s, "+
+				"and %s is not %s or an ancestor of it", last, short(builtFrom), last), false
+		default:
+			return "", "", fmt.Sprintf("the source summary is signed by a retired gate key, trusted only up to %s, "+
+				"and the clone at --dir could not say whether %s is an ancestor of it (does it hold both commits?)",
+				last, short(builtFrom)), false
+		}
+	}
+	return "", "", detail, false
 }

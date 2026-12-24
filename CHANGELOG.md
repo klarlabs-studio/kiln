@@ -8,6 +8,14 @@ All notable changes to kiln are documented here. The format follows
 
 ### Changed
 
+- **A box that changes engine first checks the one it leaves.** `kiln box
+  install` that pins another engine, and the move to a box user, ask the
+  engine the box's unit named so far with the same check a trusted run
+  makes, and refuse while a container there can write the box's files or
+  kiln cannot look into it: once the unit names another engine, nothing
+  checks that one. Containers that touch nothing of the box's do not stop
+  it. For an engine gone for good, `--left-engine-gone` skips the check,
+  and is refused while that engine still answers.
 - **A box that moves to its own user can name the engine that user will
   start (ADR 0017).** The move's preflight refused without a Docker socket
   the box user could write, and that user only exists once the script has
@@ -285,6 +293,12 @@ All notable changes to kiln are documented here. The format follows
   with your HOME. Its unit is root's: `kiln box repin` changes its engine,
   `kiln box uninstall` prints how to remove it, and neither touches its
   `KILN_SHARED_USER` mark.
+- **`source.retiredKeys` in a verification policy (#335).** A retired gate
+  key is trusted up to the last commit it signed for (`lastSigned`): a
+  summary it signed counts only for that commit or an ancestor, which `kiln
+  verify` asks of a clone (`--dir`). Without one it refuses that summary and
+  says to pass `--dir <clone>`. The policy needs the current key in
+  `source.keys`, a full commit id, and no key in both lists.
 - **kiln counts passing gates whose `warden/gate` status isn't `success`
   (#343, warden ADR 0015 §1).** After a gate that ran and passed, where the
   commit's `.warden.yaml` sets `status.enabled: true`, kiln reads the commit's
