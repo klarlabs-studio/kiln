@@ -81,7 +81,7 @@ func openBuilder(ctx context.Context, r execx.Runner, docker string, log ports.L
 // cancelled publish removes it too. A failure is logged; the next publish
 // removes the leftover.
 func (b *ownBuilder) Close() {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(context.Background()), builderRemoveTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), builderRemoveTimeout)
 	defer cancel()
 	if _, err := b.runner.Run(ctx, execx.Cmd{Name: b.docker, Args: []string{"buildx", "rm", b.name}}); err != nil {
 		b.log.Warn("could not remove the publish's builder; the next publish removes it", "builder", b.name, "err", err)
