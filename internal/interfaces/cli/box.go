@@ -51,6 +51,9 @@ func runBox(ctx context.Context, args []string, io IO) error {
 			"sudo, and changes nothing itself")
 	boxHome := fs.String("box-home", "", "install --user: the box user's home (default /Users/<user>, /var/lib/<user> on Linux)")
 	scriptPath := fs.String("script", "", "install --user: write the script here instead of printing it")
+	shareUser := fs.Bool("share-user", false,
+		"install --user: run the box as a user other boxes run as too, on purpose (ADR 0017 amendment 1); "+
+			"their units must say so too")
 	dockerHost := fs.String("docker-host", "",
 		"install --user, repin: the engine the box user starts, a unix socket in its home "+
 			"(unix:///Users/<box user>/.colima/default/docker.sock), "+"or the default socket; repin: or none")
@@ -79,6 +82,9 @@ func runBox(ctx context.Context, args []string, io IO) error {
 
 	if *runAs != "" && action != "install" {
 		return failWith(ExitUsage, "--user is for `kiln box install` only")
+	}
+	if *shareUser && (action != "install" || *runAs == "") {
+		return failWith(ExitUsage, "--share-user is for `kiln box install --user`")
 	}
 	if *dockerHost != "" && action != "repin" && (action != "install" || *runAs == "") {
 		return failWith(ExitUsage, "--docker-host is for `kiln box install --user` and `kiln box repin`")
@@ -123,6 +129,7 @@ func runBox(ctx context.Context, args []string, io IO) error {
 				return wrapExit(ExitConfig, err)
 			}
 			o.User, o.BoxHome, o.WithoutDocker, o.DockerHost = *runAs, *boxHome, *withoutDocker, *dockerHost
+			o.ShareUser = *shareUser
 			o.LeftEngineGone = *leftEngineGone
 			// The installed box's own settings are moved as they are; only
 			// what was named on this command line replaces them.
@@ -135,6 +142,15 @@ func runBox(ctx context.Context, args []string, io IO) error {
 				}
 			})
 			return agent.installAsUser(ctx, io, o, *scriptPath)
+		}
+		// A box that runs from a system unit, as its own user, is not
+		// installed again as you: an agent beside it would run the same box
+		// twice, once with your HOME, and its unit (its engine, its mark of a
+		// shared user) is root's to change, never by this.
+		if unit := daemonUnitFor(agent.label); unit != "" {
+			return failWith(ExitConfig, "%s runs as its own user from the system unit %s: kiln box install "+
+				"would add a second schedule for it as you. Change its engine with kiln box repin; remove it "+
+				"with kiln box uninstall", agent.label, unit)
 		}
 		// The engine is pinned for the box here, once (#262).
 		if err := agent.pinDocker(ctx); err != nil {

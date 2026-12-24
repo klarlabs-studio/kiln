@@ -16,6 +16,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"go.klarlabs.de/kiln/internal/infrastructure/lock"
+
 	"go.klarlabs.de/kiln/internal/infrastructure/containerguard"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 	"go.klarlabs.de/kiln/internal/infrastructure/gitcred"
@@ -54,6 +56,9 @@ type boxUserOptions struct {
 	// DockerHost is the engine the box user will start, pinned now: a
 	// unix socket in its home, or the default socket (ADR 0017).
 	DockerHost string
+	// ShareUser joins a user other boxes run as, deliberately (ADR 0017
+	// amendment 1); their units must carry KILN_SHARED_USER too.
+	ShareUser bool
 	// LeftEngineGone says the engine the box leaves is gone for good, so
 	// it is not checked (checkLeftEngine); refused while it answers.
 	LeftEngineGone bool
@@ -142,14 +147,17 @@ func ownBoxUser(label string) string {
 	return "_kiln-" + strings.ToLower(strings.TrimPrefix(label, boxLabelPrefix))
 }
 
-// boxRunningAs names another installed box whose system unit runs as user,
-// or "": the box labelled label itself, reinstalled, is not another. A unit
-// it cannot read, or a directory it cannot list, is an error: which user
-// that box runs as is unknown, and never taken for another (review of #285).
-func boxRunningAs(user, label string) (string, error) {
+// boxesRunningAs are the other installed boxes whose system unit runs as
+// user: those under that very name (same), each with whether its unit
+// carries KILN_SHARED_USER=1, and one that runs as another name of the
+// same uid (alias), which is never shared. The box labelled label itself,
+// reinstalled, is not another. A unit it cannot read, or a directory it
+// cannot list, is an error: which user that box runs as is unknown, and
+// never taken for another (review of #285).
+func boxesRunningAs(user, label string) (same []sharingBox, alias string, err error) {
 	units, err := listSystemUnits(boxSystemUnitDirs)
 	if err != nil {
-		return "", fmt.Errorf("cannot read the installed boxes' units: %w", err)
+		return nil, "", fmt.Errorf("cannot read the installed boxes' units: %w", err)
 	}
 	// The uid user goes by, when it exists: another name of that uid (a
 	// second RecordName, a duplicate UniqueID) is the same user (review of
@@ -165,22 +173,69 @@ func boxRunningAs(user, label string) (string, error) {
 		}
 		runAs, err := unitUser(unit)
 		if err != nil {
-			return "", fmt.Errorf("cannot read box %s's unit, so whether it runs as %s is unknown: %w", name, user, err)
+			return nil, "", fmt.Errorf("cannot read box %s's unit, so whether it runs as %s is unknown: %w", name, user, err)
 		}
 		if runAs == "" {
 			runAs = "root"
 		}
 		if runAs == user {
-			return name, nil
+			env, err := unitEnvironment(unit)
+			if err != nil {
+				return nil, "", fmt.Errorf("cannot read box %s's unit, so whether it shares %s is unknown: %w", name, user, err)
+			}
+			same = append(same, sharingBox{name: name, marked: env[sharedUserVar] == "1"})
+			continue
 		}
-		if !known {
+		if !known || alias != "" {
 			continue
 		}
 		if other, err := boxUserUID(runAs); err == nil && other == uid {
-			return fmt.Sprintf("%s (as %s, uid %d)", name, runAs, uid), nil
+			alias = fmt.Sprintf("%s (as %s, uid %d)", name, runAs, uid)
 		}
 	}
-	return "", nil
+	return same, alias, nil
+}
+
+// sharedUserVar marks a unit whose user other boxes run as too, on
+// purpose (ADR 0017 amendment 1). The unit is root's: no run sets it.
+const sharedUserVar = "KILN_SHARED_USER"
+
+// sharingBox is another box running as a user, and whether its unit says
+// it shares that user on purpose.
+type sharingBox struct {
+	name   string
+	marked bool
+}
+
+// checkSharedUser refuses a user other boxes run as, unless the operator
+// chose to share it (share) beside boxes whose units say they share it
+// too; another name of the same uid is refused whatever the flag.
+func checkSharedUser(user, own string, share bool, same []sharingBox, alias string) error {
+	if alias != "" {
+		return fmt.Errorf("--user %s: %s already runs the box %s, another name of the same uid, which no box "+
+			"shares (ADR 0017)", user, user, alias)
+	}
+	if len(same) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(same))
+	var unmarked []string
+	for _, b := range same {
+		names = append(names, b.name)
+		if !b.marked {
+			unmarked = append(unmarked, b.name)
+		}
+	}
+	switch {
+	case !share:
+		return fmt.Errorf("--user %s: %s already runs the box %s; boxes share a user only on purpose (ADR 0017 "+
+			"amendment 1): add --share-user to join it, or name this box's own user (--user auto for %s)",
+			user, user, strings.Join(names, ", "), own)
+	case len(unmarked) > 0:
+		return fmt.Errorf("--user %s --share-user: the box %s runs as %s without %s=1, installed as that user's "+
+			"only box; reinstall it with --share-user first", user, strings.Join(unmarked, ", "), user, sharedUserVar)
+	}
+	return nil
 }
 
 // printable refuses a value a script or a unit could be made to misread: a
@@ -203,13 +258,13 @@ func newBoxUserPlan(a *agent, o boxUserOptions) (*boxUserPlan, error) {
 		}
 		o.User = own
 	}
-	// No two boxes share a user (ADR 0017), however it is named.
-	switch other, err := boxRunningAs(o.User, a.label); {
-	case err != nil:
+	// Boxes share a user only on purpose (ADR 0017 and its amendment 1).
+	same, alias, err := boxesRunningAs(o.User, a.label)
+	if err != nil {
 		return nil, fmt.Errorf("--user %s: %w", o.User, err)
-	case other != "":
-		return nil, fmt.Errorf("--user %s: %s already runs the box %s, and no two boxes share a user (ADR 0017); "+
-			"name this box's own user with --user, or --user auto for %s", o.User, o.User, other, own)
+	}
+	if err := checkSharedUser(o.User, own, o.ShareUser, same, alias); err != nil {
+		return nil, err
 	}
 	if !boxUserName.MatchString(o.User) || o.User == "root" || o.User == o.Operator {
 		return nil, fmt.Errorf("--user %q: name a new, dedicated user (lower case, digits, _ or -; "+
@@ -280,6 +335,15 @@ func newBoxUserPlan(a *agent, o boxUserOptions) (*boxUserPlan, error) {
 	}
 	daemon.env["KILN_BOX_LOG"] = boxLogPath(p.dest)
 	pinBoxUserDocker(daemon.env, o.WithoutDocker)
+	// Set here alone: the unit is root's, and no setting carries it over.
+	delete(daemon.env, sharedUserVar)
+	if o.ShareUser {
+		daemon.env[sharedUserVar] = "1"
+		if err := checkUserLock(o.User); err != nil {
+			p.notes = append(p.notes, fmt.Sprintf("%s's run lock is not in place yet (%v): the script makes it, "+
+				"and until it does every run of the user's boxes fails", o.User, err))
+		}
+	}
 	if o.DockerHost != "" {
 		if o.WithoutDocker {
 			return nil, fmt.Errorf("--docker-host and --without-docker contradict each other")
@@ -581,6 +645,11 @@ func (p *boxUserPlan) script() string {
 	w("export PATH\n")
 	w("umask 022\n\n")
 
+	share := "0"
+	if p.opts.ShareUser {
+		share = "1"
+	}
+	w("SHARE_USER=%s\n", share)
 	w("BOX_USER=%s\nBOX_HOME=%s\nOPERATOR=%s\nOPERATOR_UID=%s\nOPERATOR_HOME=%s\n",
 		sq(p.opts.User), sq(p.boxHome), sq(p.opts.Operator), sq(strconv.Itoa(p.opts.OperatorUID)), sq(p.opts.OperatorHome))
 	w("NAME=%s\nSRC=%s\nDEST=%s\nLABEL=%s\nEXE=%s\n", sq(p.name), sq(p.src), sq(p.dest), sq(p.daemon.label), sq(p.daemon.exe))
@@ -629,6 +698,9 @@ func (p *boxUserPlan) script() string {
 	p.boxHomeSteps(w, t)
 	if p.sharedSlots {
 		p.slotSteps(w, t)
+	}
+	if p.opts.ShareUser {
+		p.userLockSteps(w, t)
 	}
 	p.retrySteps(w, t)
 	p.closeHomeSteps(w, t)
@@ -697,7 +769,9 @@ func (p *boxUserPlan) rollback(w func(string, ...any), t tools) {
 // checked when it wrote the script, which is not when it runs.
 func (p *boxUserPlan) uniqueUserStep(w func(string, ...any), t tools) {
 	w("# 0. No two boxes share a uid (ADR 0017): another box whose unit runs as\n")
-	w("#    $BOX_USER, or as another name of its uid, refuses this script; so does\n")
+	w("#    $BOX_USER refuses this script, unless the box shares its user on purpose\n")
+	w("#    (SHARE_USER=1, ADR 0017 amendment 1) and that unit says it does too\n")
+	w("#    (KILN_SHARED_USER=1); another name of its uid always refuses; so does\n")
 	w("#    a unit that cannot be read or parsed.\n")
 	// -- before every name: one with a leading dash is never an option
 	// (#293 review).
@@ -716,7 +790,16 @@ func (p *boxUserPlan) uniqueUserStep(w func(string, ...any), t tools) {
 		w("  u=$(/usr/bin/plutil -extract UserName raw -o - \"$f\" 2>/dev/null || true)\n")
 	}
 	w("  [ -n \"$u\" ] || u=root\n")
-	w("  if [ \"$u\" = \"$BOX_USER\" ]; then die \"$f already runs as $BOX_USER: no two boxes share a user (ADR 0017); name this box's own user\"; fi\n")
+	if p.goos == "linux" {
+		w("  m=$(%s -n 's/^[[:space:]]*Environment=\"KILN_SHARED_USER=\\(.*\\)\"[[:space:]]*$/\\1/p' \"$f\" | %s -n '$p')\n", t.sed, t.sed)
+	} else {
+		w("  m=$(/usr/bin/plutil -extract EnvironmentVariables.KILN_SHARED_USER raw -o - \"$f\" 2>/dev/null || true)\n")
+	}
+	w("  if [ \"$u\" = \"$BOX_USER\" ]; then\n")
+	w("    [ \"$SHARE_USER\" = 1 ] || die \"$f already runs as $BOX_USER: boxes share a user only on purpose (ADR 0017 amendment 1); generate this script with --share-user, or name this box's own user\"\n")
+	w("    [ \"$m\" = 1 ] || die \"$f runs as $BOX_USER without KILN_SHARED_USER=1, as that user's only box: reinstall it with --share-user first\"\n")
+	w("    continue\n")
+	w("  fi\n")
 	w("  if [ -n \"$BOX_UID\" ] && [ \"$(%s -u -- \"$u\" 2>/dev/null || true)\" = \"$BOX_UID\" ]; then\n", t.id)
 	w("    die \"$f runs as $u, uid $BOX_UID, which is $BOX_USER's: no two boxes share a uid (ADR 0017)\"\n")
 	w("  fi\n")
@@ -905,6 +988,37 @@ func (p *boxUserPlan) slotSteps(w func(string, ...any), t tools) {
 	w("%s %s \"$qtmp\" \"$SLOT_DIR/queue\"\n", t.mv, noFollow)
 	w("if [ -L \"$SLOT_DIR/queue\" ] || [ ! -d \"$SLOT_DIR/queue\" ] || [ \"$(%s \"$SLOT_DIR/queue\")\" != 0 ]; then die \"$SLOT_DIR/queue is not root's directory: a box raced this script; run it again\"; fi\n", t.statOwner)
 	p.queueFileSteps(w, t)
+}
+
+// userLockSteps makes the shared user's run lock (ADR 0017 amendment 1): a
+// file of root's the box user can open to lock but neither delete nor
+// replace, so the runs of the group take turns whatever one of them does.
+func (p *boxUserPlan) userLockSteps(w func(string, ...any), t tools) {
+	w("# 2d. The user's run lock (ADR 0017 amendment 1): a file of root's, mode 0644, in a\n")
+	w("#     directory of root's, mode 0755. The box user opens it read-only to lock it; it\n")
+	w("#     can neither delete nor replace it, so the boxes of the user take turns.\n")
+	w("USER_LOCK=%s\n", sq(lock.SharedUserLockPathFor(p.goos, p.opts.User)))
+	w("USER_LOCK_DIR=$(%s \"$USER_LOCK\")\n", t.dirname)
+	w("d=$(%s \"$USER_LOCK_DIR\")\n", t.dirname)
+	w("while :; do\n")
+	w("  [ ! -L \"$d\" ] || die \"$d, above the user's run lock, is a symlink\"\n")
+	w("  if [ -d \"$d\" ]; then\n")
+	w("    [ \"$(%s \"$d\")\" = 0 ] || die \"$d, above the user's run lock, is not owned by root\"\n", t.statOwner)
+	w("    if [ -n \"$(%s \"$d\" -maxdepth 0 -perm %s)\" ]; then die \"$d, above the user's run lock, is writable by others\"; fi\n", t.find, t.permAny)
+	w("  fi\n")
+	w("  [ \"$d\" = / ] && break\n")
+	w("  d=$(%s \"$d\")\n", t.dirname)
+	w("done\n")
+	w("[ ! -L \"$USER_LOCK_DIR\" ] || die \"$USER_LOCK_DIR is a symlink\"\n")
+	w("%s -p -m 755 \"$USER_LOCK_DIR\"\n", t.mkdir)
+	w("%s 0:0 \"$USER_LOCK_DIR\"\n", t.chown)
+	w("%s 755 \"$USER_LOCK_DIR\"\n", t.chmod)
+	w("[ ! -L \"$USER_LOCK\" ] || die \"$USER_LOCK is a symlink\"\n")
+	w("[ -e \"$USER_LOCK\" ] || : > \"$USER_LOCK\"\n")
+	w("[ -f \"$USER_LOCK\" ] || die \"$USER_LOCK is not a plain file\"\n")
+	w("%s 0:0 \"$USER_LOCK\"\n", t.chown)
+	w("%s 644 \"$USER_LOCK\"\n", t.chmod)
+	w("\n")
 }
 
 // queueFileSteps makes .seq, .turn and the salt (#288) afresh on every

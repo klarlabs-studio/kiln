@@ -287,12 +287,44 @@ All notable changes to kiln are documented here. The format follows
 
 ### Added
 
+- **Boxes can share a user on purpose (ADR 0017 amendment 1).** `kiln box
+  install --user X --share-user` installs a box as a user other boxes run
+  as too, and marks its unit `KILN_SHARED_USER=1`. Without the flag the
+  install refuses, as before, and names it. With it, every other box of
+  that user must carry the mark: one installed as its user's only box is
+  reinstalled with the flag first. Another name of the same uid is refused
+  whatever the flag. The root script checks the same. Doctor reports a
+  group whose units all carry the mark, and names the boxes that lack it.
+  Inside a group, each box's runs can still write the others' clones,
+  ledgers and guard records, and the boxes share one warden key and one
+  engine.
+- **The boxes of a shared user work one at a time.** Every run of a box
+  marked `KILN_SHARED_USER=1` takes the user's run lock first, before the
+  repository lock and the fetch, and holds it until it ends: ticks, `kiln
+  run`, agent runs, kilnd and republishes. The lock is a file root makes
+  when a box joins the user, which the box user can lock but not delete or
+  replace; kiln refuses to run without it, and doctor and `kiln box install
+  --share-user` say so. A tick that finds the lock busy ends at once and
+  keeps its turn. A free lock goes to whoever asks until a box has been
+  sent away three times in a row; then it is that box's, the
+  longest-waiting first. A turn lapses
+  after three of its box's ticks, an hour at most. Sweeps of the user's
+  processes happen only inside the lock, and a trusted run sweeps from every
+  pending record of the user, not only its own box's, before anything is
+  compared.
+- **A plain `kiln box install` refuses a box that runs as its own user.** It
+  wrote an agent beside the box's system unit, so the box ran twice, once
+  with your HOME. Its unit is root's: `kiln box repin` changes its engine,
+  `kiln box uninstall` prints how to remove it, and neither touches its
+  `KILN_SHARED_USER` mark.
 - **`source.retiredKeys` in a verification policy (#335).** A retired gate
   key is trusted up to the last commit it signed for (`lastSigned`): a
   summary it signed counts only for that commit or an ancestor, which `kiln
   verify` asks of a clone (`--dir`). Without one it refuses that summary and
   says to pass `--dir <clone>`. The policy needs the current key in
-  `source.keys`, a full commit id, and no key in both lists.
+  `source.keys`, a retired key in the same form (base64 ed25519), a full
+  commit id (SHA-1 or SHA-256), and no key in both lists, however either
+  is written.
 - **kiln counts passing gates whose `warden/gate` status isn't `success`
   (#343, warden ADR 0015 §1).** After a gate that ran and passed, where the
   commit's `.warden.yaml` sets `status.enabled: true`, kiln reads the commit's

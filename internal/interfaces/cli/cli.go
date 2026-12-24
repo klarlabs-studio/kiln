@@ -18,9 +18,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
+
+	"go.klarlabs.de/kiln/internal/application/ports"
+	"go.klarlabs.de/kiln/internal/infrastructure/envconfig"
 
 	"go.klarlabs.de/kiln/internal/infrastructure/lock"
 	"go.klarlabs.de/kiln/internal/version"
@@ -257,7 +261,21 @@ const ExitNotReady = 69
 // Read-only commands — status, doctor, verify — deliberately do not: they must
 // stay usable while a build is running, which is exactly when an operator
 // wants to look.
-func withRepoLock(dir, command string, onBusy func(lock.Holder) error, fn func() error) error {
+//
+// On a user other boxes run as too (KILN_SHARED_USER=1) the user's run lock
+// comes first, before the repository lock and so before any fetch, and is
+// held until fn ends (ADR 0017 amendment 1). A busy user lock is onBusy's,
+// like a busy repository: a box's tick keeps its turn and exits.
+func withRepoLock(dir, command string, onBusy func(fmt.Stringer) error, fn func() error) error {
+	release, err := takeUserLock(dir, command)
+	if errors.Is(err, ports.ErrUserBusy) {
+		return onBusy(userBusy{err})
+	}
+	if err != nil {
+		return wrapExit(ExitConfig, err)
+	}
+	defer release()
+
 	l, err := lock.TryAcquire(lock.PathFor(dir), command)
 	if errors.Is(err, lock.ErrBusy) {
 		return onBusy(lock.ReadHolder(lock.PathFor(dir)))
@@ -288,4 +306,61 @@ func parseInterval(s string) (time.Duration, error) {
 		return 0, fmt.Errorf("--every must be positive, got %s", d)
 	}
 	return d, nil
+}
+
+// userBusy is a busy user run lock, as onBusy is told: who holds it, or
+// whose turn it is.
+type userBusy struct{ err error }
+
+func (u userBusy) String() string { return u.err.Error() }
+
+// busyErr is the error for a busy lock: the repository's, or the user's.
+func busyErr(h fmt.Stringer) error {
+	if u, ok := h.(userBusy); ok {
+		return u.err
+	}
+	return fmt.Errorf("%w: %s", lock.ErrBusy, h)
+}
+
+// takeUserLock takes the user's run lock on a shared user, and returns its
+// release. Elsewhere it takes nothing.
+var takeUserLock = func(dir, command string) (func(), error) {
+	if !envconfig.SharedUserMarked() {
+		return func() {}, nil
+	}
+	u, err := lock.ForThisUser()
+	if err != nil {
+		return nil, err
+	}
+	u.Every = envconfig.Load().TickEvery
+	u.Boxes = func() []string { return markedBoxDirs(u.User) }
+	h, err := u.Acquire(filepath.Clean(dir), command)
+	if err != nil {
+		return nil, err
+	}
+	return func() { _ = h.Release() }, nil
+}
+
+// markedBoxDirs are the directories of the boxes whose system unit runs as
+// user and carries KILN_SHARED_USER=1: the boxes that hold turns for the
+// user's run lock. Read from root's units, which no run writes; a unit that
+// cannot be read holds no turn.
+func markedBoxDirs(user string) []string {
+	units, err := listSystemUnits(boxSystemUnitDirs)
+	if err != nil {
+		return nil
+	}
+	var dirs []string
+	for _, unit := range units {
+		if runAs, err := unitUser(unit); err != nil || runAs != user {
+			continue
+		}
+		if env, err := unitEnvironment(unit); err != nil || env[sharedUserVar] != "1" {
+			continue
+		}
+		if dir, err := unitWorkdir(unit); err == nil && filepath.IsAbs(dir) {
+			dirs = append(dirs, filepath.Clean(dir))
+		}
+	}
+	return dirs
 }

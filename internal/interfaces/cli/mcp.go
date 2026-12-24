@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"fmt"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -12,7 +11,6 @@ import (
 	"go.klarlabs.de/kiln/internal/domain/config"
 	"go.klarlabs.de/kiln/internal/domain/isolation"
 	"go.klarlabs.de/kiln/internal/domain/run"
-	"go.klarlabs.de/kiln/internal/infrastructure/lock"
 	"go.klarlabs.de/kiln/internal/infrastructure/publish"
 	"go.klarlabs.de/kiln/internal/infrastructure/store"
 	"go.klarlabs.de/kiln/internal/interfaces/mcpsrv"
@@ -216,7 +214,7 @@ func (f *facade) Run(ctx context.Context, in mcpsrv.RunRequest) (mcpsrv.RunOutpu
 	holder := "kiln mcp run " + d.Dir + " --sha " + run.ShortSHA(sha)
 	var out mcpsrv.RunOutput
 	err = withRepoLock(d.Dir, "kiln mcp run --sha "+run.ShortSHA(sha),
-		func(h lock.Holder) error { return fmt.Errorf("%w: %s", lock.ErrBusy, h) },
+		busyErr,
 		func() error {
 			entry := handEntry(ctx, d, holder, ref, sha, in.Event)
 			return withBuildSlot(ctx, d, entry, func() error {

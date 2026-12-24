@@ -789,8 +789,44 @@ sudo /bin/sh /var/root/kiln-migrate-<name>.sh         # you run the privileged p
 sudo -H -u _kiln-<name> kiln doctor --dir /Users/_kiln-<name>/boxes/<name>
 ```
 
-A shared user (`--user _kiln` for several boxes) still works, but lets one
-box's runs write another's clone and records (ADR 0017).
+Boxes share a user only on purpose: `--user _kiln-sign --share-user`
+installs a box as a user other boxes run as too, and every box of that user
+must have been installed with the flag (its unit carries
+`KILN_SHARED_USER=1`). Without the flag kiln refuses. Within such a group each
+box's runs can write the others' clones, ledgers and guard records, and they
+share one warden key and one engine (ADR 0017 amendment 1). Another name of
+the same uid is refused whatever the flag.
+
+The boxes of a group work one at a time. Every run of the user takes the
+user's run lock first, before the repository lock and the fetch, and holds
+it until it ends: a box's tick, `kiln run`, an agent's run, kilnd, and a
+republish inside a tick. So the group's runs don't overlap: each starts after
+the one before it has ended, its cleanup included. What a run leaves behind
+is found through the sweep record kiln keeps for it, with the limits
+[isolation.md](isolation.md) lists for a box on its own user ("Record
+deletion").
+- **The lock** is a file root makes when a box joins the user
+  (`/Library/Application Support/kiln/locks/<user>.lock` on macOS,
+  `/var/lib/kiln/locks/<user>.lock` on Linux): root's, mode 0644, in a
+  directory of root's. The box user opens it read-only to lock it and can't
+  delete or replace it. A kernel lock: the system drops it when its holder
+  ends, however it ends. kiln refuses to run for a marked user whose lock file
+  is missing, writable by anyone but root, or reached through a symlink, and
+  `kiln doctor` says so.
+- **A busy lock** ends a box's tick at once: it says who holds the lock, and
+  the box keeps its turn. A free lock goes to whichever box asks, until a box
+  has been sent away three times in a row: from then on the free lock is
+  that box's, the longest-waiting first, so a box waits about three of its
+  ticks and a run, plus the runs of boxes that waited longer. A turn lapses
+  when its box hasn't asked again for three of its own ticks, and after an
+  hour at most. Only the user's marked boxes,
+  as root's units name them, hold turns.
+- **Sweeps** of the user's processes happen only inside the lock. A trusted run
+  sweeps from every pending record of the user, its own box's and the
+  others', before anything is compared.
+- **Holding the lock on purpose:** any run of the group can hold the lock for
+  as long as it runs, a run without secrets included. That delays the group's
+  other builds, and gives no access to anything.
 
 kiln never runs `sudo` and changes nothing itself, not even your clone.
 Review and run root's copy of the script, not the one kiln wrote: that one is
@@ -924,7 +960,8 @@ What changes for the box:
 box that still runs as you, as root or as any login account, and about a tool
 directory of the box user's that another account owns while boxes still run
 as you. It names boxes that share a uid, whatever the user is called, the
-ones still running as you included. A system account is cleared as a box's
+ones still running as you included, and reports a group that shares its user
+on purpose (every unit marked) instead of warning. A system account is cleared as a box's
 own user only when it is what the install script makes: not in `admin` or
 `wheel` (`sudo`, `docker`, `lxd` or `disk` on Linux), a no-login shell, a
 home it owns, and no other service running as it. A unit doctor cannot read
