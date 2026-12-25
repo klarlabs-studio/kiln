@@ -110,12 +110,6 @@ func (c Checkout) Behind(ctx context.Context, repoDir, remote, branch string) (i
 // decides whether a commit's own pipeline governs a trusted run (#220). A
 // remote that cannot be asked answers nothing, and the caller then runs the
 // checkout's pipeline (ADR 0009).
-// Tip is the watched branch's tip at the pinned remote, once this checkout
-// has fetched it: the commit Behind counts to.
-func (c Checkout) Tip(ctx context.Context, repoDir, remote, branch string) (string, error) {
-	return c.tracking(ctx, repoDir, remote, branch)
-}
-
 func (c Checkout) tracking(ctx context.Context, repoDir, remote, branch string) (string, error) {
 	ref := "refs/heads/" + branch
 	tip, found, err := c.Remote.Tip(ctx, remote, ref)
@@ -130,6 +124,35 @@ func (c Checkout) tracking(ctx context.Context, repoDir, remote, branch string) 
 	}
 	return tip, nil
 }
+
+// Tip is the watched branch's tip at the pinned remote, once this checkout
+// has fetched it: the commit Behind counts to.
+func (c Checkout) Tip(ctx context.Context, repoDir, remote, branch string) (string, error) {
+	return c.tracking(ctx, repoDir, remote, branch)
+}
+
+// Distance counts the commits HEAD has that to lacks (ahead) and the ones to
+// has that HEAD lacks (behind).
+func (c Checkout) Distance(ctx context.Context, repoDir, to string) (ahead, behind int, err error) {
+	out, err := c.git(ctx, repoDir, "rev-list", "--left-right", "--count", "HEAD..."+to)
+	if err != nil {
+		return 0, 0, fmt.Errorf("count HEAD...%s: %w", to, err)
+	}
+	f := strings.Fields(out)
+	if len(f) != 2 {
+		return 0, 0, fmt.Errorf("count HEAD...%s: %q is not two counts", to, out)
+	}
+	if ahead, err = strconv.Atoi(f[0]); err == nil {
+		behind, err = strconv.Atoi(f[1])
+	}
+	if err != nil {
+		return 0, 0, fmt.Errorf("count HEAD...%s: %q is not two counts", to, out)
+	}
+	return ahead, behind, nil
+}
+
+// RemoteURL is the pinned remote's URL, as boot pinned it.
+func (c Checkout) RemoteURL() string { return c.Remote.URL }
 
 func (c Checkout) git(ctx context.Context, dir string, args ...string) (string, error) {
 	res, err := c.Runner.Run(ctx, execx.Cmd{Name: "git", Args: args, Dir: dir})
