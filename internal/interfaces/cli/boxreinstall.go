@@ -9,10 +9,15 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
+	"unicode"
 
+	"go.klarlabs.de/kiln/internal/infrastructure/containerguard"
 	"go.klarlabs.de/kiln/internal/infrastructure/envconfig"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
+	"go.klarlabs.de/kiln/internal/infrastructure/gitcred"
+	"go.klarlabs.de/kiln/internal/infrastructure/signingkey"
 )
 
 // installFlags are the install flags the operator named on the command line.
@@ -22,9 +27,11 @@ type installFlags struct {
 }
 
 // installManaged are the variables install works out itself each time:
-// the interval's tick, the kube pin and the path.
+// the interval's tick, the kube pin, the path and the engine's record.
 var installManaged = map[string]bool{
 	"PATH": true, "KILN_TICK_EVERY": true, "KUBECONFIG": true, execx.KubeconfigOptIn: true,
+	// pinDocker keeps the unit's engine or names the shell's (#381).
+	containerguard.RecordVar: true,
 }
 
 // installedHere says whether this box already has a unit to replace.
@@ -56,6 +63,10 @@ func (a *agent) keepInstalled(in installedUnit, set installFlags) ([]string, err
 		notes = append(notes, fmt.Sprintf("the unit runs %s, not kiln itself: kept", in.exe))
 		a.exe = in.exe
 	}
+	if want := []string{in.command, "--once"}; len(in.args) > 0 && !slices.Equal(in.args, want) {
+		notes = append(notes, fmt.Sprintf("the unit passes %s to %s; the new unit passes %s --once",
+			strings.Join(in.args, " "), in.exe, in.command))
+	}
 
 	if set.every != nil {
 		if *set.every != in.every {
@@ -64,6 +75,11 @@ func (a *agent) keepInstalled(in installedUnit, set installFlags) ([]string, err
 		a.every = *set.every
 	} else if in.every > 0 {
 		a.every = in.every
+		if a.every < time.Minute {
+			// newAgent's floor holds for an installed interval too.
+			notes = append(notes, fmt.Sprintf("the unit's interval %s is under the minute floor: %s", in.every, time.Minute))
+			a.every = time.Minute
+		}
 	}
 	a.env["KILN_TICK_EVERY"] = a.every.String()
 
@@ -89,6 +105,11 @@ func (a *agent) keepInstalled(in installedUnit, set installFlags) ([]string, err
 		if installManaged[k] {
 			continue
 		}
+		if secretValue(k, v) {
+			notes = append(notes, fmt.Sprintf("%s is not carried over from the unit: it holds a secret, which "+
+				"the unit, a plain-text file, must not", k))
+			continue
+		}
 		if cur, ok := a.env[k]; ok {
 			if cur != v {
 				notes = append(notes, fmt.Sprintf("%s: this shell's value replaces the unit's", k))
@@ -103,7 +124,11 @@ func (a *agent) keepInstalled(in installedUnit, set installFlags) ([]string, err
 
 	if a.env[execx.KubeconfigOptIn] == "" {
 		if f := in.env[execx.KubeconfigOptIn]; f != "" {
-			a.env[execx.KubeconfigOptIn], a.env["KUBECONFIG"] = f, f
+			// The same check --kubeconfig makes: the file is there, and is
+			// not one of the operator's own.
+			if err := a.useKubeconfig(f); err != nil {
+				return notes, fmt.Errorf("the unit's %s cannot be kept: %w", execx.KubeconfigOptIn, err)
+			}
 		} else if kc := in.env["KUBECONFIG"]; kc != "" && kc != os.DevNull {
 			notes = append(notes, fmt.Sprintf("KUBECONFIG=%s in the unit is not an opt-in (%s): its runs get %s "+
 				"(ADR 0013). Keep a cluster file with kiln box install --kubeconfig FILE, a dedicated, "+
@@ -111,6 +136,12 @@ func (a *agent) keepInstalled(in installedUnit, set installFlags) ([]string, err
 				"own clusters are there", kc, execx.KubeconfigOptIn, os.DevNull))
 		}
 	}
+
+	if gitcred.HasCredential(a.env["KILN_REMOTE_URL"]) {
+		return notes, errors.New("KILN_REMOTE_URL carries a credential in its URL, which boot refuses: set it " +
+			"without a user name or password and install again")
+	}
+	a.keptEngine = in.env[containerguard.RecordVar]
 
 	for k, v := range a.env {
 		if err := printable(k, v); err != nil {
@@ -151,11 +182,37 @@ func (a *agent) startFromInstalled(io IO, fs *flag.FlagSet) error {
 		}
 	})
 	notes, err := a.keepInstalled(in, set)
-	for _, n := range notes {
-		io.print("  note  " + n + "\n")
-	}
+	a.notes = append(a.notes, notes...)
+	a.printNotes(io)
 	if err != nil {
 		return wrapExit(ExitConfig, err)
 	}
 	return nil
+}
+
+// oneLine is a note as one line, with no control characters: a value from
+// a unit is printed as it is, never as a terminal sequence.
+func oneLine(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
+}
+
+// printNotes prints what the reinstall kept, replaced or did not carry
+// over, one line each.
+func (a *agent) printNotes(io IO) {
+	for _, n := range a.notes {
+		io.print("  note  " + oneLine(n) + "\n")
+	}
+	a.notes = nil
+}
+
+// secretValue is a unit value install never writes into a unit, as
+// carriedEnv leaves it out of the shell's: a non-empty COSIGN_PASSWORD, and
+// anything holding an age identity.
+func secretValue(k, v string) bool {
+	return (k == "COSIGN_PASSWORD" && v != "") || signingkey.HoldsIdentity(v)
 }

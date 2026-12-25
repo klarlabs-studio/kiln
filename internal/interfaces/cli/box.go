@@ -161,6 +161,7 @@ func runBox(ctx context.Context, args []string, io IO) error {
 		if err := agent.pinDocker(ctx); err != nil {
 			return wrapExit(ExitConfig, err)
 		}
+		agent.printNotes(io)
 		return agent.install(ctx, io)
 	case "status":
 		return agent.status(io)
@@ -224,6 +225,12 @@ type agent struct {
 	// unitPath is the PATH of the unit a reinstall replaces, kept over the
 	// installing shell's (#381).
 	unitPath string
+	// keptEngine is the docker engine the replaced unit pinned; it stays
+	// unless the installing shell sets DOCKER_HOST (#381).
+	keptEngine string
+	// notes are what a reinstall kept, replaced or did not carry over,
+	// printed by name.
+	notes []string
 }
 
 // command is what the schedule runs.
@@ -530,7 +537,7 @@ func (a *agent) plist() string {
   <key>ProcessType</key><string>Standard</string>
 </dict>
 </plist>
-`, a.label, a.exe, a.command(), a.repo, xmlText(a.path()), a.plistEnv(),
+`, a.label, xmlText(a.exe), a.command(), a.repo, xmlText(a.path()), a.plistEnv(),
 		int(a.every.Seconds()), a.logPath(), a.logPath())
 }
 

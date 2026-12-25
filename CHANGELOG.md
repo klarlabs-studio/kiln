@@ -51,8 +51,16 @@ All notable changes to kiln are documented here. The format follows
   replaces a value only when it sets one. Every value kept over the shell's,
   replaced or not carried over is printed by name. A hand-added `KUBECONFIG`
   without the opt-in is not turned into one: install names it and says how
-  to keep it with `--kubeconfig FILE`. A unit install can't read refuses the
-  install, rather than losing what is in it.
+  to keep it with `--kubeconfig FILE`. The unit's docker engine stays unless
+  the installing shell sets `DOCKER_HOST`; if that changes it, both engines
+  are named. A kept `KILN_KUBECONFIG` passes the same check as
+  `--kubeconfig`. A `KILN_REMOTE_URL` with a credential refuses the install,
+  and the remote is always printed redacted. A secret (a non-empty
+  `COSIGN_PASSWORD`, a value holding an age identity) is never copied, only
+  named. An interval under a minute is raised to the floor. A wrapper's
+  extra arguments are named. A Linux unit that reads an `EnvironmentFile`,
+  or a unit install can't read, refuses the install rather than losing what
+  is in it.
 
 ## [0.15.0] - 2026-12-25
 

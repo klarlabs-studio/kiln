@@ -263,6 +263,9 @@ func TestBoxInstallTakesLeftEngineGone(t *testing.T) {
 				writeUnit(t, a.servicePath(), a.service())
 				writeUnit(t, a.unit, a.timer())
 			}
+			// The box moves: the installing shell names the new engine. Without
+			// it a reinstall keeps the unit's (#381), and leaves nothing.
+			t.Setenv("DOCKER_HOST", newColima)
 			args := []string{"box", "install", "--dir", repo.Dir}
 			if flag {
 				args = append(args, "--left-engine-gone")

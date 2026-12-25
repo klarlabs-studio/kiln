@@ -1413,8 +1413,10 @@ func (p *boxUserPlan) planRemote(ctx context.Context) error {
 // installedUnit is what an installed box's own unit says it runs.
 type installedUnit struct {
 	exe, command, workdir, path string
-	every                       time.Duration
-	env                         map[string]string
+	// args are the program's arguments, the command first.
+	args  []string
+	every time.Duration
+	env   map[string]string
 }
 
 var (
@@ -1443,7 +1445,7 @@ func readInstalledUnit(a *agent) (installedUnit, error) {
 			args = append(args, unescapeXML(string(s[1])))
 		}
 		if len(args) >= 2 {
-			in.exe, in.command = args[0], args[1]
+			in.exe, in.command, in.args = args[0], args[1], args[1:]
 		}
 	}
 	if m := plistInterval.FindSubmatch(raw); m != nil {
@@ -1472,8 +1474,14 @@ func readInstalledService(a *agent, in installedUnit) (installedUnit, error) {
 		case strings.HasPrefix(line, "ExecStart="):
 			f := strings.Fields(strings.TrimPrefix(line, "ExecStart="))
 			if len(f) >= 2 {
-				in.exe, in.command = systemdUnescape(f[0]), f[1]
+				in.exe, in.command, in.args = systemdUnescape(f[0]), f[1], f[1:]
 			}
+		case strings.HasPrefix(line, "EnvironmentFile="):
+			// Its values would have to be copied into the unit to keep them,
+			// and a file is where a secret goes: refused, named (#381).
+			return in, fmt.Errorf("the unit %s reads %s: kiln box install does not copy an "+
+				"EnvironmentFile's values into the unit it writes. Move what the box needs from it into "+
+				"the installing shell, or keep this unit as it is", a.servicePath(), strings.TrimPrefix(line, "EnvironmentFile="))
 		case strings.HasPrefix(line, "WorkingDirectory="):
 			in.workdir = systemdUnescape(strings.TrimPrefix(line, "WorkingDirectory="))
 		case strings.HasPrefix(line, "Environment="):
