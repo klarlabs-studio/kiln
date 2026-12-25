@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"go.klarlabs.de/kiln/internal/gittest"
 	"go.klarlabs.de/kiln/internal/infrastructure/lock"
@@ -1043,49 +1042,18 @@ func TestVerifyWithoutCosignChecksNothing(t *testing.T) {
 	}
 }
 
-// holdRepoLock takes the repository lock from another process, which is the
-// only way to model the cron overlap this exists for: flock is per open file
-// description, so locking twice inside one process proves nothing.
-//
-// It re-execs this test binary rather than `go run`-ing a helper, because the
-// tests chdir into throwaway git repositories and `go run` needs a module.
+// holdRepoLock takes the repository lock as a cron overlap would: on an open
+// file of its own. flock belongs to the open file description, not the
+// process, so kiln's own attempt on another open of the file is refused.
 func holdRepoLock(t *testing.T, dir string) {
 	t.Helper()
-
-	cmd := exec.Command(os.Args[0], "-test.run=TestRepoLockHolderHelper", "-test.timeout=10m")
-	cmd.Env = append(os.Environ(),
-		"KILN_CLI_LOCK_HELPER=1",
-		"KILN_CLI_LOCK_DIR="+dir,
-	)
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("starting the lock holder: %v", err)
-	}
-	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-
-	deadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) {
-		if lock.ReadHolder(lock.PathFor(dir)).PID != 0 {
-			return
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-	t.Fatal("the holder never took the lock")
-}
-
-// TestRepoLockHolderHelper is the body of the process holdRepoLock starts. It
-// returns immediately under a normal run.
-func TestRepoLockHolderHelper(t *testing.T) {
-	if os.Getenv("KILN_CLI_LOCK_HELPER") == "" {
-		t.Skip("helper process entry point")
-	}
-	l, err := lock.TryAcquire(lock.PathFor(os.Getenv("KILN_CLI_LOCK_DIR")), "kiln run --sha deadbee")
+	// A helper process had to start the whole test binary and take the lock
+	// within 30 s, which a loaded machine missed.
+	l, err := lock.TryAcquire(lock.PathFor(dir), "kiln run --sha deadbee")
 	if err != nil {
-		t.Fatalf("helper could not take the lock: %v", err)
+		t.Fatalf("taking the repository lock: %v", err)
 	}
-	defer func() { _ = l.Release() }()
-	// A timer keeps Go's deadlock detector from killing us and freeing the
-	// lock, which would make every caller's assertion meaningless.
-	time.Sleep(5 * time.Minute)
+	t.Cleanup(func() { _ = l.Release() })
 }
 
 func TestABusyRepositoryRefusesARun(t *testing.T) {

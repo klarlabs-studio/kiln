@@ -20,6 +20,7 @@ func sshServing(t *testing.T, gate string) {
 	if out, err := bare.CombinedOutput(); err != nil {
 		t.Fatalf("git init --bare: %v\n%s", err, out)
 	}
+	gittest.Quiet(t, filepath.Join(root, "o", "r.git"))
 	fakeBin(t, "ssh", "if ! { "+gate+"; }; then echo 'git@github.com: Permission denied (publickey).' >&2; exit 255; fi\n"+
 		"for a; do last=$a; done\ncd "+root+" && eval \"$last\"")
 	t.Setenv("GIT_SSH_COMMAND", "")

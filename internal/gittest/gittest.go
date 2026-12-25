@@ -37,7 +37,28 @@ func New(t *testing.T) *Repo {
 	r.Git("config", "user.name", "Kiln Test")
 	r.Git("config", "commit.gpgsign", "false")
 	r.Git("config", "tag.gpgsign", "false")
+	r.quiet()
 	return r
+}
+
+// quiet turns off the git that runs in the background after a commit or a
+// fetch (maintenance, and gc on an older git). Detached, it goes on writing
+// into .git after the test, and the TempDir cleanup fails with "directory
+// not empty". Set in the repository's own config, so it holds for git run
+// by the code under test too, whatever the caller's global config says.
+func (r *Repo) quiet() { Quiet(r.t, r.Dir) }
+
+// Quiet is quiet for a repository a test made itself, a bare one that
+// receives pushes included (receive.autogc).
+func Quiet(t *testing.T, dir string) {
+	t.Helper()
+	for _, kv := range [][2]string{{"maintenance.auto", "false"}, {"gc.auto", "0"}, {"receive.autogc", "false"}} {
+		cmd := exec.Command("git", "-C", dir, "config", kv[0], kv[1])
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git config %s: %v\n%s", kv[0], err, out)
+		}
+	}
 }
 
 // Git runs a git command in the repository and fails the test on error.
@@ -101,6 +122,7 @@ func (r *Repo) Clone(t *testing.T) *Repo {
 	c := &Repo{Dir: dir, t: t}
 	c.Git("config", "user.email", "kiln@test.local")
 	c.Git("config", "user.name", "Kiln Test")
+	c.quiet()
 	return c
 }
 

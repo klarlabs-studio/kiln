@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"go.klarlabs.de/kiln/internal/infrastructure/obs"
+
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/domain/isolation"
 	"go.klarlabs.de/kiln/internal/infrastructure/github"
@@ -143,19 +145,30 @@ func TestAWebhookBuildAdmittedLateGetsItsWholeBuildBudget(t *testing.T) {
 // The build budget still bounds the build: a hung gate is cancelled at it.
 func TestAWebhookBuildIsBoundedByItsBuildBudget(t *testing.T) {
 	srv, repo := newServer(t)
-	srv.BuildTimeout = 100 * time.Millisecond
+	// The budget covers the run's setup too, which on a loaded machine took
+	// longer than a 100 ms budget: the gate was never reached and there was
+	// nothing to see. Two seconds leave room for the setup; the gate hangs
+	// far past them.
+	srv.BuildTimeout = 2 * time.Second
+	log := &recordingLog{Logger: obs.Discard()}
+	srv.Log = log
 	var buildErr error
+	gated := false
 	srv.Deps.Engine.Prover = ports.ProveFunc(func(ctx context.Context, _ ports.ProveRequest) error {
+		gated = true
 		select {
 		case <-ctx.Done():
 			buildErr = ctx.Err()
-		case <-time.After(5 * time.Second):
+		case <-time.After(time.Minute):
 		}
 		return buildErr
 	})
 
 	srv.startBackground(github.Job{SHA: repo.Head(), Event: isolation.EventPush, Ref: "refs/heads/main"})
 	srv.background.Wait()
+	if !gated {
+		t.Fatalf("the build never reached the gate: %v", log.errors)
+	}
 	if !errors.Is(buildErr, context.DeadlineExceeded) {
 		t.Errorf("a hung gate ended with %v, want the build budget's deadline", buildErr)
 	}
