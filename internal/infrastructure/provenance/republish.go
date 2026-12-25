@@ -241,11 +241,21 @@ func statusSetting(body []byte, whose string) (string, bool, error) {
 // it, after kiln has read which note a skip stands on.
 //
 // The remote's notes are fetched from PinnedURL, never the clone's remote,
-// into a scratch ref, and that exact note object is added for sha with
-// `git notes add -C`, which refuses when the box holds a note for sha by
-// then: a note the box holds is never overwritten. It returns the note the
-// box holds afterwards, "" for none.
+// into a scratch ref. The box's notes ref then takes the remote's history,
+// as warden's own fetch of it does: moved to the fetched commit when it is
+// missing or an ancestor of it, compare-and-swap with its old value. A
+// commit of the box's own there would make every later plain fetch of the
+// ref non-fast-forward, which warden ignores, and the box would get no
+// remote note through warden again. Only notes that have really diverged
+// get that exact note object added, copied byte for byte (-C), never
+// overwriting a note the box holds. A symbolic notes ref is refused: git
+// would write through it. It returns the note the box holds afterwards,
+// "" for none.
 func (n *Notes) AdoptRemoteNote(ctx context.Context, repoDir, sha string) (string, error) {
+	if target, err := n.git(ctx, repoDir, "symbolic-ref", "-q", NotesRef); err == nil {
+		return "", fmt.Errorf("provenance: the box's %s is a symbolic ref to %s, which kiln does not write through",
+			NotesRef, strings.TrimSpace(target.Stdout))
+	}
 	local, err := n.LocalNote(ctx, repoDir, sha)
 	if err != nil || local != "" {
 		return local, err
@@ -262,8 +272,45 @@ func (n *Notes) AdoptRemoteNote(ctx context.Context, repoDir, sha string) (strin
 	if note == "" {
 		return "", nil
 	}
-	if _, err := n.git(ctx, repoDir, "notes", "--ref="+NotesRef, "add", "-C", note, sha); err != nil {
-		return "", fmt.Errorf("provenance: add the remote's note for %s to the box: %w", shortSHA(sha), err)
+	if err := n.takeRemoteNotes(ctx, repoDir, sha, note); err != nil {
+		return "", err
 	}
 	return n.LocalNote(ctx, repoDir, sha)
+}
+
+// takeRemoteNotes gives the box the remote's notes commit, fetched into
+// scratchRef, or, when the box's notes have diverged from it, adds note for
+// sha on top of the box's own.
+func (n *Notes) takeRemoteNotes(ctx context.Context, repoDir, sha, note string) error {
+	fetched, err := n.git(ctx, repoDir, "rev-parse", "--verify", "-q", scratchRef+"^{commit}")
+	if err != nil {
+		return fmt.Errorf("provenance: read the remote's notes commit: %w", err)
+	}
+	theirs := strings.TrimSpace(fetched.Stdout)
+	old := ""
+	if res, err := n.git(ctx, repoDir, "rev-parse", "--verify", "-q", NotesRef); err == nil {
+		old = strings.TrimSpace(res.Stdout)
+	}
+	behind := old == ""
+	if !behind {
+		_, err := n.git(ctx, repoDir, "merge-base", "--is-ancestor", old, theirs)
+		behind = err == nil
+	}
+	if behind {
+		expect := old
+		if expect == "" {
+			expect = strings.Repeat("0", len(theirs)) // the ref must not exist yet
+		}
+		if _, err := n.git(ctx, repoDir, "update-ref", "--no-deref", NotesRef, theirs, expect); err != nil {
+			return fmt.Errorf("provenance: move %s to the remote's notes: %w", NotesRef, err)
+		}
+		return nil
+	}
+	// The notes commit is kiln's; warden signed the note's content, which
+	// is copied byte for byte.
+	if _, err := n.git(ctx, repoDir, "-c", "user.name=kiln", "-c", "user.email=kiln@localhost",
+		"notes", "--ref="+NotesRef, "add", "-C", note, sha); err != nil {
+		return fmt.Errorf("provenance: add the remote's note for %s to the box: %w", shortSHA(sha), err)
+	}
+	return nil
 }

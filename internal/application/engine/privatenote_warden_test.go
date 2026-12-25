@@ -93,8 +93,8 @@ func wardenKey(t *testing.T, bin, repo string) string {
 // sameRepositoryPolicy is what a same-repository pull request runs under.
 var sameRepositoryPolicy = isolation.For(isolation.EventPullRequest, false)
 
-// #384: a commit gated on one box clone, its trusted note pushed, then run
-// by a fresh clone that lacks the note. Before kiln read the box's note,
+// #384: a commit gated on one box clone by warden, its trusted note pushed,
+// then run by a fresh clone that lacks the note. Before kiln read the box's note,
 // warden verify had not fetched it yet, so the skip was refused and the gate
 // ran again. With the remote's note adopted from the pinned URL, it stands
 // in for the gate. A real warden verifies, and its key is pinned.
@@ -119,16 +119,17 @@ func TestAPushedNoteSkipsTheGateOnAFreshCloneWithARealWarden(t *testing.T) {
 
 	pinned := provenance.NewWarden(execx.NewSystem(), bin, []string{boxKey})
 	prover := prove.NewWarden(execx.NewSystem(), bin, "")
-	if prover.OwnRepository(sameRepositoryPolicy) {
-		t.Skip("a gate in a repository of its own publishes no note to stand in")
+	// The first box's gate, run by warden itself in the clone, so the note
+	// is made the same way on every system (a gate in a repository of its
+	// own publishes none), and pushed with the commit.
+	if res, err := execx.NewSystem().Run(t.Context(), execx.Cmd{
+		Name: bin, Args: []string{"run", "pre-push", "--attest-only"}, Dir: first.box.Dir,
+	}); err != nil {
+		t.Fatalf("warden run in the first clone: %v\n%s", err, res.Output())
 	}
-	gate := withRealNotes(t, first)
-	gate.engine.NoteVerifier, gate.engine.Prover = pinned, prover
-	if r, err := gate.engine.Execute(t.Context(), first.request(t)); err != nil || r.Phase != run.PhaseSucceeded {
-		t.Fatalf("the first box's gate: phase %s, err %v", r.Phase, err)
-	}
+	first.box.Git("push", "-q", "origin", "refs/notes/warden:refs/notes/warden")
 	if first.remoteNote(t) == "" {
-		t.Fatal("the first box's gate published no note")
+		t.Fatal("the first box's note is not on the remote")
 	}
 
 	fresh := noteRepos{upstream: upstream, sha: first.sha, box: upstream.Clone(t)}

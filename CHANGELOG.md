@@ -47,8 +47,11 @@ All notable changes to kiln are documented here. The format follows
   the remote's, so a pull request gated elsewhere and pushed with its note
   ran the whole gate again on its first tick (since 0.15.0; 0.14.2 skipped
   it). kiln now brings the remote's note for the commit in first, from the
-  pinned URL with its own token. A note the box already holds is never
-  overwritten. A fetch that fails stays a re-prove, and says why.
+  pinned URL with its own token. The box's notes ref takes the remote's
+  history, as warden's own fetch does, so later fetches still fast-forward;
+  only notes that have really diverged get the note added on top. A note the
+  box already holds is never overwritten, and a symbolic notes ref is
+  refused. A fetch that fails stays a re-prove, and says why.
 
 ## [0.15.0] - 2026-12-25
 
