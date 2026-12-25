@@ -1318,8 +1318,31 @@ they're gone within a day:
    hour, because Go only refreshes an entry's mtime once it is an hour old, so
    a newer one may be in use by a build running right now
 
-The tick log says what it freed (`trimmed go build cache files=… freed=…`).
-Like the rest of this section, a failure is a warning, never a failed tick.
+Then the caches of all boxes under the base, together (#367):
+
+3. if every cache kiln claimed under the base, all boxes' trusted and
+   untrusted ones, holds more than `KILN_GOCACHE_TOTAL_MAX_SIZE` (default
+   `16GiB`), remove the least recently used entries across all of them
+   until under it
+4. while the volume has less free than `KILN_GOCACHE_MIN_FREE` (default
+   `10GiB`), go on, oldest first, and stop as soon as the floor is met
+
+Neither rule ever removes an entry touched in the last hour. When only such
+entries are left and the disk is still under the floor, the tick log warns:
+the space is used somewhere else. One box does this pass at a time, under a
+lock in the base that no tick waits for, and at most once every ten minutes
+(a stamp in the base; a stamp from the future, or one that can't be read,
+doesn't stop it).
+
+The totals count only caches under one base. A box with its own
+`KILN_GOCACHE` has its own base, and its caches aren't part of another
+base's total. With one user per box, each user has its own base, so the cap
+and the floor apply to that user's caches alone.
+
+The tick log says what it freed (`trimmed go build cache files=… freed=…
+total_cap=… free_space=…`), and `kiln doctor` shows the total across the
+base's caches and the free space. Like the rest of this section, a failure
+is a warning, never a failed tick.
 
 | Setting | Effect |
 |---|---|
@@ -1328,6 +1351,8 @@ Like the rest of this section, a failure is a warning, never a failed tick.
 | `KILN_GOCACHE=off` | manage nothing: builds inherit `GOCACHE` as before, nothing is trimmed |
 | `GOCACHE` set in kiln's environment | the operator decided; kiln injects nothing and trims nothing, whatever `KILN_GOCACHE` says |
 | `KILN_GOCACHE_MAX_SIZE` | cap after the idle sweep, e.g. `20GiB`, `512MiB`; `0` keeps only the idle sweep |
+| `KILN_GOCACHE_TOTAL_MAX_SIZE` | cap on all caches under the base together (default `16GiB`); `0` turns it off |
+| `KILN_GOCACHE_MIN_FREE` | free space below which the caches are trimmed further (default `10GiB`); `0` turns it off |
 
 The trimmer only ever deletes from a directory kiln claimed. Boot writes a
 `.kiln-go-cache` marker into the directory when it creates it (or finds it

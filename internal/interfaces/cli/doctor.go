@@ -385,6 +385,7 @@ func (r *doctorReport) checkPublishTools(ctx context.Context, deps *boot.Deps) {
 		}
 	}
 
+	r.checkGoCaches(ctx, deps.Env)
 	r.checkSigningMode(ctx, deps)
 	r.checkClusterCredential()
 	r.checkAgeIdentityEnv(signingkey.IsSopsRef(deps.Env.CosignKey))

@@ -41,6 +41,14 @@ type Trimmer struct {
 	MaxSize int64
 	// Now is the clock, injectable so a test can state ages exactly.
 	Now func() time.Time
+	// TotalMaxSize caps every cache kiln claimed under the base together
+	// (#367). Zero disables it.
+	TotalMaxSize int64
+	// MinFree is the free space on the base's volume below which trimming
+	// goes on under the caps. Zero disables it.
+	MinFree int64
+	// FreeSpace reports the free space on the volume holding a path.
+	FreeSpace func(path string) (int64, error)
 }
 
 // NewTrimmer builds a trimmer for dir.
@@ -85,6 +93,10 @@ func (t *Trimmer) Trim(ctx context.Context) (ports.CacheTrimResult, error) {
 		if err != nil && firstErr == nil {
 			firstErr = err
 		}
+	}
+	// Then every cache under the base together (#367).
+	if err := t.trimBase(ctx, &total); err != nil && firstErr == nil {
+		firstErr = err
 	}
 	return total, firstErr
 }

@@ -80,6 +80,15 @@ type LogRotator interface {
 type CacheTrimResult struct {
 	Files int
 	Freed int64
+	// Bytes freed by each rule past the box's own pass (#367): the total
+	// cap across every cache under kiln's base, and the free-space floor.
+	TotalCap, FreeSpace int64
+	// FloorMissed: the free-space floor was still missed with only entries
+	// under an hour left, so the space is used somewhere else.
+	FloorMissed bool
+	// Skipped says why the base pass did not run: another box held it, or
+	// one ran a moment ago. Empty when it ran.
+	Skipped string
 }
 
 // CacheTrimmer bounds the Go build cache kiln's own builds use.
