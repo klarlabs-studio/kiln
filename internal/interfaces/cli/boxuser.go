@@ -1413,8 +1413,10 @@ func (p *boxUserPlan) planRemote(ctx context.Context) error {
 // installedUnit is what an installed box's own unit says it runs.
 type installedUnit struct {
 	exe, command, workdir, path string
-	every                       time.Duration
-	env                         map[string]string
+	// args are the program's arguments, the command first.
+	args  []string
+	every time.Duration
+	env   map[string]string
 }
 
 var (
@@ -1443,7 +1445,7 @@ func readInstalledUnit(a *agent) (installedUnit, error) {
 			args = append(args, unescapeXML(string(s[1])))
 		}
 		if len(args) >= 2 {
-			in.exe, in.command = args[0], args[1]
+			in.exe, in.command, in.args = args[0], args[1], args[1:]
 		}
 	}
 	if m := plistInterval.FindSubmatch(raw); m != nil {
@@ -1467,21 +1469,38 @@ func readInstalledService(a *agent, in installedUnit) (installedUnit, error) {
 			"run `kiln box install` first", a.repo, err)
 	}
 	for line := range strings.SplitSeq(string(raw), "\n") {
-		line = strings.TrimSpace(line)
+		// systemd allows blanks around '=': each line is read by its key.
+		key, value, _ := strings.Cut(strings.TrimSpace(line), "=")
+		key, value = strings.TrimSpace(key), strings.TrimSpace(value)
+		line = key + "=" + value
 		switch {
 		case strings.HasPrefix(line, "ExecStart="):
 			f := strings.Fields(strings.TrimPrefix(line, "ExecStart="))
 			if len(f) >= 2 {
-				in.exe, in.command = systemdUnescape(f[0]), f[1]
+				in.exe, in.command, in.args = systemdUnescape(f[0]), f[1], f[1:]
 			}
+		case strings.HasPrefix(line, "EnvironmentFile="):
+			// Its values would have to be copied into the unit to keep them,
+			// and a file is where a secret goes: refused, named (#381).
+			return in, fmt.Errorf("the unit %s reads %s: kiln box install does not copy an "+
+				"EnvironmentFile's values into the unit it writes. Move what the box needs from it into "+
+				"the installing shell, or keep this unit as it is", a.servicePath(), strings.TrimPrefix(line, "EnvironmentFile="))
 		case strings.HasPrefix(line, "WorkingDirectory="):
 			in.workdir = systemdUnescape(strings.TrimPrefix(line, "WorkingDirectory="))
 		case strings.HasPrefix(line, "Environment="):
-			v := strings.TrimPrefix(line, "Environment=")
-			if len(v) >= 2 && v[0] == '"' && v[len(v)-1] == '"' {
-				v = strings.NewReplacer(`\"`, `"`, `\\`, `\`).Replace(v[1 : len(v)-1])
+			// Every assignment on the line, or none: a line half understood
+			// is never copied into the unit install writes (#381).
+			words, err := systemdWordsChecked(value)
+			if err != nil {
+				return in, fmt.Errorf("the unit %s has an Environment= line kiln box install cannot read (%v): "+
+					"keep this unit as it is, or write it again by hand", a.servicePath(), err)
 			}
-			if k, val, ok := strings.Cut(v, "="); ok {
+			for _, w := range words {
+				k, val, ok := strings.Cut(w, "=")
+				if !ok || k == "" {
+					return in, fmt.Errorf("the unit %s has an Environment= line with a word that is not an "+
+						"assignment: keep this unit as it is, or write it again by hand", a.servicePath())
+				}
 				in.env[k] = systemdUnescape(val)
 			}
 		}

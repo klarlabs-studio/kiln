@@ -25,11 +25,27 @@ var resolveDocker = func(ctx context.Context) (string, error) {
 // a restart (#262, review of #268). The unit's DOCKER_CONTEXT is dropped:
 // DOCKER_HOST decides.
 func (a *agent) pinDocker(ctx context.Context) error {
+	// A reinstall keeps the engine the unit pinned unless the installing
+	// shell names one: a shell on another docker context does not move the
+	// box (#381).
+	shellHost := os.Getenv("DOCKER_HOST")
+	if a.keptEngine != "" && shellHost == "" {
+		delete(a.env, "DOCKER_CONTEXT")
+		a.env[containerguard.RecordVar] = a.keptEngine
+		if a.keptEngine == containerguard.NoEngine {
+			delete(a.env, "DOCKER_HOST")
+		} else {
+			a.env["DOCKER_HOST"] = a.keptEngine
+		}
+		return nil
+	}
 	host, err := resolveDocker(ctx)
 	if err != nil {
 		return fmt.Errorf("cannot tell which docker engine the box reaches (%w); set DOCKER_HOST to it and install again", err)
 	}
-	if old, err := unitEnvironment(a.unit); err == nil {
+	// The installed unit's environment: the plist, or on Linux the service
+	// beside the timer, which carries it (the timer has none).
+	if old, err := unitEnvironment(a.installedPath()); err == nil {
 		if err := checkLeftEngine(ctx, old, map[string]string{"DOCKER_HOST": host}, a.repo, a.leftEngineGone); err != nil {
 			return err
 		}
@@ -45,6 +61,10 @@ func (a *agent) pinDocker(ctx context.Context) error {
 	}
 	a.env["DOCKER_HOST"] = host
 	a.env[containerguard.RecordVar] = host
+	if a.keptEngine != "" && a.keptEngine != host {
+		a.notes = append(a.notes, fmt.Sprintf("the docker engine: this shell's DOCKER_HOST %s replaces the unit's %s",
+			host, a.keptEngine))
+	}
 	return nil
 }
 
