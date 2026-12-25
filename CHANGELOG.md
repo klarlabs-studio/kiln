@@ -57,6 +57,17 @@ kiln is pre-1.0, so these come in a minor release.
   binary that runs the install, so a wrapper program the unit started is
   replaced. See step 4 of *Upgrading boxes*. `kiln doctor` names a box that
   lacks the repository or the engine.
+- **A hand-added `KUBECONFIG` in a box's unit no longer reaches a cluster
+  (ADR 0013).** Every process kiln starts now gets `KUBECONFIG` set: the one
+  file the box opted into (`KILN_KUBECONFIG`, written by
+  `kiln box install --kubeconfig FILE`), otherwise `/dev/null`. A unit that
+  had `KUBECONFIG` added by hand has no opt-in, so a `k8s://` signer or a
+  test cluster its runs used reaches nothing. Reinstall it with
+  `--kubeconfig FILE`. A file under `~/.kube`, or a copy of
+  `~/.kube/config`, is refused: that is where the operator's own clusters
+  are, often production as the current context. Give the box a dedicated,
+  least-privilege file outside `~/.kube` first, and make whatever renews its
+  token write there too.
 - **A push to the watched branch builds with its own commit's `.kiln.yaml`
   (ADR 0009, #219).** Until now every run followed the box checkout's file,
   and kiln never moves the checkout. Now a trusted push to the watched branch
@@ -128,6 +139,11 @@ After `brew upgrade --cask kiln` (or replacing the binary) on a box machine:
      or the systemd user service and timer).
    - Run the install from a shell that sets every `KILN_` variable and the
      `PATH` that unit sets, and give `--every` the unit's interval.
+
+   - A unit with a hand-added `KUBECONFIG` (a `k8s://` signer, a test
+     cluster) needs `--kubeconfig FILE`: its runs get `/dev/null` otherwise
+     (ADR 0013). The file must live outside `~/.kube`, and whatever renews
+     its token must write there.
 
    After it, compare the new unit with the copy. A box that ran through a
    wrapper program, rather than kiln itself, needs that program put back in
