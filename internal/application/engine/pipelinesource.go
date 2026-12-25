@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/domain/config"
@@ -117,16 +116,18 @@ func (e *Engine) choose(
 		return governing{pipeline: box.Pipeline, from: checkoutLabel(box), why: why}, nil
 	}
 	switch {
-	case e.CommitPipeline == nil:
-		return fromBox("this box reads no pipeline from commits")
 	case e.PipelineFrom == PipelineFromCheckout:
 		return fromBox("pinned to the box checkout (KILN_PIPELINE_FROM=operator, or --pipeline without KILN_PIPELINE_FROM=commit)")
 	case req.Fork:
 		return fromBox("a fork never supplies its own")
+	case req.Event == isolation.EventTag:
+		// Before the opt-in and before a box that reads no commit plans:
+		// a release has its own commit's plan or none (ADR 0009, amended).
+		return e.tagPlan(ctx, req, remote, branch)
+	case e.CommitPipeline == nil:
+		return fromBox("this box reads no pipeline from commits")
 	case e.PipelineFrom == PipelineFromCommit:
 		return e.optedIn(ctx, req, log)
-	case req.Event == isolation.EventTag:
-		return e.tagPlan(ctx, req, box, log)
 	}
 	if req.Event != isolation.EventPush || req.Ref != "refs/heads/"+branch {
 		return fromBox("not a push to the watched ref " + remote + "/" + branch)
@@ -147,34 +148,40 @@ func (e *Engine) choose(
 	return governing{pipeline: p, from: "commit " + req.SHA, why: "a trusted push to the watched ref " + remote + "/" + branch}, nil
 }
 
-// tagPlan is the checkout's plan for a tag, once the tagged commit's plan
-// agrees with it (#374). A release built under a lagging checkout's plan
-// publishes what both plans share and fails on what only the checkout's
-// names, under a tag that already exists: so a tag whose commit carries
-// another plan is refused before anything runs, each difference named. A
-// commit with no .kiln.yaml has nothing to compare and the checkout's plan
-// governs, as before; one whose file kiln cannot read is refused.
-func (e *Engine) tagPlan(
-	ctx context.Context, req Request, box ports.CheckoutPipeline, log ports.Logger,
-) (governing, error) {
-	label := checkoutLabel(box)
+// tagPlan is a release's plan: its own commit's, when that commit is on
+// the watched branch's first-parent history as the remote has it now (ADR
+// 0009, amended 2026-12-25 by the owner, #374). Anything else is no
+// release: a commit off the branch, a merged side branch's commit, a
+// remote that cannot be asked, a box that cannot ask, a commit with no plan
+// or a broken one. The box checkout's plan is never a release's: on a
+// checkout behind the tag it published part of a version and then failed.
+func (e *Engine) tagPlan(ctx context.Context, req Request, remote, branch string) (governing, error) {
+	watched := remote + "/" + branch
+	refuse := func(why string) (governing, error) {
+		return governing{}, fmt.Errorf("%s: no release: %s. A release is built only from its own commit's "+
+			".kiln.yaml, and only when that commit is on %s's first-parent history at the remote (ADR 0009); "+
+			"nothing was built", req.Ref, why, watched)
+	}
+	if e.Checkout == nil || e.CommitPipeline == nil {
+		return refuse("this box cannot check the tagged commit against " + watched)
+	}
+	on, err := e.Checkout.OnRef(ctx, req.Dir, remote, branch, req.SHA)
+	switch {
+	case err != nil:
+		return refuse(fmt.Sprintf("whether %s is on %s cannot be told: %v", run.ShortSHA(req.SHA), watched, err))
+	case !on:
+		return refuse(fmt.Sprintf("%s is not on %s's first-parent history at the remote "+
+			"(a commit never merged, or one a merge brought in from its side branch); merge it and tag the merge",
+			run.ShortSHA(req.SHA), watched))
+	}
 	p, err := e.CommitPipeline.PipelineAt(ctx, req.Dir, req.SHA)
 	switch {
 	case errors.Is(err, config.ErrNotFound):
-		log.Warn("the tagged commit carries no .kiln.yaml to compare with the box checkout's",
-			"ref", req.Ref, "governs", label)
-		return governing{pipeline: box.Pipeline, from: label, why: "a tag; its commit carries no plan to compare"}, nil
+		return refuse(fmt.Sprintf("the tagged commit %s carries no .kiln.yaml", run.ShortSHA(req.SHA)))
 	case err != nil:
-		return governing{}, fmt.Errorf("the plan of %s's commit %s, to compare with the %s: %w",
-			req.Ref, run.ShortSHA(req.SHA), label, err)
+		return refuse(fmt.Sprintf("the plan of the tagged commit %s: %v", run.ShortSHA(req.SHA), err))
 	}
-	if diff := config.PlanDifferences(box.Pipeline, p); len(diff) > 0 {
-		return governing{}, fmt.Errorf("%s: the tagged commit %s carries another plan than the %s, "+
-			"which governs a tag (ADR 0009); nothing was built: %s. "+
-			"Bring the box checkout to the plan the tag is to be built with, then run the tag again",
-			req.Ref, run.ShortSHA(req.SHA), label, strings.Join(diff, "; "))
-	}
-	return governing{pipeline: box.Pipeline, from: label, why: "a tag whose commit carries the same plan"}, nil
+	return governing{pipeline: p, from: "commit " + req.SHA, why: "a release whose commit is on " + watched}, nil
 }
 
 // optedIn is ADR 0005's opt-in: the commit's pipeline, or a failed run.

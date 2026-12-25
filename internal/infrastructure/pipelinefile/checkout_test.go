@@ -201,3 +201,29 @@ func TestCheckoutDistanceCountsBothWays(t *testing.T) {
 		t.Errorf("Distance = (%d, %d, %v), want 1 ahead, 2 behind", a, b, err)
 	}
 }
+
+// #374 point 1: a release's commit must be on the branch as the remote has
+// it when the release starts. A branch moved on past the commit still holds
+// it; one rewritten without it does not, even while this clone's
+// remote-tracking ref still names the old line.
+func TestCheckoutOnRefFollowsTheBranchAsTheRemoteHasItNow(t *testing.T) {
+	upstream := gittest.New(t)
+	upstream.Commit("first", config.FileName, minimal)
+	tagged := upstream.Commit("release", "app.txt", "1\n")
+	box := upstream.Clone(t)
+	c := checkoutOf(box)
+
+	upstream.Commit("later", "app.txt", "2\n")
+	box.Git("fetch", "-q", "origin")
+	if on, err := c.OnRef(t.Context(), box.Dir, "origin", "main", tagged); err != nil || !on {
+		t.Errorf("branch moved on: OnRef = (%v, %v), want true", on, err)
+	}
+
+	upstream.Git("reset", "-q", "--hard", "HEAD~2")
+	rewritten := upstream.Commit("rewritten", "app.txt", "3\n")
+	box.Git("fetch", "-q", "origin", "main") // the box holds the new tip; refs/remotes may lag
+	box.Git("update-ref", "refs/remotes/origin/main", tagged)
+	if on, err := c.OnRef(t.Context(), box.Dir, "origin", "main", tagged); err != nil || on {
+		t.Errorf("branch rewritten without the commit (tip %s): OnRef = (%v, %v), want false", rewritten[:7], on, err)
+	}
+}
