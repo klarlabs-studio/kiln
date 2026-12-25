@@ -280,3 +280,27 @@ func TestBoxInstallTakesLeftEngineGone(t *testing.T) {
 		})
 	}
 }
+
+// On Linux the unit is a timer and the engine is in the service beside it:
+// the left-engine check reads the service, so a box moving off an engine is
+// asked about it there too (it read the timer, found nothing, and asked
+// nothing).
+func TestTheLeftEngineCheckReadsTheLinuxService(t *testing.T) {
+	gone := "unix://" + filepath.Join(shortSocketDir(t), "gone.sock")
+	stubDocker(t, newColima, nil)
+	asked := askedEngines(t, fmt.Errorf("%w: the engine does not answer", ports.ErrContainerRunning))
+	t.Setenv("DOCKER_HOST", newColima)
+	a, err := newAgent(t.TempDir(), 5*time.Minute, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.goos, a.unit = "linux", filepath.Join(t.TempDir(), "de.klarlabs.kiln.app.timer")
+	writeUnit(t, a.servicePath(), "[Service]\n"+systemdEnvironment("DOCKER_HOST", gone)+"\n"+
+		systemdEnvironment(containerguard.RecordVar, gone)+"\n")
+	writeUnit(t, a.unit, "[Timer]\nOnUnitActiveSec=300s\n")
+
+	err = a.pinDocker(t.Context())
+	if len(*asked) != 1 || err == nil || !strings.Contains(err.Error(), "--left-engine-gone") {
+		t.Errorf("asked %q, err %v: want the old engine asked and the flag named", *asked, err)
+	}
+}

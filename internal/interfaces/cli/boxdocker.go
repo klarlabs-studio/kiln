@@ -43,7 +43,9 @@ func (a *agent) pinDocker(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("cannot tell which docker engine the box reaches (%w); set DOCKER_HOST to it and install again", err)
 	}
-	if old, err := unitEnvironment(a.unit); err == nil {
+	// The installed unit's environment: the plist, or on Linux the service
+	// beside the timer, which carries it (the timer has none).
+	if old, err := unitEnvironment(a.installedPath()); err == nil {
 		if err := checkLeftEngine(ctx, old, map[string]string{"DOCKER_HOST": host}, a.repo, a.leftEngineGone); err != nil {
 			return err
 		}

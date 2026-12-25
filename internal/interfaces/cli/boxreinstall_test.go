@@ -465,7 +465,7 @@ func TestAReinstallCountsAWrappersArgumentsWithoutPrintingThem(t *testing.T) {
 		t.Fatal(err)
 	}
 	notesSay(t, notes, "2 arguments")
-	notesSay(t, notes, a.unit)
+	notesSay(t, notes, a.installedPath()) // the plist, or the systemd service: where ExecStart is
 	for _, n := range notes {
 		if strings.Contains(n, "ghp_example") || strings.Contains(n, "--token") {
 			t.Errorf("a note prints the wrapper's arguments: %s", n)
