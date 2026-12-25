@@ -73,6 +73,32 @@ All notable changes to kiln are documented here. The format follows
   box already holds is never overwritten, and a symbolic notes ref is
   refused. A fetch that fails stays a re-prove, and says why.
 
+- **`kiln box install` starts a reinstall from the unit it replaces
+  (#381).** It used to build the unit from the installing shell alone, so a
+  reinstall from a terminal that didn't set them dropped `KILN_COSIGN_KEY`,
+  `KILN_TRUSTED_KEYS`, the GitHub App settings and `KILN_MAX_PARALLEL`. It
+  also reset the interval to 5 minutes and replaced a wrapper program. Now
+  the unit's settings are kept: its variables (one install doesn't know
+  included), `PATH`, the interval, the branches-only mode, a program other
+  than kiln, and its `KILN_KUBECONFIG`. The installing shell or a flag
+  replaces a value only when it sets one. Every value kept over the shell's,
+  replaced or not carried over is printed by name. A hand-added `KUBECONFIG`
+  without the opt-in is not turned into one: install names it and says how
+  to keep it with `--kubeconfig FILE`. The unit's docker engine stays unless
+  the installing shell sets `DOCKER_HOST`; if that changes it, both engines
+  are named. A kept `KILN_KUBECONFIG` passes the same check as
+  `--kubeconfig`. A `KILN_REMOTE_URL` or `KILN_REMOTE_URLS` entry with a
+  credential refuses the install, and the remote is always printed
+  redacted. A unit from before the engine record keeps the engine its
+  `DOCKER_HOST` names; a record and a `DOCKER_HOST` that differ refuse the
+  install, naming both. A secret (a non-empty
+  `COSIGN_PASSWORD`, a value holding an age identity) is never copied, only
+  named. An interval under a minute is raised to the floor. A wrapper's
+  extra arguments are counted and pointed at, never printed. A Linux unit
+  that reads an `EnvironmentFile`, has an `Environment=` line it can't read
+  whole, or that install can't read at all refuses the install rather than
+  losing what is in it.
+
 ## [0.15.0] - 2026-12-25
 
 This release lets a box run as its own user, alone or in a group of boxes
@@ -97,8 +123,25 @@ kiln is pre-1.0, so these come in a minor release.
   - **The docker engine** (`KILN_DOCKER_ENGINE`, #262, #270). Without it,
     trusted runs wait.
 
-  `kiln box install --dir <checkout>` records both and keeps every other
-  setting. `kiln doctor` names a box that lacks either.
+  `kiln box install --dir <checkout>` writes both, but it does not keep the
+  other settings of the unit it replaces (#381). It takes the carried
+  settings (`KILN_COSIGN_KEY`, `KILN_TRUSTED_KEYS`, the GitHub App settings,
+  `KILN_MAX_PARALLEL`, …) and `PATH` from the shell it runs in. The interval
+  comes from `--every`, which defaults to 5 minutes. The program is the kiln
+  binary that runs the install, so a wrapper program the unit started is
+  replaced. See step 4 of *Upgrading boxes*. `kiln doctor` names a box that
+  lacks the repository or the engine.
+- **A hand-added `KUBECONFIG` in a box's unit no longer reaches a cluster
+  (ADR 0013).** Every process kiln starts now gets `KUBECONFIG` set: the one
+  file the box opted into (`KILN_KUBECONFIG`, written by
+  `kiln box install --kubeconfig FILE`), otherwise `/dev/null`. A unit that
+  had `KUBECONFIG` added by hand has no opt-in, so a `k8s://` signer or a
+  test cluster its runs used reaches nothing. Reinstall it with
+  `--kubeconfig FILE`. A file under `~/.kube`, or a copy of
+  `~/.kube/config`, is refused: that is where the operator's own clusters
+  are, often production as the current context. Give the box a dedicated,
+  least-privilege file outside `~/.kube` first, and make whatever renews its
+  token write there too.
 - **A push to the watched branch builds with its own commit's `.kiln.yaml`
   (ADR 0009, #219).** Until now every run followed the box checkout's file,
   and kiln never moves the checkout. Now a trusted push to the watched branch
@@ -165,6 +208,21 @@ After `brew upgrade --cask kiln` (or replacing the binary) on a box machine:
 4. **Reinstall every box, in one sitting:** `kiln box install --dir
    <checkout>` as before (with `--user` for a box that already runs as its
    own user). A box left on its old unit waits, or builds no checks.
+   A plain reinstall does not read the unit it replaces (#381). Before it:
+   - Copy each unit (`~/Library/LaunchAgents/de.klarlabs.kiln.<box>.plist`,
+     or the systemd user service and timer).
+   - Run the install from a shell that sets every `KILN_` variable and the
+     `PATH` that unit sets, and give `--every` the unit's interval.
+
+   - A unit with a hand-added `KUBECONFIG` (a `k8s://` signer, a test
+     cluster) needs `--kubeconfig FILE`: its runs get `/dev/null` otherwise
+     (ADR 0013). The file must live outside `~/.kube`, and whatever renews
+     its token must write there.
+
+   After it, compare the new unit with the copy. A box that ran through a
+   wrapper program, rather than kiln itself, needs that program put back in
+   the new unit. `kiln box install --user` moves an installed box's settings
+   as they are.
 5. **Run `kiln doctor` again** per box: the engine pinned, the repository
    named, the notes push probe passing (#204). A box still running as the
    operator gets a warning, which is expected until it moves.
