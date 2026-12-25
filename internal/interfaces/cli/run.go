@@ -30,6 +30,8 @@ func runRun(ctx context.Context, args []string, io IO) error {
 	pipelinePath := fs.String("pipeline", "", "pipeline file (default <dir>/.kiln.yaml)")
 	pr := fs.Int("pr", 0, "pull request number; resolves --fork from the api when a token is present")
 	quiet := fs.Bool("quiet", false, "do not stream subprocess output")
+	replace := fs.String("replace-unproven", "",
+		"images of a tag's release to rebuild, and move the tags of, when this run finds them published without their proof (comma list)")
 	if err := fs.Parse(args); err != nil {
 		return wrapExit(ExitUsage, err)
 	}
@@ -42,6 +44,10 @@ func runRun(ctx context.Context, args []string, io IO) error {
 		return failWith(ExitUsage, "--event must be pull_request, push or tag, got %q", *event)
 	}
 	prNum, err := prNumber(*ref, *pr)
+	if err != nil {
+		return wrapExit(ExitUsage, err)
+	}
+	replaced, err := replaceUnproven(*replace, parsedEvent)
 	if err != nil {
 		return wrapExit(ExitUsage, err)
 	}
@@ -74,15 +80,36 @@ func runRun(ctx context.Context, args []string, io IO) error {
 			return withBuildSlot(ctx, deps, entry, func(slot ports.BuildSlot) error {
 				return executeRun(ctx, deps, io, slot, parsedEvent, resolved,
 					resolveFork(ctx, deps, parsedEvent, *fork, prNum),
-					defaultRef(*ref, parsedEvent, prNum))
+					defaultRef(*ref, parsedEvent, prNum), replaced)
 			})
 		})
+}
+
+// replaceUnproven reads --replace-unproven: the images of a tag's release
+// the operator lets this run rebuild when it finds them published without
+// their proof (#374).
+func replaceUnproven(flag string, event isolation.Event) ([]string, error) {
+	if strings.TrimSpace(flag) == "" {
+		return nil, nil
+	}
+	if event != isolation.EventTag {
+		return nil, errors.New("--replace-unproven applies only to a tag's release (--event tag)")
+	}
+	var images []string
+	for _, i := range strings.Split(flag, ",") {
+		i = strings.TrimSpace(i)
+		if i == "" {
+			return nil, fmt.Errorf("--replace-unproven %q holds an empty image name", flag)
+		}
+		images = append(images, i)
+	}
+	return images, nil
 }
 
 // executeRun is the body of a locked run.
 func executeRun(
 	ctx context.Context, deps *boot.Deps, io IO, slot ports.BuildSlot,
-	event isolation.Event, sha string, fork bool, ref string,
+	event isolation.Event, sha string, fork bool, ref string, replace []string,
 ) error {
 	r, execErr := deps.Engine.Execute(ctx, engine.Request{
 		Slot:     slot,
@@ -95,6 +122,8 @@ func executeRun(
 		Pipeline: deps.Pipeline,
 		Output:   deps.Output(),
 		ByHand:   true,
+		// The operator's word only: never read from the plan or the clone.
+		ReplaceUnproven: replace,
 	})
 
 	printRun(io, r)

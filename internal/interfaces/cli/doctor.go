@@ -380,6 +380,7 @@ func (r *doctorReport) checkPublishTools(ctx context.Context, deps *boot.Deps) {
 	}
 
 	r.checkSigningMode(ctx, deps)
+	r.checkReleaseProof(deps.Pipeline, deps.Env)
 	r.checkClusterCredential()
 	r.checkAgeIdentityEnv(signingkey.IsSopsRef(deps.Env.CosignKey))
 	r.checkTransparencyLog(deps)
@@ -483,6 +484,36 @@ func (r *doctorReport) checkSigningMode(ctx context.Context, deps *boot.Deps) {
 	}
 	r.ok("keyed signing with the key file %s", key)
 	r.warnIfNoCosignPassword()
+}
+
+// checkReleaseProof says whether a box that publishes images on tags can
+// prove what an earlier run of a tag published (#374). Without a public key
+// it cannot, and a retried release that stopped halfway is refused until the
+// operator names each image with --replace-unproven.
+func (r *doctorReport) checkReleaseProof(p config.Pipeline, env envconfig.Env) {
+	if !p.WatchTags() || !slices.ContainsFunc(p.Publish, func(a config.Artifact) bool { return a.Kind == config.KindImage }) {
+		return
+	}
+	switch {
+	case signingkey.IsSopsRef(env.CosignKey):
+		r.ok("a tag's release is proven with the repository key's committed cosign.pub, pinned by %s",
+			signingkey.VarKeyFingerprint)
+	case env.CosignPublicKey != "":
+		if _, err := os.ReadFile(env.CosignPublicKey); err != nil {
+			r.fail("%s=%s cannot be read (%v): every image publish fails its check after signing",
+				publish.PublicKeyVar, env.CosignPublicKey, err)
+			return
+		}
+		r.ok("a tag's release is proven with %s=%s", publish.PublicKeyVar, env.CosignPublicKey)
+	default:
+		how := "set " + publish.PublicKeyVar + " to the signing key's public key"
+		if env.CosignKey == "" {
+			how = "keyless signatures cannot be proven; sign with a key and set " + publish.PublicKeyVar
+		}
+		r.warn("this box publishes images on tags but cannot prove what an earlier run published: "+
+			"a retried release that stopped halfway is refused until each image is named with "+
+			"kiln run --replace-unproven; %s", how)
+	}
 }
 
 // checkRepositoryKey reports a sops:// key (ADR 0012): the identity item is

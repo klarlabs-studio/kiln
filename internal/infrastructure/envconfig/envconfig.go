@@ -123,6 +123,10 @@ type Env struct {
 	// opens is signed with only if it is pinned here. Required with a sops://
 	// key.
 	SigningKeyFingerprint string
+	// CosignPublicKey is the path of KILN_COSIGN_KEY's public key
+	// (KILN_COSIGN_PUBLIC_KEY), which a box proves what it published with
+	// (#374). Never derived from the signing key.
+	CosignPublicKey string
 	// CosignSigningConfig and CosignTrustedRoot point cosign at a private
 	// Sigstore instance (KILN_COSIGN_SIGNING_CONFIG, KILN_COSIGN_TRUSTED_ROOT):
 	// a box on your own hardware that logs to your own transparency log rather
@@ -275,6 +279,7 @@ func Load() Env {
 
 		SigningIdentity:       strings.TrimSpace(os.Getenv(VarSigningIdentity)),
 		SigningKeyFingerprint: strings.TrimSpace(os.Getenv("KILN_SIGNING_KEY_FINGERPRINT")),
+		CosignPublicKey:       strings.TrimSpace(os.Getenv("KILN_COSIGN_PUBLIC_KEY")),
 
 		CosignSigningConfig: strings.TrimSpace(os.Getenv("KILN_COSIGN_SIGNING_CONFIG")),
 		CosignTrustedRoot:   strings.TrimSpace(os.Getenv("KILN_COSIGN_TRUSTED_ROOT")),

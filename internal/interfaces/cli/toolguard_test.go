@@ -154,7 +154,7 @@ prove: {from: warden}
 		t.Fatal(err)
 	}
 	if err := executeRun(t.Context(), deps, IO{Out: io.Discard, Err: io.Discard}, nil,
-		isolation.EventPullRequest, sha, false, "refs/pull/7/head"); err != nil {
+		isolation.EventPullRequest, sha, false, "refs/pull/7/head", nil); err != nil {
 		t.Fatalf("same-repo run: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(userBin, "jq"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil { //nolint:gosec // test fixture

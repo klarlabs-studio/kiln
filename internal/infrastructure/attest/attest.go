@@ -300,6 +300,9 @@ func sourceDependency(in ports.AttestInput) []ResourceDescriptor {
 
 // repoURI renders owner/name as the git URI SLSA expects. An unidentifiable
 // repository yields an empty string rather than a fabricated URL.
+// RepoURI is a repository as an attestation names it.
+func RepoURI(repo string) string { return repoURI(repo) }
+
 func repoURI(repo string) string {
 	if strings.TrimSpace(repo) == "" {
 		return ""

@@ -534,3 +534,11 @@ func TestAnOversizedKeyFileIsNeverRead(t *testing.T) {
 		t.Fatal("read the identity for a file it will not open")
 	}
 }
+
+// The repository key's public half is committed beside its encrypted key
+// (ADR 0012), where `kiln signing init` writes it.
+func TestPublicPathIsBesideTheKey(t *testing.T) {
+	if got := PublicPath(DefaultPath); got != ".kiln/signing/cosign.pub" {
+		t.Errorf("PublicPath = %q", got)
+	}
+}

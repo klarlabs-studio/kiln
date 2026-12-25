@@ -260,6 +260,61 @@ watch:
   superseded_tags: true
 ```
 
+### A release that stopped halfway
+
+A tag's run publishes its images one after another. One that stops at the
+fourth of five leaves three published, the fourth perhaps pushed but not
+signed, and the fifth not built. Before a tag's run builds anything, it reads
+from the registry what an earlier run of the tag published, image by image:
+
+- **Not there.** The image's version tag (or its `sha-` tag, for an image
+  without one) doesn't exist. The image is built, signed and attested as
+  always.
+- **Complete.** Every tag of the release but `latest` names one digest. That
+  digest's signature and its provenance attestation verify with the box's
+  public key, and the attestation names this repository, this tag, the
+  tagged commit and this image. The image is left as it is and its digest is
+  recorded as this release's (`reused` in the run record). Nothing is signed
+  again, and `latest` is never moved back. Which kiln built it doesn't
+  matter: a release run by hand with the same key counts. The builder is
+  logged.
+- **Half.** The tag exists, but any of the above doesn't hold. The run is
+  refused before anything is built, naming the image and what it lacks.
+
+A registry the box can't read refuses the run too; it is never taken as
+"not there". At the end of a run that reused images, each reused tag is read
+again. If one names another digest by then, the run fails and names it.
+
+To rebuild a half image and move its tags, the operator names it:
+
+```sh
+kiln run --event tag --ref refs/tags/v1.2.3 --sha "$(git rev-parse 'v1.2.3^{commit}')" \
+  --replace-unproven ghcr.io/example/app-migrate
+```
+
+The flag acts only on images this run finds half. A complete image named in
+it is left alone. The run record names the digest each replaced image had.
+The flag is never read from `.kiln.yaml` or the clone.
+
+**The box's public key.** A box with a repository signing key (ADR 0012)
+proves with the committed `.kiln/signing/cosign.pub`, if
+`KILN_SIGNING_KEY_FINGERPRINT` pins it. A box that signs with
+`KILN_COSIGN_KEY` (a key file, `k8s://`, a KMS URI) needs
+`KILN_COSIGN_PUBLIC_KEY`: the path of that key's public half. It is never
+derived from the signing key, which would need the key file's password or
+the `k8s://` secret. Keyless signing is not supported here: a keyless
+signature can't be tied to the box without an identity, and kiln doesn't
+guess one. Without a public key, a found version tag can't be proven, and a
+retried release is refused like a half one. `kiln doctor` warns about a box
+that publishes images on tags and can't prove them.
+
+With a public key set, each new image is verified with it once after it's
+signed and attested. A public key that isn't the signing key's pair fails
+the first release, not the next completion.
+
+Binaries (goreleaser) are not covered: a GitHub release that already exists
+is not completed.
+
 ### Seeing what it would do
 
 ```bash

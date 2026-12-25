@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -33,6 +34,10 @@ type Request struct {
 	// SHA is the commit to build. Already resolved: the engine does not read
 	// git refs, so "HEAD" must be turned into an object id before it gets here.
 	SHA string
+	// ReplaceUnproven names the images of a tag's release the operator at
+	// the keyboard lets this run rebuild when it finds them half published
+	// (#374). Never read from the plan or the clone.
+	ReplaceUnproven []string
 	// Event and Fork are the isolation inputs.
 	Event isolation.Event
 	Fork  bool
@@ -172,7 +177,11 @@ type Engine struct {
 	ReleasePublisher ports.Publisher
 	// PlanCheck checks every artifact a run publishes before the first is
 	// published (#374). Nil checks nothing.
-	PlanCheck  ports.PlanCheck
+	PlanCheck ports.PlanCheck
+	// Release reads what a tag's release already published, so one that
+	// stopped halfway is completed without moving a published digest
+	// (#374). Nil publishes every image, as before.
+	Release    ports.ReleaseCheck
 	Provenance ports.ProvenanceVerifier
 	// TreeProofs is the proof key `tree`, set only on a box whose operator
 	// set KILN_PROOF_KEY=tree (#191). Nil, the default, keys every proof by
@@ -1229,12 +1238,19 @@ func (e *Engine) doPublish(
 
 	var produced []run.Artifact
 	err := e.checkPlan(ctx, req, wanted)
+	var found map[int]ports.PublishedImage
+	if err == nil {
+		found, err = e.lookAtRelease(ctx, req, wanted, log)
+	}
 	var vsa []byte
 	if err == nil {
 		vsa, err = e.sourceSummary(ctx, req, r, log)
 	}
 	if err == nil {
-		produced, err = e.publishAll(ctx, req, r, wanted, e.provenanceInput(req, r, policy, gate), vsa, log)
+		produced, err = e.publishAll(ctx, req, r, wanted, found, e.provenanceInput(req, r, policy, gate), vsa, log)
+	}
+	if err == nil {
+		err = e.stillPublished(ctx, req, wanted, found)
 	}
 
 	conclusion, title, summary := ports.PublishSummary(produced, err)
@@ -1249,6 +1265,68 @@ func (e *Engine) doPublish(
 	return nil
 }
 
+// lookAtRelease reads, for a tag's release, what each image already has in
+// the registry (#374), before anything is built: an image found half
+// published refuses the run unless the operator named it to replace, and a
+// registry it cannot read refuses it too. Other events publish as before.
+func (e *Engine) lookAtRelease(
+	ctx context.Context, req Request, artifacts []config.Artifact, log ports.Logger,
+) (map[int]ports.PublishedImage, error) {
+	if e.Release == nil || req.Event != isolation.EventTag {
+		return nil, nil
+	}
+	found := map[int]ports.PublishedImage{}
+	var half []string
+	for i, a := range artifacts {
+		if a.Kind != config.KindImage {
+			continue
+		}
+		got, err := e.Release.Inspect(ctx, releaseRequest(req, a))
+		if err != nil {
+			return nil, fmt.Errorf("publish: what the release already published cannot be read, nothing was built: image %s: %w",
+				a.Image, err)
+		}
+		switch got.State {
+		case ports.ImageComplete, ports.ImageHalf:
+			found[i] = got
+		}
+		if got.State == ports.ImageHalf && !slices.Contains(req.ReplaceUnproven, a.Image) {
+			half = append(half, fmt.Sprintf("image %s at %s: %s", a.Image, got.Digest, got.Why))
+		}
+		if got.State == ports.ImageComplete && slices.Contains(req.ReplaceUnproven, a.Image) {
+			log.Warn("--replace-unproven names an image published with its proof: it is left as it is", "image", a.Image)
+		}
+	}
+	if len(half) > 0 {
+		return nil, fmt.Errorf("publish: %s was published before without the proof a release carries, nothing was built: %s. "+
+			"Rebuild it and move its tags with --replace-unproven <image>, once you know where it came from",
+			req.Ref, strings.Join(half, "; "))
+	}
+	return found, nil
+}
+
+// stillPublished checks, after the run, that each image it left as it was
+// is still named by its tags: a push between the look and the end would
+// make the release another than the one verified (#374).
+func (e *Engine) stillPublished(ctx context.Context, req Request, artifacts []config.Artifact, found map[int]ports.PublishedImage) error {
+	for i, a := range artifacts {
+		got, ok := found[i]
+		if !ok || got.State != ports.ImageComplete {
+			continue
+		}
+		if err := e.Release.Unchanged(ctx, releaseRequest(req, a), got.Digest); err != nil {
+			return fmt.Errorf("publish: image %s, left as it was at %s, changed during the run: %w", a.Image, got.Digest, err)
+		}
+	}
+	return nil
+}
+
+// releaseRequest is the publish request the release check reads one image
+// of a tag's release by.
+func releaseRequest(req Request, a config.Artifact) ports.PublishRequest {
+	return ports.PublishRequest{RepoDir: req.Dir, SHA: req.SHA, Ref: req.Ref, Remote: remoteOf(req), Artifact: a}
+}
+
 // publishAll runs each artifact's publisher in order, stopping at the first
 // failure.
 //
@@ -1259,11 +1337,25 @@ func (e *Engine) doPublish(
 // before the failure is still recorded, so the operator can see how far it got.
 func (e *Engine) publishAll(
 	ctx context.Context, req Request, r *run.Run, artifacts []config.Artifact,
-	prov ports.AttestInput, sourceVSA []byte, log ports.Logger,
+	found map[int]ports.PublishedImage, prov ports.AttestInput, sourceVSA []byte, log ports.Logger,
 ) ([]run.Artifact, error) {
 	produced := make([]run.Artifact, 0, len(artifacts))
 
 	for i, artifact := range artifacts {
+		if got, ok := found[i]; ok && got.State == ports.ImageComplete {
+			// Published with its proof by an earlier run of this tag: left
+			// as it is, its digest recorded as this release's (#374).
+			entry := run.Artifact{
+				Kind: string(config.KindImage), Reference: artifact.Image + "@" + got.Digest, Digest: got.Digest,
+				Names: got.Tags, Signed: true, Attested: true, Reused: true,
+			}
+			r.AddArtifact(entry)
+			produced = append(produced, entry)
+			e.persist(r, log)
+			log.Info("already published with its proof, left as it is",
+				"reference", entry.Reference, "builder", got.Builder)
+			continue
+		}
 		publisher := e.publisherFor(artifact)
 		if publisher == nil {
 			return produced, fmt.Errorf("engine: no publisher for artifact kind %q", artifact.Kind)
@@ -1298,6 +1390,9 @@ func (e *Engine) publishAll(
 			Names:     res.Tags,
 			Signed:    res.Signed,
 			Attested:  res.Attested,
+		}
+		if got, ok := found[i]; ok && got.State == ports.ImageHalf {
+			entry.Replaced = got.Digest
 		}
 		r.AddArtifact(entry)
 		produced = append(produced, entry)

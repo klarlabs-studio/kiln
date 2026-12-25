@@ -370,6 +370,12 @@ type Artifact struct {
 	// Attested records whether SLSA provenance was attached. A signature says
 	// somebody vouched for these bytes; provenance says where they came from.
 	Attested bool `json:"attested"`
+	// Reused is an image a completed release found published with its proof
+	// and left as it was (#374): not built, signed or attested by this run.
+	Reused bool `json:"reused,omitempty"`
+	// Replaced is the digest a half image's tags named before this run
+	// rebuilt it (--replace-unproven).
+	Replaced string `json:"replaced,omitempty"`
 }
 
 // AddArtifact records a published artifact, keeping the legacy Digest/Tags

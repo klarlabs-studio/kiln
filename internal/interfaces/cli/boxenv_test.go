@@ -22,6 +22,7 @@ func TestBoxCarriesKilnsOperatorSettingsIntoTheUnit(t *testing.T) {
 	t.Setenv("DOCKER_HOST", "unix:///Users/me/.docker/run/docker.sock")
 	t.Setenv("KILN_SIGNING_IDENTITY", "keychain:armada")
 	t.Setenv("KILN_SIGNING_KEY_FINGERPRINT", "sha256:pinned")
+	t.Setenv("KILN_COSIGN_PUBLIC_KEY", "/etc/kiln/cosign.pub")
 
 	a := &agent{repo: "/srv/app", every: 5 * time.Minute, exe: "/bin/kiln", env: carriedEnv()}
 	for goos, unit := range map[string]string{"darwin": a.plist(), "linux": a.service()} {
@@ -31,6 +32,7 @@ func TestBoxCarriesKilnsOperatorSettingsIntoTheUnit(t *testing.T) {
 			"KILN_COSIGN_SIGNING_CONFIG", "KILN_COSIGN_TRUSTED_ROOT",
 			"KILN_TRUSTED_KEYS", "KILN_GITHUB_APP_ID", "KILN_GITHUB_APP_KEY_FILE",
 			"DOCKER_HOST", "KILN_RETIRED_KEYS", "SHA256:old@" + strings.Repeat("c3", 20),
+			"KILN_COSIGN_PUBLIC_KEY", "/etc/kiln/cosign.pub",
 		} {
 			if !strings.Contains(unit, want) {
 				t.Errorf("%s unit lacks %s:\n%s", goos, want, unit)

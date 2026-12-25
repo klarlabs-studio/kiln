@@ -1,8 +1,11 @@
 package cli
 
 import (
+	"slices"
 	"strings"
 	"testing"
+
+	"go.klarlabs.de/kiln/internal/domain/isolation"
 )
 
 // `kiln run --ref refs/pull/50/head` already names the pull request, and
@@ -42,5 +45,33 @@ func TestPRNumberRefusesADisagreement(t *testing.T) {
 	_, err := prNumber("refs/pull/51/head", 50)
 	if err == nil || !strings.Contains(err.Error(), "51") || !strings.Contains(err.Error(), "50") {
 		t.Errorf("want a refusal naming both numbers, got %v", err)
+	}
+}
+
+// --replace-unproven is the operator's, for a tag's release only (#374):
+// a comma list of images, each named in full, never empty names.
+func TestReplaceUnprovenNames(t *testing.T) {
+	for _, tc := range []struct {
+		flag  string
+		event isolation.Event
+		want  []string
+		err   string
+	}{
+		{flag: "", event: isolation.EventTag},
+		{flag: "ghcr.io/a/api", event: isolation.EventTag, want: []string{"ghcr.io/a/api"}},
+		{flag: " ghcr.io/a/api , ghcr.io/a/web ", event: isolation.EventTag, want: []string{"ghcr.io/a/api", "ghcr.io/a/web"}},
+		{flag: "ghcr.io/a/api,,", event: isolation.EventTag, err: "empty"},
+		{flag: "ghcr.io/a/api", event: isolation.EventPush, err: "only to a tag's release"},
+	} {
+		got, err := replaceUnproven(tc.flag, tc.event)
+		if tc.err != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.err) {
+				t.Errorf("replaceUnproven(%q, %s) = %v, %v; want an error containing %q", tc.flag, tc.event, got, err, tc.err)
+			}
+			continue
+		}
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("replaceUnproven(%q, %s) = %v, %v; want %v", tc.flag, tc.event, got, err, tc.want)
+		}
 	}
 }

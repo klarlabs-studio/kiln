@@ -88,3 +88,41 @@ type PublishFunc func(ctx context.Context, req PublishRequest) (PublishResult, e
 func (f PublishFunc) Publish(ctx context.Context, req PublishRequest) (PublishResult, error) {
 	return f(ctx, req)
 }
+
+// ImageState is what the registry holds for one image of a tag's release
+// (#374): nothing yet, the image with every proof it should carry, or less.
+type ImageState int
+
+const (
+	// ImageAbsent: the release's version tag does not name the image yet.
+	ImageAbsent ImageState = iota
+	// ImageComplete: every tag of the release names one digest, signed and
+	// attested with the box's key for this repository, tag and commit.
+	ImageComplete
+	// ImageHalf: the version tag exists, but the proof does not hold.
+	ImageHalf
+)
+
+// PublishedImage is one image of a tag's release as the registry holds it.
+type PublishedImage struct {
+	State ImageState
+	// Digest is what the release's version tag names (complete or half).
+	Digest string
+	// Tags are the release's tags that name Digest.
+	Tags []string
+	// Why says what a half image lacks.
+	Why string
+	// Builder is the attestation's builder.id, reported when it is not this
+	// kiln's own; it decides nothing.
+	Builder string
+}
+
+// ReleaseCheck reads what a tag's release already published, so a release
+// that stopped halfway can be completed without moving a published digest
+// (#374). A registry it cannot read is an error, never "absent".
+type ReleaseCheck interface {
+	Inspect(ctx context.Context, req PublishRequest) (PublishedImage, error)
+	// Unchanged says whether the release's tags still name digest, at the
+	// end of the run that reused it.
+	Unchanged(ctx context.Context, req PublishRequest, digest string) error
+}

@@ -84,6 +84,12 @@ type Docker struct {
 	// Nox is the scanner used to build an SBOM when an artifact asks for one
 	// (KILN_NOX). Only read when artifact.sbom is set.
 	Nox string
+
+	// Proof, when set, verifies each image once after it is signed and
+	// attested, with the box's public key (#374): a public key that is not
+	// the signing key's pair shows in the first release, not when a later
+	// one is completed.
+	Proof *Release
 }
 
 // KeySource opens a repository signing key for one publish.
@@ -195,6 +201,11 @@ func (d *Docker) build(ctx context.Context, req ports.PublishRequest, plan Plan,
 	}
 	if err := d.attest(ctx, key, plan, plan.Image, digest, reference, req); err != nil {
 		return ports.PublishResult{}, err
+	}
+	if d.Proof != nil {
+		if err := d.Proof.Confirm(ctx, req, reference); err != nil {
+			return ports.PublishResult{}, err
+		}
 	}
 	if err := d.attachSBOM(ctx, key, reference, req); err != nil {
 		return ports.PublishResult{}, err

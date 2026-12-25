@@ -6,6 +6,35 @@ All notable changes to kiln are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **A tag's release that stopped halfway is completed, not rebuilt** (#374).
+  Before a tag's run builds anything, it reads what an earlier run of the
+  tag published. An image whose tags name one digest, signed and attested
+  with the box's key for this repository, tag and commit, is left as it is
+  and recorded as reused. An image found without that proof refuses the run,
+  named, before anything is built. `kiln run --replace-unproven <image>`
+  rebuilds it and moves its tags, and the run record names the digest it
+  replaced. A registry that can't be read refuses the run, and a reused tag
+  moved during the run fails it. `latest` is never moved back. With a public
+  key set, each new image is verified with it once after signing, so a key
+  pair that doesn't match fails the first release. See "A release that
+  stopped halfway" in docs/operating.md.
+
+### Changed
+
+- **A retried tag no longer rebuilds images an earlier run published**
+  (#374). It completes the release, as above. On a box that can't prove what
+  it published, a found version tag now refuses the retry where it used to
+  rebuild every image and move its tags. That is a box that signs with
+  `KILN_COSIGN_KEY` without the new `KILN_COSIGN_PUBLIC_KEY` (the path of
+  the signing key's public half; `kiln box install` carries it into the
+  unit), or that signs keyless, which is not supported for this. Set
+  `KILN_COSIGN_PUBLIC_KEY`, or name each image with
+  `kiln run --replace-unproven`. A box with a repository signing key proves
+  with its committed `cosign.pub` and needs nothing new. `kiln doctor`
+  warns about a box that publishes images on tags and can't prove them.
+
 ## [0.15.0] - 2026-12-25
 
 This release lets a box run as its own user, alone or in a group of boxes
