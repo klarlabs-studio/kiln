@@ -348,15 +348,40 @@ audit session. The uid is the boundary. **Residuals, decided:**
   another box's clone ([threat model](threat-model.md)). A user per box
   removes both (#262, ADR 0017: `kiln box install --user auto` installs a box
   as its own `_kiln-<name>`).
-- **Record deletion.** The sweep record is in the box user's cache, so a
-  run can delete it, and a process it left behind then outlives every
-  later sweep. Sweeping without a record would stop the other boxes of a
-  shared uid (above), so this stays open with the guards' records, which
-  a run can delete the same way (#167): their kept hashes still catch what
-  such a process writes to watched git files or `PATH`. This holds for a
-  box on its own user and for a group of boxes on a shared user alike: a
-  user per box would allow a sweep without a record, which kiln does not do
-  yet (#262).
+- **Record deletion: observed, not yet ended.** The sweep record is in the
+  box user's cache, so a run can delete it, and a process it left behind
+  then outlives every record-based sweep. The guards' records can be deleted
+  the same way (#167); their kept hashes still catch what such a process
+  writes to watched git files or `PATH`. Every trusted start therefore also
+  sweeps **without a record**, where no other run of the user can be alive:
+  - **Where:** inside a shared user's run lock, or on a box whose user's
+    only box unit is the one this kiln runs under (read from the units with
+    plutil at run time, so a kiln started by hand beside the box doesn't
+    count as the box). Never on the operator's account.
+  - **What:** every process of the box user that hangs off launchd, but
+    kiln's own ancestry and work, the pinned engine's process tree (found
+    from the process serving its socket) and the system's own agents (from
+    root-owned plists).
+  - **Observe mode, the default:** it logs one line per process it would end
+    (pid, name, start time, why; never arguments or environment), and one
+    per process it spares as the engine's (with the tree's root) or as a
+    system agent's. It ends none. What it can't read, whether the box is
+    alone included, is logged and keeps nothing out.
+  - **End mode** (`KILN_SWEEP_UNRECORDED=end` in the box's unit, never read
+    from the clone) ends them, runs the scheduled-job check again after
+    ending anything, and keeps the trusted run out, with nothing signalled,
+    whenever it can't read something.
+  - **End mode never runs with a docker engine pinned.** Nothing ties the
+    engine to what a run can't replace: its socket is in the box user's
+    home, where a run can serve its own, and its program is one a run can
+    start too. With an engine pinned, end mode keeps trusted runs out and
+    says so. It only works on a box without an engine. `kiln doctor` says
+    which mode is on, and warns where end mode keeps runs out or has no
+    effect.
+
+  End mode is switched on only for a box without an engine, once it has
+  moved to its own user and its log shows, over some days, only leftovers.
+  For a box with an engine this stays open (#262).
 - A job in the box user's launchd domain that respawns is refused, not
   removed: the operator removes it.
 

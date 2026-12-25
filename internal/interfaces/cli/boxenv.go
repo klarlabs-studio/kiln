@@ -63,6 +63,8 @@ var carried = []string{
 	"KILN_SLOT_DIR",
 	"KILN_TOOLGUARD_DIR",
 	"KILN_GITGUARD_DIR",
+	// What a trusted start's sweep without a record does: observe or end.
+	"KILN_SWEEP_UNRECORDED",
 	"KILN_TOOLGUARD_VENDOR_TEAMS",
 	"KILN_MIN_FREE_GB",
 	"KILN_LOG_LEVEL",
