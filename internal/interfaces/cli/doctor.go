@@ -147,6 +147,12 @@ func (r *doctorReport) collect(ctx context.Context, deps *boot.Deps, sha, ref st
 		r.checkGateLoad(deps.Store, deps.Engine.Inputs(deps.Pipeline), time.Now())
 	}
 	r.checkPipeline(deps)
+	if !r.configOnly && deps.Engine != nil && deps.Engine.CommitPipeline != nil {
+		// It asks the remote: not for a review on a machine that builds nothing.
+		if box, ok := deps.Engine.Checkout.(lagChecker); ok {
+			r.checkCheckoutLag(ctx, deps.Dir, box, deps.Engine.CommitPipeline)
+		}
+	}
 
 	if !r.configOnly {
 		r.section("toolchain")

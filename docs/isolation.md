@@ -42,8 +42,10 @@ run fails.
 The file is read when the run starts, not when the process starts, and every
 run logs which pipeline governed it (`pipeline from="commit <sha>"` or
 `from="box checkout at <sha>"`, with `+dirty` when the file has uncommitted
-edits). A checkout behind the watched ref is reported
-on every run; kiln never moves it.
+edits). A checkout behind the watched ref is reported in the box log on
+every run, and `kiln doctor` says by how many commits, whether its plan
+differs from the branch tip's (naming what differs) and how to fast-forward
+it (#378); kiln never moves it.
 
 A tag follows the checkout's plan, and only when the tagged commit carries
 the same one (#374). If the commit's `.kiln.yaml` differs from the

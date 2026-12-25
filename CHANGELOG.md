@@ -25,6 +25,19 @@ All notable changes to kiln are documented here. The format follows
   which mode each box is in. Record deletion stays open in
   the threat model: observed, not yet ended.
 
+- **`kiln doctor` names a box checkout that lags its watched branch (#378).**
+  kiln never moves a box checkout, and its `.kiln.yaml` still governs pull
+  requests, scheduled tasks, tags and the watch settings, while a push to the
+  watched branch follows its own commit's plan (ADR 0009). Until now only the
+  box log said a checkout lagged. Doctor now asks the pinned remote once and
+  says whether the checkout is level with the branch, behind it, ahead of it
+  or diverged, and whether its plan differs from the branch tip's (naming each
+  difference, as a refused tag does). For a checkout that is only behind, it
+  gives the fast-forward: a fetch from the pinned URL (without credentials)
+  and a `merge --ff-only` of the exact commit it looked at, every value quoted
+  for the shell. It names a `.kiln.yaml` with uncommitted changes, and reports
+  a remote it can't ask as unknown, never as level. It moves nothing.
+
 ## [0.15.0] - 2026-12-25
 
 This release lets a box run as its own user, alone or in a group of boxes

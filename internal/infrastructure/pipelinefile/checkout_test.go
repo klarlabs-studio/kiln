@@ -177,3 +177,27 @@ func TestCheckoutOnRefAsksTheRemoteForTheTip(t *testing.T) {
 		t.Errorf("an unreachable remote: OnRef = (%v, %v), want an error and false", on, err)
 	}
 }
+
+// Tip is the watched branch's tip at the pinned remote: the commit Behind
+// counts to.
+func TestCheckoutTipIsTheRemotesBranchTip(t *testing.T) {
+	box, tip := laggingBox(t)
+	got, err := checkoutOf(box).Tip(t.Context(), box.Dir, "origin", "main")
+	if err != nil || got != tip {
+		t.Errorf("Tip = (%q, %v), want %q", got, err, tip)
+	}
+}
+
+// Distance counts both ways from HEAD to a commit: behind a branch, and
+// ahead once the checkout has a commit of its own.
+func TestCheckoutDistanceCountsBothWays(t *testing.T) {
+	box, tip := laggingBox(t)
+	c := checkoutOf(box)
+	if a, b, err := c.Distance(t.Context(), box.Dir, tip); err != nil || a != 0 || b != 2 {
+		t.Errorf("Distance = (%d, %d, %v), want 0 ahead, 2 behind", a, b, err)
+	}
+	box.Commit("local", "local.txt", "mine\n")
+	if a, b, err := c.Distance(t.Context(), box.Dir, tip); err != nil || a != 1 || b != 2 {
+		t.Errorf("Distance = (%d, %d, %v), want 1 ahead, 2 behind", a, b, err)
+	}
+}
