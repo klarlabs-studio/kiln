@@ -234,3 +234,36 @@ func statusSetting(body []byte, whose string) (string, bool, error) {
 	}
 	return statusContext, cfg.Status.Enabled != nil && *cfg.Status.Enabled, nil
 }
+
+// AdoptRemoteNote brings the pinned remote's note for sha into the box's
+// notes, when the box holds none (#384). A commit gated elsewhere and pushed
+// with its note is otherwise unknown to the box until warden verify fetches
+// it, after kiln has read which note a skip stands on.
+//
+// The remote's notes are fetched from PinnedURL, never the clone's remote,
+// into a scratch ref, and that exact note object is added for sha with
+// `git notes add -C`, which refuses when the box holds a note for sha by
+// then: a note the box holds is never overwritten. It returns the note the
+// box holds afterwards, "" for none.
+func (n *Notes) AdoptRemoteNote(ctx context.Context, repoDir, sha string) (string, error) {
+	local, err := n.LocalNote(ctx, repoDir, sha)
+	if err != nil || local != "" {
+		return local, err
+	}
+	if n.PinnedURL == "" {
+		return "", errors.New("provenance: no remote URL is pinned to read the commit's note from")
+	}
+	defer n.drop(ctx, repoDir, scratchRef)
+	theirs, _, err := n.fetchRemoteNotes(ctx, repoDir, n.PinnedURL, scratchRef)
+	if err != nil {
+		return "", err
+	}
+	note := theirs[sha]
+	if note == "" {
+		return "", nil
+	}
+	if _, err := n.git(ctx, repoDir, "notes", "--ref="+NotesRef, "add", "-C", note, sha); err != nil {
+		return "", fmt.Errorf("provenance: add the remote's note for %s to the box: %w", shortSHA(sha), err)
+	}
+	return n.LocalNote(ctx, repoDir, sha)
+}

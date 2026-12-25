@@ -1,10 +1,12 @@
 package engine
 
 import (
+	"context"
 	"os"
 	"strings"
 	"testing"
 
+	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/domain/isolation"
 	"go.klarlabs.de/kiln/internal/domain/run"
 	"go.klarlabs.de/kiln/internal/gittest"
@@ -90,3 +92,65 @@ func wardenKey(t *testing.T, bin, repo string) string {
 
 // sameRepositoryPolicy is what a same-repository pull request runs under.
 var sameRepositoryPolicy = isolation.For(isolation.EventPullRequest, false)
+
+// #384: a commit gated on one box clone, its trusted note pushed, then run
+// by a fresh clone that lacks the note. Before kiln read the box's note,
+// warden verify had not fetched it yet, so the skip was refused and the gate
+// ran again. With the remote's note adopted from the pinned URL, it stands
+// in for the gate. A real warden verifies, and its key is pinned.
+//
+// Opt-in: KILN_TEST_WARDEN names a warden v0.49.0 or later.
+func TestAPushedNoteSkipsTheGateOnAFreshCloneWithARealWarden(t *testing.T) {
+	bin := os.Getenv("KILN_TEST_WARDEN")
+	if bin == "" {
+		t.Skip("KILN_TEST_WARDEN is not set")
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	t.Setenv("GIT_CONFIG_SYSTEM", "/dev/null")
+	t.Setenv("WARDEN_CONFIG_DIR", t.TempDir())
+
+	upstream := gittest.New(t)
+	boxKey := wardenKey(t, bin, upstream.Dir)
+	upstream.Write(".warden.yaml", "hooks: { pre_push: true }\nsteps: { pre_push: [lint] }\n"+
+		"commands: { lint: \"true\" }\nrules: []\n")
+	first := noteRepos{upstream: upstream}
+	first.sha = upstream.Commit("first", "app.txt", "one\n")
+	first.box = upstream.Clone(t)
+
+	pinned := provenance.NewWarden(execx.NewSystem(), bin, []string{boxKey})
+	prover := prove.NewWarden(execx.NewSystem(), bin, "")
+	if prover.OwnRepository(sameRepositoryPolicy) {
+		t.Skip("a gate in a repository of its own publishes no note to stand in")
+	}
+	gate := withRealNotes(t, first)
+	gate.engine.NoteVerifier, gate.engine.Prover = pinned, prover
+	if r, err := gate.engine.Execute(t.Context(), first.request(t)); err != nil || r.Phase != run.PhaseSucceeded {
+		t.Fatalf("the first box's gate: phase %s, err %v", r.Phase, err)
+	}
+	if first.remoteNote(t) == "" {
+		t.Fatal("the first box's gate published no note")
+	}
+
+	fresh := noteRepos{upstream: upstream, sha: first.sha, box: upstream.Clone(t)}
+	if notesOf(fresh, "box") != "" {
+		t.Fatal("the fresh clone already holds notes")
+	}
+	h := withRealNotes(t, fresh)
+	notes := provenance.NewNotes(execx.NewSystem())
+	notes.PinnedURL = upstream.Dir
+	h.engine.Notes, h.engine.Republisher, h.engine.Adopter = notes, notes, notes
+	h.engine.Provenance, h.engine.NoteVerifier = pinned, pinned
+	gated := 0
+	h.engine.Prover = ports.ProveFunc(func(ctx context.Context, req ports.ProveRequest) error {
+		gated++
+		return prover.Prove(ctx, req)
+	})
+
+	r, err := h.engine.Execute(t.Context(), fresh.request(t))
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if gated != 0 || !r.Skipped {
+		t.Errorf("gated %d time(s), skipped %v: the pushed, trusted note did not stand in for the gate", gated, r.Skipped)
+	}
+}

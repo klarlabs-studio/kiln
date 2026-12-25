@@ -8,6 +8,7 @@
 # scripts/real-warden-tests.sh fails if it does not. The pin, v0.52.0, has
 # warden#510, so no test carries the marker: each must pass.
 ./internal/application/engine TestASameRepositoryPullRequestWithARealWarden
+./internal/application/engine TestAPushedNoteSkipsTheGateOnAFreshCloneWithARealWarden
 ./internal/infrastructure/prove TestStepTimingsWithARealWarden
 ./internal/infrastructure/prove TestTheClonesGitIsUnchangedAfterAnUntrustedGateWithARealWarden
 ./internal/infrastructure/provenance TestMergeResultProofsWithARealWarden
