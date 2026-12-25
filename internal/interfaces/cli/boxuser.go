@@ -1469,7 +1469,10 @@ func readInstalledService(a *agent, in installedUnit) (installedUnit, error) {
 			"run `kiln box install` first", a.repo, err)
 	}
 	for line := range strings.SplitSeq(string(raw), "\n") {
-		line = strings.TrimSpace(line)
+		// systemd allows blanks around '=': each line is read by its key.
+		key, value, _ := strings.Cut(strings.TrimSpace(line), "=")
+		key, value = strings.TrimSpace(key), strings.TrimSpace(value)
+		line = key + "=" + value
 		switch {
 		case strings.HasPrefix(line, "ExecStart="):
 			f := strings.Fields(strings.TrimPrefix(line, "ExecStart="))
@@ -1485,11 +1488,19 @@ func readInstalledService(a *agent, in installedUnit) (installedUnit, error) {
 		case strings.HasPrefix(line, "WorkingDirectory="):
 			in.workdir = systemdUnescape(strings.TrimPrefix(line, "WorkingDirectory="))
 		case strings.HasPrefix(line, "Environment="):
-			v := strings.TrimPrefix(line, "Environment=")
-			if len(v) >= 2 && v[0] == '"' && v[len(v)-1] == '"' {
-				v = strings.NewReplacer(`\"`, `"`, `\\`, `\`).Replace(v[1 : len(v)-1])
+			// Every assignment on the line, or none: a line half understood
+			// is never copied into the unit install writes (#381).
+			words, err := systemdWordsChecked(value)
+			if err != nil {
+				return in, fmt.Errorf("the unit %s has an Environment= line kiln box install cannot read (%v): "+
+					"keep this unit as it is, or write it again by hand", a.servicePath(), err)
 			}
-			if k, val, ok := strings.Cut(v, "="); ok {
+			for _, w := range words {
+				k, val, ok := strings.Cut(w, "=")
+				if !ok || k == "" {
+					return in, fmt.Errorf("the unit %s has an Environment= line with a word that is not an "+
+						"assignment: keep this unit as it is, or write it again by hand", a.servicePath())
+				}
 				in.env[k] = systemdUnescape(val)
 			}
 		}

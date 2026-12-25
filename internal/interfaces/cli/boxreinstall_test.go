@@ -355,7 +355,7 @@ func TestAReinstallDoesNotCarrySecrets(t *testing.T) {
 }
 
 // (5) The program is XML-escaped in the plist; a wrapper's arguments beyond
-// the command and --once are named.
+// the command and --once are counted.
 func TestAReinstallEscapesTheProgramAndNamesAWrappersArguments(t *testing.T) {
 	a := reinstalling(t)
 	in := installed()
@@ -368,7 +368,7 @@ func TestAReinstallEscapesTheProgramAndNamesAWrappersArguments(t *testing.T) {
 	if p := a.plist(); !strings.Contains(p, "/opt/a&amp;b/kiln-box") {
 		t.Errorf("the program is not escaped:\n%s", p)
 	}
-	notesSay(t, notes, "--profile ci")
+	notesSay(t, notes, "2 arguments")
 }
 
 // (6) An installed interval under a minute is raised to the floor, named.
@@ -408,4 +408,98 @@ func installedPath(a *agent) string {
 		return a.unit
 	}
 	return a.servicePath()
+}
+
+// (review 2, 1) A unit from before the engine record names its engine with
+// DOCKER_HOST alone: that is the engine kept. A record and a DOCKER_HOST
+// that differ refuse the install, naming both.
+func TestAReinstallKeepsAnEngineNamedByDockerHostAlone(t *testing.T) {
+	const other = "unix:///Users/me/.docker/run/docker.sock"
+	stubDocker(t, other, nil)
+	a := reinstalling(t)
+	t.Setenv("DOCKER_HOST", "")
+	in := installed()
+	delete(in.env, containerguard.RecordVar)
+	in.env["DOCKER_HOST"] = newColima
+	if _, err := a.keepInstalled(in, installFlags{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.pinDocker(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if a.env[containerguard.RecordVar] != newColima || a.env["DOCKER_HOST"] != newColima {
+		t.Errorf("engine %q, DOCKER_HOST %q; want the unit's %q", a.env[containerguard.RecordVar], a.env["DOCKER_HOST"], newColima)
+	}
+
+	b := reinstalling(t)
+	split := installed()
+	split.env[containerguard.RecordVar], split.env["DOCKER_HOST"] = newColima, other
+	if _, err := b.keepInstalled(split, installFlags{}); err == nil || !strings.Contains(err.Error(), newColima) ||
+		!strings.Contains(err.Error(), other) {
+		t.Errorf("err = %v, want both engines named", err)
+	}
+}
+
+// (review 2, 2) KILN_REMOTE_URLS gets the credential check KILN_REMOTE_URL
+// gets, naming the entry, never its URL.
+func TestAReinstallRefusesARemoteURLsEntryWithACredential(t *testing.T) {
+	a := reinstalling(t)
+	in := installed()
+	in.env["KILN_REMOTE_URLS"] = "/srv/other=https://github.com/example/other.git;/srv/app=https://tok:secret@github.com/example/app.git"
+	_, err := a.keepInstalled(in, installFlags{})
+	if err == nil || !strings.Contains(err.Error(), "KILN_REMOTE_URLS") || !strings.Contains(err.Error(), "/srv/app") ||
+		strings.Contains(err.Error(), "secret") {
+		t.Errorf("err = %v, want the entry for /srv/app refused, unprinted", err)
+	}
+}
+
+// (review 2, 3) A wrapper's extra arguments may hold a token: how many are
+// not carried over, and where to read them, never the arguments.
+func TestAReinstallCountsAWrappersArgumentsWithoutPrintingThem(t *testing.T) {
+	a := reinstalling(t)
+	in := installed()
+	in.exe = "/usr/local/bin/kiln-box"
+	in.args = []string{"watch", "--once", "--token", "ghp_example"}
+	notes, err := a.keepInstalled(in, installFlags{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	notesSay(t, notes, "2 arguments")
+	notesSay(t, notes, a.unit)
+	for _, n := range notes {
+		if strings.Contains(n, "ghp_example") || strings.Contains(n, "--token") {
+			t.Errorf("a note prints the wrapper's arguments: %s", n)
+		}
+	}
+}
+
+// (review 2, 4) systemd allows blanks around '=' and several assignments on
+// one Environment= line: read correctly, or the unit is refused. A line
+// half understood is never copied.
+func TestAReinstallReadsSystemdLinesWhole(t *testing.T) {
+	read := func(service string) (installedUnit, error) {
+		t.Helper()
+		l := reinstalling(t)
+		l.goos, l.unit, l.repo = "linux", filepath.Join(t.TempDir(), "de.klarlabs.kiln.app.timer"), "/srv/app"
+		writeUnit(t, l.servicePath(), service)
+		writeUnit(t, l.unit, "[Timer]\nOnUnitActiveSec=300s\n")
+		return readInstalledUnit(l)
+	}
+	in, err := read("[Service]\nExecStart = /usr/bin/kiln watch --once\nWorkingDirectory = /srv/app\n" +
+		"Environment=\"KILN_A=1\" \"KILN_B=two words\" KILN_C=3\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in.exe != "/usr/bin/kiln" || in.env["KILN_A"] != "1" || in.env["KILN_B"] != "two words" || in.env["KILN_C"] != "3" {
+		t.Errorf("read %+v", in)
+	}
+	for name, service := range map[string]string{
+		"EnvironmentFile with blanks": "[Service]\nExecStart=/usr/bin/kiln watch --once\nWorkingDirectory=/srv/app\nEnvironmentFile = /etc/kiln/app.env\n",
+		"an unclosed quote":           "[Service]\nExecStart=/usr/bin/kiln watch --once\nWorkingDirectory=/srv/app\nEnvironment=\"KILN_A=1\n",
+		"a word without =":            "[Service]\nExecStart=/usr/bin/kiln watch --once\nWorkingDirectory=/srv/app\nEnvironment=KILN_A=1 stray\n",
+	} {
+		if _, err := read(service); err == nil {
+			t.Errorf("%s: read, want the unit refused", name)
+		}
+	}
 }

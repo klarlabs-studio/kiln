@@ -63,9 +63,10 @@ func (a *agent) keepInstalled(in installedUnit, set installFlags) ([]string, err
 		notes = append(notes, fmt.Sprintf("the unit runs %s, not kiln itself: kept", in.exe))
 		a.exe = in.exe
 	}
-	if want := []string{in.command, "--once"}; len(in.args) > 0 && !slices.Equal(in.args, want) {
-		notes = append(notes, fmt.Sprintf("the unit passes %s to %s; the new unit passes %s --once",
-			strings.Join(in.args, " "), in.exe, in.command))
+	if extra := len(in.args) - 2; extra > 0 || (len(in.args) > 0 && !slices.Equal(in.args, []string{in.command, "--once"})) {
+		// They may hold a token: counted and pointed at, never printed.
+		notes = append(notes, fmt.Sprintf("%d arguments the unit passes to its program besides %s --once are "+
+			"not carried over: read them in %s", max(extra, 0), in.command, a.installedPath()))
 	}
 
 	if set.every != nil {
@@ -141,7 +142,26 @@ func (a *agent) keepInstalled(in installedUnit, set installFlags) ([]string, err
 		return notes, errors.New("KILN_REMOTE_URL carries a credential in its URL, which boot refuses: set it " +
 			"without a user name or password and install again")
 	}
-	a.keptEngine = in.env[containerguard.RecordVar]
+	urls := envconfig.ParseRemoteURLs(a.env["KILN_REMOTE_URLS"])
+	for _, dir := range slices.Sorted(maps.Keys(urls)) {
+		if gitcred.HasCredential(urls[dir]) {
+			return notes, fmt.Errorf("KILN_REMOTE_URLS: the entry for %s carries a credential in its URL, which "+
+				"boot refuses: set it without a user name or password and install again", dir)
+		}
+	}
+	// The engine the unit pinned: its record, or, from before the record,
+	// its DOCKER_HOST alone. Two that differ are not guessed between.
+	record, host := in.env[containerguard.RecordVar], in.env["DOCKER_HOST"]
+	switch {
+	case record != "" && host != "" && record != host:
+		return notes, fmt.Errorf("the unit records the docker engine %s (%s) but sets DOCKER_HOST=%s: "+
+			"set DOCKER_HOST in this shell to the engine the box should use, and install again",
+			record, containerguard.RecordVar, host)
+	case record != "":
+		a.keptEngine = record
+	default:
+		a.keptEngine = host
+	}
 
 	for k, v := range a.env {
 		if err := printable(k, v); err != nil {
@@ -215,4 +235,13 @@ func (a *agent) printNotes(io IO) {
 // anything holding an age identity.
 func secretValue(k, v string) bool {
 	return (k == "COSIGN_PASSWORD" && v != "") || signingkey.HoldsIdentity(v)
+}
+
+// installedPath is the file of the unit a reinstall reads: the plist, or the
+// systemd service.
+func (a *agent) installedPath() string {
+	if a.goos == "linux" {
+		return a.servicePath()
+	}
+	return a.unit
 }

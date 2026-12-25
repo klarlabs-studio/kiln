@@ -347,6 +347,13 @@ func readEnvironmentFile(path string, env map[string]string) error {
 // by whitespace, each optionally in double or single quotes, with backslash
 // escapes inside double quotes and outside quotes.
 func systemdWords(s string) []string {
+	words, _ := systemdWordsChecked(s)
+	return words
+}
+
+// systemdWordsChecked is systemdWords, saying when a quote or an escape is
+// left open at the end of the line.
+func systemdWordsChecked(s string) ([]string, error) {
 	var (
 		words []string
 		cur   strings.Builder
@@ -383,5 +390,8 @@ func systemdWords(s string) []string {
 	if in {
 		words = append(words, cur.String())
 	}
-	return words
+	if quote != 0 || esc {
+		return words, errors.New("a quote or an escape is left open")
+	}
+	return words, nil
 }
