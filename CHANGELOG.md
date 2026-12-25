@@ -99,6 +99,12 @@ All notable changes to kiln are documented here. The format follows
   whole, or that install can't read at all refuses the install rather than
   losing what is in it.
 
+### Changed
+
+- **The licence is now Apache-2.0 instead of MIT.** You may still use, change and
+  sell it freely; new are an explicit patent grant and that changed files must
+  say so. Releases published under MIT keep that licence.
+
 ## [0.15.0] - 2026-12-25
 
 This release lets a box run as its own user, alone or in a group of boxes
