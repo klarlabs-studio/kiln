@@ -26,6 +26,9 @@ const scratchRef = "refs/notes/kiln-remote-warden"
 // note push as degraded success (#79).
 type Notes struct {
 	Runner execx.Runner
+	// PinnedURL is the box's pinned remote (KILN_REMOTE_URL), which a
+	// remote's note is adopted from (#384). Empty adopts nothing.
+	PinnedURL string
 }
 
 // NewNotes builds the check.

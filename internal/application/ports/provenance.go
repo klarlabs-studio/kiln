@@ -220,6 +220,16 @@ type NoteRepublisher interface {
 	WardenPostsStatus(ctx context.Context, repoDir, sha string) (bool, error)
 }
 
+// NoteAdopter brings the remote's note for a commit into the box before a
+// trusted decision reads it (#384).
+type NoteAdopter interface {
+	// AdoptRemoteNote returns the note the box holds for sha after bringing
+	// in the pinned remote's, when the box held none: "" when neither has
+	// one. A note the box already holds is returned as it is, never
+	// overwritten.
+	AdoptRemoteNote(ctx context.Context, repoDir, sha string) (string, error)
+}
+
 // ErrProvenanceUnpublished reports a gate that passed but whose note is not on
 // the remote, or could not be confirmed there.
 //
