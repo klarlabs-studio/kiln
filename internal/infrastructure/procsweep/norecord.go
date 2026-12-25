@@ -3,6 +3,7 @@ package procsweep
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -74,20 +75,26 @@ func (s *Sweeper) unrecorded(ctx context.Context) error {
 		alone, err := s.alone(ctx)
 		switch {
 		case err != nil:
-			s.note("procsweep: no sweep without a record: cannot tell whether another box runs as this user", "err", err.Error())
-			return nil
+			return cannot("whether another box or a kiln by hand runs as this user cannot be told", err)
 		case !alone:
-			s.note("procsweep: no sweep without a record: another box's unit runs as this user")
+			s.note("procsweep: no sweep without a record: this kiln does not run under the only box unit of its user")
 			return nil
 		}
 	}
 	var engine int
 	if s.engine != nil {
 		pid, pinned, err := s.engine(ctx)
-		if err != nil {
+		switch {
+		case err != nil:
 			return cannot("the process serving the pinned engine's socket cannot be read", err)
-		}
-		if pinned {
+		case pinned && end:
+			// Nothing ties the engine to what a run cannot replace: its
+			// socket is in the box user's home, where a run can serve its
+			// own, and its program is one a run can start too.
+			return fmt.Errorf("%w: procsweep: %s=end does not run with a docker engine pinned: the engine's "+
+				"processes cannot be told from a listener a run put on its socket; nothing was ended. "+
+				"Unset it (observe), or run the box without an engine", ports.ErrRunLeftovers, UnrecordedVar)
+		case pinned:
 			engine = pid
 		}
 	}
@@ -99,24 +106,60 @@ func (s *Sweeper) unrecorded(ctx context.Context) error {
 		}
 		system = m
 	}
+	procs, err := s.list()
+	if err != nil {
+		return cannot("the processes cannot be listed", err)
+	}
+	if engine != 0 && !slices.ContainsFunc(procs, func(p Proc) bool { return p.PID == engine }) {
+		return cannot("the process serving the pinned engine's socket is not in the listing", fmt.Errorf("pid %d", engine))
+	}
+	s.noteSpared(procs, engine, system)
 	pick := func(procs []Proc) []Proc { return unkept(procs, s.Self, s.UID, engine, system) }
 	if !end {
-		procs, err := s.list()
-		if err != nil {
-			return cannot("the processes cannot be listed", err)
-		}
 		for _, p := range s.scoped(pick(procs)) {
 			s.note("procsweep: a sweep without a record would end this process (observe mode)",
-				"pid", p.PID, "name", p.Name, "start", p.Start.UTC().Format(time.RFC3339), "why", whyLeftover(p, procs))
+				"pid", p.PID, "name", p.Name, "start", stamp(p.Start), "why", whyLeftover(p, procs))
 		}
 		return nil
 	}
+	ended := len(s.scoped(pick(procs))) > 0
 	run := &runSweep{s: s, pick: pick}
 	if err := run.sweep(ctx); err != nil {
 		return fmt.Errorf("%w: %w; stop them, and the next trusted run sweeps again", ports.ErrRunLeftovers, err)
 	}
+	if ended {
+		// What it ended could have registered a job before its end.
+		if err := s.noneScheduled(ctx); err != nil {
+			return fmt.Errorf("%w: %w", ports.ErrRunLeftovers, err)
+		}
+	}
 	return nil
 }
+
+// noteSpared logs what the sweep without a record spares as the engine's
+// tree and as the system's agents, so the days of observing show it.
+func (s *Sweeper) noteSpared(procs []Proc, engine int, system map[int]bool) {
+	byPID := make(map[int]Proc, len(procs))
+	for _, p := range procs {
+		byPID[p.PID] = p
+	}
+	root := engineRoot(byPID, engine, s.UID)
+	for _, p := range procs {
+		if p.UID != s.UID || p.PID <= 1 {
+			continue
+		}
+		switch {
+		case root != 0 && reaches(p, byPID, map[int]bool{root: true}):
+			s.note("procsweep: the sweep without a record spares this process as the engine's",
+				"pid", p.PID, "name", p.Name, "start", stamp(p.Start), "root", root)
+		case len(system) > 0 && reaches(p, byPID, system):
+			s.note("procsweep: the sweep without a record spares this process as a system agent's",
+				"pid", p.PID, "name", p.Name, "start", stamp(p.Start))
+		}
+	}
+}
+
+func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
 func (s *Sweeper) note(msg string, kv ...any) {
 	if s.Note != nil {
@@ -137,17 +180,8 @@ func unkept(procs []Proc, self, uid, engine int, system map[int]bool) []Proc {
 	for pid := range system {
 		roots[pid] = true
 	}
-	if p, ok := byPID[engine]; ok && engine > 1 {
-		seen := map[int]bool{p.PID: true}
-		for {
-			parent, ok := byPID[p.PPID]
-			if !ok || parent.PID <= 1 || parent.UID != uid || seen[parent.PID] {
-				break
-			}
-			seen[parent.PID] = true
-			p = parent
-		}
-		roots[p.PID] = true
+	if root := engineRoot(byPID, engine, uid); root != 0 {
+		roots[root] = true
 	}
 	ancestors := map[int]bool{}
 	for p, ok := byPID[self]; ok && p.PPID > 1 && !ancestors[p.PPID]; p, ok = byPID[p.PPID] {
@@ -161,6 +195,24 @@ func unkept(procs []Proc, self, uid, engine int, system map[int]bool) []Proc {
 		out = append(out, p)
 	}
 	return out
+}
+
+// engineRoot is the root of the engine's tree: the oldest ancestor of the
+// process serving its socket below launchd that is uid's. 0 for none.
+func engineRoot(byPID map[int]Proc, engine, uid int) int {
+	p, ok := byPID[engine]
+	if !ok || engine <= 1 {
+		return 0
+	}
+	seen := map[int]bool{p.PID: true}
+	for {
+		parent, ok := byPID[p.PPID]
+		if !ok || parent.PID <= 1 || parent.UID != uid || seen[parent.PID] {
+			return p.PID
+		}
+		seen[parent.PID] = true
+		p = parent
+	}
 }
 
 // reaches says whether p or a process on its parent chain is one of roots.

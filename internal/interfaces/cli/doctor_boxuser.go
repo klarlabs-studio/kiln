@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 
+	"go.klarlabs.de/kiln/internal/infrastructure/containerguard"
 	"go.klarlabs.de/kiln/internal/infrastructure/lock"
 	"go.klarlabs.de/kiln/internal/infrastructure/procsweep"
 )
@@ -250,6 +251,8 @@ func (r *doctorReport) checkBoxUsers(h boxHost) {
 			"%s (ADR 0015, 0017)", name, h.user, leftBehind(h.goos, ", and"), ownUserFix(name, dir))
 	}
 	asBoxUser := false
+	var ending []endingBox
+	defer func() { r.checkEnding(ending, shared) }()
 	for _, unit := range daemons {
 		name := boxUnitName(unit)
 		runAs, err := unitUser(unit)
@@ -288,11 +291,8 @@ func (r *doctorReport) checkBoxUsers(h boxHost) {
 			asBoxUser = true
 		}
 		r.ok("box %s: runs as its own user %s (uid %d)", name, runAs, uid)
-		if procsweep.ParseUnrecorded(env[procsweep.UnrecordedVar]) == procsweep.EndUnrecorded {
-			r.ok("box %s: its trusted starts' sweep without a record ends what it finds (%s=end)", name, procsweep.UnrecordedVar)
-		} else {
-			r.ok("box %s: its trusted starts' sweep without a record observes (logs what it would end, ends nothing; "+
-				"%s=end in the unit ends it)", name, procsweep.UnrecordedVar)
+		if h.goos == "darwin" && r.sweepMode(name, env) {
+			ending = append(ending, endingBox{name: name, uid: uid})
 		}
 		r.checkBoxTools(name, runAs, uid, unit, len(agents) > 0)
 	}
@@ -306,6 +306,44 @@ func (r *doctorReport) checkBoxUsers(h boxHost) {
 	}
 	if len(reach) == 0 {
 		r.ok("%s reaches no other home's credentials under %s", h.user, h.usersDir)
+	}
+}
+
+// endingBox is a box whose unit sets the sweep without a record to end.
+type endingBox struct {
+	name string
+	uid  int
+}
+
+// sweepMode says what a macOS box's sweep without a record does, warns when
+// end mode keeps its trusted runs out because an engine is pinned, and
+// reports whether end mode is set.
+func (r *doctorReport) sweepMode(name string, env map[string]string) bool {
+	if procsweep.ParseUnrecorded(env[procsweep.UnrecordedVar]) != procsweep.EndUnrecorded {
+		r.ok("box %s: its trusted starts' sweep without a record observes (logs what it would end, ends nothing; "+
+			"%s=end in the unit ends it)", name, procsweep.UnrecordedVar)
+		return false
+	}
+	r.ok("box %s: its trusted starts' sweep without a record ends what it finds (%s=end)", name, procsweep.UnrecordedVar)
+	if e := env[containerguard.RecordVar]; e != "" && e != containerguard.NoEngine {
+		r.warn("box %s: %s=end keeps its trusted runs out while a docker engine is pinned (%s): the engine's processes "+
+			"cannot be told from a listener a run put on its socket — unset it (observe), or run the box without an engine",
+			name, procsweep.UnrecordedVar, containerguard.RecordVar)
+	}
+	return true
+}
+
+// checkEnding warns about each box in end mode that shares its user with
+// another box without the shared-user mark: it never sweeps without a
+// record there, so end has no effect.
+func (r *doctorReport) checkEnding(ending []endingBox, users sharedUIDs) {
+	for _, e := range ending {
+		b := users[e.uid]
+		if b == nil || len(b.boxes) < 2 || !slices.Contains(b.unmarked, e.name) {
+			continue
+		}
+		r.warn("box %s: %s=end has no effect: another box's unit runs as its user, so no sweep without a record runs there",
+			e.name, procsweep.UnrecordedVar)
 	}
 }
 

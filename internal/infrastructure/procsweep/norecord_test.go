@@ -33,14 +33,14 @@ func boxAtStart(now time.Time) []Proc {
 	}
 }
 
-// recordFree is a sweeper in end mode on a shared user, holding its run lock, whose
-// engine's socket is served by pid 201 and whose system agents are pid 300.
+// recordFree is a sweeper in end mode on a shared user, holding its run
+// lock, with no engine pinned and the system's agent at pid 300.
 func recordFree(t *testing.T, tb *table) *Sweeper {
 	t.Helper()
 	held := true
 	s := sharedSweeper(t, tb, &held)
 	s.Unrecorded = EndUnrecorded
-	s.engine = func(context.Context) (int, bool, error) { return 201, true, nil }
+	s.engine = func(context.Context) (int, bool, error) { return 0, false, nil }
 	s.system = func(context.Context) (map[int]bool, error) { return map[int]bool{300: true}, nil }
 	return s
 }
@@ -59,8 +59,42 @@ func TestATrustedStartSweepsWithoutARecord(t *testing.T) {
 		t.Fatalf("Clean: %v", err)
 	}
 	killed := slices.Sorted(slices.Values(tb.killed))
-	if want := []int{310, 400, 401}; !slices.Equal(killed, want) {
-		t.Errorf("killed %v, want %v: the escapee, its child and the waiting sibling tick", killed, want)
+	if want := []int{200, 201, 202, 310, 400, 401}; !slices.Equal(killed, want) {
+		t.Errorf("killed %v, want %v: with no engine pinned, all but kiln's and the system's", killed, want)
+	}
+}
+
+// End mode cannot tie an engine to anything a run cannot replace: its socket
+// is in the box user's home, where a run can serve its own, and its program
+// is one a run can start too. So with an engine pinned it ends nothing and
+// keeps the trusted run out, saying why (#262 review).
+func TestEndModeRefusesWithAnEnginePinned(t *testing.T) {
+	tb := &table{procs: boxAtStart(time.Now())}
+	s := recordFree(t, tb)
+	s.engine = func(context.Context) (int, bool, error) { return 201, true, nil }
+	err := s.Clean(t.Context(), "/box/repo")
+	if !errors.Is(err, ports.ErrRunLeftovers) || !strings.Contains(err.Error(), "engine") {
+		t.Fatalf("Clean = %v, want ErrRunLeftovers naming the pinned engine", err)
+	}
+	if len(tb.sent) != 0 {
+		t.Errorf("signalled %v, want nothing", tb.sent)
+	}
+}
+
+// A process that ends between the sweep and its end can register a job: the
+// scheduled-job check runs again after the sweep without a record ended
+// something (#262 review).
+func TestTheScheduledCheckRunsAgainAfterTheSweepEndedSomething(t *testing.T) {
+	tb := &table{procs: boxAtStart(time.Now())}
+	s := recordFree(t, tb)
+	s.scheduled = func(context.Context) ([]string, error) {
+		if slices.Contains(tb.killed, 400) {
+			return []string{"crontab of the box user"}, nil
+		}
+		return nil, nil
+	}
+	if err := s.Clean(t.Context(), "/box/repo"); !errors.Is(err, ports.ErrRunLeftovers) {
+		t.Fatalf("Clean = %v, want ErrRunLeftovers: a job registered before its end", err)
 	}
 }
 
@@ -81,18 +115,21 @@ func TestAnEngineWhosePeerCannotBeReadKeepsTrustedRunsOut(t *testing.T) {
 	}
 }
 
-// A box with no engine pinned keeps nothing for one: the hostagent's tree
-// is then nobody's and goes like any leftover.
-func TestABoxWithoutAnEngineKeepsNoneOfItsProcesses(t *testing.T) {
+// The engine's pid is read before the listing: one the listing does not
+// show cannot be told apart, and is "cannot read", never "no engine"
+// (#262 review).
+func TestAnEnginePidTheListingDoesNotShowCannotBeRead(t *testing.T) {
 	tb := &table{procs: boxAtStart(time.Now())}
 	s := recordFree(t, tb)
-	s.engine = func(context.Context) (int, bool, error) { return 0, false, nil }
+	s.Unrecorded = ObserveUnrecorded
+	var n notes
+	s.Note = n.note
+	s.engine = func(context.Context) (int, bool, error) { return 999, true, nil }
 	if err := s.Clean(t.Context(), "/box/repo"); err != nil {
 		t.Fatalf("Clean: %v", err)
 	}
-	killed := slices.Sorted(slices.Values(tb.killed))
-	if want := []int{200, 201, 202, 310, 400, 401}; !slices.Equal(killed, want) {
-		t.Errorf("killed %v, want %v", killed, want)
+	if len(n.lines) != 1 || !strings.Contains(n.lines[0]["msg"].(string), "no sweep without a record") {
+		t.Errorf("logged %v, want only that it cannot tell", n.lines)
 	}
 }
 
@@ -129,6 +166,7 @@ func TestObserveModeLogsWhatItWouldEndAndEndsNothing(t *testing.T) {
 	tb := &table{procs: boxAtStart(now)}
 	s := recordFree(t, tb)
 	s.Unrecorded = ObserveUnrecorded
+	s.engine = func(context.Context) (int, bool, error) { return 201, true, nil }
 	var n notes
 	s.Note = n.note
 	if err := s.Clean(t.Context(), "/box/repo"); err != nil {
@@ -137,9 +175,22 @@ func TestObserveModeLogsWhatItWouldEndAndEndsNothing(t *testing.T) {
 	if len(tb.sent) != 0 {
 		t.Errorf("signalled %v, want nothing in observe mode", tb.sent)
 	}
+	// What it spares is logged too, so the days of observing show it.
+	spared := map[int]string{}
 	var pids []int
 	for _, l := range n.lines {
-		if !strings.Contains(l["msg"].(string), "would end") {
+		msg := l["msg"].(string)
+		if strings.Contains(msg, "spares") {
+			spared[l["pid"].(int)] = msg
+			if l["name"] == nil || l["start"] == nil {
+				t.Errorf("spared line %v has no name or start", l)
+			}
+			if strings.Contains(msg, "engine") && l["root"] != 200 {
+				t.Errorf("engine line %v does not name the tree's root 200", l)
+			}
+			continue
+		}
+		if !strings.Contains(msg, "would end") {
 			t.Errorf("unexpected line %v", l)
 			continue
 		}
@@ -155,6 +206,11 @@ func TestObserveModeLogsWhatItWouldEndAndEndsNothing(t *testing.T) {
 	}
 	if want := []int{310, 400, 401}; !slices.Equal(slices.Sorted(slices.Values(pids)), want) {
 		t.Errorf("logged %v, want %v", pids, want)
+	}
+	for pid, what := range map[int]string{200: "engine", 201: "engine", 202: "engine", 300: "system agent"} {
+		if !strings.Contains(spared[pid], what) {
+			t.Errorf("pid %d: spared as %q, want it logged as spared as %s", pid, spared[pid], what)
+		}
 	}
 
 	t.Run("what it cannot read", func(t *testing.T) {
@@ -183,9 +239,8 @@ func TestABoxAloneOnItsUserSweepsWithoutARecordOnlyWhenItIs(t *testing.T) {
 		err    error
 		killed []int
 	}{
-		"alone":       {alone: true, killed: []int{310, 400, 401}},
-		"not alone":   {alone: false},
-		"cannot tell": {err: errors.New("permission denied")},
+		"alone":     {alone: true, killed: []int{200, 201, 202, 310, 400, 401}},
+		"not alone": {alone: false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tb := &table{procs: boxAtStart(now)}
@@ -193,7 +248,7 @@ func TestABoxAloneOnItsUserSweepsWithoutARecordOnlyWhenItIs(t *testing.T) {
 			s.Unrecorded = EndUnrecorded
 			var n notes
 			s.Note = n.note
-			s.engine = func(context.Context) (int, bool, error) { return 201, true, nil }
+			s.engine = func(context.Context) (int, bool, error) { return 0, false, nil }
 			s.system = func(context.Context) (map[int]bool, error) { return map[int]bool{300: true}, nil }
 			s.alone = func(context.Context) (bool, error) { return tc.alone, tc.err }
 			if err := s.Clean(t.Context(), "/box/repo"); err != nil {
@@ -219,6 +274,26 @@ func TestTheModeComesFromItsVariable(t *testing.T) {
 	} {
 		if got := ParseUnrecorded(tc.value); got != tc.want {
 			t.Errorf("ParseUnrecorded(%q) = %v, want %v", tc.value, got, tc.want)
+		}
+	}
+}
+
+// End mode on a box alone on its user: when that cannot be told, the
+// trusted run is kept out, as for anything else it cannot read; observe mode
+// logs it (#262 review).
+func TestEndModeKeepsOutWhenItCannotTellWhetherTheBoxIsAlone(t *testing.T) {
+	for mode, wantErr := range map[UnrecordedMode]bool{EndUnrecorded: true, ObserveUnrecorded: false} {
+		tb := &table{procs: boxAtStart(time.Now())}
+		s := testSweeper(t, tb)
+		s.Unrecorded = mode
+		s.engine = func(context.Context) (int, bool, error) { return 0, false, nil }
+		s.alone = func(context.Context) (bool, error) { return false, errors.New("permission denied") }
+		err := s.Clean(t.Context(), "/box/repo")
+		if got := errors.Is(err, ports.ErrRunLeftovers); got != wantErr {
+			t.Errorf("%v mode: Clean = %v, want kept out %v", mode, err, wantErr)
+		}
+		if len(tb.sent) != 0 {
+			t.Errorf("%v mode: signalled %v", mode, tb.sent)
 		}
 	}
 }

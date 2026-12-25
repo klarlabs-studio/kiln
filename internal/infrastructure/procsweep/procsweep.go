@@ -491,7 +491,10 @@ func ForThisBox(box Box) ports.ProcessSweeper {
 		return enginePeer(ctx, box.EngineHost, box.EngineUnresolved)
 	}
 	s.system = jobLister{Runner: execx.NewSystem(), UID: s.UID, rootOwned: rootOwned}.systemAgents
-	s.alone = func(context.Context) (bool, error) { return aloneIn("/Library/LaunchDaemons", s.UID, lookupUID) }
+	own := ownUnit(os.Getenv, os.Getppid())
+	s.alone = func(ctx context.Context) (bool, error) {
+		return aloneIn(ctx, "/Library/LaunchDaemons", s.UID, own, plutilUser(execx.NewSystem()), lookupUID)
+	}
 	return s
 }
 

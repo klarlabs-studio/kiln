@@ -222,3 +222,43 @@ func TestDoctorSaysWhatTheSweepWithoutARecordDoes(t *testing.T) {
 		}
 	}
 }
+
+// Doctor names where end mode has no effect or keeps trusted runs out, and
+// says nothing about the sweep on Linux, where nothing sweeps (#262 review).
+func TestDoctorWarnsWhereEndModeCannotWork(t *testing.T) {
+	end := `<key>KILN_SWEEP_UNRECORDED</key><string>end</string>`
+	write := func(t *testing.T, h boxHost, box, user, extra string) {
+		t.Helper()
+		plist := strings.Replace(daemonPlist("/Users/"+user+"/boxes/"+box, user, "/usr/bin"), "<key>PATH</key>", extra+"<key>PATH</key>", 1)
+		writeUnit(t, filepath.Join(h.systemDirs[0], boxLabelPrefix+box+".plist"), plist)
+	}
+	t.Run("another box on the user", func(t *testing.T) {
+		h := host287(t, map[string]int{"op": 501, "_kiln-x": 420}, map[string]boxAccount{"_kiln-x": dedicated("/Users/_kiln-x", 420)})
+		write(t, h, "x", "_kiln-x", end)
+		write(t, h, "y", "_kiln-x", "")
+		var r doctorReport
+		r.checkBoxUsers(h)
+		if !reportHas(r.String(), "warn", "box x: KILN_SWEEP_UNRECORDED=end has no effect") {
+			t.Errorf("doctor does not warn that end has no effect beside another box:\n%s", r.String())
+		}
+	})
+	t.Run("an engine pinned", func(t *testing.T) {
+		h := host287(t, map[string]int{"op": 501, "_kiln-x": 420}, map[string]boxAccount{"_kiln-x": dedicated("/Users/_kiln-x", 420)})
+		write(t, h, "x", "_kiln-x", end+`<key>KILN_DOCKER_ENGINE</key><string>unix:///Users/_kiln-x/.colima/default/docker.sock</string>`)
+		var r doctorReport
+		r.checkBoxUsers(h)
+		if !reportHas(r.String(), "warn", "box x: KILN_SWEEP_UNRECORDED=end keeps its trusted runs out while a docker engine is pinned") {
+			t.Errorf("doctor does not warn that end refuses with an engine pinned:\n%s", r.String())
+		}
+	})
+	t.Run("linux", func(t *testing.T) {
+		h := host287(t, map[string]int{"op": 501, "_kiln-x": 420}, map[string]boxAccount{"_kiln-x": dedicated("/Users/_kiln-x", 420)})
+		h.goos = "linux"
+		write(t, h, "x", "_kiln-x", "")
+		var r doctorReport
+		r.checkBoxUsers(h)
+		if strings.Contains(r.String(), "sweep without a record") {
+			t.Errorf("doctor speaks of a sweep on Linux, where nothing sweeps:\n%s", r.String())
+		}
+	})
+}

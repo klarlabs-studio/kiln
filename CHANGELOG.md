@@ -17,9 +17,12 @@ All notable changes to kiln are documented here. The format follows
   engine's process tree and the system's own agents. By default it only logs
   one line per process it would end (pid, name, start, why) and ends none:
   which processes make up a moved box's engine can't be checked before a box
-  has moved. `KILN_SWEEP_UNRECORDED=end` in the box's unit ends them, and
-  then what it can't read keeps the trusted run out with nothing signalled.
-  `kiln doctor` says which mode each box is in. Record deletion stays open in
+  has moved. It logs what it spares, too. `KILN_SWEEP_UNRECORDED=end` in the
+  box's unit ends them on a box without a docker engine (with one pinned it
+  keeps trusted runs out: a run can serve its own listener on the engine's
+  socket), checks for scheduled jobs again after ending anything, and keeps
+  the trusted run out whenever it can't read something. `kiln doctor` says
+  which mode each box is in. Record deletion stays open in
   the threat model: observed, not yet ended.
 
 ## [0.15.0] - 2026-12-25

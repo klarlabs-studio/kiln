@@ -1,11 +1,13 @@
 package procsweep
 
 import (
+	"context"
 	"errors"
 	"net"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
@@ -45,10 +47,23 @@ func unit(t *testing.T, dir, name, user string) {
 	}
 }
 
-// A box is alone on its user when at most one box unit runs as its uid;
-// another kiln unit on the same uid, under any name, is not alone, and a
-// user that cannot be resolved is no answer.
-func TestABoxIsAloneOnItsUserOnlyWhenNoOtherBoxUnitRunsAsIt(t *testing.T) {
+// fakeUnits reads a unit's user from the test's own table, keyed by path;
+// a path it does not know cannot be read.
+func fakeUnits(users map[string]string) func(context.Context, string) (string, bool, error) {
+	return func(_ context.Context, path string) (string, bool, error) {
+		u, ok := users[filepath.Base(path)]
+		if !ok {
+			return "", false, errors.New("cannot parse " + path)
+		}
+		return u, u != "", nil
+	}
+}
+
+// A box is alone on its user only when the one box unit that runs as its uid
+// is the unit this kiln runs under: kiln run by hand beside the box, or a
+// second unit on the uid under any name, is not alone. A unit whose user
+// cannot be read or resolved is no answer (#262 review).
+func TestABoxIsAloneOnItsUserOnlyWhenItsUnitIsTheOnlyOne(t *testing.T) {
 	uids := map[string]int{"_kiln-a": 450, "_kiln-b": 451, "alias-a": 450}
 	lookup := func(n string) (int, error) {
 		if u, ok := uids[n]; ok {
@@ -57,22 +72,75 @@ func TestABoxIsAloneOnItsUserOnlyWhenNoOtherBoxUnitRunsAsIt(t *testing.T) {
 		return 0, errors.New("unknown user " + n)
 	}
 	dir := t.TempDir()
-	unit(t, dir, "de.klarlabs.kiln.a", "_kiln-a")
-	unit(t, dir, "de.klarlabs.kiln.b", "_kiln-b")
-	unit(t, dir, "com.example.root", "")
-	if alone, err := aloneIn(dir, 450, lookup); err != nil || !alone {
-		t.Errorf("aloneIn = %v, %v; want alone", alone, err)
+	users := map[string]string{"de.klarlabs.kiln.a.plist": "_kiln-a", "de.klarlabs.kiln.b.plist": "_kiln-b", "com.example.root.plist": ""}
+	for name := range users {
+		unit(t, dir, strings.TrimSuffix(name, ".plist"), "")
 	}
-	unit(t, dir, "de.klarlabs.kiln.c", "alias-a")
-	if alone, err := aloneIn(dir, 450, lookup); err != nil || alone {
+	read := fakeUnits(users)
+	for own, want := range map[string]bool{"de.klarlabs.kiln.a": true, "": false, "de.klarlabs.kiln.b": false} {
+		if alone, err := aloneIn(t.Context(), dir, 450, own, read, lookup); err != nil || alone != want {
+			t.Errorf("own unit %q: aloneIn = %v, %v; want %v", own, alone, err, want)
+		}
+	}
+	users["de.klarlabs.kiln.c.plist"] = "alias-a"
+	unit(t, dir, "de.klarlabs.kiln.c", "")
+	if alone, err := aloneIn(t.Context(), dir, 450, "de.klarlabs.kiln.a", read, lookup); err != nil || alone {
 		t.Errorf("aloneIn = %v, %v; want not alone: another box unit runs as uid 450", alone, err)
 	}
-	unit(t, dir, "de.klarlabs.kiln.d", "_kiln-gone")
-	if _, err := aloneIn(dir, 450, lookup); err == nil {
+	users["de.klarlabs.kiln.d.plist"] = "_kiln-gone"
+	unit(t, dir, "de.klarlabs.kiln.d", "")
+	if _, err := aloneIn(t.Context(), dir, 450, "de.klarlabs.kiln.a", read, lookup); err == nil {
 		t.Error("a unit whose user cannot be resolved is no answer")
 	}
-	if _, err := aloneIn(filepath.Join(dir, "missing"), 450, lookup); err == nil {
+	unit(t, dir, "de.klarlabs.kiln.e", "")
+	if _, err := aloneIn(t.Context(), dir, 450, "de.klarlabs.kiln.a", read, lookup); err == nil {
+		t.Error("a unit that cannot be parsed is no answer")
+	}
+	if _, err := aloneIn(t.Context(), filepath.Join(dir, "missing"), 450, "de.klarlabs.kiln.a", read, lookup); err == nil {
 		t.Error("a unit directory that cannot be read is no answer")
+	}
+}
+
+// A unit's user is read with plutil, which parses XML and binary plists
+// alike: a binary unit names its user, one without UserName runs as root,
+// and a file plutil cannot parse is an error, never "runs as root".
+func TestAUnitsUserIsReadByPlutil(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("plutil is macOS's")
+	}
+	dir := t.TempDir()
+	unit(t, dir, "bin", "_kiln-a")
+	bin := filepath.Join(dir, "bin.plist")
+	if _, err := execx.NewSystem().Run(t.Context(), execx.Cmd{Name: "plutil", Args: []string{"-convert", "binary1", bin}}); err != nil {
+		t.Fatal(err)
+	}
+	unit(t, dir, "root", "")
+	broken := filepath.Join(dir, "broken.plist")
+	if err := os.WriteFile(broken, []byte("<plist><dict><key>UserName</key>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	read := plutilUser(execx.NewSystem())
+	if u, ok, err := read(t.Context(), bin); err != nil || !ok || u != "_kiln-a" {
+		t.Errorf("binary unit: %q, %v, %v; want _kiln-a", u, ok, err)
+	}
+	if u, ok, err := read(t.Context(), filepath.Join(dir, "root.plist")); err != nil || ok || u != "" {
+		t.Errorf("unit without UserName: %q, %v, %v; want none", u, ok, err)
+	}
+	if _, _, err := read(t.Context(), broken); err == nil {
+		t.Error("a unit plutil cannot parse is no answer")
+	}
+}
+
+// A listing without a services block, or one that does not close, cannot
+// be read: never an empty list (#262 review).
+func TestAServicesBlockThatIsMissingOrOpenIsAnError(t *testing.T) {
+	for name, domain := range map[string]string{
+		"no block":   "user/450 = {\n\ttype = user\n}\n",
+		"not closed": "user/450 = {\n\tservices = {\n\t\t     706      - \tcom.apple.trustd.agent\n",
+	} {
+		if got, err := runningServices(domain); err == nil {
+			t.Errorf("%s: runningServices = %v, want an error", name, got)
+		}
 	}
 }
 
@@ -115,8 +183,31 @@ func TestTheEnginesPeerIsTheProcessServingItsSocket(t *testing.T) {
 // Only a running service has a pid to keep: one launchd lists with pid 0
 // is not running.
 func TestOnlyRunningServicesHaveAPid(t *testing.T) {
-	got := runningServices(userDomain)
+	got, err := runningServices(userDomain)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(got) != 1 || got[706] != "com.apple.trustd.agent" {
 		t.Errorf("runningServices = %v, want only trustd at 706", got)
+	}
+}
+
+// The unit this kiln runs under is the one launchd names, and only when
+// launchd started it: by hand, or under another program, there is none.
+func TestOwnUnitIsTheOneLaunchdStartedThisKilnUnder(t *testing.T) {
+	env := func(v string) func(string) string { return func(string) string { return v } }
+	for _, tc := range []struct {
+		label string
+		ppid  int
+		want  string
+	}{
+		{"de.klarlabs.kiln.a", 1, "de.klarlabs.kiln.a"},
+		{"de.klarlabs.kiln.a", 4242, ""},
+		{"", 1, ""},
+		{"com.apple.Terminal", 1, ""},
+	} {
+		if got := ownUnit(env(tc.label), tc.ppid); got != tc.want {
+			t.Errorf("ownUnit(%q, %d) = %q, want %q", tc.label, tc.ppid, got, tc.want)
+		}
 	}
 }
