@@ -341,6 +341,8 @@ func noxWantedBy(deps *boot.Deps) (bool, string) {
 }
 
 func (r *doctorReport) checkToolchain(ctx context.Context, deps *boot.Deps) {
+	// Every box builds with the cache, whether it publishes or not (#367).
+	r.checkGoCaches(ctx, deps.Env)
 	// warden is required whenever anything proves, which is every sane
 	// pipeline. Its absence is the one toolchain gap that is never a warning.
 	if path, err := deps.Runner.LookPath(deps.Env.Warden); err != nil {

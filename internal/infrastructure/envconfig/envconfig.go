@@ -191,6 +191,12 @@ type Env struct {
 	// GoCacheMaxSize caps GoCache after each tick's idle sweep
 	// (KILN_GOCACHE_MAX_SIZE, e.g. 10GiB). Zero leaves only the idle sweep.
 	GoCacheMaxSize int64
+	// GoCacheTotalMaxSize caps every cache kiln claimed under the base
+	// together (KILN_GOCACHE_TOTAL_MAX_SIZE, #367). Zero turns it off.
+	GoCacheTotalMaxSize int64
+	// GoCacheMinFree is the free space on the base's volume below which the
+	// caches are trimmed further (KILN_GOCACHE_MIN_FREE). Zero turns it off.
+	GoCacheMinFree int64
 	// MaxParallel bounds concurrent builds across every kiln process of this
 	// user on the machine (KILN_MAX_PARALLEL). Zero means no limit.
 	//
@@ -306,6 +312,8 @@ func Load() Env {
 			os.Getenv("KILN_BUILD_CACHE_MAX_AGE"), prune.DefaultBuildCacheMaxAge),
 		GoCache:              goCache(),
 		GoCacheMaxSize:       size(os.Getenv("KILN_GOCACHE_MAX_SIZE"), gocache.DefaultMaxSize),
+		GoCacheTotalMaxSize:  size(os.Getenv("KILN_GOCACHE_TOTAL_MAX_SIZE"), gocache.DefaultTotalMaxSize),
+		GoCacheMinFree:       size(os.Getenv("KILN_GOCACHE_MIN_FREE"), gocache.DefaultMinFree),
 		MaxParallel:          count(os.Getenv("KILN_MAX_PARALLEL"), DefaultMaxParallel),
 		OversubscribedLoad:   ratio(os.Getenv("KILN_OVERSUBSCRIBED_LOAD"), DefaultOversubscribedLoad),
 		AdmitLoad:            ratio(os.Getenv("KILN_ADMIT_LOAD"), DefaultAdmitLoad),

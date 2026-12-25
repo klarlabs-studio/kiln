@@ -38,6 +38,26 @@ All notable changes to kiln are documented here. The format follows
   for the shell. It names a `.kiln.yaml` with uncommitted changes, and reports
   a remote it can't ask as unknown, never as level. It moves nothing.
 
+### Changed
+
+- **Go build caches are capped in total, and trimmed further when the disk
+  runs low (#367).** `KILN_GOCACHE_MAX_SIZE` (10 GiB) applies to each cache
+  separately, and every box has two, so 16 boxes held 33 GB while the disk
+  had 4 to 6 GB left. Now one tick at a time also trims every cache kiln
+  claimed under the base together: down to `KILN_GOCACHE_TOTAL_MAX_SIZE`
+  (default 16 GiB), oldest first across boxes, then further while the
+  volume has less free than `KILN_GOCACHE_MIN_FREE` (default 10 GiB),
+  stopping as soon as that is met. Nothing touched in the last hour is
+  removed, and the tick log warns when only such entries were left. The
+  lock in the base is never waited for, and the pass runs at most every ten
+  minutes. `kiln doctor` shows the total and the free space.
+
+  **Upgrade note:** existing boxes get the total cap and the floor without
+  setting anything. For the old behaviour, a cap per cache only, set
+  `KILN_GOCACHE_TOTAL_MAX_SIZE=0` and `KILN_GOCACHE_MIN_FREE=0` and
+  reinstall the box (`kiln box install` carries both). A box with its own
+  `KILN_GOCACHE` is not part of another base's total.
+
 ### Fixed
 
 - **A commit with a pushed, trusted note is no longer gated again on a box
