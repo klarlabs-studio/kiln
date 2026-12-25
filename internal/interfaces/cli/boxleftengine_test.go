@@ -254,13 +254,14 @@ func TestBoxInstallTakesLeftEngineGone(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// The installed unit, as kiln wrote it, naming the gone engine: a
+			// reinstall starts from it (#381).
+			a.env["DOCKER_HOST"], a.env[containerguard.RecordVar] = gone, gone
 			if strings.HasSuffix(a.unit, ".plist") {
-				writeUnit(t, a.unit, `<plist version="1.0"><dict><key>Label</key><string>x</string>`+
-					`<key>EnvironmentVariables</key><dict><key>DOCKER_HOST</key><string>`+gone+`</string>`+
-					`<key>`+containerguard.RecordVar+`</key><string>`+gone+`</string></dict></dict></plist>`)
+				writeUnit(t, a.unit, a.plist())
 			} else {
-				writeUnit(t, a.unit, "[Service]\n"+systemdEnvironment("DOCKER_HOST", gone)+"\n"+
-					systemdEnvironment(containerguard.RecordVar, gone)+"\n")
+				writeUnit(t, a.servicePath(), a.service())
+				writeUnit(t, a.unit, a.timer())
 			}
 			args := []string{"box", "install", "--dir", repo.Dir}
 			if flag {

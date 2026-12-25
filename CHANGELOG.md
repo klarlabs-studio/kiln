@@ -25,6 +25,22 @@ All notable changes to kiln are documented here. The format follows
   which mode each box is in. Record deletion stays open in
   the threat model: observed, not yet ended.
 
+### Fixed
+
+- **`kiln box install` starts a reinstall from the unit it replaces
+  (#381).** It used to build the unit from the installing shell alone, so a
+  reinstall from a terminal that didn't set them dropped `KILN_COSIGN_KEY`,
+  `KILN_TRUSTED_KEYS`, the GitHub App settings and `KILN_MAX_PARALLEL`. It
+  also reset the interval to 5 minutes and replaced a wrapper program. Now
+  the unit's settings are kept: its variables (one install doesn't know
+  included), `PATH`, the interval, the branches-only mode, a program other
+  than kiln, and its `KILN_KUBECONFIG`. The installing shell or a flag
+  replaces a value only when it sets one. Every value kept over the shell's,
+  replaced or not carried over is printed by name. A hand-added `KUBECONFIG`
+  without the opt-in is not turned into one: install names it and says how
+  to keep it with `--kubeconfig FILE`. A unit install can't read refuses the
+  install, rather than losing what is in it.
+
 ## [0.15.0] - 2026-12-25
 
 This release lets a box run as its own user, alone or in a group of boxes

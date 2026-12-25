@@ -152,6 +152,11 @@ func runBox(ctx context.Context, args []string, io IO) error {
 				"would add a second schedule for it as you. Change its engine with kiln box repin; remove it "+
 				"with kiln box uninstall", agent.label, unit)
 		}
+		// A reinstall starts from the unit it replaces (#381): the shell or
+		// a flag replaces a value only where it sets one, and says so.
+		if err := agent.startFromInstalled(io, fs); err != nil {
+			return err
+		}
 		// The engine is pinned for the box here, once (#262).
 		if err := agent.pinDocker(ctx); err != nil {
 			return wrapExit(ExitConfig, err)
@@ -216,6 +221,9 @@ type agent struct {
 	// guard is the git guard whose baseline kiln's own write to the
 	// clone's config moves; nil is the box's default.
 	guard *gitguard.Guard
+	// unitPath is the PATH of the unit a reinstall replaces, kept over the
+	// installing shell's (#381).
+	unitPath string
 }
 
 // command is what the schedule runs.
@@ -485,6 +493,9 @@ func (a *agent) servicePath() string {
 // That is a comprehensible failure with an obvious fix, which the silent
 // minimal-PATH version is not.
 func (a *agent) path() string {
+	if a.unitPath != "" {
+		return a.unitPath
+	}
 	path := os.Getenv("PATH")
 	if path == "" {
 		return "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
