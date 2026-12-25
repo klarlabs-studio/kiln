@@ -139,3 +139,12 @@ func TestBoxRefusesARelativeGitGuardDir(t *testing.T) {
 		t.Errorf("newAgent with an absolute KILN_GITGUARD_DIR: %v", err)
 	}
 }
+
+// The sweep without a record ends what it finds only when the box's unit
+// says so: an install from a shell that sets it writes it into the unit.
+func TestBoxCarriesTheSweepModeIntoTheUnit(t *testing.T) {
+	t.Setenv("KILN_SWEEP_UNRECORDED", "end")
+	if got := carriedEnv()["KILN_SWEEP_UNRECORDED"]; got != "end" {
+		t.Errorf("KILN_SWEEP_UNRECORDED = %q, want end carried into the unit", got)
+	}
+}

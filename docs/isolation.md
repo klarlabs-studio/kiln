@@ -348,15 +348,30 @@ audit session. The uid is the boundary. **Residuals, decided:**
   another box's clone ([threat model](threat-model.md)). A user per box
   removes both (#262, ADR 0017: `kiln box install --user auto` installs a box
   as its own `_kiln-<name>`).
-- **Record deletion.** The sweep record is in the box user's cache, so a
-  run can delete it, and a process it left behind then outlives every
-  later sweep. Sweeping without a record would stop the other boxes of a
-  shared uid (above), so this stays open with the guards' records, which
-  a run can delete the same way (#167): their kept hashes still catch what
-  such a process writes to watched git files or `PATH`. This holds for a
-  box on its own user and for a group of boxes on a shared user alike: a
-  user per box would allow a sweep without a record, which kiln does not do
-  yet (#262).
+- **Record deletion: observed, not yet ended.** The sweep record is in the
+  box user's cache, so a run can delete it, and a process it left behind
+  then outlives every record-based sweep. The guards' records can be deleted
+  the same way (#167); their kept hashes still catch what such a process
+  writes to watched git files or `PATH`. Every trusted start therefore also
+  sweeps **without a record**, where no other run of the user can be alive:
+  - **Where:** inside a shared user's run lock, or on a box whose user no
+    other box unit runs as (checked at run time; when it can't be read or
+    isn't so, there's no such sweep). Never on the operator's account.
+  - **What:** every process of the box user that hangs off launchd, but
+    kiln's own ancestry and work, the pinned engine's process tree (found
+    from the process serving its socket) and the system's own agents (from
+    root-owned plists).
+  - **Observe mode, the default:** it logs one line per process it would end
+    (pid, name, start time, why; never arguments or environment) and ends
+    none. What it can't read is logged and keeps nothing out.
+  - **End mode** (`KILN_SWEEP_UNRECORDED=end` in the box's unit, never read
+    from the clone) ends them, and what it can't read keeps the trusted run
+    out with nothing signalled. `kiln doctor` says which mode is on.
+
+  End mode is switched on once a box has moved to its own user and its log
+  shows, over some days, only leftovers: which processes make up a box
+  user's engine can't be checked before that, and a wrong guess would end
+  the engine at every trusted start. Until then this stays open (#262).
 - A job in the box user's launchd domain that respawns is refused, not
   removed: the operator removes it.
 

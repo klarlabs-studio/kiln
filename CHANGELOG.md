@@ -6,6 +6,22 @@ All notable changes to kiln are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **A trusted start also sweeps without a record, observing first.** A run
+  can delete its own sweep record, and what it left behind then outlived
+  every record-based sweep. Where no other run of the box user can be alive,
+  inside a shared user's run lock or on a box no other box unit shares its
+  user with, every trusted start now looks for every process of the box user
+  that hangs off launchd. It spares kiln's own ancestry and work, the pinned
+  engine's process tree and the system's own agents. By default it only logs
+  one line per process it would end (pid, name, start, why) and ends none:
+  which processes make up a moved box's engine can't be checked before a box
+  has moved. `KILN_SWEEP_UNRECORDED=end` in the box's unit ends them, and
+  then what it can't read keeps the trusted run out with nothing signalled.
+  `kiln doctor` says which mode each box is in. Record deletion stays open in
+  the threat model: observed, not yet ended.
+
 ## [0.15.0] - 2026-12-25
 
 This release lets a box run as its own user, alone or in a group of boxes

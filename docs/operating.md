@@ -823,7 +823,15 @@ deletion").
   as root's units name them, hold turns.
 - **Sweeps** of the user's processes happen only inside the lock. A trusted run
   sweeps from every pending record of the user, its own box's and the
-  others', before anything is compared.
+  others', before anything is compared. It also sweeps without a record
+  ([isolation.md](isolation.md), "Record deletion"): by default it only logs
+  each process it would end (`a sweep without a record would end this
+  process`, with pid, name, start and why). `KILN_SWEEP_UNRECORDED=end` in
+  the box's unit makes it end them; `kiln doctor` says which mode a box is
+  in. Switch it on only once the box log has shown, over some days, nothing
+  but leftovers: never the engine's processes or anything else the box
+  needs. A sibling box's tick waiting for the lock is ended too, which costs
+  it that tick.
 - **Holding the lock on purpose:** any run of the group can hold the lock for
   as long as it runs, a run without secrets included. That delays the group's
   other builds, and gives no access to anything.

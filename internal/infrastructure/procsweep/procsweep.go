@@ -78,6 +78,21 @@ type Sweeper struct {
 	// boot is when the machine booted. Nil, or an error, never skips a
 	// sweep.
 	boot func() (time.Time, error)
+	// Unrecorded is what the sweep without a record does: observe (log)
+	// or end. Only the box's unit sets it (KILN_SWEEP_UNRECORDED).
+	Unrecorded UnrecordedMode
+	// Note logs one line of what the sweep without a record saw. Nil logs
+	// nothing.
+	Note func(msg string, kv ...any)
+	// engine is the pid serving the pinned engine's socket, and whether an
+	// engine is pinned at all.
+	engine func(ctx context.Context) (pid int, pinned bool, err error)
+	// system is the pids of the system's own agents in the box user's
+	// launchd domain.
+	system func(ctx context.Context) (map[int]bool, error)
+	// alone says whether no other box unit runs as this user. A box alone
+	// on its user sweeps without a record only when it is so.
+	alone func(ctx context.Context) (bool, error)
 }
 
 // New builds the sweeper for this process, its records in dir.
@@ -184,6 +199,14 @@ func (s *Sweeper) Clean(ctx context.Context, repoDir string) error {
 	if err := s.locked(); err != nil {
 		return fmt.Errorf("%w: %w", ports.ErrRunLeftovers, err)
 	}
+	if err := s.cleanRecorded(ctx, repoDir); err != nil {
+		return err
+	}
+	return s.unrecorded(ctx)
+}
+
+// cleanRecorded is the sweep the pending records ask for.
+func (s *Sweeper) cleanRecorded(ctx context.Context, repoDir string) error {
 	if s.Shared {
 		return s.cleanAll(ctx)
 	}
@@ -236,6 +259,9 @@ type runSweep struct {
 	s     *Sweeper
 	path  string
 	start time.Time
+	// pick, when set, replaces the rule from start: the sweep without a
+	// record's. path is then empty.
+	pick func([]Proc) []Proc
 }
 
 // Finish implements ports.RunSweep: the sweep, then the box user's
@@ -269,8 +295,15 @@ func (r *runSweep) sweep(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("procsweep: cannot list processes: %w", err)
 		}
-		left = r.s.scoped(leftovers(procs, r.s.Self, r.s.UID, r.start))
+		if r.pick != nil {
+			left = r.s.scoped(r.pick(procs))
+		} else {
+			left = r.s.scoped(leftovers(procs, r.s.Self, r.s.UID, r.start))
+		}
 		if len(left) == 0 {
+			if r.path == "" {
+				return nil
+			}
 			if err := os.Remove(r.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return fmt.Errorf("procsweep: %w", err)
 			}
@@ -417,14 +450,29 @@ func writeRecord(path string, r record) error {
 	return os.Rename(tmp.Name(), path)
 }
 
+// Box is what boot knows about this box that its sweeper needs.
+type Box struct {
+	// Shared is a user other boxes run as too (KILN_SHARED_USER=1).
+	Shared bool
+	// EngineHost is the docker engine the box's unit pinned, as DOCKER_HOST
+	// takes it; empty for none. EngineUnresolved says why kiln cannot tell
+	// which engine that is.
+	EngineHost, EngineUnresolved string
+	// Unrecorded is what the sweep without a record does (UnrecordedVar).
+	Unrecorded UnrecordedMode
+	// Note logs what the sweep without a record saw.
+	Note func(msg string, kv ...any)
+}
+
 // ForThisBox is the sweeper this process can use: one with its records
 // under the box user's cache on a macOS box with its own user, one that
 // says it cannot sweep (and touches nothing) on a macOS box running as a
 // login account, and nil elsewhere, where Landlock confines the leftovers.
 //
-// shared is a user other boxes run as too: its sweeps happen only inside the
-// user's run lock, and a trusted start sweeps every pending record.
-func ForThisBox(shared bool) ports.ProcessSweeper {
+// A shared user sweeps only inside the user's run lock, and a trusted start
+// sweeps every pending record. Every trusted start also sweeps without a
+// record, observing unless the box's unit says to end (UnrecordedVar).
+func ForThisBox(box Box) ports.ProcessSweeper {
 	if runtime.GOOS != "darwin" {
 		return nil
 	}
@@ -437,8 +485,31 @@ func ForThisBox(shared bool) ports.ProcessSweeper {
 		return unavailable{err: fmt.Errorf("%w: no cache directory for its records: %w", ports.ErrSweepUnavailable, err)}
 	}
 	s.Dir = filepath.Join(base, "kiln", "sweep")
-	s.Shared, s.Held = shared, lock.UserLockHeld
+	s.Shared, s.Held = box.Shared, lock.UserLockHeld
+	s.Unrecorded, s.Note = box.Unrecorded, box.Note
+	s.engine = func(ctx context.Context) (int, bool, error) {
+		return enginePeer(ctx, box.EngineHost, box.EngineUnresolved)
+	}
+	s.system = jobLister{Runner: execx.NewSystem(), UID: s.UID, rootOwned: rootOwned}.systemAgents
+	s.alone = func(context.Context) (bool, error) { return aloneIn("/Library/LaunchDaemons", s.UID, lookupUID) }
 	return s
+}
+
+// enginePeer is the pid serving the pinned engine's socket, and whether an
+// engine is pinned.
+func enginePeer(ctx context.Context, host, unresolved string) (int, bool, error) {
+	switch {
+	case unresolved != "":
+		return 0, true, errors.New(unresolved)
+	case host == "":
+		return 0, false, nil
+	}
+	path, ok := strings.CutPrefix(host, "unix://")
+	if !ok {
+		return 0, true, fmt.Errorf("the pinned engine %s is not a unix socket", host)
+	}
+	pid, err := socketPeer(ctx, path)
+	return pid, true, err
 }
 
 // unavailable is a box that cannot sweep: every run says so, and nothing is

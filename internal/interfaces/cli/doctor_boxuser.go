@@ -15,6 +15,7 @@ import (
 	"syscall"
 
 	"go.klarlabs.de/kiln/internal/infrastructure/lock"
+	"go.klarlabs.de/kiln/internal/infrastructure/procsweep"
 )
 
 // boxHost is what doctor needs to say which user each box runs as.
@@ -287,6 +288,12 @@ func (r *doctorReport) checkBoxUsers(h boxHost) {
 			asBoxUser = true
 		}
 		r.ok("box %s: runs as its own user %s (uid %d)", name, runAs, uid)
+		if procsweep.ParseUnrecorded(env[procsweep.UnrecordedVar]) == procsweep.EndUnrecorded {
+			r.ok("box %s: its trusted starts' sweep without a record ends what it finds (%s=end)", name, procsweep.UnrecordedVar)
+		} else {
+			r.ok("box %s: its trusted starts' sweep without a record observes (logs what it would end, ends nothing; "+
+				"%s=end in the unit ends it)", name, procsweep.UnrecordedVar)
+		}
 		r.checkBoxTools(name, runAs, uid, unit, len(agents) > 0)
 	}
 	if !asBoxUser {

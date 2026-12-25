@@ -326,7 +326,12 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		// What such a run leaves running outside its process group is
 		// stopped before the guards compare (#237): on a macOS box with its
 		// own user. A box as the operator says it cannot; Linux has Landlock.
-		Sweeper: procsweep.ForThisBox(env.SharedUser),
+		// Every trusted start also sweeps without a record, which a run can
+		// delete: observing (logging) unless the unit says to end.
+		Sweeper: procsweep.ForThisBox(procsweep.Box{
+			Shared: env.SharedUser, EngineHost: dockerEngine.Host, EngineUnresolved: dockerEngine.Unresolved,
+			Unrecorded: procsweep.ParseUnrecorded(env.SweepUnrecorded), Note: log.Warn,
+		}),
 		// The same runs are watched for a binary planted on PATH, which a
 		// trusted run would execute with its secrets (#167).
 		ToolGuard: tools,

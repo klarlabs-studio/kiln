@@ -202,3 +202,23 @@ func TestBoxUserRefusesAUserAnotherBoxRunsAsHoweverNamed(t *testing.T) {
 		}
 	}
 }
+
+// Doctor says, per box with its own user, what a trusted start's sweep
+// without a record does: observe (log what it would end) unless the unit
+// sets KILN_SWEEP_UNRECORDED=end.
+func TestDoctorSaysWhatTheSweepWithoutARecordDoes(t *testing.T) {
+	for want, extra := range map[string]string{
+		"observes (logs what it would end, ends nothing; KILN_SWEEP_UNRECORDED=end in the unit ends it)": "",
+		"ends what it finds (KILN_SWEEP_UNRECORDED=end)":                                                 `<key>KILN_SWEEP_UNRECORDED</key><string>end</string>`,
+	} {
+		h := host287(t, map[string]int{"op": 501, "_kiln-x": 420}, map[string]boxAccount{"_kiln-x": dedicated("/Users/_kiln-x", 420)})
+		plist := strings.Replace(daemonPlist("/Users/_kiln-x/boxes/x", "_kiln-x", "/usr/bin"),
+			"<key>PATH</key>", extra+"<key>PATH</key>", 1)
+		writeUnit(t, filepath.Join(h.systemDirs[0], boxLabelPrefix+"x.plist"), plist)
+		var r doctorReport
+		r.checkBoxUsers(h)
+		if !reportHas(r.String(), "ok", "box x: its trusted starts' sweep without a record "+want) {
+			t.Errorf("doctor does not say %q:\n%s", want, r.String())
+		}
+	}
+}
