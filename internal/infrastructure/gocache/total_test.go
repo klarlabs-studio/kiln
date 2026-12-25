@@ -6,6 +6,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"go.klarlabs.de/kiln/internal/application/ports"
+	"golang.org/x/sys/unix"
 )
 
 // boxes is a base claimed by kiln with three boxes' caches under it, each
@@ -58,11 +61,19 @@ func TestTheTotalCapEvictsTheOldestAcrossAllCaches(t *testing.T) {
 func TestLittleFreeSpaceTrimsBelowTheCapUntilTheFloorIsMet(t *testing.T) {
 	_, dirs, tr := boxes(t)
 	tr.TotalMaxSize, tr.MinFree = 1<<30, 1000
-	free := int64(300)
-	tr.FreeSpace = func(string) (int64, error) { return free, nil }
 	a := writeEntry(t, dirs[1], "00", "a-d", 400, now.Add(-5*time.Hour))
 	b := writeEntry(t, dirs[2], "01", "b-d", 400, now.Add(-4*time.Hour))
 	c := writeEntry(t, dirs[0], "02", "c-d", 400, now.Add(-3*time.Hour))
+	// The volume: 300 free, and whatever of the three is gone.
+	tr.FreeSpace = func(string) (int64, error) {
+		free := int64(300)
+		for _, p := range []string{a, b, c} {
+			if !exists(p) {
+				free += 400
+			}
+		}
+		return free, nil
+	}
 
 	res, err := tr.Trim(t.Context())
 	if err != nil {
@@ -176,5 +187,146 @@ func TestBaseUsageCountsEveryClaimedCache(t *testing.T) {
 	total, caches, err := BaseUsage(t.Context(), base)
 	if err != nil || total != 400 || caches != 6 {
 		t.Errorf("BaseUsage = %d, %d caches, %v; want 400 in 6", total, caches, err)
+	}
+}
+
+// #367 review (1): the base is writable by untrusted runs of the same user.
+// A named pipe at the stamp must not block the tick, a link there must not
+// get its target written, a dangling link at the lock must not create a
+// file elsewhere. A wrong type is said, and the pass runs anyway.
+func TestPlantedStampAndLockDoNotBlockOrWriteElsewhere(t *testing.T) {
+	for name, plant := range map[string]func(t *testing.T, base, outside string){
+		"pipe at the stamp": func(t *testing.T, base, _ string) {
+			if err := unix.Mkfifo(filepath.Join(base, stampFile), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"link at the stamp": func(t *testing.T, base, outside string) {
+			if err := os.Symlink(outside, filepath.Join(base, stampFile)); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"dangling link at the lock": func(t *testing.T, base, outside string) {
+			if err := os.Symlink(outside+".made", filepath.Join(base, lockFile)); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			base, dirs, tr := boxes(t)
+			tr.TotalMaxSize = 100
+			outside := filepath.Join(t.TempDir(), "victim")
+			if err := os.WriteFile(outside, []byte("keep me"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			plant(t, base, outside)
+			old := writeEntry(t, dirs[1], "00", "a-d", 400, now.Add(-5*time.Hour))
+
+			done := make(chan ports.CacheTrimResult, 1)
+			go func() { res, _ := tr.Trim(t.Context()); done <- res }()
+			var res ports.CacheTrimResult
+			select {
+			case res = <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the trim blocked on the planted file")
+			}
+			if exists(old) {
+				t.Error("the pass did not run")
+			}
+			if len(res.Notes) == 0 {
+				t.Error("the wrong type is not said")
+			}
+			if got, _ := os.ReadFile(outside); string(got) != "keep me" {
+				t.Errorf("the file outside the base was written: %q", got)
+			}
+			if exists(outside + ".made") {
+				t.Error("a file was created outside the base")
+			}
+		})
+	}
+}
+
+// (2) A shard swapped for a link between the scan and the removal cannot
+// send the removal outside the cache.
+func TestASwappedShardCannotRedirectTheRemoval(t *testing.T) {
+	for _, pass := range []string{"per cache", "base"} {
+		t.Run(pass, func(t *testing.T) {
+			_, dirs, tr := boxes(t)
+			if pass == "per cache" {
+				tr.MaxSize = 100
+			} else {
+				tr.TotalMaxSize = 100
+				tr.Dir = dirs[0]
+			}
+			cache := dirs[0]
+			if pass == "base" {
+				cache = dirs[1]
+			}
+			writeEntry(t, cache, "00", "a-d", 400, now.Add(-5*time.Hour))
+			outside := t.TempDir()
+			victim := writeEntry(t, outside, "", "a-d", 400, now.Add(-5*time.Hour))
+			tr.beforeRemove = func() {
+				shard := filepath.Join(cache, "00")
+				_ = os.RemoveAll(shard)
+				_ = os.Symlink(outside, shard)
+			}
+			_, _ = tr.Trim(t.Context())
+			if !exists(victim) {
+				t.Error("an entry outside the cache was removed through a swapped shard")
+			}
+		})
+	}
+}
+
+// (3) An entry a build used since the scan stays.
+func TestAnEntryRefreshedSinceTheScanStays(t *testing.T) {
+	_, dirs, tr := boxes(t)
+	tr.TotalMaxSize = 100
+	used := writeEntry(t, dirs[1], "00", "a-d", 400, now.Add(-5*time.Hour))
+	tr.beforeRemove = func() {
+		if err := os.Chtimes(used, now, now); err != nil {
+			t.Error(err)
+		}
+	}
+	if _, err := tr.Trim(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !exists(used) {
+		t.Error("an entry refreshed since the scan was removed")
+	}
+}
+
+// (4) The free space is asked again, not added up: a volume that does not
+// gain what was removed keeps the pass going, and the floor is missed by
+// the real value.
+func TestTheFreeSpaceIsAskedAgainNotAddedUp(t *testing.T) {
+	_, dirs, tr := boxes(t)
+	tr.MinFree = 1000
+	tr.FreeSpace = func(string) (int64, error) { return 100, nil }
+	a := writeEntry(t, dirs[1], "00", "a-d", 4000, now.Add(-5*time.Hour))
+	b := writeEntry(t, dirs[2], "01", "b-d", 4000, now.Add(-4*time.Hour))
+
+	res, err := tr.Trim(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exists(a) || exists(b) || !res.FloorMissed {
+		t.Errorf("kept a %v, b %v, floor missed %v: want both gone and the floor missed", exists(a), exists(b), res.FloorMissed)
+	}
+}
+
+// (5) The stamp is read again once the lock is held: a pass another box
+// finished meanwhile is not repeated.
+func TestTheStampIsReadAgainUnderTheLock(t *testing.T) {
+	base, dirs, tr := boxes(t)
+	tr.TotalMaxSize = 100
+	old := writeEntry(t, dirs[1], "00", "a-d", 400, now.Add(-5*time.Hour))
+	tr.afterLock = func() { touch(t, filepath.Join(base, stampFile), now.Add(-time.Minute)) }
+	res, err := tr.Trim(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !exists(old) || res.Skipped == "" {
+		t.Errorf("kept %v, skipped %q: want the pass skipped after the lock", exists(old), res.Skipped)
 	}
 }

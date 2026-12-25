@@ -1332,7 +1332,13 @@ entries are left and the disk is still under the floor, the tick log warns:
 the space is used somewhere else. One box does this pass at a time, under a
 lock in the base that no tick waits for, and at most once every ten minutes
 (a stamp in the base; a stamp from the future, or one that can't be read,
-doesn't stop it).
+doesn't stop it). Untrusted runs of the same user can write the base, so
+the pass trusts nothing it finds there. The stamp and the lock are used only
+when they are regular files, never through a link, and anything else is
+replaced and named in the tick log. Every removal goes through the opened
+cache directory, so a shard swapped for a link can't redirect it. An entry
+a build touched since the scan stays, and the free space is asked of the
+volume again after each removal.
 
 The totals count only caches under one base. A box with its own
 `KILN_GOCACHE` has its own base, and its caches aren't part of another

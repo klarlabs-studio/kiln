@@ -89,6 +89,9 @@ type CacheTrimResult struct {
 	// Skipped says why the base pass did not run: another box held it, or
 	// one ran a moment ago. Empty when it ran.
 	Skipped string
+	// Notes are what the trim found wrong and worked around: a stamp or a
+	// lock that is not a regular file.
+	Notes []string
 }
 
 // CacheTrimmer bounds the Go build cache kiln's own builds use.

@@ -49,6 +49,10 @@ type Trimmer struct {
 	MinFree int64
 	// FreeSpace reports the free space on the volume holding a path.
 	FreeSpace func(path string) (int64, error)
+
+	// beforeRemove and afterLock let a test act at those moments.
+	beforeRemove func()
+	afterLock    func()
 }
 
 // NewTrimmer builds a trimmer for dir.
@@ -58,7 +62,9 @@ func NewTrimmer(dir string, maxSize int64) *Trimmer {
 
 // entry is one cache file.
 type entry struct {
-	path  string
+	path string
+	// rel is the entry's path inside the cache it was scanned in: shard/name.
+	rel   string
 	size  int64
 	mtime time.Time
 }
@@ -117,18 +123,25 @@ func (t *Trimmer) trimDir(ctx context.Context, dir string) (ports.CacheTrimResul
 	if err != nil {
 		return res, err
 	}
+	// Removals go through the opened cache: a shard swapped for a link
+	// cannot send one outside it.
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return res, fmt.Errorf("gocache: open %s: %w", dir, err)
+	}
+	defer func() { _ = root.Close() }()
 
 	now := t.now()
 	var firstErr error
 	remove := func(e entry) {
-		if err := os.Remove(e.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			if firstErr == nil {
-				firstErr = err
-			}
-			return
+		removed, err := t.removeIn(root, e.rel, e)
+		if err != nil && firstErr == nil {
+			firstErr = err
 		}
-		res.Files++
-		res.Freed += e.size
+		if removed {
+			res.Files++
+			res.Freed += e.size
+		}
 	}
 
 	// Oldest first, so the idle sweep and the eviction share one order.
@@ -194,7 +207,10 @@ func (t *Trimmer) scan(ctx context.Context, dir string) ([]entry, error) {
 			if err != nil {
 				continue
 			}
-			out = append(out, entry{path: filepath.Join(dir, f.Name()), size: info.Size(), mtime: info.ModTime()})
+			out = append(out, entry{
+				path: filepath.Join(dir, f.Name()), rel: filepath.Join(shard.Name(), f.Name()),
+				size: info.Size(), mtime: info.ModTime(),
+			})
 		}
 	}
 	return out, nil
@@ -218,4 +234,30 @@ func (t *Trimmer) now() time.Time {
 		return t.Now()
 	}
 	return time.Now()
+}
+
+// removeIn removes the entry at rel inside root, when it is still the
+// regular file the scan saw: root keeps a shard swapped for a link from
+// sending the removal outside the cache, and an entry a build refreshed
+// since the scan stays. An entry already gone counts nothing.
+func (t *Trimmer) removeIn(root *os.Root, rel string, e entry) (bool, error) {
+	if t.beforeRemove != nil {
+		t.beforeRemove()
+	}
+	info, err := root.Lstat(rel)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	case err != nil:
+		return false, err
+	case !info.Mode().IsRegular() || info.ModTime().After(e.mtime):
+		return false, nil
+	}
+	if err := root.Remove(rel); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
 }

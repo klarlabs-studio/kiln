@@ -33,14 +33,15 @@ func (r *doctorReport) checkGoCaches(ctx context.Context, env envconfig.Env) {
 func (r *doctorReport) reportGoCaches(env envconfig.Env, total int64, caches int, free int64) {
 	over := env.GoCacheTotalMaxSize > 0 && total > env.GoCacheTotalMaxSize
 	low := env.GoCacheMinFree > 0 && free < env.GoCacheMinFree
-	switch {
-	case over:
+	if over {
 		r.warn("go build caches: %s in %d caches, over the total cap %s; the next tick trims them",
 			gib(total), caches, gib(env.GoCacheTotalMaxSize))
-	case low:
+	}
+	if low {
 		r.warn("go build caches: %s in %d caches; %s free, under the floor %s: ticks trim them down to entries "+
 			"under an hour", gib(total), caches, gib(free), gib(env.GoCacheMinFree))
-	default:
+	}
+	if !over && !low {
 		r.ok("go build caches: %s in %d caches (total cap %s); %s free (floor %s)",
 			gib(total), caches, gib(env.GoCacheTotalMaxSize), gib(free), gib(env.GoCacheMinFree))
 	}

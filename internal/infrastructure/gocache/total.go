@@ -3,6 +3,7 @@ package gocache
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -36,12 +37,16 @@ const (
 
 // trimBase bounds every cache kiln claimed under the base together: oldest
 // entries first across all of them until the total is under TotalMaxSize,
-// then, while the volume has less than MinFree, further, stopping as soon
-// as the floor is met. Nothing under MinAge is removed by either rule.
+// then, while the volume has less than MinFree, further, asking the volume
+// again after each removal and stopping as soon as the floor is met.
+// Nothing under MinAge is removed by either rule.
 //
-// One box runs it at a time, under a lock it does not wait for, and at most
-// once every BaseInterval. A stamp from the future, or one that cannot be
-// read, does not stop it: it only spaces the passes out.
+// The base is writable by untrusted runs of the same user, so nothing found
+// in it is trusted: the stamp and the lock are opened without following a
+// link and used only when they are regular files, and every removal goes
+// through the opened base. One box runs the pass at a time, under a lock it
+// does not wait for, at most once every BaseInterval; a stamp from the
+// future, of the wrong type or unreadable does not stop it.
 func (t *Trimmer) trimBase(ctx context.Context, res *ports.CacheTrimResult) error {
 	if t.TotalMaxSize <= 0 && t.MinFree <= 0 {
 		return nil
@@ -51,23 +56,37 @@ func (t *Trimmer) trimBase(ctx context.Context, res *ports.CacheTrimResult) erro
 		return nil
 	}
 	now := t.now()
-	stamp := filepath.Join(base, stampFile)
-	if info, err := os.Stat(stamp); err == nil {
-		if age := now.Sub(info.ModTime()); age >= 0 && age < BaseInterval {
-			res.Skipped = "the caches under " + base + " were trimmed " + age.Round(time.Second).String() + " ago"
-			return nil
-		}
-	}
-	release, err := lockBase(base)
-	if errors.Is(err, errLocked) {
-		res.Skipped = "another box is trimming the caches under " + base
+	if t.recentStamp(base, now, res) {
 		return nil
 	}
-	if err != nil {
+	release, err := lockBase(base)
+	switch {
+	case errors.Is(err, errLocked):
+		res.Skipped = "another box is trimming the caches under " + base
+		return nil
+	case errors.Is(err, errNotRegular):
+		res.Notes = append(res.Notes, fmt.Sprintf("%s in %s is not a regular file; the caches were trimmed without it",
+			lockFile, base))
+		release = func() {}
+	case err != nil:
 		return err
 	}
 	defer release()
+	if t.afterLock != nil {
+		t.afterLock()
+	}
+	// Another box may have finished a pass while this one waited for the
+	// lock to be free.
+	if t.recentStamp(base, now, nil) {
+		res.Skipped = "the caches under " + base + " were trimmed by another box just now"
+		return nil
+	}
 
+	root, err := os.OpenRoot(base)
+	if err != nil {
+		return fmt.Errorf("gocache: open %s: %w", base, err)
+	}
+	defer func() { _ = root.Close() }()
 	entries, err := t.claimedEntries(ctx, base)
 	if err != nil {
 		return err
@@ -80,6 +99,8 @@ func (t *Trimmer) trimBase(ctx context.Context, res *ports.CacheTrimResult) erro
 
 	var firstErr error
 	i := 0
+	// removeNext removes the oldest entry left that may go, and says how
+	// much it freed; false when only entries under MinAge are left.
 	removeNext := func() (int64, bool) {
 		for i < len(entries) {
 			e := entries[i]
@@ -88,16 +109,16 @@ func (t *Trimmer) trimBase(ctx context.Context, res *ports.CacheTrimResult) erro
 				i = len(entries) // sorted oldest first: the rest are younger
 				return 0, false
 			}
-			if err := os.Remove(e.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				if firstErr == nil {
-					firstErr = err
-				}
-				continue
+			removed, err := t.removeIn(root, e.rel, e)
+			if err != nil && firstErr == nil {
+				firstErr = err
 			}
-			res.Files++
-			res.Freed += e.size
-			total -= e.size
-			return e.size, true
+			total -= e.size // gone or not, it no longer counts against the cap
+			if removed {
+				res.Files++
+				res.Freed += e.size
+				return e.size, true
+			}
 		}
 		return 0, false
 	}
@@ -107,7 +128,7 @@ func (t *Trimmer) trimBase(ctx context.Context, res *ports.CacheTrimResult) erro
 			return err
 		}
 		n, ok := removeNext()
-		if !ok {
+		if !ok && i >= len(entries) {
 			break
 		}
 		res.TotalCap += n
@@ -115,27 +136,54 @@ func (t *Trimmer) trimBase(ctx context.Context, res *ports.CacheTrimResult) erro
 
 	if t.MinFree > 0 && t.FreeSpace != nil {
 		free, err := t.FreeSpace(base)
-		if err != nil {
+		for err == nil && free < t.MinFree {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			n, ok := removeNext()
+			if !ok && i >= len(entries) {
+				break
+			}
+			res.FreeSpace += n
+			// Asked again, not added up: the volume says what was freed.
+			free, err = t.FreeSpace(base)
+		}
+		switch {
+		case err != nil:
 			if firstErr == nil {
 				firstErr = err
 			}
-		} else {
-			for free < t.MinFree {
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-				n, ok := removeNext()
-				if !ok {
-					res.FloorMissed = true
-					break
-				}
-				res.FreeSpace += n
-				free += n
-			}
+		case free < t.MinFree:
+			res.FloorMissed = true
 		}
 	}
-	touchStamp(stamp, now)
+	if err := writeStamp(base, now); err != nil {
+		res.Notes = append(res.Notes, "the trim stamp in "+base+" could not be written: "+err.Error())
+	}
 	return firstErr
+}
+
+// recentStamp says whether a pass ran under base within BaseInterval. A
+// stamp that is not a regular file is said in res (when given) and does not
+// stop the pass, nor does one from the future.
+func (t *Trimmer) recentStamp(base string, now time.Time, res *ports.CacheTrimResult) bool {
+	at, err := readStamp(base)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return false
+	case err != nil:
+		if res != nil {
+			res.Notes = append(res.Notes, fmt.Sprintf("%s in %s cannot be used (%v); it is replaced", stampFile, base, err))
+		}
+		return false
+	}
+	if age := now.Sub(at); age >= 0 && age < BaseInterval {
+		if res != nil {
+			res.Skipped = "the caches under " + base + " were trimmed " + age.Round(time.Second).String() + " ago"
+		}
+		return true
+	}
+	return false
 }
 
 // claimedEntries are the entries of every cache directly under base that
@@ -155,17 +203,12 @@ func (t *Trimmer) claimedEntries(ctx context.Context, base string) ([]entry, err
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, entries...)
+		for _, e := range entries {
+			e.rel = filepath.Join(c.Name(), e.rel) // removed through the opened base
+			out = append(out, e)
+		}
 	}
 	return out, nil
-}
-
-// touchStamp records the pass; a stamp that cannot be written only means
-// the next box runs it again.
-func touchStamp(path string, at time.Time) {
-	if err := os.WriteFile(path, nil, 0o600); err == nil {
-		_ = os.Chtimes(path, at, at)
-	}
 }
 
 // BaseUsage is the size of every cache kiln claimed under base, and how

@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"go.klarlabs.de/kiln/internal/infrastructure/envconfig"
@@ -27,5 +29,27 @@ func TestDoctorShowsTheGoCacheTotalAndFreeSpace(t *testing.T) {
 				t.Errorf("no %q line with %q:\n%s", tc.level, tc.line, r.String())
 			}
 		})
+	}
+}
+
+// Over the cap and under the floor at once: both are said.
+func TestDoctorSaysBothWhenOverTheCapAndUnderTheFloor(t *testing.T) {
+	var r doctorReport
+	r.reportGoCaches(envconfig.Env{GoCacheTotalMaxSize: 16 << 30, GoCacheMinFree: 10 << 30}, 20<<30, 6, 6<<30)
+	for _, want := range []string{"over the total cap 16.0 GiB", "6.0 GiB free, under the floor 10.0 GiB"} {
+		if !reportHas(r.String(), "warn", want) {
+			t.Errorf("doctor does not say %q:\n%s", want, r.String())
+		}
+	}
+}
+
+// The line is there for a box that publishes nothing too.
+func TestDoctorShowsTheGoCachesForABoxThatPublishesNothing(t *testing.T) {
+	repo := repoWith(t, "")
+	t.Chdir(repo.Dir)
+	t.Setenv("KILN_GOCACHE", filepath.Join(t.TempDir(), "go-build"))
+	out, _, _ := capture(t, "doctor")
+	if !strings.Contains(out, "go build caches:") {
+		t.Errorf("doctor shows no go build cache line for a box that publishes nothing:\n%s", out)
 	}
 }
