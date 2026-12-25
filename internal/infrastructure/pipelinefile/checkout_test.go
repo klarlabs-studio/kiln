@@ -177,3 +177,13 @@ func TestCheckoutOnRefAsksTheRemoteForTheTip(t *testing.T) {
 		t.Errorf("an unreachable remote: OnRef = (%v, %v), want an error and false", on, err)
 	}
 }
+
+// Tip is the watched branch's tip at the pinned remote: the commit Behind
+// counts to.
+func TestCheckoutTipIsTheRemotesBranchTip(t *testing.T) {
+	box, tip := laggingBox(t)
+	got, err := checkoutOf(box).Tip(t.Context(), box.Dir, "origin", "main")
+	if err != nil || got != tip {
+		t.Errorf("Tip = (%q, %v), want %q", got, err, tip)
+	}
+}

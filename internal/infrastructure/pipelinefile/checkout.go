@@ -110,6 +110,12 @@ func (c Checkout) Behind(ctx context.Context, repoDir, remote, branch string) (i
 // decides whether a commit's own pipeline governs a trusted run (#220). A
 // remote that cannot be asked answers nothing, and the caller then runs the
 // checkout's pipeline (ADR 0009).
+// Tip is the watched branch's tip at the pinned remote, once this checkout
+// has fetched it: the commit Behind counts to.
+func (c Checkout) Tip(ctx context.Context, repoDir, remote, branch string) (string, error) {
+	return c.tracking(ctx, repoDir, remote, branch)
+}
+
 func (c Checkout) tracking(ctx context.Context, repoDir, remote, branch string) (string, error) {
 	ref := "refs/heads/" + branch
 	tip, found, err := c.Remote.Tip(ctx, remote, ref)
