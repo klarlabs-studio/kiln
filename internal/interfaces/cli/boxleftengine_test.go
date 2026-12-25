@@ -254,14 +254,18 @@ func TestBoxInstallTakesLeftEngineGone(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// The installed unit, as kiln wrote it, naming the gone engine: a
+			// reinstall starts from it (#381).
+			a.env["DOCKER_HOST"], a.env[containerguard.RecordVar] = gone, gone
 			if strings.HasSuffix(a.unit, ".plist") {
-				writeUnit(t, a.unit, `<plist version="1.0"><dict><key>Label</key><string>x</string>`+
-					`<key>EnvironmentVariables</key><dict><key>DOCKER_HOST</key><string>`+gone+`</string>`+
-					`<key>`+containerguard.RecordVar+`</key><string>`+gone+`</string></dict></dict></plist>`)
+				writeUnit(t, a.unit, a.plist())
 			} else {
-				writeUnit(t, a.unit, "[Service]\n"+systemdEnvironment("DOCKER_HOST", gone)+"\n"+
-					systemdEnvironment(containerguard.RecordVar, gone)+"\n")
+				writeUnit(t, a.servicePath(), a.service())
+				writeUnit(t, a.unit, a.timer())
 			}
+			// The box moves: the installing shell names the new engine. Without
+			// it a reinstall keeps the unit's (#381), and leaves nothing.
+			t.Setenv("DOCKER_HOST", newColima)
 			args := []string{"box", "install", "--dir", repo.Dir}
 			if flag {
 				args = append(args, "--left-engine-gone")
@@ -274,5 +278,29 @@ func TestBoxInstallTakesLeftEngineGone(t *testing.T) {
 				t.Errorf("asked %q, stderr %q: want no check", *asked, errOut)
 			}
 		})
+	}
+}
+
+// On Linux the unit is a timer and the engine is in the service beside it:
+// the left-engine check reads the service, so a box moving off an engine is
+// asked about it there too (it read the timer, found nothing, and asked
+// nothing).
+func TestTheLeftEngineCheckReadsTheLinuxService(t *testing.T) {
+	gone := "unix://" + filepath.Join(shortSocketDir(t), "gone.sock")
+	stubDocker(t, newColima, nil)
+	asked := askedEngines(t, fmt.Errorf("%w: the engine does not answer", ports.ErrContainerRunning))
+	t.Setenv("DOCKER_HOST", newColima)
+	a, err := newAgent(t.TempDir(), 5*time.Minute, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.goos, a.unit = "linux", filepath.Join(t.TempDir(), "de.klarlabs.kiln.app.timer")
+	writeUnit(t, a.servicePath(), "[Service]\n"+systemdEnvironment("DOCKER_HOST", gone)+"\n"+
+		systemdEnvironment(containerguard.RecordVar, gone)+"\n")
+	writeUnit(t, a.unit, "[Timer]\nOnUnitActiveSec=300s\n")
+
+	err = a.pinDocker(t.Context())
+	if len(*asked) != 1 || err == nil || !strings.Contains(err.Error(), "--left-engine-gone") {
+		t.Errorf("asked %q, err %v: want the old engine asked and the flag named", *asked, err)
 	}
 }
