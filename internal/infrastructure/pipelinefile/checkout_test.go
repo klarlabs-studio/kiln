@@ -227,3 +227,29 @@ func TestCheckoutOnRefFollowsTheBranchAsTheRemoteHasItNow(t *testing.T) {
 		t.Errorf("branch rewritten without the commit (tip %s): OnRef = (%v, %v), want false", rewritten[:7], on, err)
 	}
 }
+
+// The plan says where it was read, for a release built with the operator's
+// own plan: the checkout's folder, or the file named with --pipeline.
+func TestCheckoutNamesWhereThePlanWasRead(t *testing.T) {
+	box, _ := laggingBox(t)
+	got, err := checkoutOf(box).Pipeline(t.Context(), box.Dir)
+	if err != nil || got.Source != box.Dir {
+		t.Errorf("checkout: Source = %q, %v; want %q", got.Source, err, box.Dir)
+	}
+	named := filepath.Join(t.TempDir(), "box.kiln.yaml")
+	if err := os.WriteFile(named, []byte(minimal), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := checkoutOf(box)
+	c.Path = named
+	got, err = c.Pipeline(t.Context(), box.Dir)
+	if err != nil || got.Source != named {
+		t.Errorf("--pipeline: Source = %q, %v; want %q", got.Source, err, named)
+	} // A relative name is recorded as the absolute file it was.
+	t.Chdir(filepath.Dir(named))
+	c.Path = filepath.Base(named)
+	got, err = c.Pipeline(t.Context(), box.Dir)
+	if err != nil || !filepath.IsAbs(got.Source) || filepath.Base(got.Source) != filepath.Base(named) {
+		t.Errorf("relative --pipeline: Source = %q, %v; want an absolute path to %s", got.Source, err, filepath.Base(named))
+	}
+}

@@ -6,6 +6,30 @@ All notable changes to kiln are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **A release is built with its own commit's plan (#374, ADR 0009 amended,
+  decided by the owner).** A tag run uses the tagged commit's `.kiln.yaml`,
+  and only when that commit is on the watched branch's first-parent history
+  as the remote reports it at the start. Otherwise there is no release,
+  refused before anything is built: a commit off the branch or on a merged
+  side branch, a branch rewritten since the tag, a remote that cannot be
+  asked, or a commit with no plan or a broken one. The box checkout's plan
+  is no longer used or compared for tags. Before, a tag was built with the
+  checkout's plan and refused when the two differed.
+
+  **Upgrade note:** a tag whose commit never reached the watched branch is
+  now refused; merge it and tag the merge. A box pinned to its checkout
+  (`KILN_PIPELINE_FROM=operator`, or `--pipeline`) still builds tags with
+  the operator's plan. Such a release now says so: a warning in the run log,
+  and `pipeline.operator: true` in the run's record, with the folder and
+  commit the plan was read from. An unpulled folder builds an old plan.
+
+### Added
+
+- **Every run's record names the plan that governed it**: its `pipeline`
+  entry has `from` and `why`, as the run log already did.
+
 ## [0.15.1] - 2026-12-25
 
 A fix release for what the first day on 0.15.0 showed on 16 boxes. A pull

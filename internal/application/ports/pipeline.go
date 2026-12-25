@@ -24,6 +24,9 @@ type CheckoutPipeline struct {
 	// Head is the checkout's HEAD. Empty when it could not be read, which
 	// is not a reason to fail a run: the pipeline is still the checkout's.
 	Head string
+	// Source is where the plan was read: the checkout's folder, or the
+	// file the operator named with --pipeline.
+	Source string
 	// Dirty is a pipeline file with uncommitted edits: what governs the
 	// run is then not the file at Head.
 	Dirty bool

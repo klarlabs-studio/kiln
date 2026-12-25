@@ -38,6 +38,8 @@ type governing struct {
 	pipeline config.Pipeline
 	from     string
 	why      string
+	// operator marks a release built with the operator's own plan.
+	operator bool
 }
 
 // pipelineFor is the pipeline that governs this run (ADR 0005, ADR 0009).
@@ -48,10 +50,12 @@ type governing struct {
 // commit's. Every run logs which pipeline governed it, and a checkout that
 // lags the watched ref is reported, since everything but a push to that
 // ref still follows it.
-func (e *Engine) pipelineFor(ctx context.Context, req Request, log ports.Logger) (config.Pipeline, error) {
+func (e *Engine) pipelineFor(
+	ctx context.Context, req Request, log ports.Logger,
+) (config.Pipeline, *run.PipelineSource, error) {
 	box, err := e.checkout(ctx, req)
 	if err != nil {
-		return config.Pipeline{}, fmt.Errorf("the box checkout's pipeline: %w", err)
+		return config.Pipeline{}, nil, fmt.Errorf("the box checkout's pipeline: %w", err)
 	}
 	remote, branch := watched(box.Pipeline)
 	e.reportLag(ctx, req, remote, branch, log)
@@ -60,14 +64,23 @@ func (e *Engine) pipelineFor(ctx context.Context, req Request, log ports.Logger)
 
 	g, err := e.choose(ctx, req, box, remote, branch, log)
 	if err != nil {
-		return config.Pipeline{}, err
+		return config.Pipeline{}, nil, err
 	}
 	// What the box watches is the box's, whichever file governs the run: a
 	// commit's watch.remote would choose where its provenance note is
 	// confirmed, and its watch.ref what the propose guard protects.
 	g.pipeline.Watch = box.Pipeline.Watch
 	log.Info("pipeline", "from", g.from, "why", g.why, "ref", req.Ref)
-	return g.pipeline, nil
+	src := &run.PipelineSource{From: g.from, Why: g.why}
+	if g.operator {
+		// The operator asked for this, and an old folder builds an old
+		// plan: the release says whose plan it was and where it was read.
+		src.Operator, src.Folder, src.Commit = true, box.Source, box.Head
+		log.Warn("RELEASE FROM THE OPERATOR'S PLAN: this tag is built with the box's own pipeline file, "+
+			"not its commit's (KILN_PIPELINE_FROM=operator or --pipeline)",
+			"folder", box.Source, "commit", box.Head, "dirty", box.Dirty, "ref", req.Ref)
+	}
+	return g.pipeline, src, nil
 }
 
 // reportStaleWatch warns when the checkout's watch settings, read now, are
@@ -117,7 +130,10 @@ func (e *Engine) choose(
 	}
 	switch {
 	case e.PipelineFrom == PipelineFromCheckout:
-		return fromBox("pinned to the box checkout (KILN_PIPELINE_FROM=operator, or --pipeline without KILN_PIPELINE_FROM=commit)")
+		g, err := fromBox("pinned to the box checkout (KILN_PIPELINE_FROM=operator, or --pipeline without KILN_PIPELINE_FROM=commit)")
+		// A tag keeps the operator's pin (decided 2026-12-25), and says so.
+		g.operator = req.Event == isolation.EventTag
+		return g, err
 	case req.Fork:
 		return fromBox("a fork never supplies its own")
 	case req.Event == isolation.EventTag:

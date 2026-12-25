@@ -179,7 +179,12 @@ names the source as for a push (`pipeline from=commit <sha>`). The
   first and tag the merge.
 - A release needs the remote at its start. A box that cannot reach it
   releases nothing until it can; it never builds from older rules instead.
-- `KILN_PIPELINE_FROM=operator` does not change this for tag runs: the
-  operator's checkout is never a release's plan. (Open: whether the owner
-  wants that opt-out to keep the checkout for releases. Assumed no.)
+- **The operator's pin still holds for tags** (decided 2026-12-25):
+  `KILN_PIPELINE_FROM=operator`, or a file named with `--pipeline`, builds a
+  tag with the operator's own plan, because the operator owns the box and
+  asked for it. The rule above is the default, not a lock. Such a release
+  says so plainly: a warning in the run log, and the run's record (its
+  `pipeline` entry, `operator: true`) names the folder or file the plan was
+  read from and the checkout's commit. The risk is the operator's to carry,
+  and the docs name it: a folder that was not pulled builds an old plan.
 - Not part of 0.15.1.
