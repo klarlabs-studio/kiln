@@ -152,6 +152,7 @@ func TestARetryRequestForASucceededCommitRunsNothing(t *testing.T) {
 // provenance, and :latest does not move.
 func TestARetryRequestPublishesNothingTwice(t *testing.T) {
 	f := newFixture(t)
+	releases(t, f, publishingYAML)
 	published := 0
 	eng := *f.watcher.Engine
 	eng.Publisher = ports.PublishFunc(func(context.Context, ports.PublishRequest) (ports.PublishResult, error) {
@@ -186,9 +187,8 @@ func TestARetryRequestPublishesNothingTwice(t *testing.T) {
 	}
 }
 
-func publishingPipeline(t *testing.T) config.Pipeline {
-	t.Helper()
-	p, err := config.Parse(strings.NewReader(`
+// publishingYAML proves and publishes pushes and tags.
+const publishingYAML = `
 apiVersion: kiln.klarlabs.de/v1
 kind: Pipeline
 on:
@@ -199,7 +199,11 @@ publish:
 watch:
   remote: origin
   ref: main
-`))
+`
+
+func publishingPipeline(t *testing.T) config.Pipeline {
+	t.Helper()
+	p, err := config.Parse(strings.NewReader(publishingYAML))
 	if err != nil {
 		t.Fatal(err)
 	}
