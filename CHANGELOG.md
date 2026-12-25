@@ -49,8 +49,14 @@ kiln is pre-1.0, so these come in a minor release.
   - **The docker engine** (`KILN_DOCKER_ENGINE`, #262, #270). Without it,
     trusted runs wait.
 
-  `kiln box install --dir <checkout>` records both and keeps every other
-  setting. `kiln doctor` names a box that lacks either.
+  `kiln box install --dir <checkout>` writes both, but it does not keep the
+  other settings of the unit it replaces (#381). It takes the carried
+  settings (`KILN_COSIGN_KEY`, `KILN_TRUSTED_KEYS`, the GitHub App settings,
+  `KILN_MAX_PARALLEL`, …) and `PATH` from the shell it runs in. The interval
+  comes from `--every`, which defaults to 5 minutes. The program is the kiln
+  binary that runs the install, so a wrapper program the unit started is
+  replaced. See step 4 of *Upgrading boxes*. `kiln doctor` names a box that
+  lacks the repository or the engine.
 - **A push to the watched branch builds with its own commit's `.kiln.yaml`
   (ADR 0009, #219).** Until now every run followed the box checkout's file,
   and kiln never moves the checkout. Now a trusted push to the watched branch
@@ -117,6 +123,16 @@ After `brew upgrade --cask kiln` (or replacing the binary) on a box machine:
 4. **Reinstall every box, in one sitting:** `kiln box install --dir
    <checkout>` as before (with `--user` for a box that already runs as its
    own user). A box left on its old unit waits, or builds no checks.
+   A plain reinstall does not read the unit it replaces (#381). Before it:
+   - Copy each unit (`~/Library/LaunchAgents/de.klarlabs.kiln.<box>.plist`,
+     or the systemd user service and timer).
+   - Run the install from a shell that sets every `KILN_` variable and the
+     `PATH` that unit sets, and give `--every` the unit's interval.
+
+   After it, compare the new unit with the copy. A box that ran through a
+   wrapper program, rather than kiln itself, needs that program put back in
+   the new unit. `kiln box install --user` moves an installed box's settings
+   as they are.
 5. **Run `kiln doctor` again** per box: the engine pinned, the repository
    named, the notes push probe passing (#204). A box still running as the
    operator gets a warning, which is expected until it moves.
