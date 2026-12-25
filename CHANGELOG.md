@@ -6,6 +6,27 @@ All notable changes to kiln are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-12-25
+
+A fix release for what the first day on 0.15.0 showed on 16 boxes. A pull
+request whose commit was gated before it was pushed is no longer gated a
+second time. A box reinstall keeps the settings of the unit it replaces. Go
+build caches are capped in total, so a machine with many boxes no longer
+fills its disk. kiln is now licensed under Apache-2.0.
+
+### Upgrade notes
+
+1. **Go caches:** existing boxes get the total cap (16 GiB) and the free-space
+   floor (10 GiB) without setting anything. For the old behaviour, a cap per
+   cache only, set `KILN_GOCACHE_TOTAL_MAX_SIZE=0` and
+   `KILN_GOCACHE_MIN_FREE=0` and reinstall the box.
+2. **Reinstalling a box is safe from a plain terminal:** the settings come from
+   the installed unit. Read the printed notes. A unit kiln can't read whole,
+   one with an `EnvironmentFile`, or one whose engine record and
+   `DOCKER_HOST` disagree is refused, by name.
+3. **Licence:** releases from 0.15.1 on are Apache-2.0; releases published
+   under MIT keep that licence.
+
 ### Added
 
 - **A trusted start also sweeps without a record, observing first.** A run
@@ -58,6 +79,10 @@ All notable changes to kiln are documented here. The format follows
   reinstall the box (`kiln box install` carries both). A box with its own
   `KILN_GOCACHE` is not part of another base's total.
 
+- **The licence is now Apache-2.0 instead of MIT.** You may still use, change and
+  sell it freely; new are an explicit patent grant and that changed files must
+  say so. Releases published under MIT keep that licence.
+
 ### Fixed
 
 - **A commit with a pushed, trusted note is no longer gated again on a box
@@ -98,12 +123,6 @@ All notable changes to kiln are documented here. The format follows
   that reads an `EnvironmentFile`, has an `Environment=` line it can't read
   whole, or that install can't read at all refuses the install rather than
   losing what is in it.
-
-### Changed
-
-- **The licence is now Apache-2.0 instead of MIT.** You may still use, change and
-  sell it freely; new are an explicit patent grant and that changed files must
-  say so. Releases published under MIT keep that licence.
 
 ## [0.15.0] - 2026-12-25
 
@@ -2970,7 +2989,9 @@ Where it loses to the alternatives, and to whom, is written down in
 [`docs/competitive.md`](docs/competitive.md) rather than left for an operator
 to discover.
 
-[Unreleased]: https://github.com/klarlabs-studio/kiln/compare/v0.14.3...HEAD
+[Unreleased]: https://github.com/klarlabs-studio/kiln/compare/v0.15.1...HEAD
+[0.15.1]: https://github.com/klarlabs-studio/kiln/compare/v0.15.0...v0.15.1
+[0.15.0]: https://github.com/klarlabs-studio/kiln/compare/v0.14.3...v0.15.0
 [0.14.3]: https://github.com/klarlabs-studio/kiln/compare/v0.14.2...v0.14.3
 [0.14.2]: https://github.com/klarlabs-studio/kiln/compare/v0.14.1...v0.14.2
 [0.14.1]: https://github.com/klarlabs-studio/kiln/compare/v0.14.0...v0.14.1
