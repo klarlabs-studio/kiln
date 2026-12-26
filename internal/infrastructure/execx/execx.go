@@ -108,7 +108,10 @@ type Result struct {
 	// accounted the wait (#192): not the sum of the tree. Zero when unknown
 	// (the command never started, or the platform does not report it).
 	// Containers run by a daemon are not the command's descendants and are
-	// not in it.
+	// not in it. On Linux a small figure is an upper bound, "at most": a
+	// child's peak starts at the peak of the process that started it (the
+	// address space Go's fork shares until exec), so it is never below
+	// what kiln held then, however little the command used.
 	PeakRSS int64
 }
 

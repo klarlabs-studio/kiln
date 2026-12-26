@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"go.klarlabs.de/kiln/internal/gittest"
+
 	"go.klarlabs.de/kiln/internal/application/ports"
 
 	"go.klarlabs.de/kiln/internal/domain/config"
@@ -55,7 +57,9 @@ func repoWithRemote(t *testing.T) string {
 		t.Fatal(err)
 	}
 	run(remote, "init", "-q", "--bare", ".")
+	gittest.Quiet(t, remote)
 	run(root, "clone", "-q", remote, "work")
+	gittest.Quiet(t, work)
 	run(work, "config", "user.email", "t@example.com")
 	run(work, "config", "user.name", "t")
 
