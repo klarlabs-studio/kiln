@@ -62,9 +62,20 @@ func TestGoReadsModuleSettingsFromTheEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
-	c := exec.Command(gobin, "env", "GOPRIVATE", "GOPROXY")
-	c.Env = s.Env([]string{"HOME=" + t.TempDir(), "PATH=" + os.Getenv("PATH"), "GOTOOLCHAIN=local",
+	home := t.TempDir()
+	env := s.Env([]string{"HOME=" + home, "XDG_CONFIG_HOME=", "PATH=" + os.Getenv("PATH"), "GOTOOLCHAIN=local",
 		"GOPRIVATE=git.example.invalid/*", "GOPROXY=https://proxy.example.invalid"})
+	// In a HOME of its own the first go command starts its telemetry child
+	// in a session of its own, which writes into HOME/.config/go/telemetry
+	// after go exited: TempDir's cleanup failed on it, or the child wrote
+	// the directory again after the cleanup. Off in this HOME, go starts none.
+	off := exec.Command(gobin, "telemetry", "off")
+	off.Env = env
+	if out, err := off.CombinedOutput(); err != nil {
+		t.Fatalf("go telemetry off: %v\n%s", err, out)
+	}
+	c := exec.Command(gobin, "env", "GOPRIVATE", "GOPROXY")
+	c.Env = env
 	out, err := c.Output()
 	if err != nil {
 		t.Fatal(err)
@@ -72,6 +83,14 @@ func TestGoReadsModuleSettingsFromTheEnvironment(t *testing.T) {
 	if got := string(out); got != "git.example.invalid/*\nhttps://proxy.example.invalid\n" {
 		t.Errorf("go env = %q", got)
 	}
+	// Go's config dir is HOME/.config on Linux, HOME/Library/Application
+	// Support on macOS: look for its telemetry anywhere in HOME.
+	_ = filepath.WalkDir(home, func(path string, d os.DirEntry, err error) error {
+		if err == nil && d.IsDir() && strings.HasSuffix(path, filepath.Join("go", "telemetry", "local")) {
+			t.Errorf("go kept telemetry in the test's HOME (%s): its child may write there after the test", path)
+		}
+		return nil
+	})
 }
 
 // npm, with the user's and global npmrc empty, still reads a registry from
