@@ -1,105 +1,86 @@
 package engine
 
 import (
-	"errors"
-	"fmt"
 	"strings"
 	"testing"
 
-	"go.klarlabs.de/kiln/internal/domain/config"
 	"go.klarlabs.de/kiln/internal/domain/isolation"
 )
 
 const tagRef = "refs/tags/v1.0.0"
 
-// A tag run follows the box checkout's plan (ADR 0005, ADR 0009). When the
-// tagged commit carries another plan, the run is refused before anything is
-// proved or published, and the error names each difference and the
-// checkout (#374): a release built from a lagging checkout's plan published
-// part of a version and then failed on a Dockerfile the commit no longer had.
-func TestATagWhoseCommitCarriesAnotherPlanIsRefused(t *testing.T) {
-	h, _, commit, _ := watchedRefHarness(t)
+// The rules for a release's plan are in tagownplan_test.go (ADR 0009,
+// amended 2026-12-25): its own commit's plan on the watched branch, or no
+// release.
 
-	_, err := h.engine.Execute(t.Context(), req(t, isolation.EventTag, false, tagRef))
-	if err == nil {
-		t.Fatal("a tag ran under the checkout's plan while its commit carries another")
-	}
-	if len(commit.asked) != 1 || commit.asked[0] != sha {
-		t.Errorf("asked the commits %v for their plan, want the tagged %s", commit.asked, sha)
-	}
-	for _, want := range []string{
-		"publish: image " + image + " only in the checkout's plan",
-		"publish: image ghcr.io/example/from-commit only in the commit's plan",
-		"box checkout at " + checkoutHead,
-		tagRef,
-	} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("the refusal does not name %q:\n%v", want, err)
-		}
-	}
-	if h.proved != 0 || h.published != 0 {
-		t.Errorf("proved %d, published %d, want nothing run", h.proved, h.published)
-	}
-}
-
-// The same plan at both ends: the tag runs, under the checkout's plan as
-// before, and says it compared them.
-func TestATagWhoseCommitCarriesTheSamePlanRuns(t *testing.T) {
+// A box pinned to its checkout (KILN_PIPELINE_FROM=operator, or --pipeline)
+// keeps the operator's plan for a tag: the operator owns the box and asked
+// for it (decided 2026-12-25). It is not compared with the commit's. The log
+// and the run's record say plainly that the operator's plan built the
+// release, from which folder and at which commit, because an old folder
+// builds an old plan.
+func TestAPinnedBoxBuildsATagWithTheOperatorsPlanAndSaysSo(t *testing.T) {
 	h, box, commit, log := watchedRefHarness(t)
-	commit.pipeline = box.pipeline
-	commit.pipeline.Watch.Ref = "elsewhere" // the box's watch block is never compared
-
-	if _, err := h.engine.Execute(t.Context(), req(t, isolation.EventTag, false, tagRef)); err != nil {
-		t.Fatal(err)
-	}
-	line := governed(t, log)
-	if line.kv["from"] != "box checkout at "+checkoutHead {
-		t.Errorf("pipeline from %q, want the box checkout", line.kv["from"])
-	}
-	if !strings.Contains(line.kv["why"], "the same plan") {
-		t.Errorf("why %q does not say the tagged commit's plan was compared", line.kv["why"])
-	}
-}
-
-// A tagged commit with no .kiln.yaml has nothing to compare: the checkout's
-// plan governs, as before, and the log says so. A commit whose file kiln
-// cannot read is refused: nobody can tell whether the plans agree.
-func TestATagWhoseCommitHasNoPlanOrABrokenOne(t *testing.T) {
-	t.Run("none", func(t *testing.T) {
-		h, _, commit, log := watchedRefHarness(t)
-		commit.err = fmt.Errorf("%w at %s:.kiln.yaml", config.ErrNotFound, sha)
-
-		if _, err := h.engine.Execute(t.Context(), req(t, isolation.EventTag, false, tagRef)); err != nil {
-			t.Fatal(err)
-		}
-		if len(log.find("the tagged commit carries no .kiln.yaml to compare with the box checkout's")) != 1 {
-			t.Error("a tag whose commit has no plan ran without saying nothing was compared")
-		}
-	})
-	t.Run("broken", func(t *testing.T) {
-		h, _, commit, _ := watchedRefHarness(t)
-		commit.err = errors.New("apiVersion: unsupported")
-
-		_, err := h.engine.Execute(t.Context(), req(t, isolation.EventTag, false, tagRef))
-		if err == nil || !strings.Contains(err.Error(), "apiVersion: unsupported") {
-			t.Fatalf("err = %v, want the commit's broken plan named", err)
-		}
-		if h.proved != 0 {
-			t.Errorf("proved %d, want nothing run", h.proved)
-		}
-	})
-}
-
-// A box pinned to its checkout (KILN_PIPELINE_FROM=operator) has said its
-// checkout's plan governs every run: a tag there is not compared.
-func TestAPinnedBoxDoesNotCompareATagsPlan(t *testing.T) {
-	h, _, commit, _ := watchedRefHarness(t)
 	h.engine.PipelineFrom = PipelineFromCheckout
+	box.source = "/boxes/app"
 
-	if _, err := h.engine.Execute(t.Context(), req(t, isolation.EventTag, false, tagRef)); err != nil {
+	got, err := h.engine.Execute(t.Context(), req(t, isolation.EventTag, false, tagRef))
+	if err != nil {
 		t.Fatal(err)
 	}
 	if len(commit.asked) != 0 {
 		t.Errorf("a pinned box asked the tagged commit for its plan")
+	}
+	if h.lastPub.Artifact.Image != image {
+		t.Errorf("published %q, want the operator's plan's %q", h.lastPub.Artifact.Image, image)
+	}
+	lines := log.find("RELEASE FROM THE OPERATOR'S PLAN: this tag is built with the box's own " +
+		"pipeline file, not its commit's (KILN_PIPELINE_FROM=operator or --pipeline)")
+	if len(lines) != 1 {
+		t.Fatalf("%d warnings that the operator's plan built the release, want one", len(lines))
+	}
+	if w := lines[0]; w.level != "warn" || w.kv["folder"] != "/boxes/app" || w.kv["commit"] != checkoutHead || w.kv["ref"] != tagRef {
+		t.Errorf("warning %v: want level warn, folder /boxes/app, commit %s, ref %s", w, checkoutHead, tagRef)
+	}
+	src := got.Pipeline
+	if src == nil || !src.Operator || src.Folder != "/boxes/app" || src.Commit != checkoutHead {
+		t.Fatalf("the run's record says %+v: want the operator's plan from /boxes/app at %s", src, checkoutHead)
+	}
+}
+
+// Every run's record says which plan governed it; a tag on the branch names
+// its own commit and is not marked as the operator's.
+func TestTheRunRecordNamesThePlanThatGovernedIt(t *testing.T) {
+	h, box, _, _ := watchedRefHarness(t)
+	box.source = "/boxes/app"
+
+	got, err := h.engine.Execute(t.Context(), req(t, isolation.EventTag, false, tagRef))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := got.Pipeline
+	if src == nil || src.From != "commit "+sha || src.Operator || src.Why == "" {
+		t.Fatalf("the run's record says %+v: want the tagged commit's plan, not the operator's", src)
+	}
+}
+
+// A pinned box's push is the operator's plan as always: not a release, so
+// no release warning and no operator mark.
+func TestAPinnedBoxsPushIsNotMarkedAsAnOperatorRelease(t *testing.T) {
+	h, box, _, log := watchedRefHarness(t)
+	h.engine.PipelineFrom = PipelineFromCheckout
+	box.source = "/boxes/app"
+
+	got, err := h.engine.Execute(t.Context(), req(t, isolation.EventPush, false, "refs/heads/main"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Pipeline == nil || got.Pipeline.Operator {
+		t.Errorf("the push's record says %+v: want the checkout named, not marked as an operator release", got.Pipeline)
+	}
+	for _, l := range *log.lines {
+		if strings.HasPrefix(l.msg, "RELEASE FROM THE OPERATOR'S PLAN") {
+			t.Errorf("a push logged the release warning: %v", l)
+		}
 	}
 }

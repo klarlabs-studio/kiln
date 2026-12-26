@@ -3,6 +3,8 @@
 - Status: proposed (2026-12-16)
 - Deciders: owner
 - Issue: #218. Amends [ADR 0005](0005-the-box-checkout-authors-the-pipeline.md).
+- Amended 2026-12-25 (decided by the owner, #374): a release runs its own
+  commit's pipeline, or does not run. See "Amendment: releases".
 
 ## Context
 
@@ -133,3 +135,56 @@ box checkouts; the lag warning tells the operator when to.
   the push claims #220 is about; the fix belongs there, for all of them.
 - The pipeline source is in the box log, not yet in the run record or the
   provenance (as in ADR 0005).
+
+## Amendment: releases (2026-12-25, decided by the owner)
+
+Issue: [#374](https://github.com/klarlabs-studio/kiln/issues/374), point 1.
+
+A tag run used the checkout's `.kiln.yaml` (above: "A tag is not the
+watched ref"). On a checkout behind the tag, that published part of a
+release from a plan the tagged commit no longer matched, and the rest of
+the plan could not be built.
+
+**Decision.** A release (a `tag` event) uses the build plan from its own
+commit, and only when that commit is on the first-parent history of the
+watched branch **at the remote**: the branch as the remote reports it when
+the release starts, not the remote-tracking ref in the shared clone (which
+an untrusted run can write, #220). The same 1000-commit bound applies.
+
+When that cannot be established, there is **no release**: kiln refuses the
+run before anything is built or published, and says why. There is no
+fallback to the checkout's plan. That covers:
+
+- the tagged commit is not on the branch's first-parent history, including
+  a tag on a side branch that was later merged (its commits are ancestors,
+  not first-parent);
+- the remote cannot be reached, or does not report the branch;
+- the branch at the remote no longer holds the commit (it was moved or
+  rewritten since the tag).
+
+A branch that moved on past the tagged commit still holds it on its
+first-parent history; that release runs.
+
+The commit's plan governs the whole run. The checkout's plan is not read
+for it, so a checkout plan that differs changes nothing, and the run log
+names the source as for a push (`pipeline from=commit <sha>`). The
+`watch:` block stays the checkout's, as above. A tagged commit with no
+`.kiln.yaml` is refused too: a release must name what it builds.
+
+**Consequences.**
+
+- A release no longer depends on whether the box checkout was pulled.
+- A release can no longer be cut from a commit that never reached the
+  watched branch. Such a tag is refused, by name; to release it, merge it
+  first and tag the merge.
+- A release needs the remote at its start. A box that cannot reach it
+  releases nothing until it can; it never builds from older rules instead.
+- **The operator's pin still holds for tags** (decided 2026-12-25):
+  `KILN_PIPELINE_FROM=operator`, or a file named with `--pipeline`, builds a
+  tag with the operator's own plan, because the operator owns the box and
+  asked for it. The rule above is the default, not a lock. Such a release
+  says so plainly: a warning in the run log, and the run's record (its
+  `pipeline` entry, `operator: true`) names the folder or file the plan was
+  read from and the checkout's commit. The risk is the operator's to carry,
+  and the docs name it: a folder that was not pulled builds an old plan.
+- Not part of 0.15.1.

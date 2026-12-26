@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -45,7 +46,11 @@ func (c Checkout) Pipeline(ctx context.Context, repoDir string) (ports.CheckoutP
 	if c.Path != "" {
 		// A file the operator named is not the checkout's file at any
 		// commit, so it names none.
-		return ports.CheckoutPipeline{Pipeline: p}, nil
+		source := c.Path
+		if abs, err := filepath.Abs(c.Path); err == nil {
+			source = abs
+		}
+		return ports.CheckoutPipeline{Pipeline: p, Source: source}, nil
 	}
 	// HEAD is for the log; a checkout whose HEAD cannot be read still has
 	// a pipeline.
@@ -53,7 +58,7 @@ func (c Checkout) Pipeline(ctx context.Context, repoDir string) (ports.CheckoutP
 	// Uncommitted or untracked: either way not the file at HEAD.
 	status, err := c.git(ctx, repoDir, "status", "--porcelain", "--untracked-files=all", "--", config.FileName)
 	dirty := err == nil && status != ""
-	return ports.CheckoutPipeline{Pipeline: p, Head: head, Dirty: dirty}, nil
+	return ports.CheckoutPipeline{Pipeline: p, Head: head, Source: repoDir, Dirty: dirty}, nil
 }
 
 // FirstParentDepth bounds how far back on the watched ref's first-parent

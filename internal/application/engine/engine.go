@@ -343,10 +343,11 @@ func (e *Engine) Execute(ctx context.Context, req Request) (*run.Run, error) {
 	r := run.New(req.SHA, req.Ref, req.Event.String(), req.Fork, req.Repo)
 	log := e.Log.With("run", r.ID, "sha", run.ShortSHA(req.SHA), "event", req.Event.String())
 
-	pipeline, err := e.pipelineFor(ctx, req, log)
+	pipeline, source, err := e.pipelineFor(ctx, req, log)
 	if err != nil {
 		return e.failed(r, err, log)
 	}
+	r.Pipeline = source
 	req.Pipeline = pipeline
 	r.Inputs = e.Inputs(req.Pipeline)
 	if req.Queued > 0 {
