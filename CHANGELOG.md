@@ -17,6 +17,16 @@ All notable changes to kiln are documented here. The format follows
   included, leaves no record and no check and waits for a slot as before;
   the gate never runs without one. Pushes and tags still take a slot.
 
+- **A reader for warden's signed statement, format 2 (ADR 0022, step 1).**
+  kiln can now check a source proof delivered as a DSSE envelope with an
+  in-toto statement (predicate `https://warden.klarlabs.de/provenance/v2`)
+  by itself, with no warden program: the pinned public key itself, never
+  the keyid; retired keys by git's history; the producer's schema; commit,
+  tree, kind, scope, required steps, policy, repository, reference and the
+  clock. It gives all 72 of the producer's shared test vectors the
+  producer's verdict and reason. Nothing uses it yet: builds still take
+  their proof as before.
+
 - **Same-tree merges are counted dry (ADR 0021, step 1).** A trusted push
   to the watched branch that runs its gate now records whether its
   same-tree parent's proof would have stood in for it, or which condition

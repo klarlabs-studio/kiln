@@ -1,0 +1,401 @@
+// Package proofstatement reads a source proof delivered as a signed
+// statement (ADR 0022): a DSSE envelope holding an in-toto statement with
+// the predicate https://warden.klarlabs.de/provenance/v2. It needs no
+// producer's program, only the note's bytes, the pinned keys and git's
+// history. It is written from the published format and held to the
+// producer's shared test vectors; it may refuse more than the producer,
+// never less.
+package proofstatement
+
+import (
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"time"
+)
+
+// Question is what a reader asks of a note and knows by itself.
+type Question struct {
+	// Commit and Tree are the full ids of the commit asked about and of the
+	// tree git says it has.
+	Commit, Tree string
+	// Keys are the pinned signers, base64 ed25519 public keys.
+	Keys []string
+	// RetiredKeys are retired signers, each with whether git's history lets
+	// it vouch for Commit (Covers).
+	RetiredKeys []RetiredKey
+	// Now is the reader's clock; MaxAge, when set, how old a run may be.
+	Now    time.Time
+	MaxAge time.Duration
+	// RequiredSteps must have passed; with ExecutedOnly, also executed
+	// rather than cached or predicted.
+	RequiredSteps []string
+	ExecutedOnly  bool
+	// PolicyDigest, Repository and ReferenceCommit are pinned when set.
+	PolicyDigest    string
+	Repository      string
+	ReferenceCommit string
+}
+
+// RetiredKey is a retired signer, and whether git's history lets it vouch
+// for the commit asked about.
+type RetiredKey struct {
+	Key    string
+	Covers bool
+}
+
+// Verdict is the answer: accepted, or the reason it was refused.
+type Verdict struct {
+	Accepted bool
+	Reason   string
+}
+
+// The reasons, the format's closed list.
+const (
+	ReasonEnvelope      = "envelope"
+	ReasonPayloadType   = "payload-type"
+	ReasonUnsigned      = "unsigned"
+	ReasonSigner        = "signer"
+	ReasonRetiredSigner = "retired-signer"
+	ReasonPredicateType = "predicate-type"
+	ReasonSchema        = "schema"
+	ReasonCommit        = "commit"
+	ReasonTree          = "tree"
+	ReasonKind          = "kind"
+	ReasonScope         = "scope"
+	ReasonNotRechecked  = "not-rechecked"
+	ReasonRequiredStep  = "required-step"
+	ReasonPolicy        = "policy"
+	ReasonRepository    = "repository"
+	ReasonReference     = "reference"
+	ReasonFuture        = "future"
+	ReasonTooOld        = "too-old"
+)
+
+// Reasons are all of them.
+var Reasons = []string{
+	ReasonEnvelope, ReasonPayloadType, ReasonUnsigned, ReasonSigner, ReasonRetiredSigner,
+	ReasonPredicateType, ReasonSchema, ReasonCommit, ReasonTree, ReasonKind, ReasonScope,
+	ReasonNotRechecked, ReasonRequiredStep, ReasonPolicy, ReasonRepository, ReasonReference,
+	ReasonFuture, ReasonTooOld,
+}
+
+const (
+	payloadType   = "application/vnd.in-toto+json"
+	predicateType = "https://warden.klarlabs.de/provenance/v2"
+	// clockSkew is how far in the future a run may end: the signer's clock
+	// against the reader's.
+	clockSkew = 5 * time.Minute
+)
+
+var loaded, loadErr = loadSchema(provenanceV2Schema)
+
+func refuse(reason string) Verdict { return Verdict{Reason: reason} }
+
+// Check judges note against q, in the format's order, and refuses at the
+// first check that fails. The statement is read only once a pinned key's
+// signature over it holds.
+func Check(note []byte, q Question) Verdict {
+	env, payload, reason := openEnvelope(note)
+	if reason != "" {
+		return refuse(reason)
+	}
+	if reason := signedBy(env, payload, q); reason != "" {
+		return refuse(reason)
+	}
+	st, reason := readStatement(payload)
+	if reason != "" {
+		return refuse(reason)
+	}
+	return judge(st, q)
+}
+
+// envelope is a DSSE envelope as the format allows it.
+type envelope struct {
+	payloadType string
+	signatures  [][]byte
+}
+
+// strictBase64 decodes standard base64 only in its one canonical form. Go's
+// decoder skips line breaks even in strict mode, so the text must also be
+// exactly what encoding the bytes again gives: no line break, no other
+// skipped byte, padding as written by an encoder.
+func strictBase64(s string) ([]byte, bool) {
+	b, err := base64.StdEncoding.Strict().DecodeString(s)
+	if err != nil || base64.StdEncoding.EncodeToString(b) != s {
+		return nil, false
+	}
+	return b, true
+}
+
+func openEnvelope(note []byte) (envelope, []byte, string) {
+	fail := func(reason string) (envelope, []byte, string) { return envelope{}, nil, reason }
+	if len(note) > maxNoteSize {
+		return fail(ReasonEnvelope)
+	}
+	v, err := decodeStrict(note)
+	if err != nil {
+		return fail(ReasonEnvelope)
+	}
+	obj, ok := v.(map[string]any)
+	if !ok || len(obj) != 3 {
+		return fail(ReasonEnvelope)
+	}
+	pt, okType := obj["payloadType"].(string)
+	text, okPayload := obj["payload"].(string)
+	sigs, okSigs := obj["signatures"].([]any)
+	switch {
+	case !okType || !okPayload || !okSigs:
+		return fail(ReasonEnvelope)
+	case pt != payloadType:
+		return fail(ReasonPayloadType)
+	case len(sigs) == 0:
+		return fail(ReasonUnsigned)
+	}
+	payload, ok := strictBase64(text)
+	if !ok {
+		return fail(ReasonEnvelope)
+	}
+	env := envelope{payloadType: pt}
+	for _, s := range sigs {
+		raw, ok := signatureOf(s)
+		if !ok {
+			return fail(ReasonEnvelope)
+		}
+		env.signatures = append(env.signatures, raw)
+	}
+	return env, payload, ""
+}
+
+// signatureOf reads one signature: an object with sig and at most a keyid,
+// both text, sig in canonical base64.
+func signatureOf(s any) ([]byte, bool) {
+	sig, ok := s.(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	text, ok := sig["sig"].(string)
+	if !ok {
+		return nil, false
+	}
+	for k, kv := range sig {
+		if _, isText := kv.(string); !isText || (k != "sig" && k != "keyid") {
+			return nil, false
+		}
+	}
+	return strictBase64(text)
+}
+
+// pae is DSSE's pre-authentication encoding.
+func pae(typ string, payload []byte) []byte {
+	return fmt.Appendf(nil, "DSSEv1 %d %s %d %s", len(typ), typ, len(payload), payload)
+}
+
+// holds reports whether one of env's signatures is key's over payload. The
+// key itself is matched; keyid is never read.
+func holds(key string, env envelope, payload []byte) bool {
+	raw, err := base64.StdEncoding.DecodeString(key)
+	if err != nil || len(raw) != ed25519.PublicKeySize {
+		return false
+	}
+	msg := pae(env.payloadType, payload)
+	for _, sig := range env.signatures {
+		if ed25519.Verify(ed25519.PublicKey(raw), msg, sig) {
+			return true
+		}
+	}
+	return false
+}
+
+func signedBy(env envelope, payload []byte, q Question) string {
+	for _, k := range q.Keys {
+		if holds(k, env, payload) {
+			return ""
+		}
+	}
+	retiredSigned := false
+	for _, rk := range q.RetiredKeys {
+		if holds(rk.Key, env, payload) {
+			retiredSigned = true
+			if rk.Covers {
+				return ""
+			}
+		}
+	}
+	if retiredSigned {
+		return ReasonRetiredSigner
+	}
+	return ReasonSigner
+}
+
+// step is one step as the statement records it.
+type step struct {
+	Name         string `json:"name"`
+	Result       string `json:"result"`
+	Outcome      string `json:"outcome"`
+	NotRechecked bool   `json:"notRechecked"`
+}
+
+// statement is what the checks read, once the schema has held.
+type statement struct {
+	Subject []struct {
+		Digest struct {
+			GitCommit string `json:"gitCommit"`
+		} `json:"digest"`
+	} `json:"subject"`
+	Predicate struct {
+		Kind  string `json:"kind"`
+		Tree  string `json:"tree"`
+		Scope struct {
+			Kind string `json:"kind"`
+		} `json:"scope"`
+		Steps  []step `json:"steps"`
+		Policy struct {
+			Digest string `json:"digest"`
+		} `json:"policy"`
+		Reference *struct {
+			Commit        string   `json:"commit"`
+			RequiredSteps []string `json:"requiredSteps"`
+		} `json:"reference"`
+		Repository string `json:"repository"`
+		StartedAt  string `json:"startedAt"`
+		FinishedAt string `json:"finishedAt"`
+		Signer     struct {
+			Algorithm string `json:"algorithm"`
+		} `json:"signer"`
+	} `json:"predicate"`
+}
+
+func readStatement(payload []byte) (statement, string) {
+	v, err := decodeStrict(payload)
+	if err != nil {
+		return statement{}, ReasonSchema
+	}
+	obj, ok := v.(map[string]any)
+	if !ok {
+		return statement{}, ReasonSchema
+	}
+	if obj["predicateType"] != predicateType {
+		return statement{}, ReasonPredicateType
+	}
+	if loadErr != nil || !loaded.valid(v, loaded.root) {
+		return statement{}, ReasonSchema
+	}
+	var st statement
+	if err := json.Unmarshal(payload, &st); err != nil {
+		return statement{}, ReasonSchema
+	}
+	names := map[string]bool{}
+	for _, s := range st.Predicate.Steps {
+		if names[s.Name] {
+			return statement{}, ReasonSchema
+		}
+		names[s.Name] = true
+	}
+	if st.Predicate.Signer.Algorithm != "ed25519" {
+		return statement{}, ReasonSigner
+	}
+	return st, ""
+}
+
+// passed are the steps that count for a requirement: passed, not advisory,
+// and executed, or with executedOnly false also cached or predicted.
+func passed(steps []step, executedOnly bool) map[string]bool {
+	out := map[string]bool{}
+	for _, s := range steps {
+		counts := s.Outcome == "executed" || (!executedOnly && (s.Outcome == "cached" || s.Outcome == "predicted"))
+		if s.Result == "pass" && counts {
+			out[s.Name] = true
+		}
+	}
+	return out
+}
+
+func judge(st statement, q Question) Verdict {
+	p := st.Predicate
+	switch {
+	case st.Subject[0].Digest.GitCommit != q.Commit:
+		return refuse(ReasonCommit)
+	case p.Tree != q.Tree:
+		return refuse(ReasonTree)
+	case p.Kind != "gate":
+		return refuse(ReasonKind)
+	case p.Scope.Kind != "full":
+		return refuse(ReasonScope)
+	}
+	for _, s := range p.Steps {
+		if s.NotRechecked {
+			return refuse(ReasonNotRechecked)
+		}
+	}
+	good := passed(p.Steps, q.ExecutedOnly)
+	for _, name := range q.RequiredSteps {
+		if !good[name] {
+			return refuse(ReasonRequiredStep)
+		}
+	}
+	if q.PolicyDigest != "" && q.PolicyDigest != p.Policy.Digest {
+		return refuse(ReasonPolicy)
+	}
+	if q.Repository != "" && q.Repository != p.Repository {
+		return refuse(ReasonRepository)
+	}
+	if q.ReferenceCommit != "" {
+		if reason := reference(p.Reference, p.Steps, q.ReferenceCommit); reason != "" {
+			return refuse(reason)
+		}
+	}
+	start, errStart := time.Parse(time.RFC3339Nano, p.StartedAt)
+	end, errEnd := time.Parse(time.RFC3339Nano, p.FinishedAt)
+	switch {
+	case errStart != nil || errEnd != nil || end.Before(start):
+		return refuse(ReasonSchema)
+	case end.After(q.Now.Add(clockSkew)):
+		return refuse(ReasonFuture)
+	case q.MaxAge > 0 && q.Now.Sub(end) > q.MaxAge:
+		return refuse(ReasonTooOld)
+	}
+	return Verdict{Accepted: true}
+}
+
+// reference checks the producer's comparison with a target branch's policy:
+// it names the commit asked for, and every step that policy requires counts.
+func reference(r *struct {
+	Commit        string   `json:"commit"`
+	RequiredSteps []string `json:"requiredSteps"`
+}, steps []step, commit string,
+) string {
+	if r == nil || r.Commit != commit {
+		return ReasonReference
+	}
+	good := passed(steps, false)
+	for _, name := range r.RequiredSteps {
+		if !good[name] {
+			return ReasonReference
+		}
+	}
+	return ""
+}
+
+// Covers reports whether git's history lets a retired key whose last signed
+// commit is last vouch for commit: commit is last or one of its ancestors,
+// through every parent. A last commit the history doesn't hold covers
+// nothing.
+func Covers(parents map[string][]string, last, commit string) bool {
+	if _, known := parents[last]; !known {
+		return false
+	}
+	seen := map[string]bool{}
+	todo := []string{last}
+	for len(todo) > 0 {
+		c := todo[len(todo)-1]
+		todo = todo[:len(todo)-1]
+		if seen[c] {
+			continue
+		}
+		seen[c] = true
+		todo = append(todo, parents[c]...)
+	}
+	return seen[commit]
+}
