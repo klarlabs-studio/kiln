@@ -22,6 +22,8 @@ func TestBoxCarriesKilnsOperatorSettingsIntoTheUnit(t *testing.T) {
 	t.Setenv("DOCKER_HOST", "unix:///Users/me/.docker/run/docker.sock")
 	t.Setenv("KILN_SIGNING_IDENTITY", "keychain:armada")
 	t.Setenv("KILN_SIGNING_KEY_FINGERPRINT", "sha256:pinned")
+	t.Setenv("KILN_GOCACHE_TOTAL_MAX_SIZE", "24GiB")
+	t.Setenv("KILN_GOCACHE_MIN_FREE", "5GiB")
 
 	a := &agent{repo: "/srv/app", every: 5 * time.Minute, exe: "/bin/kiln", env: carriedEnv()}
 	for goos, unit := range map[string]string{"darwin": a.plist(), "linux": a.service()} {
@@ -30,6 +32,7 @@ func TestBoxCarriesKilnsOperatorSettingsIntoTheUnit(t *testing.T) {
 			"KILN_SIGNING_KEY_FINGERPRINT", "sha256:pinned",
 			"KILN_COSIGN_SIGNING_CONFIG", "KILN_COSIGN_TRUSTED_ROOT",
 			"KILN_TRUSTED_KEYS", "KILN_GITHUB_APP_ID", "KILN_GITHUB_APP_KEY_FILE",
+			"KILN_GOCACHE_TOTAL_MAX_SIZE", "24GiB", "KILN_GOCACHE_MIN_FREE", "5GiB",
 			"DOCKER_HOST", "KILN_RETIRED_KEYS", "SHA256:old@" + strings.Repeat("c3", 20),
 		} {
 			if !strings.Contains(unit, want) {
@@ -137,5 +140,14 @@ func TestBoxRefusesARelativeGitGuardDir(t *testing.T) {
 	t.Setenv("KILN_GITGUARD_DIR", "/var/kiln/gitguard")
 	if _, err := newAgent("/srv/app", 30*time.Minute, false); err != nil {
 		t.Errorf("newAgent with an absolute KILN_GITGUARD_DIR: %v", err)
+	}
+}
+
+// The sweep without a record ends what it finds only when the box's unit
+// says so: an install from a shell that sets it writes it into the unit.
+func TestBoxCarriesTheSweepModeIntoTheUnit(t *testing.T) {
+	t.Setenv("KILN_SWEEP_UNRECORDED", "end")
+	if got := carriedEnv()["KILN_SWEEP_UNRECORDED"]; got != "end" {
+		t.Errorf("KILN_SWEEP_UNRECORDED = %q, want end carried into the unit", got)
 	}
 }

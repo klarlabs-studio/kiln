@@ -25,6 +25,20 @@ func TestGoCacheDefaultsToAKilnDirectory(t *testing.T) {
 	if env.GoCacheMaxSize != gocache.DefaultMaxSize {
 		t.Errorf("GoCacheMaxSize = %d, want the default", env.GoCacheMaxSize)
 	}
+	// #367: an existing box gets the total cap and the floor without
+	// setting anything.
+	if env.GoCacheTotalMaxSize != 16<<30 || env.GoCacheMinFree != 10<<30 {
+		t.Errorf("total %d, floor %d; want 16 GiB and 10 GiB", env.GoCacheTotalMaxSize, env.GoCacheMinFree)
+	}
+}
+
+// 0 turns the total cap and the floor off.
+func TestGoCacheTotalAndFloorTurnOff(t *testing.T) {
+	t.Setenv("KILN_GOCACHE_TOTAL_MAX_SIZE", "0")
+	t.Setenv("KILN_GOCACHE_MIN_FREE", "0")
+	if env := Load(); env.GoCacheTotalMaxSize != 0 || env.GoCacheMinFree != 0 {
+		t.Errorf("total %d, floor %d; want both off", env.GoCacheTotalMaxSize, env.GoCacheMinFree)
+	}
 }
 
 func TestAnOperatorGOCACHEDisablesKilnsCache(t *testing.T) {

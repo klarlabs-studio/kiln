@@ -251,6 +251,12 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 	// A checkout of an LFS commit without git-lfs builds pointers: said.
 	deps.Checkout.Log = log
 	notes := provenance.NewNotes(deps.GitRunner)
+	// The remote's note for a commit is adopted from the pinned URL, with
+	// kiln's own token, before a skip reads the box's (#384). No pin, no
+	// adoption: the skip is refused, saying so.
+	if deps.Remote.Err == nil {
+		notes.PinnedURL = deps.Remote.URL
+	}
 	deps.Checks = buildReporter(deps.GitHub, log)
 	// A trusted run its guards refuse says so on its commit (#351).
 	// A box that cannot post records the refusal and tells no commit, so a
@@ -300,6 +306,7 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		// kiln token, fails (#193), and republishes one whose push failed
 		// without running its gate again (#188).
 		Republisher: notes,
+		Adopter:     notes,
 		// After a passing gate in a repository that turns warden's status
 		// on, what the forge shows for it is recorded on the run and
 		// counted: it never changes the verdict (#343, warden ADR 0015).
@@ -326,7 +333,12 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		// What such a run leaves running outside its process group is
 		// stopped before the guards compare (#237): on a macOS box with its
 		// own user. A box as the operator says it cannot; Linux has Landlock.
-		Sweeper: procsweep.ForThisBox(env.SharedUser),
+		// Every trusted start also sweeps without a record, which a run can
+		// delete: observing (logging) unless the unit says to end.
+		Sweeper: procsweep.ForThisBox(procsweep.Box{
+			Shared: env.SharedUser, EngineHost: dockerEngine.Host, EngineUnresolved: dockerEngine.Unresolved,
+			Unrecorded: procsweep.ParseUnrecorded(env.SweepUnrecorded), Note: log.Warn,
+		}),
 		// The same runs are watched for a binary planted on PATH, which a
 		// trusted run would execute with its secrets (#167).
 		ToolGuard: tools,
