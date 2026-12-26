@@ -1,0 +1,75 @@
+# The README's first command, run as a reader runs it (#388).
+#
+# Weekly, on a clean macOS runner (the README installs with brew --cask),
+# the example's commands run exactly as the README writes them, in an
+# empty directory, and their output is compared with the output the README
+# shows. A registry, a release or a policy that stops matching is noticed
+# within a week.
+#
+# It never turns main red: a failure opens one issue, or comments on the
+# one already open, and the job ends green. The pull request checks are in
+# ci.yml; this job is not one of them.
+name: README example
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: readme-example
+  cancel-in-progress: false
+
+jobs:
+  readme-example:
+    name: README's first example
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Run the example as written, and compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: "README: the first example no longer works as shown"
+        run: |
+          # Default is bash -e: the example's failure must be captured, not end the step.
+          set +e -u
+          go run ./internal/tools/readmeexample commands README.md > "$RUNNER_TEMP/example.sh"
+          mkdir "$RUNNER_TEMP/clean"
+          ( cd "$RUNNER_TEMP/clean" && bash -e "$RUNNER_TEMP/example.sh" ) > "$RUNNER_TEMP/out.txt" 2>&1
+          code=$?
+          go run ./internal/tools/readmeexample compare README.md "$RUNNER_TEMP/out.txt" > "$RUNNER_TEMP/compare.txt" 2>&1
+          match=$?
+          if [ "$code" -eq 0 ] && [ "$match" -eq 0 ]; then
+            echo "the README's first example works as shown"
+            exit 0
+          fi
+          {
+            echo "The weekly README check ($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) ran the first example as written."
+            echo
+            echo "- exit code: $code (the README promises 0)"
+            echo "- output as shown: $([ "$match" -eq 0 ] && echo yes || echo no)"
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/compare.txt"
+            echo '```'
+          } > "$RUNNER_TEMP/body.md"
+          open=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"$TITLE\"" --json number --jq '.[0].number // empty')
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/body.md"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --label bug --label P2 --body-file "$RUNNER_TEMP/body.md"
+          fi
+          echo "::warning::the README's first example does not work as shown; see the issue"
+          exit 0

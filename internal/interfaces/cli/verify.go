@@ -136,6 +136,7 @@ func applyPolicy(opts *verify.Options, p policy.Policy) {
 	opts.TrustedRoot = p.Signature.TrustedRoot
 	opts.Identity = p.Signature.Identity
 	opts.Issuer = p.Signature.Issuer
+	opts.ProvenanceOnly = p.Signature.ProvenanceOnly
 	opts.AllowedBuilders = p.Provenance.Builders
 	opts.SourceKeys = p.Source.Keys
 	for _, r := range p.Source.RetiredKeys {

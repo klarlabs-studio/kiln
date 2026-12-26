@@ -41,6 +41,21 @@ All notable changes to kiln are documented here. The format follows
 
 ### Added
 
+- **`signature.provenanceOnly` in a verification policy (#388).** An image
+  GitHub Actions attests with `actions/attest-build-provenance` carries a
+  signed provenance attestation and no image signature, so `kiln verify`
+  failed on it, the README's first example included. With
+  `provenanceOnly: true` the signature link is reported as not required by
+  the policy. The attestation must still be signed by the policy's identity
+  and issuer (or key), and made by one of `provenance.builders`, which the
+  line requires. Without it a missing signature fails, as before. The
+  README's example uses it and shows its real output. A weekly workflow runs
+  that example as written and opens an issue when it stops matching. That
+  workflow never fails a check on main.
+
+  **Upgrade note:** a kiln older than this release refuses a policy with
+  `provenanceOnly` as an unknown field.
+
 - **A tag's release that stopped halfway is completed, not rebuilt** (#374).
   Before a tag's run builds anything, it reads what an earlier run of the
   tag published. An image whose tags name one digest, signed and attested

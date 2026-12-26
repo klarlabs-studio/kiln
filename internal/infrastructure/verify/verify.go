@@ -43,6 +43,10 @@ const (
 	// clone to read a note from. Not a pass: a verifier that reports "fine"
 	// when it looked at nothing is worse than useless.
 	Unknown Status = "unknown"
+	// NotRequired means the policy does not ask for the link
+	// (signature.provenanceOnly, #388). It neither breaks the chain nor
+	// leaves it incomplete: the policy decided, not a missing input.
+	NotRequired Status = "skip"
 )
 
 // Link is one step in the chain.
@@ -105,7 +109,7 @@ func (r Report) essential() []string {
 // Unknown. A caller enforcing provenance should require this, not just OK.
 func (r Report) Complete() bool {
 	for _, l := range r.Links {
-		if l.Status != Pass {
+		if l.Status != Pass && l.Status != NotRequired {
 			return false
 		}
 	}
@@ -126,6 +130,10 @@ func (r Report) String() string {
 type Options struct {
 	// Reference is the artifact: an image ref, ideally by digest.
 	Reference string
+	// ProvenanceOnly does not ask for an image signature: the policy's
+	// signature.provenanceOnly (#388). The attestation's signer and the
+	// builder are checked as always.
+	ProvenanceOnly bool
 	// Bundle, when set, is a directory `cosign save --dir` wrote: the image
 	// with its signatures and attestations. Everything is verified from it,
 	// against TrustedRoot, with no registry and no transparency-log lookup.
@@ -235,7 +243,12 @@ func (v *Verifier) Verify(ctx context.Context, opts Options) (Report, error) {
 		return report, fmt.Errorf("%w: cosign is required to verify anything", ErrIncomplete)
 	}
 
-	report.Links = append(report.Links, v.checkSignature(ctx, opts))
+	if opts.ProvenanceOnly {
+		report.Links = append(report.Links, Link{"signature", NotRequired,
+			"not required by the policy (signature.provenanceOnly): the provenance attestation's signer is checked instead"})
+	} else {
+		report.Links = append(report.Links, v.checkSignature(ctx, opts))
+	}
 
 	stmt, link := v.checkProvenance(ctx, opts)
 	report.Links = append(report.Links, link)

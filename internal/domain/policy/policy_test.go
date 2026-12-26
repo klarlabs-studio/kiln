@@ -302,3 +302,55 @@ func TestRetiredSourceKeysAreValidated(t *testing.T) {
 		})
 	}
 }
+
+const provenanceOnly = `
+apiVersion: kiln.klarlabs.de/v1
+kind: VerificationPolicy
+signature:
+  identity: https://github.com/actions/runner/.github/workflows/docker-publish.yml@refs/heads/main
+  issuer: https://token.actions.githubusercontent.com
+  provenanceOnly: true
+provenance:
+  builders:
+    - https://github.com/actions/runner/.github/workflows/docker-publish.yml@refs/heads/main
+`
+
+// #388: an image that carries only an attestation is verified with
+// signature.provenanceOnly, which keeps the attestation's signer and the
+// builder required.
+func TestAProvenanceOnlyPolicyLoads(t *testing.T) {
+	p, err := parse(t, provenanceOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.Signature.ProvenanceOnly {
+		t.Error("provenanceOnly not read")
+	}
+}
+
+// Without builders, provenanceOnly would accept any attested image the
+// signer ever built: a load error, never a weaker check.
+func TestProvenanceOnlyNeedsBuilders(t *testing.T) {
+	body, _, found := strings.Cut(provenanceOnly, "provenance:\n")
+	if !found {
+		t.Fatal("the fixture has no provenance section")
+	}
+	if _, err := parse(t, body); err == nil || !strings.Contains(err.Error(), "provenance.builders") {
+		t.Fatalf("err = %v, want provenanceOnly refused without provenance.builders", err)
+	}
+}
+
+// What the policy requires, as printed before a verification, says the
+// image signature is not required and whose signature the attestation must
+// carry.
+func TestAProvenanceOnlyPolicySaysWhatItRequires(t *testing.T) {
+	p, err := parse(t, provenanceOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := p.Checks()[0]
+	if !strings.HasPrefix(first, "no image signature; a provenance attestation signed by https://github.com/actions/runner/") ||
+		!strings.HasSuffix(first, "via https://token.actions.githubusercontent.com") {
+		t.Errorf("Checks()[0] = %q", first)
+	}
+}
