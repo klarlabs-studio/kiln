@@ -7,8 +7,11 @@
 #   - the nox release and its sha256 come from the inputs ci.yml hands the
 #     shared workflow; there is no second pin here;
 #   - the linux/amd64 release archive, checked against that sha256;
-#   - the committed tree (git archive HEAD), which is what CI's checkout scans,
-#     so untracked and uncommitted files neither add nor hide findings;
+#   - the committed tree, written the way a checkout writes it (read-tree and
+#     checkout-index into a private index), which is what CI's checkout scans:
+#     untracked and uncommitted files neither add nor hide findings, and
+#     export-ignore or export-subst attributes, which an archive export obeys,
+#     change nothing;
 #   - `nox scan` and then `nox ci-gate` against .nox/baseline.json.
 #
 # Off linux/amd64 the same binary runs in a container, pinned by digest: the
@@ -17,6 +20,8 @@
 #
 #   bash scripts/nox-gate.sh              run the gate
 #   bash scripts/nox-gate.sh --print-pin  print the version and sha256 it uses
+#   bash scripts/nox-gate.sh --export-tree DIR
+#                                         write the tree the gate scans into DIR
 set -euo pipefail
 
 # alpine 3.25's linux/amd64 image, by its own digest: nox's linux build is
@@ -27,6 +32,21 @@ readonly NOX_GATE_IMAGE="alpine@sha256:4982316723c1242097cdb63f1362899011d8f9516
 
 root="$(git rev-parse --show-toplevel)"
 ci_yml="$root/.github/workflows/ci.yml"
+
+export_tree() {
+	# HEAD's files as a checkout has them, through an index of our own so the
+	# repository's index and worktree stay untouched.
+	local dest="$1" index
+	index="$(mktemp)"
+	GIT_INDEX_FILE="$index" git -C "$root" read-tree HEAD
+	GIT_INDEX_FILE="$index" git -C "$root" checkout-index --all --force --prefix="${dest%/}/"
+	rm -f "$index"
+}
+
+if [[ "${1:-}" == "--export-tree" ]]; then
+	export_tree "${2:?--export-tree needs a directory}"
+	exit 0
+fi
 
 ci_input() {
 	# The value of one `name: "value"` input in ci.yml, quotes removed.
@@ -72,7 +92,7 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/bin" "$work/src"
 tar -xzf "$archive" -C "$work/bin" nox
-git -C "$root" archive --format=tar HEAD | tar -x -C "$work/src"
+export_tree "$work/src"
 
 if [[ "$(uname -s)/$(uname -m)" == "Linux/x86_64" ]]; then
 	run_nox() { (cd "$work/src" && "$work/bin/nox" "$@"); }

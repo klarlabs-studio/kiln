@@ -83,8 +83,8 @@ func TestNoxGateRunsCIsCommands(t *testing.T) {
 		// The release archive CI installs, checked the way CI checks it.
 		"nox_${version}_linux_amd64.tar.gz",
 		"sha256",
-		// The committed tree, which is what CI's checkout scans.
-		"git archive",
+		// The committed tree, exported the way a checkout writes it.
+		"checkout-index",
 		// CI's two commands.
 		"nox scan . -format json",
 		"nox ci-gate --input",
@@ -96,6 +96,9 @@ func TestNoxGateRunsCIsCommands(t *testing.T) {
 		if !strings.Contains(script, must) {
 			t.Errorf("%s must contain %q", noxGateScript, must)
 		}
+	}
+	if strings.Contains(script, "git archive") || strings.Contains(script, "git -C \"$root\" archive") {
+		t.Errorf("%s must not export with git archive: export-ignore and export-subst would change what it scans", noxGateScript)
 	}
 	if v := regexp.MustCompile(`\d+\.\d+\.\d+`).FindString(script); v != "" {
 		t.Errorf("%s must not pin a nox version of its own (found %s); it reads ci.yml's", noxGateScript, v)
@@ -128,5 +131,83 @@ func TestPrePushRunsTheNoxGate(t *testing.T) {
 	}
 	if !slices.Contains(cfg.Steps["pre_push"], "nox") {
 		t.Errorf(".warden.yaml pre_push = %v, must include nox", cfg.Steps["pre_push"])
+	}
+}
+
+// noxGateAbs is the gate script's absolute path, for a test that runs it
+// from another repository.
+func noxGateAbs(t *testing.T) string {
+	t.Helper()
+	abs, err := filepath.Abs(filepath.Join("..", "..", noxGateScript))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return abs
+}
+
+// The gate must scan every committed file, as CI's checkout has it. git
+// archive would leave out files marked export-ignore (in .gitattributes or
+// .git/info/attributes) and rewrite export-subst ones, so a finding there
+// would pass locally and fail in CI.
+func TestNoxGateExportsWhatACheckoutHas(t *testing.T) {
+	repo := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return string(out)
+	}
+	write := func(name, body string) {
+		t.Helper()
+		path := filepath.Join(repo, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("init", "-q")
+	write(".gitattributes", "hidden.txt export-ignore\nsubst.txt export-subst\n")
+	write("hidden.txt", "left out by git archive\n")
+	write("subst.txt", "$Format:%H$\n")
+	write("info-hidden.txt", "left out through info/attributes\n")
+	write("dir/kept.txt", "kept\n")
+	write(".git/info/attributes", "info-hidden.txt export-ignore\n")
+	git("add", "-A")
+	git("-c", "user.name=t", "-c", "user.email=t", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "fixture")
+	write("uncommitted.txt", "not committed\n")
+
+	dest := t.TempDir()
+	cmd := exec.Command("bash", noxGateAbs(t), "--export-tree", dest)
+	cmd.Dir = repo
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("--export-tree: %v\n%s", err, out)
+	}
+
+	want := strings.Fields(git("ls-tree", "-r", "--name-only", "HEAD"))
+	var got []string
+	err := filepath.WalkDir(dest, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, _ := filepath.Rel(dest, path)
+		got = append(got, filepath.ToSlash(rel))
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(want)
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Fatalf("exported %v, want the committed files %v", got, want)
+	}
+	if body, _ := os.ReadFile(filepath.Join(dest, "subst.txt")); string(body) != "$Format:%H$\n" {
+		t.Errorf("subst.txt = %q, want it as committed", body)
 	}
 }
