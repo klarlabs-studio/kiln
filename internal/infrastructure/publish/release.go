@@ -257,7 +257,7 @@ func (g *Release) resolve(ctx context.Context, ref string) (string, bool, error)
 	})
 	if err != nil {
 		var exit *execx.ExitError
-		if errors.As(err, &exit) && tagNotFound(exit.Stderr) {
+		if errors.As(err, &exit) && tagNotFound(exit.Stderr, ref) {
 			return "", false, nil
 		}
 		return "", false, fmt.Errorf("read %s: %w", ref, err)
@@ -269,11 +269,15 @@ func (g *Release) resolve(ctx context.Context, ref string) (string, bool, error)
 	return d, true, nil
 }
 
-// tagNotFound is the registry's answer for a tag that does not exist, as
-// buildx words it.
-func tagNotFound(stderr string) bool {
-	s := strings.ToLower(stderr)
-	return strings.HasSuffix(strings.TrimSpace(s), ": not found") || strings.Contains(s, "manifest unknown")
+// tagNotFound is the registry's answer that ref does not exist: buildx's
+// "<ref>: not found", or the registry's MANIFEST_UNKNOWN or NAME_UNKNOWN.
+// Absent means the release publishes the image and moves its tag, so any
+// other message, a credential helper or a proxy "not found" included, is a
+// registry that cannot be read (#374 review).
+func tagNotFound(stderr, ref string) bool {
+	s := strings.ToLower(strings.TrimSpace(stderr))
+	return strings.HasSuffix(s, " "+strings.ToLower(ref)+": not found") ||
+		strings.Contains(s, "manifest_unknown") || strings.Contains(s, "name_unknown")
 }
 
 func tagName(ref string) string {

@@ -279,3 +279,31 @@ func TestReleaseConfirmFindsAMismatchedPair(t *testing.T) {
 		t.Errorf("Confirm with no public key = %v, want nothing checked", err)
 	}
 }
+
+// Absent means "publish it and move the tag", so only the registry's own
+// answer about the asked reference counts as absent (#374 review): buildx's
+// "<ref>: not found", or the registry's MANIFEST_UNKNOWN or NAME_UNKNOWN.
+// Anything else that happens to end in "not found" is a registry that
+// cannot be read.
+func TestOnlyTheRegistrysAnswerAboutTheAskedTagIsAbsent(t *testing.T) {
+	ref := relImage + ":v1.2.3"
+	for _, tc := range []struct {
+		name   string
+		stderr string
+		absent bool
+	}{
+		{"buildx names the tag", "ERROR: " + ref + ": not found", true},
+		{"manifest unknown", "ERROR: failed to resolve: GET https://ghcr.io/v2/example/api/manifests/v1.2.3: MANIFEST_UNKNOWN: manifest unknown", true},
+		{"name unknown", "ERROR: GET https://ghcr.io/v2/example/api/manifests/v1.2.3: NAME_UNKNOWN: repository name not known to registry", true},
+		{"another reference not found", "ERROR: ghcr.io/example/web:v1.2.3: not found", false},
+		{"a credential helper not found", "ERROR: error getting credentials - err: exec: \"docker-credential-desktop\": executable file not found in $PATH, out: ``: not found", false},
+		{"a proxy not found", "ERROR: failed to do request: Head \"https://ghcr.io/v2/example/api/manifests/v1.2.3\": proxyconnect tcp: dial tcp proxy.internal:3128: lookup proxy.internal: not found", false},
+		{"denied", "ERROR: unexpected status from HEAD request: 403 Forbidden", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tagNotFound(tc.stderr, ref); got != tc.absent {
+				t.Errorf("tagNotFound(%q) = %v, want %v", tc.stderr, got, tc.absent)
+			}
+		})
+	}
+}
