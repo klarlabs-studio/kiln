@@ -3,6 +3,8 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
+	"time"
 
 	"go.klarlabs.de/kiln/internal/application/admission"
 	"go.klarlabs.de/kiln/internal/application/ports"
@@ -18,6 +20,16 @@ import (
 // than minutes.
 var slotWait = lock.DefaultSlotWait
 
+// tagSlotWait is how long a tag run asked for by hand waits for its turn
+// and a slot: a release keeps its place behind a long job holding the
+// machine rather than giving up after slotWait and leaving the tag unbuilt
+// (#399). The operator can stop it at any time (Ctrl-C); nothing is built,
+// recorded or signed before it is admitted. A variable for tests.
+var tagSlotWait = 2 * time.Hour
+
+// tagRemind is how often a waiting tag run says it still waits.
+const tagRemind = 5 * time.Minute
+
 // machineLoad reads the machine's load for admission. A variable so a test
 // can state the load rather than depend on the machine running the suite.
 var machineLoad ports.MachineLoad = loadavg.System{}
@@ -26,6 +38,26 @@ var machineLoad ports.MachineLoad = loadavg.System{}
 // (boot.Deps.Admission), with this package's load and slot wait.
 func admissionGate(deps *boot.Deps) admission.Gate {
 	return deps.Admission(machineLoad, slotWait)
+}
+
+// runGate is the admission of a run asked for by hand for event: the
+// machine's, with a tag's long wait and its reminders for a tag (#399).
+func runGate(deps *boot.Deps, event isolation.Event) slotGate {
+	g := slotGate{Gate: admissionGate(deps)}
+	if event == isolation.EventTag {
+		g.SlotWait = max(g.SlotWait, tagSlotWait)
+		g.LoadWait = max(g.LoadWait, tagSlotWait)
+		g.Remind = tagRemind
+		g.ceiling = "a tag run waits up to " + g.SlotWait.String()
+	}
+	return g
+}
+
+// slotGate is the admission a hand-asked run waits in, and what to say
+// about its bound when the wait runs out ("" for the usual one).
+type slotGate struct {
+	admission.Gate
+	ceiling string
 }
 
 // handEntry is the place in line of a build asked for by hand, `kiln run` or
@@ -48,12 +80,23 @@ func handEntry(ctx context.Context, deps *boot.Deps, holder, ref, sha string, ev
 // ExitBusy — the same "not now" as a held repository, and deliberately not a
 // failure, because nothing about the commit has been judged. So is a run whose
 // place a newer revision of the same ref took while it waited (#180).
-func withBuildSlot(ctx context.Context, deps *boot.Deps, entry ports.QueueEntry, fn func(ports.BuildSlot) error) error {
-	slot, err := admissionGate(deps).Admit(ctx, entry)
+func withBuildSlot(ctx context.Context, gate slotGate, entry ports.QueueEntry, fn func(ports.BuildSlot) error) error {
+	slot, err := gate.Admit(ctx, entry)
 	switch {
-	case errors.Is(err, ports.ErrNoBuildSlot), errors.Is(err, ports.ErrMachineLoaded),
-		errors.Is(err, ports.ErrSuperseded):
+	case errors.Is(err, ports.ErrNoBuildSlot), errors.Is(err, ports.ErrMachineLoaded):
+		if gate.ceiling != "" {
+			return wrapExit(ExitBusy, fmt.Errorf("%w; %s", err, gate.ceiling))
+		}
 		return wrapExit(ExitBusy, err)
+	case errors.Is(err, ports.ErrSuperseded):
+		return wrapExit(ExitBusy, err)
+	case err != nil && ctx.Err() != nil:
+		// Stopped while it waited (Ctrl-C): "not now", said, and never
+		// the 0 a cancelled command otherwise exits with, so a release
+		// that did not happen does not look done (#399). The cause is
+		// not wrapped: report would read it as a clean stop.
+		return wrapExit(ExitBusy, fmt.Errorf("stopped while waiting for a build slot; nothing was built, "+
+			"recorded or signed (%v)", ctx.Err()))
 	case err != nil:
 		return wrapExit(ExitConfig, err)
 	}

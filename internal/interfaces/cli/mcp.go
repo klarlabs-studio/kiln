@@ -218,7 +218,9 @@ func (f *facade) Run(ctx context.Context, in mcpsrv.RunRequest) (mcpsrv.RunOutpu
 		busyErr,
 		func() error {
 			entry := handEntry(ctx, d, holder, ref, sha, in.Event)
-			return withBuildSlot(ctx, d, entry, func(slot ports.BuildSlot) error {
+			// An agent's call keeps the usual wait, a tag's too: a tool call
+			// that blocks for hours helps nobody (#399).
+			return withBuildSlot(ctx, slotGate{Gate: admissionGate(d)}, entry, func(slot ports.BuildSlot) error {
 				r, execErr := d.Engine.Execute(ctx, engine.Request{
 					Slot:     slot,
 					SHA:      sha,

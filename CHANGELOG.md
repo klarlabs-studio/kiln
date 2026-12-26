@@ -8,6 +8,17 @@ All notable changes to kiln are documented here. The format follows
 
 ### Changed
 
+- **A tag run waits for the machine instead of giving up after 15 minutes
+  (#399).** `kiln run --event tag` keeps its place in the line for up to
+  2 hours while every build slot is held or the load is high. It says
+  every 5 minutes that it still waits, who holds the slot, and how long it
+  has waited. At the ceiling it exits 75 as before and names it. Other
+  events, and a run an agent asks for over MCP, keep the 15-minute wait.
+  Nothing is built, recorded or signed before admission.
+
+  **Changed exit code:** a `kiln run` stopped with Ctrl-C while it waits
+  for a slot now exits 75 and says nothing was built; before, it exited 0.
+
 - **A release is built with its own commit's plan (#374, ADR 0009 amended,
   decided by the owner).** A tag run uses the tagged commit's `.kiln.yaml`,
   and only when that commit is on the watched branch's first-parent history
