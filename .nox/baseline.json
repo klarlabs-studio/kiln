@@ -1,0 +1,93 @@
+{
+  "schema_version": "1.0.0",
+  "entries": [
+    {
+      "fingerprint": "7b754b6bcad5b2e6f2ac07924fe33d26320721a81f3a13d05798a235890d8a5e",
+      "rule_id": "DATA-001",
+      "file_path": "internal/gittest/gittest.go",
+      "severity": "low",
+      "reason": "A test repository's fixed committer identity (kiln@test.local), not a person's address.",
+      "created_at": "2026-12-26T21:49:52.344755672Z"
+    },
+    {
+      "fingerprint": "51d1bc2900a80aa8cc5dcccc72e42238d4f0ba1c002ad5ac4e9568a81f892e8b",
+      "rule_id": "DATA-001",
+      "file_path": "internal/infrastructure/task/propose.go",
+      "severity": "low",
+      "reason": "The fixed committer identity kiln's own proposal commits carry (kiln@klarlabs.de), the project's address, set per command with -c.",
+      "created_at": "2026-12-26T21:49:52.775174714Z"
+    },
+    {
+      "fingerprint": "58d6cedb9560c05691ec99241cba088a9425fbd51a5b367cbdb7c182bec3cfd7",
+      "rule_id": "IAC-155",
+      "file_path": ".github/workflows/readme-example.yml",
+      "severity": "medium",
+      "reason": "The README check runs on a weekly schedule and by hand. It reads only (contents: read), holds no secret and deploys nothing, so there is nothing for an environment approval to guard.",
+      "created_at": "2026-12-26T21:49:53.197834464Z"
+    },
+    {
+      "fingerprint": "be245a4499fe01a73e9664baf0ed8c855e243ef4da2b278bd541e113a9dfae2e",
+      "rule_id": "IAC-306",
+      "file_path": ".github/workflows/release.yml",
+      "severity": "medium",
+      "reason": "Required: Fulcio issues the short-lived certificate for cosign's keyless signature from this OIDC token, which binds each release signature to this repository and tag. Only the tag-triggered release job has it.",
+      "created_at": "2026-12-26T21:49:53.642665964Z"
+    },
+    {
+      "fingerprint": "f8063e3b24357cdd5f8641e8144f4650d24a6424c34e9ec3bdb48c18e7bfb2d3",
+      "rule_id": "IAC-308",
+      "file_path": ".github/workflows/readme-example.yml",
+      "severity": "low",
+      "reason": "Manual dispatch is intended: it lets a maintainer re-check the README's first example on a fresh runner after a release. The job reads only and holds no secret.",
+      "created_at": "2026-12-26T21:49:54.139173048Z"
+    },
+    {
+      "fingerprint": "8c9a05e7d0c8a05b61d4c18aefce8e2dc91a85c3456246a1c92bea30dbb416d8",
+      "rule_id": "IAC-309",
+      "file_path": ".github/workflows/ci.yml",
+      "severity": "low",
+      "reason": "Intended: a newer push to the same ref supersedes the older CI run, whose result nothing reads.",
+      "created_at": "2026-12-26T21:49:54.645178798Z"
+    },
+    {
+      "fingerprint": "e37e2faa5f7d812400d1323a31d22e93b710b881ea06f3b656d724454d47a8f4",
+      "rule_id": "IAC-314",
+      "file_path": ".github/workflows/release.yml",
+      "severity": "low",
+      "reason": "Required: the release job uploads the archives, checksums, signatures and SBOMs to the GitHub release. Only the tag-triggered release job has it.",
+      "created_at": "2026-12-26T21:49:55.295826757Z"
+    },
+    {
+      "fingerprint": "0e122c9f6c5866043f23b4da37e687beaa541eefb7bdb9f0025ac7c44b5c021d",
+      "rule_id": "VULN-001",
+      "file_path": "Dockerfile",
+      "severity": "medium",
+      "reason": "kiln names no time zone and the image sets none (no /etc/localtime), so Go keeps UTC; it reads the image's zone data from this package only if the operator sets TZ, for local times in output. The pinned distroless static base is the newest build of that image, and none with the fixed package exists yet; it is updated with the next build of the base image. Re-check by 2027-01-09.",
+      "created_at": "2026-12-26T21:49:56.043081674Z"
+    },
+    {
+      "fingerprint": "14768db83a7339427aa8b539b15a62c6fe108f471b9ba0ee9aebabb4e4bd32af",
+      "rule_id": "VULN-001",
+      "file_path": "Dockerfile",
+      "severity": "medium",
+      "reason": "kiln's TLS reads the image's CA bundle (/etc/ssl/certs/ca-certificates.crt) from this package. The pinned distroless static base is the newest build of that image, and none with the fixed package exists yet; it is updated with the next build of the base image. Re-check by 2027-01-09.",
+      "created_at": "2026-12-26T21:49:56.043250049Z"
+    },
+    {
+      "fingerprint": "1b1533f7e97614f233b893d847a17db9264e517eb48c4ad535b9b931470a5c4b",
+      "rule_id": "VULN-001",
+      "file_path": "Dockerfile",
+      "severity": "medium",
+      "reason": "kiln names no time zone and the image sets none (no /etc/localtime), so Go keeps UTC; it reads the image's zone data from this package only if the operator sets TZ, for local times in output. The pinned distroless static base is the newest build of that image, and none with the fixed package exists yet; it is updated with the next build of the base image. Re-check by 2027-01-09.",
+      "created_at": "2026-12-26T21:49:56.043252215Z"
+    },
+    {
+      "fingerprint": "299053b7b13925a32cd20acff6255a6dcb29cf965058cefd290e634582000c6b",
+      "rule_id": "VULN-001",
+      "file_path": "Dockerfile",
+      "severity": "medium",
+      "reason": "kiln names no time zone and the image sets none (no /etc/localtime), so Go keeps UTC; it reads the image's zone data from this package only if the operator sets TZ, for local times in output. The pinned distroless static base is the newest build of that image, and none with the fixed package exists yet; it is updated with the next build of the base image. Re-check by 2027-01-09.",
+      "created_at": "2026-12-26T21:49:56.043254424Z"
+    }
+  ]
+}

@@ -29,7 +29,12 @@ commands:
   # today; merge-result reuse holds (same parents, same change set), and a
   # reattest reruns it on the squash's own change. internal/tools/coverfloor.
   coverfloor: "go run ./internal/tools/coverfloor"
+  # CI's nox gate, the same release, checksum and commands
+  # (scripts/nox-gate.sh): a change that passes here passes "Security (nox)"
+  # too, instead of costing a second push. It scans the committed tree only.
+  # Off linux/amd64 it needs docker.
+  nox: "bash scripts/nox-gate.sh"
 steps:
   pre_commit: [lint]
-  pre_push: [vet, test, lint, coverfloor]
+  pre_push: [vet, test, lint, coverfloor, nox]
 parallel: true
