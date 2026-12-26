@@ -24,6 +24,7 @@ const (
 func twoRefs(t *testing.T, fail map[string]bool) (*fixture, *requests, map[string]int) {
 	t.Helper()
 	f := newFixture(t)
+	releases(t, f, publishingYAML)
 	published := map[string]int{}
 	failing := true
 	eng := *f.watcher.Engine

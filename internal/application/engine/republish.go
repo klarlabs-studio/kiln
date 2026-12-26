@@ -67,7 +67,7 @@ func (e *Engine) Republish(ctx context.Context, req Request) (*run.Run, error) {
 	if err := forkClaim(req); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrNotRepublishable, err)
 	}
-	pipeline, err := e.pipelineFor(ctx, req, e.Log)
+	pipeline, source, err := e.pipelineFor(ctx, req, e.Log)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrNotRepublishable, err)
 	}
@@ -80,6 +80,7 @@ func (e *Engine) Republish(ctx context.Context, req Request) (*run.Run, error) {
 
 	r := run.New(req.SHA, req.Ref, req.Event.String(), req.Fork, req.Repo)
 	r.Inputs = e.Inputs(req.Pipeline)
+	r.Pipeline = source
 	r.Skipped, r.Republished, r.Note = true, true, failed.Note
 	_, r.Attempt = e.triggerOf(req, r.Inputs)
 	r.Trigger = run.TriggerRepublish

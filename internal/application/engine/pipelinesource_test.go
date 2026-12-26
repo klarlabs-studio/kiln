@@ -21,6 +21,7 @@ type boxCheckout struct {
 	mu       sync.Mutex
 	pipeline config.Pipeline
 	head     string
+	source   string
 	dirty    bool
 	onRef    bool
 	onRefErr error
@@ -33,7 +34,7 @@ func (b *boxCheckout) Pipeline(context.Context, string) (ports.CheckoutPipeline,
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.reads++
-	return ports.CheckoutPipeline{Pipeline: b.pipeline, Head: b.head, Dirty: b.dirty}, nil
+	return ports.CheckoutPipeline{Pipeline: b.pipeline, Head: b.head, Source: b.source, Dirty: b.dirty}, nil
 }
 
 func (b *boxCheckout) OnRef(_ context.Context, _, remote, branch, _ string) (bool, error) {

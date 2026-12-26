@@ -47,16 +47,31 @@ every run, and `kiln doctor` says by how many commits, whether its plan
 differs from the branch tip's (naming what differs) and how to fast-forward
 it (#378); kiln never moves it.
 
-A tag follows the checkout's plan, and only when the tagged commit carries
-the same one (#374). If the commit's `.kiln.yaml` differs from the
-checkout's in anything but `watch:`, the tag run is refused before anything
-is proved or built, and the error names each difference: an image, task or
-service only one plan has or that differs, or a section (`on`, `prove`) that
-differs. Bring the checkout to the plan the tag is to be built with, then run
-the tag again. A tagged commit with no `.kiln.yaml` has nothing to compare:
-the checkout's plan governs and the run says so. One whose file kiln cannot
-read is refused. A box pinned to its checkout (`KILN_PIPELINE_FROM=operator`)
-compares nothing.
+A tag is built with **its own commit's plan**, and only when that commit is
+on the watched branch's first-parent history as the remote reports it when
+the release starts (ADR 0009, amended 2026-12-25; #374). Anything else is no
+release, refused before anything is proved or built, with the reason:
+
+- the tagged commit is not on the branch, or came in on the side of a merge
+  (merge it, and tag the merge);
+- the branch was rewritten since the tag and no longer holds the commit;
+- the remote cannot be asked;
+- the tagged commit carries no `.kiln.yaml`, or one kiln cannot read.
+
+There is no fallback to the checkout's plan, and the checkout's plan is not
+compared: a box whose checkout was not pulled builds the tag as the tag
+says. The run log names the source (`pipeline from="commit <sha>"`).
+
+**A box pinned to its checkout** (`KILN_PIPELINE_FROM=operator`, or a file
+named with `--pipeline`) builds a tag with the operator's own plan: the
+operator owns the box and asked for it. Such a release says so. The run log
+has a warning, `RELEASE FROM THE OPERATOR'S PLAN`, with the folder (or file)
+and the checkout's commit. The run's record carries `pipeline.operator:
+true` with the same folder and commit. **The risk is the operator's:** a
+folder that was not pulled builds an old plan. A tag whose commit no longer
+has a Dockerfile that plan names fails halfway, after the first images are
+published, which is how #374 began. Pin a box only when its folder is kept
+at the plan its releases need.
 
 `KILN_PIPELINE_FROM=operator` pins every run to the checkout, and so does
 naming a file with `--pipeline`, unless the box also sets
