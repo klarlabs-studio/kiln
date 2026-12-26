@@ -176,7 +176,11 @@ func TestNoxFindingsFailTheProve(t *testing.T) {
 	}
 }
 
+// A trusted gate inherits the operator's environment, every variable of it,
+// with only its caches replaced by the run's own (#339).
 func TestTrustedRunInheritsTheEnvironment(t *testing.T) {
+	t.Setenv("GITHUB_TOKEN", "ghp_trusted")
+	t.Setenv("KILN_TEST_INHERITED", "kept")
 	fake := fakeRepo()
 	_ = NewWarden(fake, "warden", "nox").Prove(t.Context(), ports.ProveRequest{
 		RepoDir: "/repo", SHA: "abc123", Policy: trusted,
@@ -186,10 +190,18 @@ func TestTrustedRunInheritsTheEnvironment(t *testing.T) {
 	if cmd == nil {
 		t.Fatalf("gate not run: %s", fake.Transcript())
 	}
-	// nil Env means inherit: warden needs its signing key, and a repository's
-	// own checks may legitimately need credentials.
-	if cmd.Env != nil {
-		t.Errorf("a trusted run should inherit the environment, got %d explicit vars", len(cmd.Env))
+	// Warden needs its signing key, and a repository's own checks may
+	// legitimately need credentials.
+	caches := map[string]bool{"GOMODCACHE": true, "GOCACHE": true, "CARGO_HOME": true, "GOENV": true,
+		"npm_config_cache": true, "npm_config_userconfig": true, "npm_config_globalconfig": true}
+	for _, kv := range os.Environ() {
+		name, value, _ := strings.Cut(kv, "=")
+		if caches[name] {
+			continue
+		}
+		if got := envValue(cmd.Env, name); got != value {
+			t.Errorf("%s = %q, want the inherited %q", name, got, value)
+		}
 	}
 }
 

@@ -28,6 +28,7 @@ import (
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/domain/isolation"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
+	"go.klarlabs.de/kiln/internal/infrastructure/freshcache"
 	"go.klarlabs.de/kiln/internal/infrastructure/gocache"
 	"go.klarlabs.de/kiln/internal/infrastructure/worktree"
 )
@@ -42,6 +43,10 @@ type Warden struct {
 	// GoCache is the kiln-owned Go build cache the gate's children use, or
 	// empty to leave GOCACHE as the environment has it. See package gocache.
 	GoCache string
+	// FreshDir is where a gate with secrets makes its own empty caches
+	// (isolation.Policy.FreshCaches, #339); empty is the system's temporary
+	// directory, where worktree.Reap collects a set a killed run left.
+	FreshDir string
 	// Filters are the filter drivers its checkout may run (#238).
 	Filters worktree.Filters
 	// OwnRepositories, when set, replaces the platform's answer to
@@ -88,6 +93,22 @@ func (w *Warden) Prove(ctx context.Context, req ports.ProveRequest) error {
 		}
 	}
 
+	// A gate with secrets builds with caches of its own, made before its
+	// first command and removed when it ends, failed or cancelled too
+	// (#339). One the gate cannot have stops it: it never falls back to the
+	// caches a run without secrets could have written.
+	var caches *freshcache.Set
+	if req.Policy.FreshCaches() {
+		set, err := freshcache.ForRun(w.FreshDir)
+		if err != nil {
+			return fmt.Errorf("prove: the gate's own caches: %w", err)
+		}
+		// Not removed means left for worktree.Reap, not a verdict on the
+		// commit: the gate's own result stands.
+		defer func() { _ = set.Close() }()
+		caches = set
+	}
+
 	phases := req.Phases
 	if phases == nil {
 		phases = &ports.ProvePhases{}
@@ -108,17 +129,17 @@ func (w *Warden) Prove(ctx context.Context, req ports.ProveRequest) error {
 		}
 		if strings.TrimSpace(req.Setup) != "" {
 			mark = time.Now()
-			err := w.runSetup(ctx, req, tree)
+			err := w.runSetup(ctx, req, tree, caches)
 			phases.Setup = time.Since(mark)
 			if err != nil {
 				return err
 			}
-			if err := w.headIsTheCommit(ctx, req, tree); err != nil {
+			if err := w.headIsTheCommit(ctx, req, tree, caches); err != nil {
 				return err
 			}
 		}
 		mark = time.Now()
-		err := w.runGate(ctx, req, tree, phases)
+		err := w.runGate(ctx, req, tree, phases, caches)
 		phases.Warden = time.Since(mark)
 		return err
 	}
@@ -139,9 +160,9 @@ func (w *Warden) Prove(ctx context.Context, req ports.ProveRequest) error {
 	return err
 }
 
-func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, tree *worktree.Tree, phases *ports.ProvePhases) error {
+func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, tree *worktree.Tree, phases *ports.ProvePhases, caches *freshcache.Set) error {
 	dir := tree.Path
-	env := w.env(req)
+	env := w.env(req, caches)
 	confine := w.confinement(req, tree)
 	args := gateArgs(req)
 	timingsPath := ""
@@ -269,7 +290,7 @@ func (w *Warden) runGate(ctx context.Context, req ports.ProveRequest, tree *work
 // it: an install that could not reach the registry has said nothing about the
 // change, and telling its author otherwise is the misreport the exit-code
 // split below exists to prevent.
-func (w *Warden) runSetup(ctx context.Context, req ports.ProveRequest, tree *worktree.Tree) error {
+func (w *Warden) runSetup(ctx context.Context, req ports.ProveRequest, tree *worktree.Tree, caches *freshcache.Set) error {
 	if strings.TrimSpace(req.Setup) == "" {
 		return nil
 	}
@@ -277,7 +298,7 @@ func (w *Warden) runSetup(ctx context.Context, req ports.ProveRequest, tree *wor
 		Name:    "sh",
 		Args:    []string{"-c", req.Setup},
 		Dir:     tree.Path,
-		Env:     w.env(req),
+		Env:     w.env(req, caches),
 		Stdout:  req.Output,
 		Stderr:  req.Output,
 		Confine: w.confinement(req, tree),
@@ -297,7 +318,7 @@ func (w *Warden) runSetup(ctx context.Context, req ports.ProveRequest, tree *wor
 //
 // It catches an accident, not an author: a pull request's author writes the
 // gate's steps as well, so its verdict is never proof against its author.
-func (w *Warden) headIsTheCommit(ctx context.Context, req ports.ProveRequest, tree *worktree.Tree) error {
+func (w *Warden) headIsTheCommit(ctx context.Context, req ports.ProveRequest, tree *worktree.Tree, caches *freshcache.Set) error {
 	refuse := func(what string) error {
 		return fmt.Errorf("%w: %s after prove.setup: kiln gates only %s, the commit it checked out, "+
 			"and a setup must leave HEAD there", ports.ErrGateFailed, what, req.SHA)
@@ -313,7 +334,7 @@ func (w *Warden) headIsTheCommit(ctx context.Context, req ports.ProveRequest, tr
 	defer cancel()
 	res, err := w.Runner.Run(bounded, execx.Cmd{
 		Name: "git", Args: []string{"--git-dir=" + gitDir, "rev-parse", "--verify", "-q", "HEAD"},
-		Dir: tree.Path, Env: w.env(req), Confine: w.confinement(req, tree),
+		Dir: tree.Path, Env: w.env(req, caches), Confine: w.confinement(req, tree),
 	})
 	if err != nil {
 		return headUnread(ctx, bounded, err, refuse)
@@ -411,15 +432,22 @@ var privateTree = func(p isolation.Policy) bool { return runtime.GOOS == "linux"
 // Both paths get kiln's GOCACHE when there is one. It is a path, not a
 // credential, and a fork build left on the operator's cache would grow it
 // exactly as every build did before kiln had a cache of its own.
-func (w *Warden) env(req ports.ProveRequest) []string {
-	if req.Policy.Secrets && len(req.ServiceEnv) == 0 && w.GoCache == "" {
+//
+// A gate with secrets builds with the run's own caches (caches, #339) in
+// place of the box's.
+func (w *Warden) env(req ports.ProveRequest, caches *freshcache.Set) []string {
+	if caches == nil && req.Policy.Secrets && len(req.ServiceEnv) == 0 && w.GoCache == "" {
 		return nil
 	}
 	// Non-nil replaces the whole environment, so an inherited one has to be
 	// rebuilt explicitly once there is anything to add to it. Service
 	// addresses are not secrets — they are ephemeral loopback ports on this
 	// box — and a fork's tests need the database as much as anyone's.
-	return append(w.GateEnviron(req.Policy), req.ServiceEnv...)
+	env := w.GateEnviron(req.Policy)
+	if caches != nil {
+		env = caches.Env(env)
+	}
+	return append(env, req.ServiceEnv...)
 }
 
 // GateEnviron is the environment a gate runs with under policy, before the
@@ -443,9 +471,20 @@ func (w *Warden) GateEnviron(policy isolation.Policy) []string {
 // hardening every subprocess gets (execx.ChildEnv): no inherited KUBECONFIG,
 // kiln's git configuration. The runner identity of a tree-scoped proof hashes
 // this (#191), so it describes what the gate really runs with.
+//
+// A gate with fresh caches gets a new directory each run, so the identity
+// names their place by freshRunCaches: that they are the run's own counts,
+// not where they were made.
 func (w *Warden) RunnerEnviron(policy isolation.Policy) []string {
-	return execx.ChildEnv(w.GateEnviron(policy))
+	env := w.GateEnviron(policy)
+	if policy.FreshCaches() {
+		env = (&freshcache.Set{Root: freshRunCaches, GoBuild: freshcache.GoBuildFresh}).Env(env)
+	}
+	return execx.ChildEnv(env)
 }
+
+// freshRunCaches stands for a run's own caches in its runner identity.
+const freshRunCaches = "<the run's own caches>"
 
 // gateArgs is the warden invocation. A trusted head asked for a tree-scoped
 // proof records one bound to the runner identity (warden ADR 0010); an

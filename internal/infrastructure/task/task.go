@@ -26,6 +26,7 @@ import (
 
 	"go.klarlabs.de/kiln/internal/domain/config"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
+	"go.klarlabs.de/kiln/internal/infrastructure/freshcache"
 	"go.klarlabs.de/kiln/internal/infrastructure/gocache"
 )
 
@@ -40,6 +41,10 @@ type Runner struct {
 	// empty to leave GOCACHE as the environment has it. A task that runs
 	// `go build` writes as much cache as the gate does. See package gocache.
 	GoCache string
+	// FreshDir is where a task with secrets makes its own empty caches
+	// (isolation.Policy.FreshCaches, #339); empty is the system's temporary
+	// directory, where worktree.Reap collects a set a killed run left.
+	FreshDir string
 }
 
 // New builds a runner.
@@ -80,6 +85,19 @@ func (t *Runner) Run(ctx context.Context, req ports.TaskRequest) ports.TaskResul
 		cache = gocache.UntrustedDir(cache)
 	}
 	environ = gocache.Env(environ, cache)
+	// A task with secrets builds with caches of its own, removed when it
+	// ends, failed or cancelled too, never the box's a run without secrets
+	// could have written (#339). One it cannot have stops it.
+	if req.Policy.FreshCaches() {
+		set, err := freshcache.ForRun(t.FreshDir)
+		if err != nil {
+			return ports.TaskResult{Name: req.Name, Duration: time.Since(started),
+				Err: fmt.Errorf("task %s: its own caches, so it did not run: %w", req.Name, err)}
+		}
+		// Not removed means left for worktree.Reap, not the task's failure.
+		defer func() { _ = set.Close() }()
+		environ = set.Env(environ)
+	}
 
 	cmd := execx.Cmd{
 		Name:   shell,

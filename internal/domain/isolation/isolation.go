@@ -110,3 +110,17 @@ func For(event Event, fork bool) Policy {
 // separate flag could withhold the token in the environment while leaving
 // the token file readable (#66 split 7).
 func (p Policy) Confined() bool { return !p.Secrets }
+
+// FreshCaches reports whether the run's commands build with dependency and
+// build caches of their own, which no earlier run wrote (#339, B2-T9). A run
+// that may publish or holds secrets does: on macOS a run without secrets is
+// not confined and can write the box's shared caches, and what a run with
+// secrets compiles from them runs beside its credentials and ends up in what
+// it publishes.
+//
+// It follows from the policy, so from the event alone, decided before the
+// first command runs: no pipeline file can turn it off. Whether the
+// pipeline routes anything to publish does not count; when in doubt, fresh.
+// A run without secrets gets a scratch home instead (execx), and on Linux is
+// confined to it.
+func (p Policy) FreshCaches() bool { return p.Secrets || p.Publish }

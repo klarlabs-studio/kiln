@@ -7,11 +7,14 @@ import (
 
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
+	"go.klarlabs.de/kiln/internal/infrastructure/freshcache"
 )
 
 // `go test -race` under the gate is what grew the operator's Go cache by
 // ~35 GB in twelve hours. With a kiln cache configured, every child the gate
 // starts writes there instead — on a trusted run, which otherwise inherits.
+// On macOS a trusted gate builds with a Go build cache of its own (#339),
+// which no run without secrets could have written: kiln's is not used.
 func TestATrustedGateUsesKilnsGoCache(t *testing.T) {
 	t.Setenv("HOME", "/home/build")
 	fake := fakeRepo()
@@ -25,8 +28,12 @@ func TestATrustedGateUsesKilnsGoCache(t *testing.T) {
 		if cmd == nil {
 			t.Fatalf("%s not run: %s", name, fake.Transcript())
 		}
-		if !slices.Contains(cmd.Env, "GOCACHE=/cache/kiln/go-build") {
-			t.Errorf("%s did not get kiln's GOCACHE", name)
+		gocache := envValue(cmd.Env, "GOCACHE")
+		switch {
+		case freshcache.GoBuildFresh && !strings.Contains(gocache, freshcache.Prefix):
+			t.Errorf("%s: GOCACHE = %q, want the run's own on this platform", name, gocache)
+		case !freshcache.GoBuildFresh && gocache != "/cache/kiln/go-build":
+			t.Errorf("%s did not get kiln's GOCACHE: %q", name, gocache)
 		}
 		// Rebuilding the environment must not drop the inheritance.
 		if !slices.Contains(cmd.Env, "HOME=/home/build") {
@@ -62,12 +69,19 @@ func TestAForkGateUsesKilnsGoCacheWithoutSecrets(t *testing.T) {
 	}
 }
 
+// With no kiln cache, a trusted gate keeps the operator's GOCACHE where its
+// build cache is not its own (Linux), and builds with its own where it is.
 func TestWithoutAKilnCacheATrustedGateStillInherits(t *testing.T) {
+	t.Setenv("GOCACHE", "/operator/cache")
 	fake := fakeRepo()
 	_ = NewWarden(fake, "warden", "nox").Prove(t.Context(), ports.ProveRequest{
 		RepoDir: "/repo", SHA: "abc123", Policy: trusted,
 	})
-	if cmd := fake.Find("warden run pre-push"); cmd == nil || cmd.Env != nil {
-		t.Errorf("with no kiln cache the gate should inherit unchanged: %v", cmd)
+	cmd := fake.Find("warden run pre-push")
+	if cmd == nil {
+		t.Fatalf("gate not run: %s", fake.Transcript())
+	}
+	if got := envValue(cmd.Env, "GOCACHE"); freshcache.GoBuildFresh == (got == "/operator/cache") {
+		t.Errorf("GOCACHE = %q with GoBuildFresh %v", got, freshcache.GoBuildFresh)
 	}
 }
