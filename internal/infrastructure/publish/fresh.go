@@ -2,17 +2,14 @@ package publish
 
 import (
 	"fmt"
-	"runtime"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/infrastructure/freshcache"
 )
 
-// freshGoBuild says whether a publish's Go build cache is fresh too. On
-// macOS, yes. On Linux the release keeps kiln's trusted Go build cache,
-// which runs without secrets cannot write there; making it fresh as well
-// is the owner's choice (ADR 0019).
-var freshGoBuild = runtime.GOOS == "darwin"
+// freshGoBuild says whether a publish's Go build cache is fresh too, as
+// freshcache.GoBuildFresh says; a variable so a test can take either side.
+var freshGoBuild = freshcache.GoBuildFresh
 
 // freshCaches is the publish's own set of empty caches, under parent (the
 // system's temporary directory when empty). A publish that cannot have one

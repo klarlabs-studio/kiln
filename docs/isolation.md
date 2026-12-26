@@ -111,10 +111,12 @@ handed `KUBECONFIG=/dev/null` unless the box opted into one file with
 `--kubeconfig`, and a fork never gets that file
 ([ADR 0013](adr/0013-a-box-reaches-no-cluster-unless-named.md)). That stops an
 accidental fallback, not a hostile fork: without Landlock (macOS) a fork's gate
-keeps the real `HOME`, so it can unset the variable, name `~/.kube/config`, or
-mint a kubeconfig from `~/.aws`, `~/.config/gcloud` or `~/.azure`. Only a
-separate box user, or no production credentials on the account, stops that.
-Ordinary variables — `PATH`, `HOME`, `CI` — survive,
+runs as the box user, so although its `HOME` is a scratch (see *Caches*), it
+can unset the variable, name `~/.kube/config` by its absolute path, or mint a
+kubeconfig from `~/.aws`, `~/.config/gcloud` or `~/.azure`. Only a separate
+box user, or no production credentials on the account, stops that.
+Ordinary variables — `PATH`, `CI` — survive; `HOME`, `TMPDIR` and the tool
+caches point at a scratch of the command's own (see *Caches*),
 and `KILN_ISOLATED=1` is added so a repository's own checks can tell they are
 running without credentials and skip an integration test rather than fail
 confusingly.
@@ -202,10 +204,64 @@ socket among them), or CPU, memory and process counts. It is not a sandbox;
 it closes the operator's files.
 
 `KILN_CONFINE=auto` (the default) confines when the kernel has Landlock and
-runs unconfined otherwise, including on macOS. `required` refuses to run an
-untrusted command unconfined. `kiln doctor` says which applies. The CI job
+runs unconfined otherwise, including on macOS, where the command still gets
+the scratch `HOME` (see *Caches*). `required` refuses to run an
+untrusted command unconfined. `off` runs it as it is, with the box user's
+`HOME`. `kiln doctor` says which applies. The CI job
 `Landlock` runs the confinement tests on a Linux kernel with Landlock, where a
 skipped test is a failure.
+
+### Caches: a run with secrets builds with its own (#339)
+
+On macOS a run without secrets is not confined, and it runs as the box user.
+Whatever it writes there, through its environment or by absolute path, a run
+with secrets would otherwise read: the Go module cache, Cargo's registry, the
+npm cache and, on macOS, the Go build cache. Go and Cargo compile what is
+unpacked in their caches without checking it against `go.sum` or
+`Cargo.lock` again, so a planted change there runs beside the next trusted
+run's credentials and ends up in what it publishes.
+
+**Every run with secrets, or that may publish, builds with caches of its
+own** (`isolation.Policy.FreshCaches`): a push's and a tag's gate (setup,
+warden, nox), their tasks, a scheduled task that holds a write token, and
+every build a publish starts (#340). Each phase makes an empty set before its
+first command and removes it when it ends, also when it fails or is
+cancelled:
+- **What's fresh:** `GOMODCACHE`, `CARGO_HOME`, the npm cache and, on macOS,
+  `GOCACHE`. On Linux a trusted run keeps kiln's trusted Go build cache,
+  which Landlock keeps runs without secrets from writing (ADR 0019).
+- **Per-user configuration is not read:** `GOENV=off`, and npm's user and
+  global `npmrc` are empty files. Settings for a private registry come from
+  the box's environment ([operating.md](operating.md)).
+- **Who decides:** the event, through the isolation policy, before anything
+  runs. No pipeline file turns it off, and whether a pipeline routes
+  anything to publish doesn't count: every push and tag run gets them.
+- **No fallback:** a phase that cannot make its set fails before its first
+  command, as the machine's fault, never on the box's caches.
+- **Where:** a `kiln-fresh-*` directory in the system's temporary directory.
+  A run killed outright (SIGKILL, power loss) leaves its set; the watch's
+  collector removes sets older than a day.
+- **What it costs:** each tool downloads what the build needs and checks it
+  against the lockfile; on macOS each phase compiles from cold. For kiln one
+  release needs about 1.1 GB free at its peak ([operating.md](operating.md),
+  *What a release adds*).
+
+**A run without secrets gets a scratch `HOME`** on macOS too, as Linux gives
+a confined one: `HOME` and `TMPDIR` point at a directory of the command's own,
+removed after it, and `GOPATH`, `GOMODCACHE`, `CARGO_HOME` and the npm cache
+are unset, so each tool's default lands there. rustup's toolchains stay
+where the box keeps them (`RUSTUP_HOME`).
+Go's telemetry is off in the scratch, on Linux too: otherwise the first `go`
+command in a new `HOME` starts a child in a session of its own that writes
+there after `go` exits, and the scratch came back after kiln removed it.
+This is hygiene, not a boundary, and nothing marks it as confinement
+(`KILN_CONFINED` stays unset).
+
+**What stays open:** on macOS both kinds of run share one user until
+[ADR 0020](adr/0020-runs-without-secrets-as-their-own-user.md)'s second user
+is on, so runs without secrets can still poison each other; their results are
+never signed with the box's key. Do not give a macOS box that serves outside
+contributions production credentials.
 
 **No provenance skip.** The warden note on a fork head was authored on that
 same untrusted head. Kiln does not even run `warden verify` for a fork — there

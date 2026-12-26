@@ -295,7 +295,12 @@ func (s System) Run(ctx context.Context, c Cmd) (Result, error) {
 		if confined.Name != c.Name {
 			resolved = confined.Name
 		}
-		c, env = confined, confined.Env
+		// A command confinement left as it was keeps the environment it
+		// had: a nil Env is the inherited one, not an empty one.
+		c = confined
+		if confined.Env != nil {
+			env = confined.Env
+		}
 	}
 
 	// The path resolved above, not the name: exec would look the name up on
