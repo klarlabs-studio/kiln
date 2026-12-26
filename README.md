@@ -71,13 +71,13 @@ This needs no build box, no repository and no account — kiln and cosign:
 ```bash
 brew tap klarlabs-studio/tap && brew install --cask kiln && brew install cosign
 
-curl -fsSLO https://raw.githubusercontent.com/klarlabs-studio/kiln/main/examples/policy.github-actions.example.yaml
+curl -fsSLO https://github.com/klarlabs-studio/kiln/releases/latest/download/policy.github-actions.example.yaml
 kiln verify --policy policy.github-actions.example.yaml \
   ghcr.io/actions/actions-runner@sha256:6d0b2d80d80f143f77dcb676e50920100bbb547e39e883454d57f45ab8c31300
 ```
 
 ```
-  ok       signature    cosign accepted https://github.com/actions/runner/.github/workflows/docker-publish.yml@refs/heads/main via https://token.actions.githubusercontent.com
+  skip     signature    not required by the policy (signature.provenanceOnly): the provenance attestation's signer is checked instead
   ok       provenance   built from 8cfa104 on refs/heads/main
   ok       builder      https://github.com/actions/runner/.github/workflows/docker-publish.yml@refs/heads/main
   unknown  source gate  not checked: … carries no source verdict kiln can read; name the gate's keys in source.keys to require one …
@@ -85,9 +85,13 @@ kiln verify --policy policy.github-actions.example.yaml \
 chain verified, with unchecked links above
 ```
 
-That is GitHub's own runner image, attested by GitHub Actions. The policy says
-whose signature counts and which builder is acceptable; change both to your
-workflow and the same command gates your deploys. Exit code `0` verified, `2` a
+That is GitHub's own runner image, attested by GitHub Actions with
+`actions/attest-build-provenance`, which signs a provenance attestation and no
+image signature. The policy says whose signature the attestation must carry
+and which builder is acceptable, and `provenanceOnly: true` says not to ask
+for an image signature; without that line a missing one fails. Change the
+identity and builder to your workflow and the same command gates your
+deploys. Exit code `0` verified, `2` a
 link broke. A kiln-built artifact adds the last line: the commit's gate
 verdict, signed by the gate and carried on the image — see
 [The provenance chain](#the-provenance-chain).
@@ -268,7 +272,7 @@ watch:
   remote: origin
   ref: main
   pull_requests: true
-  tags: true
+  tags: true              # false: tags are built by hand; the box log and kiln status name each waiting tag
   superseded_tags: false   # true also builds tags a newer release on their major line overtook
 ```
 
@@ -534,13 +538,21 @@ source:
   required: true
 ```
 
-Two more fields cover the cases a verifier hits first:
+Three more fields cover the cases a verifier hits first:
 
 ```yaml
 signature:
   keys: [cosign-2026.pub, cosign-2027.pub]   # a key rotation: either may have signed
   trustedRoot: trusted_root.json             # signed into your own transparency log
+  provenanceOnly: true                       # an attested image with no signature of its own
 ```
+
+**`provenanceOnly`** is for images GitHub Actions attests with
+`actions/attest-build-provenance`, which signs a provenance attestation and
+no image signature. The signature link is then reported as not required by
+the policy. The attestation must still be signed by the identity and issuer
+(or key) above, and made by one of `provenance.builders`, which the line
+requires. Without it a missing image signature fails, as before.
 
 **Rotation** lists the old and the new key for the overlap; the report names
 the one that verified, so you know when nothing signed by the old key is still

@@ -61,6 +61,14 @@ type Signature struct {
 	// so does this — "signed by somebody" is not a security property.
 	Identity string `yaml:"identity,omitempty"`
 	Issuer   string `yaml:"issuer,omitempty"`
+	// ProvenanceOnly accepts an artifact that carries a signed provenance
+	// attestation but no signature of its own, as GitHub Actions'
+	// attest-build-provenance publishes (#388). The image signature is then
+	// reported as not required by the policy. The attestation's signer is
+	// still checked against Key or Identity and Issuer, and the builder
+	// against provenance.builders, which it requires. Without it a missing
+	// signature is a failure.
+	ProvenanceOnly bool `yaml:"provenanceOnly,omitempty"`
 }
 
 // AllKeys is the keyed roster, whichever of Key and Keys the file used.
@@ -184,6 +192,10 @@ func (p Policy) validate() error {
 			"there is no way to check a signature without saying whose it must be")
 	}
 
+	if p.Signature.ProvenanceOnly && len(p.Provenance.Builders) == 0 {
+		return errors.New("policy: signature.provenanceOnly needs provenance.builders — " +
+			"without the image's signature, the builder is what says which workflow made it")
+	}
 	if p.Source.Required && len(p.Source.Keys) == 0 {
 		return errors.New("policy: source.required needs source.keys — " +
 			"requiring a verdict nobody can check would fail every artifact")
@@ -224,14 +236,19 @@ func (p Policy) validate() error {
 // the run was actually asked to prove — not just whether it passed.
 func (p Policy) Checks() []string {
 	var out []string
+	var signer string
 	switch keys := p.Signature.AllKeys(); {
 	case len(keys) == 1:
-		out = append(out, "signature by the pinned key "+keys[0])
+		signer = "signature by the pinned key " + keys[0]
 	case len(keys) > 1:
-		out = append(out, "signature by any of the pinned keys "+strings.Join(keys, ", "))
+		signer = "signature by any of the pinned keys " + strings.Join(keys, ", ")
 	default:
-		out = append(out, fmt.Sprintf("signature by %s via %s", p.Signature.Identity, p.Signature.Issuer))
+		signer = fmt.Sprintf("signature by %s via %s", p.Signature.Identity, p.Signature.Issuer)
 	}
+	if p.Signature.ProvenanceOnly {
+		signer = "no image signature; a provenance attestation " + strings.Replace(signer, "signature by", "signed by", 1)
+	}
+	out = append(out, signer)
 	if p.Signature.TrustedRoot != "" {
 		out = append(out, "transparency log entries checked against "+p.Signature.TrustedRoot)
 	}

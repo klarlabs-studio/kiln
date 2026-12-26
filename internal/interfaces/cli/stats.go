@@ -151,7 +151,7 @@ func runStats(ctx context.Context, io IO, dir, box string, o statsOptions) error
 	to := time.Now().UTC()
 	from := to.Add(-window)
 	if box != "all" {
-		ledger, err := ledgerFor(ctx, dir, box)
+		ledger, _, err := ledgerFor(ctx, dir, box)
 		if err != nil {
 			return err
 		}

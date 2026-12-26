@@ -6,7 +6,78 @@ All notable changes to kiln are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-26
+
+A release that finishes what a stopped release left, builds each release
+with its own commit's plan, and stops kiln from waiting where it doesn't
+have to: a tag run keeps its place behind a busy machine, a box that
+doesn't build tags names the tags that wait, and doctor reads the
+settings the box really runs with. Every run with secrets now builds with
+caches of its own. `kiln verify` accepts an image GitHub Actions attested
+and never signed, when its policy says so.
+
+### Breaking and behaviour changes
+
+Read these before upgrading a box.
+
+1. **A tag built by kiln 0.15 or earlier is refused on a retry.** Its
+   provenance names no plan entry, so a retry can't prove that a published
+   image is the one this plan builds. Name each image to replace with
+   `kiln run --replace-unproven <image>@sha256:<digest>`; the run records
+   it (#374).
+2. **A tag whose commit never reached the watched branch is refused**,
+   before anything is built. Merge it and tag the merge (#374).
+3. **A tag run is built with its own commit's plan**, not the box
+   checkout's (#374, ADR 0009 amended).
+4. **`kiln run` stopped with Ctrl-C while it waits for a build slot exits
+   75**, "not now", and says nothing was built. It exited 0 before (#399).
+5. **A policy with `signature.provenanceOnly` is refused by kiln 0.15 and
+   earlier.** The README's example now fetches its policy from the latest
+   release, so it always matches the kiln a reader installs (#388).
+
+### Upgrade notes
+
+- **A box that signs with `KILN_COSIGN_KEY`** needs `KILN_COSIGN_PUBLIC_KEY`
+  (the public half's path) to complete a retried release; `kiln box install`
+  carries it into the unit. Without it, a retry that finds its images
+  published is refused. `kiln doctor` warns.
+- **Private registries and publish tokens** must come from the box's
+  environment. A gate or task that read them from `go env -w`, `~/.npmrc` or
+  Cargo's `credentials.toml` no longer sees them, because every run with
+  secrets builds with fresh caches (#339).
+- **`--replace-unproven`** takes `image@sha256:<digest>`, one per image.
+
+### Disk and time
+
+- A release needs about **1.1 GB free** while it runs, given back when it
+  ends (measured for kiln itself; see *A run with secrets builds with its
+  own caches* in operating.md).
+- **Every push's gate on macOS compiles from cold**: about 2.5 minutes more
+  for kiln itself, and 0.9 GB while it runs. Several boxes on one machine
+  add theirs together while their runs overlap.
+
+### The way back
+
+Install 0.15.1 again (the Homebrew tap keeps one version: keep the 0.15.1
+binaries before upgrading) and reinstall each box from its unit. 0.15.1
+reads a ledger 0.16.0 wrote: it ignores the new `pipeline` and
+`replace_unproven` fields of a run record, and drops them when it next
+writes the ledger. An image 0.16.0 published carries `planEntry` in its
+provenance; 0.15.1 doesn't read it, and a retry under 0.15.1 behaves as
+before.
+
 ### Changed
+
+- **A tag run waits for the machine instead of giving up after 15 minutes
+  (#399).** `kiln run --event tag` keeps its place in the line for up to
+  2 hours while every build slot is held or the load is high. It says
+  every 5 minutes that it still waits, who holds the slot, and how long it
+  has waited. At the ceiling it exits 75 as before and names it. Other
+  events, and a run an agent asks for over MCP, keep the 15-minute wait.
+  Nothing is built, recorded or signed before admission.
+
+  **Changed exit code:** a `kiln run` stopped with Ctrl-C while it waits
+  for a slot now exits 75 and says nothing was built; before, it exited 0.
 
 - **A release is built with its own commit's plan (#374, ADR 0009 amended,
   decided by the owner).** A tag run uses the tagged commit's `.kiln.yaml`,
@@ -40,6 +111,33 @@ All notable changes to kiln are documented here. The format follows
   warns about a box that publishes images on tags and can't prove them.
 
 ### Added
+
+- **A box that doesn't build tags says which tags wait (#373).** With
+  `watch.tags: false` and a plan that does something on a tag, each tick
+  lists the remote's tags (without fetching them) and names every one the
+  box would otherwise build: in the box log, and at the top of
+  `kiln status`, with the `kiln run --event tag` command that builds it.
+  A tag already built, or overtaken by a newer release, is not named.
+
+- **`kiln doctor` names what re-proving costs (#373).** Without
+  `KILN_TRUSTED_KEYS` every run re-proves; the warning now adds how many
+  runs did so on this box in the last 7 days, and their gate time, from
+  the ledger.
+
+- **`signature.provenanceOnly` in a verification policy (#388).** An image
+  GitHub Actions attests with `actions/attest-build-provenance` carries a
+  signed provenance attestation and no image signature, so `kiln verify`
+  failed on it, the README's first example included. With
+  `provenanceOnly: true` the signature link is reported as not required by
+  the policy. The attestation must still be signed by the policy's identity
+  and issuer (or key), and made by one of `provenance.builders`, which the
+  line requires. Without it a missing signature fails, as before. The
+  README's example uses it and shows its real output. A weekly workflow runs
+  that example as written and opens an issue when it stops matching. That
+  workflow never fails a check on main.
+
+  **Upgrade note:** a kiln older than this release refuses a policy with
+  `provenanceOnly` as an unknown field.
 
 - **A tag's release that stopped halfway is completed, not rebuilt** (#374).
   Before a tag's run builds anything, it reads what an earlier run of the
@@ -3085,7 +3183,8 @@ Where it loses to the alternatives, and to whom, is written down in
 [`docs/competitive.md`](docs/competitive.md) rather than left for an operator
 to discover.
 
-[Unreleased]: https://github.com/klarlabs-studio/kiln/compare/v0.15.1...HEAD
+[Unreleased]: https://github.com/klarlabs-studio/kiln/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/klarlabs-studio/kiln/compare/v0.15.1...v0.16.0
 [0.15.1]: https://github.com/klarlabs-studio/kiln/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/klarlabs-studio/kiln/compare/v0.14.3...v0.15.0
 [0.14.3]: https://github.com/klarlabs-studio/kiln/compare/v0.14.2...v0.14.3

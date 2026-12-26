@@ -52,6 +52,10 @@ type Gate struct {
 	SlotWait time.Duration
 	// Poll is how often a waiting build looks again. Zero uses DefaultPoll.
 	Poll time.Duration
+	// Remind is how often a build still waiting for the same reason says so
+	// again, with how long it has waited, so a long wait is never silent
+	// (#399). Zero says each reason once, when the wait for it begins.
+	Remind time.Duration
 	// Publish is the publish lock an admitted build takes with its slot,
 	// for its start checks (ports.PublishLock). A held lock is a busy slot:
 	// the build gives the slot back and waits in line. Nil takes none.
@@ -311,8 +315,10 @@ type waiter struct {
 	loadWaited time.Duration
 	slotWaited time.Duration
 	// The last line logged, so each reason is said when the wait for it
-	// begins and not every poll.
-	said string
+	// begins and not every poll; and how long the build had waited then,
+	// for Gate.Remind.
+	said   string
+	saidAt time.Duration
 	// What the last look saw, for the error a wait that runs out ends with.
 	load  float64
 	busy  error
@@ -393,10 +399,16 @@ func (w *waiter) waitFor(why reason) (ports.BuildSlot, bool, error) {
 		kv = []any{"load_per_core", round(w.load), "start_below", g.Below, "wait", g.LoadWait,
 			"queued_ahead", len(w.ahead)}
 	}
-	// Said before the wait, so a box that sits quiet explains itself.
-	if msg != w.said {
-		w.said = msg
+	// Said before the wait, so a box that sits quiet explains itself; and
+	// again every Remind while the reason holds.
+	waited := w.loadWaited + w.slotWaited
+	switch {
+	case msg != w.said:
+		w.said, w.saidAt = msg, waited
 		w.log.Info(msg, kv...)
+	case g.Remind > 0 && waited-w.saidAt >= g.Remind:
+		w.saidAt = waited
+		w.log.Info(msg, append(kv, "waited", waited.Round(time.Second).String())...)
 	}
 
 	if why == forLoad {

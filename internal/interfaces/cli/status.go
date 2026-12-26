@@ -8,9 +8,11 @@ import (
 	"io/fs"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"go.klarlabs.de/kiln/internal/application/engine"
+	"go.klarlabs.de/kiln/internal/application/watch"
 	"go.klarlabs.de/kiln/internal/boot"
 	"go.klarlabs.de/kiln/internal/domain/run"
 	"go.klarlabs.de/kiln/internal/infrastructure/store"
@@ -41,9 +43,12 @@ func runStatus(ctx context.Context, args []string, io IO) error {
 		return runStats(ctx, io, *dir, *box, statsOptions{window: *window, asJSON: *asJSON, steps: *steps})
 	}
 
-	ledger, err := ledgerFor(ctx, *dir, *box)
+	ledger, repoDir, err := ledgerFor(ctx, *dir, *box)
 	if err != nil {
 		return err
+	}
+	if !*asJSON {
+		printWaitingTags(io, repoDir)
 	}
 
 	if *list > 0 {
@@ -71,23 +76,36 @@ func runStatus(ctx context.Context, args []string, io IO) error {
 // set, the ledger of an installed box. A box's ledger is opened as a file
 // and nothing else of the box is loaded: not its pipeline, not its
 // environment, not its credentials.
-func ledgerFor(ctx context.Context, dir, box string) (*store.File, error) {
+func ledgerFor(ctx context.Context, dir, box string) (*store.File, string, error) {
 	if box != "" {
 		served, err := boxDir(dir)
 		if err != nil {
-			return nil, wrapExit(ExitConfig, err)
+			return nil, "", wrapExit(ExitConfig, err)
 		}
 		b, err := selectBox(ctx, box, served)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
-		return store.NewFile(b.Ledger), nil
+		return store.NewFile(b.Ledger), b.Dir, nil
 	}
 	deps, err := boot.Build(ctx, boot.Options{Dir: dir})
 	if err != nil {
-		return nil, wrapExit(ExitConfig, err)
+		return nil, "", wrapExit(ExitConfig, err)
 	}
-	return deps.Store, nil
+	return deps.Store, deps.Dir, nil
+}
+
+// printWaitingTags says which tags wait on a box that does not build tags
+// (#373), as its last tick found them, with the command that builds each.
+func printWaitingTags(io IO, dir string) {
+	w, ok := watch.ReadWaitingTags(dir)
+	if !ok {
+		return
+	}
+	for _, t := range w.Tags {
+		io.printf("tag     %s is not built: this box does not build tags (watch.tags: false); "+
+			"build it with: %s\n", strings.TrimPrefix(t.Name, "refs/tags/"), t.Command())
+	}
 }
 
 func lookup(ledger *store.File, id string) (*run.Run, error) {

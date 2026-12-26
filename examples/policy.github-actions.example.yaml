@@ -13,6 +13,10 @@ kind: VerificationPolicy
 signature:
   identity: https://github.com/actions/runner/.github/workflows/docker-publish.yml@refs/heads/main
   issuer: https://token.actions.githubusercontent.com
+  # attest-build-provenance signs a provenance attestation and no image
+  # signature. This accepts that, and still requires the attestation to be
+  # signed by the identity and issuer above and made by a builder below.
+  provenanceOnly: true
 provenance:
   builders:
     - https://github.com/actions/runner/.github/workflows/docker-publish.yml@refs/heads/main
