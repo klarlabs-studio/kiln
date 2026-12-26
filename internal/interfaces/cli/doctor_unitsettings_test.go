@@ -136,3 +136,49 @@ func TestDoctorAsksTheBoxsWardenWhichKeyTheGateSignsWith(t *testing.T) {
 		t.Errorf("doctor did not ask the box's warden for the gate's key:\n%s", out)
 	}
 }
+
+// A unit naming warden by an absolute path is checked like one found on
+// PATH: a missing file, or one that is not an executable regular file, is
+// reported as not found, never as installed.
+func TestDoctorChecksAnAbsoluteToolPathInTheBoxsUnit(t *testing.T) {
+	notExec := filepath.Join(t.TempDir(), "warden")
+	if err := os.WriteFile(notExec, []byte("#!/bin/sh\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, path := range map[string]string{
+		"missing":        filepath.Join(t.TempDir(), "gone", "warden"),
+		"not executable": notExec,
+		"a directory":    t.TempDir(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			unitBox(t, map[string]string{"KILN_WARDEN": path})
+			out, _, _ := capture(t, "doctor")
+			if strings.Contains(out, path+" at ") || !strings.Contains(out, path+" not found: kiln cannot pass a commit") {
+				t.Errorf("doctor did not refuse the unit's warden %s:\n%s", path, out)
+			}
+		})
+	}
+}
+
+// #374's release proof is read from the box's unit too: a public key only
+// the unit carries proves the box's releases.
+func TestDoctorReadsTheReleaseProofKeyFromTheBoxsUnit(t *testing.T) {
+	pub := filepath.Join(t.TempDir(), "cosign.pub")
+	if err := os.WriteFile(pub, []byte("-----BEGIN PUBLIC KEY-----\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	repoWith(t, publishingPipeline)
+	operatorHome(t)
+	for _, k := range []string{"KILN_COSIGN_KEY", "KILN_COSIGN_PUBLIC_KEY"} {
+		t.Setenv(k, "")
+	}
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	installedUnitFor(t, dir, map[string]string{"KILN_COSIGN_KEY": "k8s://signing/cosign-key", "KILN_COSIGN_PUBLIC_KEY": pub})
+	out, _, _ := capture(t, "doctor")
+	if !strings.Contains(out, "a tag's release is proven with KILN_COSIGN_PUBLIC_KEY="+pub) {
+		t.Errorf("doctor did not read the release proof key from the unit:\n%s", out)
+	}
+}

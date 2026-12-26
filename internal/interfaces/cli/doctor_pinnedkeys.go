@@ -138,21 +138,30 @@ func (v *boxView) signer(ctx context.Context, deps *boot.Deps) (fp, who string, 
 }
 
 // lookIn finds name as an executable file on path, as the box's unit would
-// run it; an absolute name is taken as it is.
+// run it. An absolute name is checked the same way, as exec.LookPath does:
+// a missing file, a directory or one without an execute bit is not found.
 func lookIn(name, path string) (string, error) {
 	if filepath.IsAbs(name) {
-		return name, nil
+		if executableFile(name) {
+			return name, nil
+		}
+		return "", fmt.Errorf("%s is not an executable file", name)
 	}
 	for dir := range strings.SplitSeq(path, string(os.PathListSeparator)) {
 		if dir == "" || !filepath.IsAbs(dir) {
 			continue
 		}
-		candidate := filepath.Join(dir, name)
-		if fi, err := os.Stat(candidate); err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0o111 != 0 {
+		if candidate := filepath.Join(dir, name); executableFile(candidate) {
 			return candidate, nil
 		}
 	}
 	return "", fmt.Errorf("%s is not on the unit's PATH", name)
+}
+
+// executableFile reports whether path is a regular file with an execute bit.
+func executableFile(path string) bool {
+	fi, err := os.Stat(path)
+	return err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0o111 != 0
 }
 
 // checkPinnedKeys says which of the box's pinned keys (KILN_TRUSTED_KEYS)
