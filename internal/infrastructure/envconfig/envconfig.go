@@ -8,9 +8,11 @@
 package envconfig
 
 import (
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -275,73 +277,96 @@ type Env struct {
 // Load reads the environment. It never fails: a missing variable is a default
 // or an empty value, and the surfaces that actually require one (kilnd's
 // bearer token) say so at boot with a message naming the variable.
-func Load() Env {
+func Load() Env { return LoadFrom(os.Getenv) }
+
+// LoadFrom reads kiln's settings through get, as Load does from the process
+// environment: doctor reads a box's installed unit with it (#383), so what
+// it checks is what the box runs with, not the shell that runs doctor.
+func LoadFrom(get func(string) string) Env {
 	return Env{
-		DB:          firstNonEmpty(os.Getenv("KILN_DB"), DefaultDB),
-		Dry:         truthy(os.Getenv("KILN_DRY")),
-		Warden:      firstNonEmpty(os.Getenv("KILN_WARDEN"), DefaultWarden),
-		Nox:         firstNonEmpty(os.Getenv("KILN_NOX"), DefaultNox),
-		Goreleaser:  firstNonEmpty(os.Getenv("KILN_GORELEASER"), DefaultGoreleaser),
-		TrustedKeys: splitList(os.Getenv("KILN_TRUSTED_KEYS")),
-		RetiredKeys: splitList(os.Getenv("KILN_RETIRED_KEYS")),
-		CosignKey:   strings.TrimSpace(os.Getenv("KILN_COSIGN_KEY")),
+		DB:          firstNonEmpty(get("KILN_DB"), DefaultDB),
+		Dry:         truthy(get("KILN_DRY")),
+		Warden:      firstNonEmpty(get("KILN_WARDEN"), DefaultWarden),
+		Nox:         firstNonEmpty(get("KILN_NOX"), DefaultNox),
+		Goreleaser:  firstNonEmpty(get("KILN_GORELEASER"), DefaultGoreleaser),
+		TrustedKeys: splitList(get("KILN_TRUSTED_KEYS")),
+		RetiredKeys: splitList(get("KILN_RETIRED_KEYS")),
+		CosignKey:   strings.TrimSpace(get("KILN_COSIGN_KEY")),
 
-		SigningIdentity:       strings.TrimSpace(os.Getenv(VarSigningIdentity)),
-		SigningKeyFingerprint: strings.TrimSpace(os.Getenv("KILN_SIGNING_KEY_FINGERPRINT")),
-		CosignPublicKey:       strings.TrimSpace(os.Getenv("KILN_COSIGN_PUBLIC_KEY")),
+		SigningIdentity:       strings.TrimSpace(get(VarSigningIdentity)),
+		SigningKeyFingerprint: strings.TrimSpace(get("KILN_SIGNING_KEY_FINGERPRINT")),
+		CosignPublicKey:       strings.TrimSpace(get("KILN_COSIGN_PUBLIC_KEY")),
 
-		CosignSigningConfig: strings.TrimSpace(os.Getenv("KILN_COSIGN_SIGNING_CONFIG")),
-		CosignTrustedRoot:   strings.TrimSpace(os.Getenv("KILN_COSIGN_TRUSTED_ROOT")),
-		BuildKitImage:       strings.TrimSpace(os.Getenv("KILN_BUILDKIT_IMAGE")),
+		CosignSigningConfig: strings.TrimSpace(get("KILN_COSIGN_SIGNING_CONFIG")),
+		CosignTrustedRoot:   strings.TrimSpace(get("KILN_COSIGN_TRUSTED_ROOT")),
+		BuildKitImage:       strings.TrimSpace(get("KILN_BUILDKIT_IMAGE")),
 
-		Token:      firstNonEmpty(os.Getenv("GITHUB_TOKEN"), os.Getenv("GH_TOKEN")),
-		Repository: os.Getenv("GITHUB_REPOSITORY"),
-		RemoteURL:  strings.TrimSpace(os.Getenv("KILN_REMOTE_URL")),
-		RemoteURLs: ParseRemoteURLs(os.Getenv("KILN_REMOTE_URLS")),
+		Token:      firstNonEmpty(get("GITHUB_TOKEN"), get("GH_TOKEN")),
+		Repository: get("GITHUB_REPOSITORY"),
+		RemoteURL:  strings.TrimSpace(get("KILN_REMOTE_URL")),
+		RemoteURLs: ParseRemoteURLs(get("KILN_REMOTE_URLS")),
 
-		GitHubAppID:             strings.TrimSpace(os.Getenv(VarGitHubAppID)),
-		GitHubAppInstallationID: strings.TrimSpace(os.Getenv(VarGitHubAppInstallationID)),
-		GitHubAppKeyFile:        strings.TrimSpace(os.Getenv(VarGitHubAppKeyFile)),
+		GitHubAppID:             strings.TrimSpace(get(VarGitHubAppID)),
+		GitHubAppInstallationID: strings.TrimSpace(get(VarGitHubAppInstallationID)),
+		GitHubAppKeyFile:        strings.TrimSpace(get(VarGitHubAppKeyFile)),
 
-		PipelineFrom: loadPipelineFrom(os.Getenv(VarPipelineFrom)),
-		ProofKey:     loadProofKey(os.Getenv(VarProofKey)),
+		PipelineFrom: loadPipelineFrom(get(VarPipelineFrom)),
+		ProofKey:     loadProofKey(get(VarProofKey)),
 
-		MCPAllowRun:   truthy(os.Getenv("KILN_MCP_ALLOW_RUN")),
-		Addr:          firstNonEmpty(os.Getenv("KILN_ADDR"), DefaultAddr),
-		DaemonToken:   os.Getenv("KILN_TOKEN"),
-		WebhookSecret: os.Getenv("KILN_WEBHOOK_SECRET"),
-		Dir:           os.Getenv("KILN_DIR"),
-		LogLevel:      firstNonEmpty(os.Getenv("KILN_LOG_LEVEL"), DefaultLogLevel),
-		PhaseTimeout:  duration(os.Getenv("KILN_PHASE_TIMEOUT"), DefaultPhaseTimeout),
+		MCPAllowRun:   truthy(get("KILN_MCP_ALLOW_RUN")),
+		Addr:          firstNonEmpty(get("KILN_ADDR"), DefaultAddr),
+		DaemonToken:   get("KILN_TOKEN"),
+		WebhookSecret: get("KILN_WEBHOOK_SECRET"),
+		Dir:           get("KILN_DIR"),
+		LogLevel:      firstNonEmpty(get("KILN_LOG_LEVEL"), DefaultLogLevel),
+		PhaseTimeout:  duration(get("KILN_PHASE_TIMEOUT"), DefaultPhaseTimeout),
 		BuildCacheMaxAge: duration(
-			os.Getenv("KILN_BUILD_CACHE_MAX_AGE"), prune.DefaultBuildCacheMaxAge),
-		GoCache:              goCache(),
-		GoCacheMaxSize:       size(os.Getenv("KILN_GOCACHE_MAX_SIZE"), gocache.DefaultMaxSize),
-		GoCacheTotalMaxSize:  size(os.Getenv("KILN_GOCACHE_TOTAL_MAX_SIZE"), gocache.DefaultTotalMaxSize),
-		GoCacheMinFree:       size(os.Getenv("KILN_GOCACHE_MIN_FREE"), gocache.DefaultMinFree),
-		MaxParallel:          count(os.Getenv("KILN_MAX_PARALLEL"), DefaultMaxParallel),
-		OversubscribedLoad:   ratio(os.Getenv("KILN_OVERSUBSCRIBED_LOAD"), DefaultOversubscribedLoad),
-		AdmitLoad:            ratio(os.Getenv("KILN_ADMIT_LOAD"), DefaultAdmitLoad),
-		AdmitWait:            duration(os.Getenv("KILN_ADMIT_WAIT"), DefaultAdmitWait),
-		TickEvery:            duration(os.Getenv("KILN_TICK_EVERY"), 0),
-		SlotDir:              strings.TrimSpace(os.Getenv("KILN_SLOT_DIR")),
-		SharedUser:           strings.TrimSpace(os.Getenv("KILN_SHARED_USER")) == "1",
-		SweepUnrecorded:      os.Getenv("KILN_SWEEP_UNRECORDED"),
-		ToolGuardDir:         strings.TrimSpace(os.Getenv("KILN_TOOLGUARD_DIR")),
-		GitGuardDir:          strings.TrimSpace(os.Getenv("KILN_GITGUARD_DIR")),
-		RetryDir:             strings.TrimSpace(os.Getenv("KILN_RETRY_DIR")),
-		RetryUID:             strings.TrimSpace(os.Getenv("KILN_RETRY_UID")),
-		ToolGuardVendorTeams: strings.TrimSpace(os.Getenv("KILN_TOOLGUARD_VENDOR_TEAMS")),
-		WardenSigner:         strings.TrimSpace(os.Getenv("KILN_WARDEN_SIGNER")),
-		WardenSSHKey:         strings.TrimSpace(os.Getenv("KILN_WARDEN_SSH_KEY")),
-		GitFilters:           strings.TrimSpace(os.Getenv("KILN_GIT_FILTERS")),
-		MinFree:              gibibytes(os.Getenv("KILN_MIN_FREE_GB"), DefaultMinFreeGB),
+			get("KILN_BUILD_CACHE_MAX_AGE"), prune.DefaultBuildCacheMaxAge),
+		GoCache:              goCache(get),
+		GoCacheMaxSize:       size(get("KILN_GOCACHE_MAX_SIZE"), gocache.DefaultMaxSize),
+		GoCacheTotalMaxSize:  size(get("KILN_GOCACHE_TOTAL_MAX_SIZE"), gocache.DefaultTotalMaxSize),
+		GoCacheMinFree:       size(get("KILN_GOCACHE_MIN_FREE"), gocache.DefaultMinFree),
+		MaxParallel:          count(get("KILN_MAX_PARALLEL"), DefaultMaxParallel),
+		OversubscribedLoad:   ratio(get("KILN_OVERSUBSCRIBED_LOAD"), DefaultOversubscribedLoad),
+		AdmitLoad:            ratio(get("KILN_ADMIT_LOAD"), DefaultAdmitLoad),
+		AdmitWait:            duration(get("KILN_ADMIT_WAIT"), DefaultAdmitWait),
+		TickEvery:            duration(get("KILN_TICK_EVERY"), 0),
+		SlotDir:              strings.TrimSpace(get("KILN_SLOT_DIR")),
+		SharedUser:           strings.TrimSpace(get("KILN_SHARED_USER")) == "1",
+		SweepUnrecorded:      get("KILN_SWEEP_UNRECORDED"),
+		ToolGuardDir:         strings.TrimSpace(get("KILN_TOOLGUARD_DIR")),
+		GitGuardDir:          strings.TrimSpace(get("KILN_GITGUARD_DIR")),
+		RetryDir:             strings.TrimSpace(get("KILN_RETRY_DIR")),
+		RetryUID:             strings.TrimSpace(get("KILN_RETRY_UID")),
+		ToolGuardVendorTeams: strings.TrimSpace(get("KILN_TOOLGUARD_VENDOR_TEAMS")),
+		WardenSigner:         strings.TrimSpace(get("KILN_WARDEN_SIGNER")),
+		WardenSSHKey:         strings.TrimSpace(get("KILN_WARDEN_SSH_KEY")),
+		GitFilters:           strings.TrimSpace(get("KILN_GIT_FILTERS")),
+		MinFree:              gibibytes(get("KILN_MIN_FREE_GB"), DefaultMinFreeGB),
 	}
 }
 
-func goCache() string {
-	operator, set := os.LookupEnv("GOCACHE")
-	return gocache.Resolve(os.Getenv("KILN_GOCACHE"), operator, set, os.UserCacheDir)
+func goCache(get func(string) string) string {
+	operator := get("GOCACHE")
+	return gocache.Resolve(get("KILN_GOCACHE"), operator, operator != "", func() (string, error) { return userCacheDir(get) })
+}
+
+// userCacheDir is os.UserCacheDir as seen through get: the HOME and
+// XDG_CACHE_HOME of whatever environment get reads (a box's unit, #383).
+func userCacheDir(get func(string) string) (string, error) {
+	if runtime.GOOS != "darwin" {
+		if x := get("XDG_CACHE_HOME"); filepath.IsAbs(x) {
+			return x, nil
+		}
+	}
+	home := get("HOME")
+	if !filepath.IsAbs(home) {
+		return "", errors.New("neither $XDG_CACHE_HOME nor $HOME is defined")
+	}
+	if runtime.GOOS == "darwin" {
+		return filepath.Join(home, "Library", "Caches"), nil
+	}
+	return filepath.Join(home, ".cache"), nil
 }
 
 // size parses a byte count with an optional binary unit — 10GiB, 512MiB, 2G,

@@ -63,6 +63,18 @@ All notable changes to kiln are documented here. The format follows
 - **Every run's record names the plan that governed it**: its `pipeline`
   entry has `from` and `why`, as the run log already did.
 
+### Fixed
+
+- **`kiln doctor` checks the settings the box runs with (#383).** Every
+  check that reads a setting a box's unit carries now reads the installed
+  unit of the checkout, and only without one this shell. Before, the
+  remote URL, the signing settings, retired keys, the GitHub App,
+  `KILN_CONFINE`, the age identity and cosign variables, the Go cache and
+  warden's summary signer came from the shell running doctor. So doctor
+  warned "no URL pinned" for a box whose unit pins one, and could mix the
+  unit's trusted keys with the shell's retired ones. The remote line says
+  where the URL came from; programs are looked up on the unit's `PATH`.
+
 ## [0.15.1] - 2026-12-25
 
 A fix release for what the first day on 0.15.0 showed on 16 boxes. A pull

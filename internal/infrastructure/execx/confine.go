@@ -98,9 +98,16 @@ func ParseConfineMode(v string) (ConfineMode, error) {
 // gets on this machine.
 func ConfineStatus() string {
 	mode, err := ParseConfineMode(os.Getenv(confineModeEnv))
-	switch {
-	case err != nil:
+	if err != nil {
 		return err.Error()
+	}
+	return ConfineStatusOf(mode)
+}
+
+// ConfineStatusOf is ConfineStatus for a mode read elsewhere: doctor reads
+// the box's unit (#383).
+func ConfineStatusOf(mode ConfineMode) string {
+	switch {
 	case mode == ConfineOff:
 		return "off (KILN_CONFINE=off): untrusted runs can read the box user's files"
 	case LandlockAvailable():

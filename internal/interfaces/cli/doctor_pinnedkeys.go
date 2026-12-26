@@ -13,6 +13,7 @@ import (
 
 	"go.klarlabs.de/kiln/internal/boot"
 	"go.klarlabs.de/kiln/internal/infrastructure/envconfig"
+	"go.klarlabs.de/kiln/internal/infrastructure/remoteref"
 )
 
 // boxView is this checkout's installed unit, as doctor reads it: the box's
@@ -55,6 +56,56 @@ func (r *doctorReport) boxSettings(deps *boot.Deps) *boxView {
 	}
 	r.box = v
 	return v
+}
+
+// settings are the box's settings and where doctor read them (#383): its
+// installed unit's, else this shell's. Every check that reads a setting a
+// unit carries reads it here, so doctor judges what the box runs with, and
+// no two checks read different places.
+func (r *doctorReport) settings(deps *boot.Deps) (envconfig.Env, string) {
+	if v := r.boxSettings(deps); v.unit != "" {
+		return envconfig.LoadFrom(func(name string) string { return v.env[name] }), "the box's unit"
+	}
+	return deps.Env, "this shell"
+}
+
+// setting is one raw variable from where settings reads them.
+func (r *doctorReport) setting(deps *boot.Deps, name string) (value, from string) {
+	if v := r.boxSettings(deps); v.unit != "" {
+		return v.env[name], "the box's unit"
+	}
+	return os.Getenv(name), "this shell"
+}
+
+// lookupFunc is os.LookupEnv, or its answer for the box's unit.
+type lookupFunc func(name string) (string, bool)
+
+// lookup reads one variable as the box sees it, set or not: from its unit,
+// else this shell. Set and empty is not unset (COSIGN_PASSWORD).
+func (r *doctorReport) lookup(deps *boot.Deps) lookupFunc {
+	if v := r.boxSettings(deps); v.unit != "" {
+		return func(name string) (string, bool) { val, ok := v.env[name]; return val, ok }
+	}
+	return os.LookupEnv
+}
+
+// remote is the remote the box pins: boot's, from this shell, or pinned
+// again from the box's unit as boot pins it.
+func (r *doctorReport) remote(deps *boot.Deps) remoteref.Remote {
+	env, from := r.settings(deps)
+	if from == "this shell" {
+		return deps.Remote
+	}
+	return boot.PinRemote(deps.Runner, deps.GitRunner, deps.Dir, deps.Pipeline.Watch.Remote, env, false)
+}
+
+// lookPath finds a program as the box would: on its unit's PATH, else on
+// this shell's.
+func (r *doctorReport) lookPath(deps *boot.Deps, name string) (string, error) {
+	if v := r.boxSettings(deps); v.unit != "" {
+		return lookIn(name, v.env["PATH"])
+	}
+	return deps.Runner.LookPath(name)
 }
 
 // trustedKeys are the keys the box pins and where doctor read them: its

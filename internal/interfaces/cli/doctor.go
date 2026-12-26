@@ -16,6 +16,7 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/gitcred"
 	"go.klarlabs.de/kiln/internal/infrastructure/github"
 	"go.klarlabs.de/kiln/internal/infrastructure/provenance"
+	"go.klarlabs.de/kiln/internal/infrastructure/remoteref"
 	"go.klarlabs.de/kiln/internal/infrastructure/sshkey"
 
 	"go.klarlabs.de/kiln/internal/boot"
@@ -232,7 +233,8 @@ func (r *doctorReport) collect(ctx context.Context, deps *boot.Deps, sha, ref st
 // checkConfinement says whether the code of a run without secrets (a pull
 // request's) is kept off this user's files. Only Linux can (#66 split 7).
 func (r *doctorReport) checkConfinement(deps *boot.Deps) {
-	mode, err := execx.ParseConfineMode(os.Getenv("KILN_CONFINE"))
+	raw, _ := r.setting(deps, "KILN_CONFINE")
+	mode, err := execx.ParseConfineMode(raw)
 	if err != nil {
 		r.section("confinement")
 		r.fail("%v", err)
@@ -242,7 +244,7 @@ func (r *doctorReport) checkConfinement(deps *boot.Deps) {
 		return
 	}
 	r.section("confinement")
-	status := execx.ConfineStatus()
+	status := execx.ConfineStatusOf(mode)
 	if strings.HasPrefix(status, "landlock") {
 		r.ok("%s", status)
 		return
@@ -341,25 +343,26 @@ func noxWantedBy(deps *boot.Deps) (bool, string) {
 }
 
 func (r *doctorReport) checkToolchain(ctx context.Context, deps *boot.Deps) {
+	env, _ := r.settings(deps)
 	// Every box builds with the cache, whether it publishes or not (#367).
-	r.checkGoCaches(ctx, deps.Env)
+	r.checkGoCaches(ctx, env)
 	// warden is required whenever anything proves, which is every sane
 	// pipeline. Its absence is the one toolchain gap that is never a warning.
-	if path, err := deps.Runner.LookPath(deps.Env.Warden); err != nil {
+	if path, err := r.lookPath(deps, env.Warden); err != nil {
 		r.fail("%s not found: kiln cannot pass a commit without the gate (install warden or set KILN_WARDEN)",
-			deps.Env.Warden)
+			env.Warden)
 	} else {
-		r.ok("%s at %s", deps.Env.Warden, path)
+		r.ok("%s at %s", env.Warden, path)
 	}
 
 	// nox is needed by two separate switches, and reporting it twice would be
 	// noise. Say which one asked for it, because the remedy differs: one is
 	// turned off in prove, the other on an artifact.
 	if want, why := noxWantedBy(deps); want {
-		if _, err := deps.Runner.LookPath(deps.Env.Nox); err != nil {
-			r.fail("%s is not installed but %s (install nox, set KILN_NOX, or turn it off)", deps.Env.Nox, why)
+		if _, err := r.lookPath(deps, env.Nox); err != nil {
+			r.fail("%s is not installed but %s (install nox, set KILN_NOX, or turn it off)", env.Nox, why)
 		} else {
-			r.ok("%s installed", deps.Env.Nox)
+			r.ok("%s installed", env.Nox)
 		}
 	}
 
@@ -367,6 +370,7 @@ func (r *doctorReport) checkToolchain(ctx context.Context, deps *boot.Deps) {
 }
 
 func (r *doctorReport) checkPublishTools(ctx context.Context, deps *boot.Deps) {
+	env, _ := r.settings(deps)
 	if !deps.Pipeline.WantsPublish() {
 		r.ok("no event publishes: docker and cosign are not needed")
 		return
@@ -380,7 +384,7 @@ func (r *doctorReport) checkPublishTools(ctx context.Context, deps *boot.Deps) {
 		{"docker", "builds the artifact"},
 		{"cosign", "signs the digest; verify it at deploy time — nothing downstream checks for you"},
 	} {
-		if _, err := deps.Runner.LookPath(tool.name); err != nil {
+		if _, err := r.lookPath(deps, tool.name); err != nil {
 			r.fail("%s not found: it %s (install it, or set KILN_DRY=1)", tool.name, tool.why)
 		} else {
 			r.ok("%s installed (%s)", tool.name, tool.why)
@@ -388,9 +392,9 @@ func (r *doctorReport) checkPublishTools(ctx context.Context, deps *boot.Deps) {
 	}
 
 	r.checkSigningMode(ctx, deps)
-	r.checkReleaseProof(deps.Pipeline, deps.Env)
-	r.checkClusterCredential()
-	r.checkAgeIdentityEnv(signingkey.IsSopsRef(deps.Env.CosignKey))
+	r.checkReleaseProof(deps.Pipeline, env)
+	r.checkClusterCredential(r.lookup(deps))
+	r.checkAgeIdentityEnv(signingkey.IsSopsRef(env.CosignKey), r.lookup(deps))
 	r.checkTransparencyLog(deps)
 }
 
@@ -403,7 +407,8 @@ func (r *doctorReport) checkPublishTools(ctx context.Context, deps *boot.Deps) {
 // a private service should decide that on purpose, which means doctor has to
 // say it.
 func (r *doctorReport) checkTransparencyLog(deps *boot.Deps) {
-	cfg, root := deps.Env.CosignSigningConfig, deps.Env.CosignTrustedRoot
+	env, _ := r.settings(deps)
+	cfg, root := env.CosignSigningConfig, env.CosignTrustedRoot
 	if cfg == "" {
 		r.ok("signatures are logged in the public Sigstore transparency log (digest, public key, " +
 			"time); KILN_COSIGN_SIGNING_CONFIG and KILN_COSIGN_TRUSTED_ROOT select your own")
@@ -436,13 +441,14 @@ func (r *doctorReport) checkTransparencyLog(deps *boot.Deps) {
 // prompt in the same way. Neither is visible until a release is already
 // half-published, so doctor is the right place to say it.
 func (r *doctorReport) checkSigningMode(ctx context.Context, deps *boot.Deps) {
-	key := deps.Env.CosignKey
+	env, _ := r.settings(deps)
+	key := env.CosignKey
 	if signingkey.IsSopsRef(key) {
 		r.checkRepositoryKey(ctx, deps)
 		return
 	}
 	if key == "" {
-		if id, ok := ambientOIDC(); ok {
+		if id, ok := ambientOIDC(r.lookup(deps)); ok {
 			r.ok("keyless signing: %s provides the identity cosign proves", id)
 			return
 		}
@@ -464,7 +470,7 @@ func (r *doctorReport) checkSigningMode(ctx context.Context, deps *boot.Deps) {
 			r.warn("keyed signing from the environment: the private key is IN this process, " +
 				"not held remotely — a KMS URI (awskms://, gcpkms://, azurekms://, " +
 				"hashivault://) or k8s:// keeps it off the box")
-			r.warnIfNoCosignPassword()
+			r.warnIfNoCosignPassword(r.lookup(deps))
 			return
 		case "k8s":
 			// Documented here because the failure is unrecognisable: cosign
@@ -491,7 +497,7 @@ func (r *doctorReport) checkSigningMode(ctx context.Context, deps *boot.Deps) {
 		}
 	}
 	r.ok("keyed signing with the key file %s", key)
-	r.warnIfNoCosignPassword()
+	r.warnIfNoCosignPassword(r.lookup(deps))
 }
 
 // checkReleaseProof says whether a box that publishes images on tags can
@@ -528,9 +534,10 @@ func (r *doctorReport) checkReleaseProof(p config.Pipeline, env envconfig.Env) {
 // there and the encrypted key is committed at HEAD. Nothing is decrypted;
 // the identity's attributes are read, never its value.
 func (r *doctorReport) checkRepositoryKey(ctx context.Context, deps *boot.Deps) {
-	path, err1 := signingkey.ParseKeyRef(deps.Env.CosignKey)
-	account, err2 := signingkey.ParseIdentityRef(deps.Env.SigningIdentity)
-	fps, err3 := signingkey.ParseFingerprints(deps.Env.SigningKeyFingerprint)
+	env, _ := r.settings(deps)
+	path, err1 := signingkey.ParseKeyRef(env.CosignKey)
+	account, err2 := signingkey.ParseIdentityRef(env.SigningIdentity)
+	fps, err3 := signingkey.ParseFingerprints(env.SigningKeyFingerprint)
 	if err := errors.Join(err1, err2, err3); err != nil {
 		r.fail("repository key: %v", err)
 		return
@@ -546,7 +553,7 @@ func (r *doctorReport) checkRepositoryKey(ctx context.Context, deps *boot.Deps) 
 		// A file encrypted to a classic recipient opens, and is named (#272).
 		Warn: r.warn,
 	}
-	at, where := keyCommit(ctx, deps)
+	at, where := keyCommit(ctx, deps, r.remote(deps))
 	if err := src.Check(ctx, deps.Dir, at); err != nil {
 		r.fail("repository key: %v (checked at %s)", err, where)
 	} else {
@@ -565,7 +572,7 @@ func (r *doctorReport) checkRepositoryKey(ctx context.Context, deps *boot.Deps) 
 // box it lags the merged key PR. HEAD only when the remote cannot be asked or
 // its tip is not fetched yet, as on a laptop with no remote, and the report
 // says so.
-func keyCommit(ctx context.Context, deps *boot.Deps) (sha, where string) {
+func keyCommit(ctx context.Context, deps *boot.Deps, pin remoteref.Remote) (sha, where string) {
 	remote, branch := deps.Pipeline.Watch.Remote, strings.TrimPrefix(deps.Pipeline.Watch.Ref, "refs/heads/")
 	if remote == "" {
 		remote = "origin"
@@ -574,7 +581,7 @@ func keyCommit(ctx context.Context, deps *boot.Deps) (sha, where string) {
 		branch = "main"
 	}
 	ref := "refs/heads/" + branch
-	tip, found, err := deps.Remote.Tip(ctx, remote, ref)
+	tip, found, err := pin.Tip(ctx, remote, ref)
 	if err != nil || !found {
 		return "HEAD", "HEAD (" + remote + " could not be asked for " + ref + ")"
 	}
@@ -592,8 +599,8 @@ func keyCommit(ctx context.Context, deps *boot.Deps) (sha, where string) {
 // one reaches every push and tag build step, and on macOS any step can read
 // the file it names (ADR 0012, S1). An exported KUBECONFIG is not inherited,
 // so it is checkBoxKube's concern, not this one's.
-func (r *doctorReport) checkClusterCredential() {
-	p := os.Getenv(execx.KubeconfigOptIn)
+func (r *doctorReport) checkClusterCredential(look lookupFunc) {
+	p, _ := look(execx.KubeconfigOptIn)
 	if p == "" || p == os.DevNull {
 		return
 	}
@@ -613,9 +620,9 @@ var ageIdentityVars = []string{"SOPS_AGE_KEY", "SOPS_AGE_KEY_FILE", "SOPS_AGE_KE
 // box that signs with a repository key, the identity belongs only in the
 // keychain item (ADR 0012), so that is a failure; elsewhere a warning. Only
 // the variable's name is printed, never its value.
-func (r *doctorReport) checkAgeIdentityEnv(repositoryKey bool) {
+func (r *doctorReport) checkAgeIdentityEnv(repositoryKey bool, look lookupFunc) {
 	for _, name := range ageIdentityVars {
-		if os.Getenv(name) == "" {
+		if v, _ := look(name); v == "" {
 			continue
 		}
 		msg := name + " is set: an age identity in the box's environment reaches every push and tag " +
@@ -626,7 +633,7 @@ func (r *doctorReport) checkAgeIdentityEnv(repositoryKey bool) {
 		}
 		r.warn("%s", msg)
 	}
-	for _, file := range sopsKeyFiles() {
+	for _, file := range sopsKeyFiles(look) {
 		if _, err := os.Stat(file); err != nil {
 			continue
 		}
@@ -645,13 +652,13 @@ func (r *doctorReport) checkAgeIdentityEnv(repositoryKey bool) {
 // (~/Library/Application Support on macOS, ~/.config elsewhere). Both
 // defaults are listed whatever the platform, since either may be left over.
 // Only their existence is checked; they are never read.
-func sopsKeyFiles() []string {
+func sopsKeyFiles(look lookupFunc) []string {
 	rel := filepath.Join("sops", "age", "keys.txt")
 	var out []string
-	if x := os.Getenv("XDG_CONFIG_HOME"); x != "" {
+	if x, _ := look("XDG_CONFIG_HOME"); x != "" {
 		out = append(out, filepath.Join(x, rel))
 	}
-	if home, err := os.UserHomeDir(); err == nil {
+	if home, _ := look("HOME"); filepath.IsAbs(home) {
 		out = append(out,
 			filepath.Join(home, "Library", "Application Support", rel),
 			filepath.Join(home, ".config", rel))
@@ -668,8 +675,8 @@ func sopsKeyFiles() []string {
 // Shared by the key-file and env:// paths because both hold material that may
 // be encrypted. The KMS and k8s schemes do not: the former never sees a
 // passphrase, and the latter reads one from the secret itself.
-func (r *doctorReport) warnIfNoCosignPassword() {
-	if _, set := os.LookupEnv("COSIGN_PASSWORD"); !set {
+func (r *doctorReport) warnIfNoCosignPassword(look lookupFunc) {
+	if _, set := look("COSIGN_PASSWORD"); !set {
 		r.warn("COSIGN_PASSWORD is unset: an encrypted key makes cosign prompt for the " +
 			"passphrase, which an unattended run cannot answer (set it to an empty value for " +
 			"an unencrypted key)")
@@ -679,7 +686,7 @@ func (r *doctorReport) warnIfNoCosignPassword() {
 // ambientOIDC names the identity provider cosign would prove keylessly against,
 // if one is present. Absence is the interesting answer — it is what turns
 // keyless from correct into a hang.
-func ambientOIDC() (string, bool) {
+func ambientOIDC(look lookupFunc) (string, bool) {
 	for _, p := range []struct{ env, name string }{
 		{"ACTIONS_ID_TOKEN_REQUEST_URL", "GitHub Actions"},
 		{"SIGSTORE_ID_TOKEN", "SIGSTORE_ID_TOKEN"},
@@ -687,7 +694,7 @@ func ambientOIDC() (string, bool) {
 		{"BUILDKITE_AGENT_ACCESS_TOKEN", "Buildkite"},
 		{"GOOGLE_APPLICATION_CREDENTIALS", "Google workload identity"},
 	} {
-		if os.Getenv(p.env) != "" {
+		if v, _ := look(p.env); v != "" {
 			return p.name, true
 		}
 	}
@@ -734,14 +741,15 @@ func (r *doctorReport) checkAppGrant(ctx context.Context, g grantReader) {
 }
 
 func (r *doctorReport) checkCredentials(ctx context.Context, deps *boot.Deps) {
+	env, _ := r.settings(deps)
 	switch {
-	case deps.ChecksEnabled() && deps.Env.GitHubApp():
-		if deps.Env.GitHubAppInstallationID == "" {
+	case deps.ChecksEnabled() && env.GitHubApp():
+		if env.GitHubAppInstallationID == "" {
 			r.ok("GitHub App %s: installation looked up for this repository, short-lived tokens minted as needed",
-				deps.Env.GitHubAppID)
+				env.GitHubAppID)
 		} else {
 			r.ok("GitHub App %s (installation %s): short-lived installation tokens, minted as needed",
-				deps.Env.GitHubAppID, deps.Env.GitHubAppInstallationID)
+				env.GitHubAppID, env.GitHubAppInstallationID)
 		}
 		r.checkAppGrant(ctx, deps.GitHub)
 	case deps.ChecksEnabled():
@@ -765,7 +773,7 @@ func (r *doctorReport) checkCredentials(ctx context.Context, deps *boot.Deps) {
 		// Not a failure: a box that always re-proves is correct, just slower.
 		r.warn("no KILN_TRUSTED_KEYS (%s): every run re-proves, because kiln only skips for a note "+
 			"signed by a key the operator pinned", from)
-	} else if len(deps.Env.RetiredKeys) == 0 {
+	} else if len(env.RetiredKeys) == 0 {
 		r.ok("%d trusted signing key(s) pinned (%s): a matching warden note may skip the re-prove",
 			len(keys), from)
 	}
@@ -778,7 +786,7 @@ func (r *doctorReport) checkCredentials(ctx context.Context, deps *boot.Deps) {
 // equivalent proof keys, and by the commit key's skip and the source
 // summary when this warden's verify takes them there (warden#510, #330).
 func (r *doctorReport) checkRetiredKeys(ctx context.Context, deps *boot.Deps) {
-	env := deps.Env
+	env, _ := r.settings(deps)
 	if len(env.RetiredKeys) == 0 {
 		return
 	}
@@ -1013,14 +1021,15 @@ func checkPolicy(io IO, path string) error {
 // came from. The clone's own URL is read only to say when the two disagree:
 // it is never what is asked.
 func (r *doctorReport) checkRemotePin(ctx context.Context, deps *boot.Deps) {
-	pin := deps.Remote
+	pin := r.remote(deps)
+	_, from := r.settings(deps)
 	if pin.Err != nil {
-		r.warn("remote %s: no URL pinned (%v): push and tag claims are refused, :latest does not "+
-			"move and the watch cannot discover the branch", pin.Name, pin.Err)
+		r.warn("remote %s: no URL pinned (%v; read from %s): push and tag claims are refused, :latest does not "+
+			"move and the watch cannot discover the branch", pin.Name, pin.Err, from)
 		return
 	}
-	r.ok("remote %s asked at %s (%s): trusted decisions never read the clone's URL",
-		pin.Name, gitcred.RedactURL(pin.URL), pin.From)
+	r.ok("remote %s asked at %s (%s, from %s): trusted decisions never read the clone's URL",
+		pin.Name, gitcred.RedactURL(pin.URL), pin.From, from)
 	res, err := deps.Runner.Run(ctx, execx.Cmd{Name: "git", Args: []string{"remote", "get-url", "--", pin.Name}, Dir: deps.Dir})
 	if clone := strings.TrimSpace(res.Stdout); err == nil && clone != "" && boot.CanonicalRemoteURL(clone) != pin.URL {
 		r.warn("the clone's %s is %s, not the pinned URL: if that is the repository you mean, "+
@@ -1053,22 +1062,23 @@ func (r *doctorReport) checkGitFilters(ctx context.Context, deps *boot.Deps) {
 // it, never kiln's reading of one file (#252). The checkout is asked only to
 // say so; it never names the summary signer.
 func (r *doctorReport) checkSummarySigner(ctx context.Context, deps *boot.Deps) {
+	env, _ := r.settings(deps)
 	summary := ""
-	if strings.EqualFold(deps.Env.WardenSigner, "ssh") {
-		fp, err := sshkey.Fingerprint(deps.Env.WardenSSHKey)
+	if strings.EqualFold(env.WardenSigner, "ssh") {
+		fp, err := sshkey.Fingerprint(env.WardenSSHKey)
 		if err != nil {
 			r.fail("KILN_WARDEN_SSH_KEY: %v: warden would sign source summaries with its own key instead", err)
 			return
 		}
 		summary = fp
 	}
-	gate, err := gateSigner(ctx, deps)
+	gate, _, err := r.boxSettings(deps).signer(ctx, deps)
 	switch {
 	case err != nil:
 		r.warn("cannot tell which key the gate signs with (%v): check that source summaries are signed "+
 			"with the key consumers pin", err)
 		if summary != "" {
-			r.ok("source summaries are signed with the SSH key %s (%s)", deps.Env.WardenSSHKey, summary)
+			r.ok("source summaries are signed with the SSH key %s (%s)", env.WardenSSHKey, summary)
 		}
 	case summary == "" && isSSHFingerprint(gate):
 		r.warn("the gate signs with the SSH key %s (.warden.yaml, extends: included), but source summaries "+
@@ -1076,9 +1086,9 @@ func (r *doctorReport) checkSummarySigner(ctx context.Context, deps *boot.Deps) 
 			"and reinstall the box", gate)
 	case summary != "" && gate != summary:
 		r.warn("the gate signs with %s, but source summaries are signed with the SSH key %s (%s): a consumer "+
-			"pinning one rejects the other; name the gate's key in KILN_WARDEN_SSH_KEY", gate, deps.Env.WardenSSHKey, summary)
+			"pinning one rejects the other; name the gate's key in KILN_WARDEN_SSH_KEY", gate, env.WardenSSHKey, summary)
 	case summary != "":
-		r.ok("source summaries are signed with the SSH key %s (%s), the gate's", deps.Env.WardenSSHKey, summary)
+		r.ok("source summaries are signed with the SSH key %s (%s), the gate's", env.WardenSSHKey, summary)
 	}
 }
 
