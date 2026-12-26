@@ -6,9 +6,11 @@
 # shows. A registry, a release or a policy that stops matching is noticed
 # within a week.
 #
-# It never turns main red: a failure opens one issue, or comments on the
-# one already open, and the job ends green. The pull request checks are in
-# ci.yml; this job is not one of them.
+# A failure opens one issue, or comments on the one already open, and then
+# the job ends green: the example's failure is on record, and main's checks
+# stay green. Only when gh can neither find, comment on nor open the issue
+# does the job fail, since nobody would hear of it otherwise. The pull
+# request checks are in ci.yml; this job is not one of them.
 name: README example
 
 on:
@@ -65,11 +67,19 @@ jobs:
             cat "$RUNNER_TEMP/compare.txt"
             echo '```'
           } > "$RUNNER_TEMP/body.md"
-          open=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"$TITLE\"" --json number --jq '.[0].number // empty')
+          # The job ends green only once the failure is on record in an
+          # issue. If gh can neither find, comment on nor open one, nobody
+          # would hear of it: then the job fails.
+          if ! open=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"$TITLE\"" --json number --jq '.[0].number // empty'); then
+            echo "::error::the README's first example does not work as shown, and the open issues could not be read"
+            exit 1
+          fi
           if [ -n "$open" ]; then
-            gh issue comment "$open" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/body.md"
+            gh issue comment "$open" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/body.md" ||
+              { echo "::error::the README's first example does not work as shown, and issue #$open could not be commented on"; exit 1; }
           else
-            gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --label bug --label P2 --body-file "$RUNNER_TEMP/body.md"
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --label bug --label P2 --body-file "$RUNNER_TEMP/body.md" ||
+              { echo "::error::the README's first example does not work as shown, and no issue could be opened"; exit 1; }
           fi
           echo "::warning::the README's first example does not work as shown; see the issue"
           exit 0
