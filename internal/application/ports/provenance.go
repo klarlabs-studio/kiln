@@ -264,3 +264,25 @@ type PushHistory interface {
 	// not answering.
 	PushBefore(ctx context.Context, ref, after string) (before string, ok bool, err error)
 }
+
+// SameTreeProofs is ADR 0021's check, counted dry before it skips anything:
+// whether a merge commit's same-tree parent carries a proof that would stand
+// in for the gate. It reads; it never lends a proof.
+type SameTreeProofs interface {
+	// Evaluate checks ADR 0021's conditions 1 to 4 for sha, in order, and
+	// stops at the first that fails: 1, a parent with sha's tree; 2, sha's
+	// first parent is an ancestor of that parent; 3, the parent's note
+	// verifies under the box's pinned keys; 4, it is full scope and ran
+	// every step the policy at the first parent runs.
+	Evaluate(ctx context.Context, repoDir, sha string) SameTreeFinding
+}
+
+// SameTreeFinding is what SameTreeProofs.Evaluate found.
+type SameTreeFinding struct {
+	// Parent is the parent with sha's tree; empty when there is none.
+	Parent string
+	// StoppedBy is the first condition that failed, 0 when 1 to 4 held.
+	StoppedBy int
+	// Reason says why StoppedBy failed.
+	Reason string
+}

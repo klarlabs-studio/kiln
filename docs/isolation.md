@@ -568,6 +568,38 @@ its command line does not show it (a script stamping `git rev-parse HEAD`) is
 lent from M′ to M unless the repository declares it `commit_scoped:` (warden
 ADR 0012 §4).
 
+### Same-tree merges, counted dry (`KILN_SAME_TREE`)
+
+A pull request merged with a merge commit while main had not moved gives a
+merge commit with exactly its head's tree. [ADR 0021](adr/0021-same-tree-merge-reuses-its-parents-proof.md)
+lets that head's proof stand in for the merge's gate, under seven conditions.
+It is built in steps, and the first one **skips nothing**:
+
+- **On by default:** `KILN_SAME_TREE=dry`. Every trusted push to the watched
+  branch that runs its gate records in its run (`same_tree`) whether its
+  same-tree parent's proof would have stood in, or which condition stopped
+  it. `KILN_SAME_TREE=off` turns the count off. No value turns the reuse on
+  yet.
+- **What it checks now:**
+  1. a parent with the commit's tree;
+  2. the commit's first parent is an ancestor of that parent (read with
+     `gitobj`, so hash-checked, no replace refs);
+  3. the parent's note verifies under the pinned keys and is the one the
+     remote holds;
+  4. full scope, and every step the policy at the first parent runs
+     (`warden verify --against … --require-reference-steps`).
+
+  Condition 7 is the event itself. Conditions 5 and 6, the policy
+  fingerprint, platform and tools, aren't recorded in a commit's note, so
+  every count names them as unrecorded.
+- **Where to read it:** the run log, the run's record, and
+  `kiln status --stats`, which sums the window: how many pushes would have
+  reused their parent's proof, the gate time that would have saved, and
+  what stopped the others.
+- **The gate runs either way.** A failure to check (no warden, a remote
+  that can't be asked) is recorded as the condition it stopped at, never as
+  an error of the run.
+
 ## Worktrees
 
 Prove and publish each check the commit out into a fresh temp directory with

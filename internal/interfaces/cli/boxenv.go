@@ -49,6 +49,7 @@ var carried = []string{
 	"KILN_REMOTE_URL",
 	"KILN_PIPELINE_FROM",
 	"KILN_PROOF_KEY",
+	"KILN_SAME_TREE",
 	// The signer of the source summary, as the repository's gate signs (#242).
 	"KILN_WARDEN_SIGNER",
 	"KILN_WARDEN_SSH_KEY",

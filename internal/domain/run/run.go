@@ -112,6 +112,12 @@ type Run struct {
 	// when the gate ran.
 	ProvenBy string `json:"proven_by,omitempty"`
 
+	// SameTree is ADR 0021's dry count for a trusted push to the watched
+	// branch that ran its gate: whether its same-tree parent's proof would
+	// have stood in for it, and if not, which condition stopped it. A count
+	// only: it never changed what the run did. Nil for every other run.
+	SameTree *SameTreeCount `json:"same_tree,omitempty"`
+
 	// Note is the object id of the warden note this run's gate wrote, when
 	// the note did not reach the remote: a republish pushes this note and no
 	// other (#188).
@@ -626,4 +632,20 @@ type PipelineSource struct {
 	// or the named file, and the checkout's HEAD.
 	Folder string `json:"folder,omitempty"`
 	Commit string `json:"commit,omitempty"`
+}
+
+// SameTreeCount is one run's entry in ADR 0021's dry count.
+type SameTreeCount struct {
+	// Parent is the parent with this commit's tree, when there is one.
+	Parent string `json:"parent,omitempty"`
+	// Would reports that the conditions kiln can check today held: 1 to 4
+	// and 7. Unrecorded names the ones the proof does not record yet.
+	Would bool `json:"would_reuse"`
+	// StoppedBy is the first condition that failed; 0 when Would.
+	StoppedBy int `json:"stopped_by,omitempty"`
+	// Reason says why StoppedBy failed.
+	Reason string `json:"reason,omitempty"`
+	// Unrecorded are the conditions the parent's proof carries no record
+	// for (ADR 0021: 5, the policy fingerprint; 6, platform and tools).
+	Unrecorded []int `json:"unrecorded,omitempty"`
 }

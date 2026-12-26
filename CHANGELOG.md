@@ -6,6 +6,21 @@ All notable changes to kiln are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Same-tree merges are counted dry (ADR 0021, step 1).** A trusted push
+  to the watched branch that runs its gate now records whether its
+  same-tree parent's proof would have stood in for it, or which condition
+  stopped it, in the run (`same_tree`), the log and
+  `kiln status --stats`. Nothing is skipped: the gate runs either way.
+  `KILN_SAME_TREE=off` turns the count off. `kiln box install` carries the
+  setting into the unit.
+
+### Changed
+
+- `.warden.yaml` no longer has the `hooks:` key, which warden 0.54 ignores
+  and a later warden refuses.
+
 ## [0.16.0] - 2026-12-26
 
 A release that finishes what a stopped release left, builds each release

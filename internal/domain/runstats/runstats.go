@@ -117,6 +117,38 @@ type Summary struct {
 	// about that.
 	GateStatusLooked int
 	GateStatus       map[run.GateStatus]int
+	// SameTree is ADR 0021's dry count over the runs started in the window.
+	SameTree SameTreeStat
+}
+
+// SameTreeStat sums ADR 0021's dry count: the trusted pushes it counted,
+// how many would have reused their same-tree parent's proof and the gate
+// time that would have saved, and what stopped the others, by condition.
+type SameTreeStat struct {
+	Counted, Would int
+	WouldGate      time.Duration
+	StoppedBy      map[int]int
+}
+
+func sameTreeOf(runs []*run.Run, from, to time.Time) SameTreeStat {
+	st := SameTreeStat{StoppedBy: map[int]int{}}
+	for _, r := range runs {
+		if r.SameTree == nil || r.StartedAt.Before(from) || !r.StartedAt.Before(to) {
+			continue
+		}
+		st.Counted++
+		if !r.SameTree.Would {
+			st.StoppedBy[r.SameTree.StoppedBy]++
+			continue
+		}
+		st.Would++
+		if r.Timing != nil {
+			if d, err := time.ParseDuration(r.Timing.Gate); err == nil && d > 0 {
+				st.WouldGate += d
+			}
+		}
+	}
+	return st
 }
 
 // MemoryStat is the gate's peak resident memory over some runs (#192): the
@@ -131,7 +163,8 @@ type key struct{ repo, ref, sha string }
 
 // Summarize computes the window [from, to).
 func Summarize(runs []*run.Run, from, to time.Time) Summary {
-	s := Summary{From: from, To: to, ByOutcome: map[Outcome]int{}, Triggers: map[string]int{}}
+	s := Summary{From: from, To: to, ByOutcome: map[Outcome]int{}, Triggers: map[string]int{},
+		SameTree: sameTreeOf(runs, from, to)}
 	groups := map[key][]*run.Run{}
 	for _, r := range runs {
 		if r == nil || r.FinishedAt.IsZero() || (r.Phase != run.PhaseSucceeded && r.Phase != run.PhaseFailed) {
