@@ -30,6 +30,35 @@ All notable changes to kiln are documented here. The format follows
 - **Every run's record names the plan that governed it**: its `pipeline`
   entry has `from` and `why`, as the run log already did.
 
+### Security
+
+- **Every run with secrets builds with caches of its own (#339).** Before,
+  only a publish's builds did (#340). Now a push's and a tag's gate (setup,
+  warden, nox), their tasks, and a scheduled task with a write token each
+  get an empty Go module cache, Cargo home, npm cache and, on macOS, Go
+  build cache. The set is made before the phase's first command and removed
+  when the phase ends, also when it fails or is cancelled. The event
+  decides, before anything runs; no pipeline file turns it off. On macOS a
+  run without secrets is not confined and could write the box's caches,
+  which Go and Cargo compile from without checking them against the
+  lockfile again.
+- **On macOS a run without secrets gets a scratch `HOME`** with its tool
+  caches, as a confined run on Linux does. It is hygiene, not a boundary:
+  such runs share the box's uid, so they can still poison each other, and
+  ADR 0020's second user closes that.
+- **A scratch `HOME` no longer comes back after the run.** Go's telemetry is
+  off in it, on Linux too. Before, the first `go` command in it started a
+  child of its own session that wrote there after `go` exited, so a
+  `kiln-confine-*` folder was left behind for every run without secrets
+  that ran `go`.
+
+  **Upgrade note:** every push's gate on macOS now downloads its
+  dependencies and compiles from cold; see *A run with secrets builds with
+  its own caches* in operating.md for the cost. A gate or task that read a
+  private registry or a publish token from `go env -w`, `~/.npmrc` or
+  Cargo's `credentials.toml` must get it from the box's environment
+  instead, as releases already had to.
+
 ## [0.15.1] - 2026-12-25
 
 A fix release for what the first day on 0.15.0 showed on 16 boxes. A pull

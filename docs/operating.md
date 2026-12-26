@@ -1295,8 +1295,8 @@ twelve hours; Go only trims entries unused for five days, so nothing kept up.
 Kiln now gives its builds a cache of their own, one per box. The base is
 `<user cache>/kiln/go-build` (`~/Library/Caches/kiln/go-build` on a Mac,
 `~/.cache/kiln/go-build` on Linux). Each box's gate, tasks and goreleaser
-release (on Linux; on macOS a release has its own, see *A publish builds
-with its own caches*) run with `GOCACHE` pointed at `<base>/<key>`, where the key is a hash
+release (on Linux; on macOS a run with secrets has its own, see *A run with
+secrets builds with its own caches*) run with `GOCACHE` pointed at `<base>/<key>`, where the key is a hash
 of the clone's path, so it stays the same across restarts. A run without
 secrets (a fork's gate, a same-repo pull request, a scrubbed task) gets the
 sibling `<key>-untrusted` instead.
@@ -1412,32 +1412,51 @@ ends, failed or cancelled:
   next publish also removes those whose process is gone. Nothing else on the
   engine is removed.
 
-### A publish builds with its own caches
+### A run with secrets builds with its own caches
 
-Every build a publish starts (`goreleaser release`, `docker buildx build`) gets caches of its own, made after the gate passed and
-removed when the publish ends, failed or cancelled:
+Every run with secrets or that may publish (every push and tag run, and a
+scheduled task with a write token) builds with caches of its own (#339,
+#340). Each phase gets a set: the gate (setup, warden, nox), the tasks, and
+every build a publish starts (`goreleaser release`, `docker buildx build`).
+A set is made before the phase's first command and removed when the phase
+ends, failed or cancelled. The event decides, before anything runs; no
+pipeline file turns it off.
 - **What's fresh:** Go's module cache, Cargo's home, npm's cache, and on
-  macOS Go's build cache. On Linux a release keeps the box's trusted Go build
+  macOS Go's build cache. On Linux a run keeps the box's trusted Go build
   cache.
 - **Checked on download:** each tool downloads what the build needs and checks
   it against the commit's lockfile (`go.sum` and the checksum database,
   `Cargo.lock`, `package-lock.json`'s `integrity`).
-- **No fallback:** a publish that can't make its caches fails before building;
-  it never falls back to the shared ones.
-- **Killed publishes:** a publish killed before it could clean up leaves a
-  `kiln-fresh-*` directory in the temporary directory. The worktree collector
-  removes it after a day.
+- **No fallback:** a phase that can't make its caches fails before its first
+  command; it never falls back to the shared ones.
+- **Killed runs:** a run killed before it could clean up (SIGKILL, power
+  loss) leaves a `kiln-fresh-*` directory in the temporary directory. The
+  worktree collector removes it after a day.
 
-The cost is a cold download and, on macOS, a cold compile per release. Measured
-on one machine: a few seconds and a few hundred MB for the modules of a
-mid-sized Go or Rust project, and tens of seconds per Go target on two cores.
+The cost is a cold download per phase and, on macOS, a cold compile: every
+push's gate compiles from cold there, not only a release's build.
+
+**What a release adds**, measured for kiln itself on two cores (macOS, Go
+build cache fresh too). The phases run one after the other and each removes
+its set when it ends, so the peak is the largest one, not their sum:
+
+| Phase | Set at its largest | Time it adds |
+|---|---|---|
+| Gate: module download, vet, race test build, lint | 884 MB (159 MB modules, 708 MB build cache) | about 2.5 minutes of cold compiling |
+| Publish: four targets of `kiln` and `kilnd` | 1.07 GB (156 MB modules, 915 MB build cache) | 84 seconds |
+
+So one release needs about 1.1 GB free while it runs, and every push's gate
+the gate's 0.9 GB. On Linux the Go build cache stays kiln's, so a set is the
+modules only. Several boxes on one machine add theirs together while their
+runs overlap.
 
 **The tools' per-user configuration isn't read by these builds.** That covers
 Go's user env file (`go env -w`, under `GOENV`), Cargo's `config.toml` and
 `credentials.toml` in `CARGO_HOME`, and npm's user and global `npmrc`. A
-release that took a private registry, a proxy or a token from them now fails
-to fetch. Give them through the box's environment (its unit), which passes
-through:
+run that took a private registry, a proxy or a token from them now fails to
+fetch, and a task that publishes with a token from them (`npm publish` with
+`~/.npmrc`, `cargo publish` with `credentials.toml`) fails to authenticate.
+Give them through the box's environment (its unit), which passes through:
 
 | Tool | Set it with |
 |---|---|
