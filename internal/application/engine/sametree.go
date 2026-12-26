@@ -2,7 +2,9 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"strings"
+	"time"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/domain/isolation"
@@ -14,6 +16,12 @@ import (
 // platform and tools. The dry count names them on every run it counts.
 var sameTreeUnrecorded = []int{5, 6}
 
+// sameTreeDeadline bounds the whole count: warden and the remote are asked
+// before the gate starts, and a count that waits on either must not hold
+// the gate up. Running out is recorded as the condition being checked,
+// never as an error of the run. A variable for tests.
+var sameTreeDeadline = 60 * time.Second
+
 // countSameTree is ADR 0021's dry count: for a trusted push to the watched
 // branch that is about to run its gate, whether its same-tree parent's proof
 // would have stood in for it, recorded on the run and said in the log. It
@@ -22,9 +30,14 @@ func (e *Engine) countSameTree(ctx context.Context, req Request, policy isolatio
 	if e.SameTree == nil || !e.sameTreeCounts(req, policy) {
 		return
 	}
-	found := e.SameTree.Evaluate(ctx, req.Dir, req.SHA)
-	if found.StoppedBy == 0 {
-		found = e.sameTreeOnRemote(ctx, req, found)
+	bounded, cancel := context.WithTimeout(ctx, sameTreeDeadline)
+	defer cancel()
+	found := e.SameTree.Evaluate(bounded, req.Dir, req.SHA)
+	if found.StoppedBy == 0 && bounded.Err() == nil {
+		found = e.sameTreeOnRemote(bounded, req, found)
+	}
+	if errors.Is(bounded.Err(), context.DeadlineExceeded) {
+		found = ranOut(found)
 	}
 	count := &run.SameTreeCount{Parent: found.Parent, StoppedBy: found.StoppedBy, Reason: found.Reason}
 	if found.StoppedBy == 0 {
@@ -67,5 +80,16 @@ func (e *Engine) sameTreeOnRemote(ctx context.Context, req Request, found ports.
 	case theirs != local:
 		return stop("the note on " + run.ShortSHA(found.Parent) + " is not the one the remote holds")
 	}
+	return found
+}
+
+// ranOut is a count that hit sameTreeDeadline: stopped at the condition it
+// was checking, 3 (the proof and its remote copy) when it had passed 1 to
+// 4 and was asking the remote.
+func ranOut(found ports.SameTreeFinding) ports.SameTreeFinding {
+	if found.StoppedBy == 0 {
+		found.StoppedBy = 3
+	}
+	found.Reason = "the count ran out of its " + sameTreeDeadline.String() + " before an answer came: " + found.Reason
 	return found
 }

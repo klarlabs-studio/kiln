@@ -3,7 +3,9 @@ package engine
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/domain/isolation"
@@ -128,5 +130,70 @@ func TestNoCountWhenTheCommitsOwnProofStandsOrTheCountIsOff(t *testing.T) {
 	off.assertGated(t, r, err)
 	if r.SameTree != nil {
 		t.Errorf("same_tree = %+v on a box that does not count", r.SameTree)
+	}
+}
+
+// hangingNotes is a remote that never answers: RemoteNote returns only when
+// its context ends.
+type hangingNotes struct{ *notesBySHA }
+
+func (h hangingNotes) RemoteNote(ctx context.Context, _, _, _ string) (string, error) {
+	<-ctx.Done()
+	return "", ctx.Err()
+}
+
+// hangingSameTrees is a warden that never answers.
+type hangingSameTrees struct{}
+
+func (hangingSameTrees) Evaluate(ctx context.Context, _, _ string) ports.SameTreeFinding {
+	<-ctx.Done()
+	return ports.SameTreeFinding{StoppedBy: 3, Reason: "warden could not be asked: " + ctx.Err().Error()}
+}
+
+func shortSameTreeDeadline(t *testing.T) {
+	t.Helper()
+	saved := sameTreeDeadline
+	sameTreeDeadline = 100 * time.Millisecond
+	t.Cleanup(func() { sameTreeDeadline = saved })
+}
+
+// The count has one deadline of its own: a remote or a warden that never
+// answers stops the count, recorded as the condition it was checking, and
+// the gate runs on time. The run itself does not fail.
+func TestADryCountThatRunsOutOfTimeNeverHoldsUpTheGate(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		setup     func(h *harness, notes *notesBySHA)
+		condition int
+	}{
+		{"remote never answers", func(h *harness, notes *notesBySHA) {
+			h.engine.Republisher = hangingNotes{notes}
+		}, 3},
+		{"warden never answers", func(h *harness, _ *notesBySHA) {
+			h.engine.SameTree = hangingSameTrees{}
+		}, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			shortSameTreeDeadline(t)
+			h, _, notes := sameTreeHarness(t, ports.SameTreeFinding{Parent: sameTreeParent})
+			tc.setup(h, notes)
+
+			start := time.Now()
+			r, err := h.engine.Execute(t.Context(), proveOnly(t, isolation.EventPush, false, "refs/heads/main"))
+			if took := time.Since(start); took > 10*time.Second {
+				t.Fatalf("the run took %s: the count held up the gate", took)
+			}
+			// The harness's gate writes no note of its own, which the run
+			// reports after the gate; nothing of it may come from the count.
+			if err != nil && (strings.Contains(err.Error(), "same-tree") || strings.Contains(err.Error(), "ran out") ||
+				strings.Contains(err.Error(), "deadline")) {
+				t.Fatalf("the count failed the run: %v", err)
+			}
+			h.assertGated(t, r, err)
+			got := r.SameTree
+			if got == nil || got.Would || got.StoppedBy != tc.condition || !strings.Contains(got.Reason, "ran out") {
+				t.Errorf("same_tree = %+v, want stopped by %d, ran out of time", got, tc.condition)
+			}
+		})
 	}
 }

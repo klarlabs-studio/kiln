@@ -95,10 +95,11 @@ The 10 runs are 8 commits; two commits ran twice.
   1. The build starts after 0.16.0 is released.
   2. Before a box skips anything, the box runs the check as a dry count on its own ledger and log: which runs would have been reused, and which condition stopped each of the others. That count goes to the owner before the reuse is turned on for that box.
 
-## Either kind of record (owner's rule, 2026-12-26)
+## Either kind of proof (owner's rule, 2026-12-26)
 
-The reuse works the same with warden's note and with kiln's own record (ADR 0022, #402):
-- **Conditions 1 to 4 and 7:** read from whichever record the parent carries.
-- **Conditions 5 and 6:** from warden's tree scope, or from the runner fields kiln's record carries directly.
+kiln checks a delivered proof; it never writes a gate record of its own (ADR 0022). The reuse reads the parent's proof as delivered:
 
-A box that uses kiln's own gate needs no warden for this.
+- **Conditions 1 to 4 and 7:** from the parent's warden note and git, as the dry count does now.
+- **Conditions 5 and 6:** from the note format of warden 0.56 (`provenance/v2`), which carries the policy digest and the runner (platform, warden version, tool digests) inside its signature. Until a box's notes are v2, they come from a tree scope (`--proof-key tree`), or they stay unrecorded and nothing is reused.
+
+The same checker serves ADR 0022: a box that checks v2 notes itself gets the reuse without the warden program on the machine.
