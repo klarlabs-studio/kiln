@@ -3,6 +3,7 @@
 package execx
 
 import (
+	"syscall"
 	"testing"
 )
 
@@ -16,8 +17,18 @@ func TestACommandReportsThePeakMemoryOfItsLargestProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if small.PeakRSS <= 0 || small.PeakRSS >= 32*mib {
-		t.Errorf("a bare shell's peak %d bytes, want a few MiB, in bytes", small.PeakRSS)
+	// On Linux a child's figure starts at the peak of the process that
+	// started it (the address space it shared until exec), so a bare
+	// shell reports at most the test binary's own peak: with -race over
+	// 32 MiB. macOS has no such floor.
+	var self syscall.Rusage
+	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &self); err != nil {
+		t.Fatal(err)
+	}
+	limit := max(widen(self.Maxrss)*maxrssUnit, 32*mib)
+	if small.PeakRSS <= 0 || small.PeakRSS > limit {
+		t.Errorf("a bare shell's peak %d bytes, want at most the larger of a few MiB and the test's own peak (%d bytes), in bytes",
+			small.PeakRSS, limit)
 	}
 
 	// A nested shell's awk holds one 32 MiB line; the outer shell only

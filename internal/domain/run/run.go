@@ -268,6 +268,8 @@ type Timing struct {
 	// largest of warden and the processes it waited for, as the kernel
 	// accounted it, not the sum of the tree, and without containers a
 	// daemon ran. Zero when unknown, as for runs from before it was kept.
+	// On Linux a figure near kiln's own memory is "at most": the kernel
+	// starts it at what kiln held when it started the gate.
 	PeakRSS int64 `json:"peak_rss,omitempty"`
 	// PeakRSSUntrusted marks a figure from a run without secrets (a fork's):
 	// its gate chose how much memory to use, so the statistics keep it apart.

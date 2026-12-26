@@ -167,6 +167,7 @@ func TestSHA256Repositories(t *testing.T) {
 	if out, err := exec.Command("git", "init", "-q", "--object-format=sha256", dir).CombinedOutput(); err != nil {
 		t.Skipf("no sha256 support: %s", out)
 	}
+	gittest.Quiet(t, dir)
 	run(t, dir, "-c", "user.name=k", "-c", "user.email=k@x", "commit", "-q", "--allow-empty", "-m", "base")
 	run(t, dir, "config", "user.name", "k")
 	run(t, dir, "config", "user.email", "k@x")

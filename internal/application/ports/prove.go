@@ -69,7 +69,8 @@ type ProvePhases struct {
 	StepsGate string
 	// PeakRSS is warden's peak resident memory in bytes, the largest of it
 	// and the descendants it waited for (execx.Result.PeakRSS, #192); zero
-	// when unknown. PeakRSSUntrusted: a run without secrets reported it.
+	// when unknown. On Linux a figure near kiln's own memory is "at most".
+	// PeakRSSUntrusted: a run without secrets reported it.
 	PeakRSS          int64
 	PeakRSSUntrusted bool
 }

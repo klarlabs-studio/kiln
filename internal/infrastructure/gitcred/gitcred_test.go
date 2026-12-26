@@ -34,6 +34,7 @@ func fakeSSH(t *testing.T, gate string) string {
 	if out, err := bare.CombinedOutput(); err != nil {
 		t.Fatalf("git init --bare: %v\n%s", err, out)
 	}
+	gittest.Quiet(t, filepath.Join(root, "o", "r.git"))
 	bin := filepath.Join(t.TempDir(), "bin")
 	if err := os.MkdirAll(bin, 0o750); err != nil {
 		t.Fatal(err)
