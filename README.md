@@ -69,7 +69,7 @@ Before kiln builds anything for you, it can check what somebody else built.
 This needs no build box, no repository and no account — kiln and cosign:
 
 ```bash
-brew tap klarlabs-studio/tap && brew install --cask kiln && brew install cosign
+brew install --cask klarlabs-studio/tap/kiln && brew install cosign
 
 curl -fsSLO https://github.com/klarlabs-studio/kiln/releases/latest/download/policy.github-actions.example.yaml
 kiln verify --policy policy.github-actions.example.yaml \
@@ -104,7 +104,7 @@ builder, every time.
 ## Install
 
 ```bash
-brew tap klarlabs-studio/tap && brew install --cask kiln   # macOS and Linux
+brew install --cask klarlabs-studio/tap/kiln   # macOS and Linux
 ```
 
 ```bash
@@ -163,7 +163,7 @@ Kiln shells out to tools that must already be on the box:
 ## Quick start
 
 ```bash
-brew tap klarlabs-studio/tap && brew install --cask kiln warden
+brew install --cask klarlabs-studio/tap/kiln klarlabs-studio/tap/warden
 cd your-repo
 warden init         # the gate: .warden.yaml with test and lint commands for this repository
 kiln init           # .kiln.yaml from what is already in the repository (and /.kiln/ in .gitignore)
