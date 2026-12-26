@@ -78,3 +78,24 @@ func TestHumanBytesReadsLikeDu(t *testing.T) {
 		}
 	}
 }
+
+// #367: the tick log says what each rule across the boxes freed, and warns
+// when the free-space floor was missed with only young entries left.
+func TestTheTickLogNamesEachTrimRuleAndAMissedFloor(t *testing.T) {
+	f := newFixture(t)
+	f.watcher.GoCache = &fakeTrimmer{res: ports.CacheTrimResult{
+		Files: 4, Freed: 4 << 30, TotalCap: 3 << 30, FreeSpace: 1 << 30, FloorMissed: true,
+	}}
+	var logs bytes.Buffer
+	f.watcher.Log = obs.NewTo(&logs, "info")
+
+	if _, err := f.watcher.Once(t.Context(), false); err != nil {
+		t.Fatalf("Once: %v", err)
+	}
+	out := logs.String()
+	for _, want := range []string{`"total_cap":"3.0 GiB"`, `"free_space":"1.0 GiB"`, "the space is used somewhere else"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("tick log lacks %q:\n%s", want, out)
+		}
+	}
+}

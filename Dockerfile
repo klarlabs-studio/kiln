@@ -50,7 +50,7 @@ FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c
 LABEL org.opencontainers.image.title="kiln" \
       org.opencontainers.image.description="Signed-artifact factory: prove a commit through warden, build it, sign the digest with cosign." \
       org.opencontainers.image.source="https://github.com/klarlabs-studio/kiln" \
-      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.vendor="Klarlabs"
 LABEL maintainer="Klarlabs <https://github.com/klarlabs-studio/kiln/issues>"
 

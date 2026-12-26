@@ -26,6 +26,10 @@ func TestWebhookPushAuthority(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			srv, repo := newServer(t)
 			if tag, ok := strings.CutPrefix(tt.ref, "refs/tags/"); ok {
+				// A release is built with its commit's own plan, on main
+				// (#374, ADR 0009 amended): main carries one, as a box's
+				// repository does.
+				repo.Commit("the pipeline", ".kiln.yaml", taggedPlan)
 				repo.Tag(tag) // the clone has fetched the tag it is told about
 			}
 			proved := 0
@@ -89,3 +93,11 @@ func TestAReplayedOldPushDeliveryIsIgnored(t *testing.T) {
 		t.Errorf("code %d, built %d times; want 202 ignored and no build: %s", rec.Code, proved, rec.Body.String())
 	}
 }
+
+// taggedPlan is a repository's committed .kiln.yaml that proves tags.
+const taggedPlan = `apiVersion: kiln.klarlabs.de/v1
+kind: Pipeline
+on:
+  push: [prove]
+  tag: [prove]
+`

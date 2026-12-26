@@ -197,6 +197,9 @@ type Engine struct {
 	// (#193), and one an earlier run left, for Republish (#188). Nil leaves
 	// a publication failure to fail the run, and every retry runs the gate.
 	Republisher ports.NoteRepublisher
+	// Adopter brings the pinned remote's note in before a trusted skip
+	// reads the box's (#384). Nil reads only the box's.
+	Adopter ports.NoteAdopter
 	// NoteVerifier verifies one exact note object. Without it kiln neither
 	// pushes a gate's note itself nor accepts another note on the remote.
 	NoteVerifier ports.NoteVerifier
@@ -349,10 +352,11 @@ func (e *Engine) Execute(ctx context.Context, req Request) (*run.Run, error) {
 	r := run.New(req.SHA, req.Ref, req.Event.String(), req.Fork, req.Repo)
 	log := e.Log.With("run", r.ID, "sha", run.ShortSHA(req.SHA), "event", req.Event.String())
 
-	pipeline, err := e.pipelineFor(ctx, req, log)
+	pipeline, source, err := e.pipelineFor(ctx, req, log)
 	if err != nil {
 		return e.failed(r, err, log)
 	}
+	r.Pipeline = source
 	req.Pipeline = pipeline
 	r.Inputs = e.Inputs(req.Pipeline)
 	if req.Queued > 0 {
@@ -833,14 +837,28 @@ func (e *Engine) doProve(
 type priorNote struct {
 	id  string
 	err error
+	// adoptErr is why the remote's note could not be brought in (#384):
+	// the box's own note is read regardless, and a skip without one says it.
+	adoptErr error
 }
 
 func (e *Engine) readPriorNote(ctx context.Context, req Request) priorNote {
 	if e.Republisher == nil {
 		return priorNote{err: errors.New("kiln cannot read the box's notes: no note republisher is configured")}
 	}
+	// The remote's note first, when the box holds none: a commit gated
+	// elsewhere and pushed with its note is otherwise unknown to the box
+	// until warden verify fetches it, after this read (#384).
+	var adoptErr error
+	if e.Adopter != nil {
+		id, err := e.Adopter.AdoptRemoteNote(ctx, req.Dir, req.SHA)
+		if err == nil {
+			return priorNote{id: id}
+		}
+		adoptErr = err
+	}
 	id, err := e.Republisher.LocalNote(ctx, req.Dir, req.SHA)
-	return priorNote{id: id, err: err}
+	return priorNote{id: id, err: err, adoptErr: adoptErr}
 }
 
 // confirmGateNote binds a passing gate to the note it wrote, and that note to
@@ -1156,6 +1174,10 @@ func (e *Engine) confirmSkip(
 	}
 	if prior.err != nil {
 		return reprove("kiln could not read which note it verified: " + run.WithoutOutput(prior.err) + ": re-proving")
+	}
+	if prior.id == "" && prior.adoptErr != nil {
+		return reprove("kiln could not bring the remote's note for " + run.ShortSHA(req.SHA) + " in (" +
+			run.WithoutOutput(prior.adoptErr) + "): re-proving")
 	}
 	if prior.id == "" {
 		return reprove("the box holds no note for " + run.ShortSHA(req.SHA) + " to stand in for the gate: re-proving")

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -45,7 +46,11 @@ func (c Checkout) Pipeline(ctx context.Context, repoDir string) (ports.CheckoutP
 	if c.Path != "" {
 		// A file the operator named is not the checkout's file at any
 		// commit, so it names none.
-		return ports.CheckoutPipeline{Pipeline: p}, nil
+		source := c.Path
+		if abs, err := filepath.Abs(c.Path); err == nil {
+			source = abs
+		}
+		return ports.CheckoutPipeline{Pipeline: p, Source: source}, nil
 	}
 	// HEAD is for the log; a checkout whose HEAD cannot be read still has
 	// a pipeline.
@@ -53,7 +58,7 @@ func (c Checkout) Pipeline(ctx context.Context, repoDir string) (ports.CheckoutP
 	// Uncommitted or untracked: either way not the file at HEAD.
 	status, err := c.git(ctx, repoDir, "status", "--porcelain", "--untracked-files=all", "--", config.FileName)
 	dirty := err == nil && status != ""
-	return ports.CheckoutPipeline{Pipeline: p, Head: head, Dirty: dirty}, nil
+	return ports.CheckoutPipeline{Pipeline: p, Head: head, Source: repoDir, Dirty: dirty}, nil
 }
 
 // FirstParentDepth bounds how far back on the watched ref's first-parent
@@ -124,6 +129,35 @@ func (c Checkout) tracking(ctx context.Context, repoDir, remote, branch string) 
 	}
 	return tip, nil
 }
+
+// Tip is the watched branch's tip at the pinned remote, once this checkout
+// has fetched it: the commit Behind counts to.
+func (c Checkout) Tip(ctx context.Context, repoDir, remote, branch string) (string, error) {
+	return c.tracking(ctx, repoDir, remote, branch)
+}
+
+// Distance counts the commits HEAD has that to lacks (ahead) and the ones to
+// has that HEAD lacks (behind).
+func (c Checkout) Distance(ctx context.Context, repoDir, to string) (ahead, behind int, err error) {
+	out, err := c.git(ctx, repoDir, "rev-list", "--left-right", "--count", "HEAD..."+to)
+	if err != nil {
+		return 0, 0, fmt.Errorf("count HEAD...%s: %w", to, err)
+	}
+	f := strings.Fields(out)
+	if len(f) != 2 {
+		return 0, 0, fmt.Errorf("count HEAD...%s: %q is not two counts", to, out)
+	}
+	if ahead, err = strconv.Atoi(f[0]); err == nil {
+		behind, err = strconv.Atoi(f[1])
+	}
+	if err != nil {
+		return 0, 0, fmt.Errorf("count HEAD...%s: %q is not two counts", to, out)
+	}
+	return ahead, behind, nil
+}
+
+// RemoteURL is the pinned remote's URL, as boot pinned it.
+func (c Checkout) RemoteURL() string { return c.Remote.URL }
 
 func (c Checkout) git(ctx context.Context, dir string, args ...string) (string, error) {
 	res, err := c.Runner.Run(ctx, execx.Cmd{Name: "git", Args: args, Dir: dir})

@@ -177,3 +177,79 @@ func TestCheckoutOnRefAsksTheRemoteForTheTip(t *testing.T) {
 		t.Errorf("an unreachable remote: OnRef = (%v, %v), want an error and false", on, err)
 	}
 }
+
+// Tip is the watched branch's tip at the pinned remote: the commit Behind
+// counts to.
+func TestCheckoutTipIsTheRemotesBranchTip(t *testing.T) {
+	box, tip := laggingBox(t)
+	got, err := checkoutOf(box).Tip(t.Context(), box.Dir, "origin", "main")
+	if err != nil || got != tip {
+		t.Errorf("Tip = (%q, %v), want %q", got, err, tip)
+	}
+}
+
+// Distance counts both ways from HEAD to a commit: behind a branch, and
+// ahead once the checkout has a commit of its own.
+func TestCheckoutDistanceCountsBothWays(t *testing.T) {
+	box, tip := laggingBox(t)
+	c := checkoutOf(box)
+	if a, b, err := c.Distance(t.Context(), box.Dir, tip); err != nil || a != 0 || b != 2 {
+		t.Errorf("Distance = (%d, %d, %v), want 0 ahead, 2 behind", a, b, err)
+	}
+	box.Commit("local", "local.txt", "mine\n")
+	if a, b, err := c.Distance(t.Context(), box.Dir, tip); err != nil || a != 1 || b != 2 {
+		t.Errorf("Distance = (%d, %d, %v), want 1 ahead, 2 behind", a, b, err)
+	}
+}
+
+// #374 point 1: a release's commit must be on the branch as the remote has
+// it when the release starts. A branch moved on past the commit still holds
+// it; one rewritten without it does not, even while this clone's
+// remote-tracking ref still names the old line.
+func TestCheckoutOnRefFollowsTheBranchAsTheRemoteHasItNow(t *testing.T) {
+	upstream := gittest.New(t)
+	upstream.Commit("first", config.FileName, minimal)
+	tagged := upstream.Commit("release", "app.txt", "1\n")
+	box := upstream.Clone(t)
+	c := checkoutOf(box)
+
+	upstream.Commit("later", "app.txt", "2\n")
+	box.Git("fetch", "-q", "origin")
+	if on, err := c.OnRef(t.Context(), box.Dir, "origin", "main", tagged); err != nil || !on {
+		t.Errorf("branch moved on: OnRef = (%v, %v), want true", on, err)
+	}
+
+	upstream.Git("reset", "-q", "--hard", "HEAD~2")
+	rewritten := upstream.Commit("rewritten", "app.txt", "3\n")
+	box.Git("fetch", "-q", "origin", "main") // the box holds the new tip; refs/remotes may lag
+	box.Git("update-ref", "refs/remotes/origin/main", tagged)
+	if on, err := c.OnRef(t.Context(), box.Dir, "origin", "main", tagged); err != nil || on {
+		t.Errorf("branch rewritten without the commit (tip %s): OnRef = (%v, %v), want false", rewritten[:7], on, err)
+	}
+}
+
+// The plan says where it was read, for a release built with the operator's
+// own plan: the checkout's folder, or the file named with --pipeline.
+func TestCheckoutNamesWhereThePlanWasRead(t *testing.T) {
+	box, _ := laggingBox(t)
+	got, err := checkoutOf(box).Pipeline(t.Context(), box.Dir)
+	if err != nil || got.Source != box.Dir {
+		t.Errorf("checkout: Source = %q, %v; want %q", got.Source, err, box.Dir)
+	}
+	named := filepath.Join(t.TempDir(), "box.kiln.yaml")
+	if err := os.WriteFile(named, []byte(minimal), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := checkoutOf(box)
+	c.Path = named
+	got, err = c.Pipeline(t.Context(), box.Dir)
+	if err != nil || got.Source != named {
+		t.Errorf("--pipeline: Source = %q, %v; want %q", got.Source, err, named)
+	} // A relative name is recorded as the absolute file it was.
+	t.Chdir(filepath.Dir(named))
+	c.Path = filepath.Base(named)
+	got, err = c.Pipeline(t.Context(), box.Dir)
+	if err != nil || !filepath.IsAbs(got.Source) || filepath.Base(got.Source) != filepath.Base(named) {
+		t.Errorf("relative --pipeline: Source = %q, %v; want an absolute path to %s", got.Source, err, filepath.Base(named))
+	}
+}

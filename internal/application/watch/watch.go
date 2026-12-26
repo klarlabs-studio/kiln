@@ -1023,7 +1023,18 @@ func (w *Watcher) trimGoCache(ctx context.Context) {
 		w.logger().Warn("could not trim the go build cache", "err", err)
 	}
 	if res.Files > 0 {
-		w.logger().Info("trimmed go build cache", "files", res.Files, "freed", humanBytes(res.Freed))
+		w.logger().Info("trimmed go build cache", "files", res.Files, "freed", humanBytes(res.Freed),
+			"total_cap", humanBytes(res.TotalCap), "free_space", humanBytes(res.FreeSpace))
+	}
+	if res.FloorMissed {
+		w.logger().Warn("the go build caches hold only entries under an hour old, and the disk is still under "+
+			"KILN_GOCACHE_MIN_FREE: the space is used somewhere else", "freed", humanBytes(res.Freed))
+	}
+	for _, n := range res.Notes {
+		w.logger().Warn("go build cache trim: " + n)
+	}
+	if res.Skipped != "" {
+		w.logger().Debug("go build caches across boxes not trimmed this tick", "why", res.Skipped)
 	}
 }
 

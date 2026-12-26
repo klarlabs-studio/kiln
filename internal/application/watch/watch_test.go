@@ -22,6 +22,7 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/github"
 	"go.klarlabs.de/kiln/internal/infrastructure/lock"
 	"go.klarlabs.de/kiln/internal/infrastructure/obs"
+	"go.klarlabs.de/kiln/internal/infrastructure/pipelinefile"
 	"go.klarlabs.de/kiln/internal/infrastructure/remoteref"
 	"go.klarlabs.de/kiln/internal/infrastructure/store"
 	"go.klarlabs.de/kiln/internal/infrastructure/worktree"
@@ -93,9 +94,8 @@ func newFixtureOf(t *testing.T, upstream *gittest.Repo) *fixture {
 	return f
 }
 
-func defaultPipeline(t *testing.T) config.Pipeline {
-	t.Helper()
-	p, err := config.Parse(strings.NewReader(`
+// defaultYAML proves pull requests and pushes.
+const defaultYAML = `
 apiVersion: kiln.klarlabs.de/v1
 kind: Pipeline
 on:
@@ -104,7 +104,25 @@ on:
 watch:
   remote: origin
   ref: main
-`))
+`
+
+// releases makes f's box build tags as a real box does (#374, ADR 0009
+// amended): its engine reads plans as boot wires it, from the box's
+// checkout and from commits, asking the pinned remote whether a tagged
+// commit is on main; and main carries plan as its committed .kiln.yaml,
+// so a tag on main is built with it. Without both, a tag is no release.
+func releases(t *testing.T, f *fixture, plan string) {
+	t.Helper()
+	f.upstream.Commit("the pipeline", config.FileName, plan)
+	eng := *f.watcher.Engine
+	eng.Checkout = pipelinefile.Checkout{Runner: execx.NewSystem(), Remote: f.watcher.Git.(*gitcli.Git).Remote}
+	eng.CommitPipeline = pipelinefile.AtCommit{Runner: execx.NewSystem()}
+	f.watcher.Engine = &eng
+}
+
+func defaultPipeline(t *testing.T) config.Pipeline {
+	t.Helper()
+	p, err := config.Parse(strings.NewReader(defaultYAML))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -530,6 +548,7 @@ func TestDryRunExecutesNothing(t *testing.T) {
 
 func TestOneFailingJobDoesNotStopTheTick(t *testing.T) {
 	f := newFixture(t)
+	releases(t, f, defaultYAML)
 	f.alreadyWatching(t)
 	f.upstream.Tag("v1.0.0")
 

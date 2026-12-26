@@ -118,7 +118,7 @@ func watchedRemote(repo string) (string, error) {
 func (a *agent) recordRemoteURL(ctx context.Context, io IO) {
 	if url := a.env["KILN_REMOTE_URL"]; url != "" {
 		a.env["KILN_REMOTE_URL"] = boot.CanonicalRemoteURL(url)
-		io.printf("  remote %s (KILN_REMOTE_URL): trusted decisions ask this URL only\n", a.env["KILN_REMOTE_URL"])
+		io.printf("  remote %s (KILN_REMOTE_URL): trusted decisions ask this URL only\n", gitcred.RedactURL(a.env["KILN_REMOTE_URL"]))
 		return
 	}
 	remote, err := watchedRemote(a.repo)

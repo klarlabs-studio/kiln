@@ -195,6 +195,12 @@ type Env struct {
 	// GoCacheMaxSize caps GoCache after each tick's idle sweep
 	// (KILN_GOCACHE_MAX_SIZE, e.g. 10GiB). Zero leaves only the idle sweep.
 	GoCacheMaxSize int64
+	// GoCacheTotalMaxSize caps every cache kiln claimed under the base
+	// together (KILN_GOCACHE_TOTAL_MAX_SIZE, #367). Zero turns it off.
+	GoCacheTotalMaxSize int64
+	// GoCacheMinFree is the free space on the base's volume below which the
+	// caches are trimmed further (KILN_GOCACHE_MIN_FREE). Zero turns it off.
+	GoCacheMinFree int64
 	// MaxParallel bounds concurrent builds across every kiln process of this
 	// user on the machine (KILN_MAX_PARALLEL). Zero means no limit.
 	//
@@ -226,6 +232,9 @@ type Env struct {
 	// SharedUser is KILN_SHARED_USER=1: other boxes run as this user too
 	// (ADR 0017 amendment 1), and every run takes the user's run lock.
 	SharedUser bool
+	// SweepUnrecorded is KILN_SWEEP_UNRECORDED: "end" ends what a trusted
+	// start's sweep without a record finds; anything else only logs it.
+	SweepUnrecorded string
 	// ToolGuardDir is where the tool guard keeps its records
 	// (KILN_TOOLGUARD_DIR). Empty selects <user cache dir>/kiln/toolguard.
 	// Every box of one user must see the same directory: a fork on one
@@ -308,6 +317,8 @@ func Load() Env {
 			os.Getenv("KILN_BUILD_CACHE_MAX_AGE"), prune.DefaultBuildCacheMaxAge),
 		GoCache:              goCache(),
 		GoCacheMaxSize:       size(os.Getenv("KILN_GOCACHE_MAX_SIZE"), gocache.DefaultMaxSize),
+		GoCacheTotalMaxSize:  size(os.Getenv("KILN_GOCACHE_TOTAL_MAX_SIZE"), gocache.DefaultTotalMaxSize),
+		GoCacheMinFree:       size(os.Getenv("KILN_GOCACHE_MIN_FREE"), gocache.DefaultMinFree),
 		MaxParallel:          count(os.Getenv("KILN_MAX_PARALLEL"), DefaultMaxParallel),
 		OversubscribedLoad:   ratio(os.Getenv("KILN_OVERSUBSCRIBED_LOAD"), DefaultOversubscribedLoad),
 		AdmitLoad:            ratio(os.Getenv("KILN_ADMIT_LOAD"), DefaultAdmitLoad),
@@ -315,6 +326,7 @@ func Load() Env {
 		TickEvery:            duration(os.Getenv("KILN_TICK_EVERY"), 0),
 		SlotDir:              strings.TrimSpace(os.Getenv("KILN_SLOT_DIR")),
 		SharedUser:           strings.TrimSpace(os.Getenv("KILN_SHARED_USER")) == "1",
+		SweepUnrecorded:      os.Getenv("KILN_SWEEP_UNRECORDED"),
 		ToolGuardDir:         strings.TrimSpace(os.Getenv("KILN_TOOLGUARD_DIR")),
 		GitGuardDir:          strings.TrimSpace(os.Getenv("KILN_GITGUARD_DIR")),
 		RetryDir:             strings.TrimSpace(os.Getenv("KILN_RETRY_DIR")),

@@ -6,6 +6,25 @@ All notable changes to kiln are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **A release is built with its own commit's plan (#374, ADR 0009 amended,
+  decided by the owner).** A tag run uses the tagged commit's `.kiln.yaml`,
+  and only when that commit is on the watched branch's first-parent history
+  as the remote reports it at the start. Otherwise there is no release,
+  refused before anything is built: a commit off the branch or on a merged
+  side branch, a branch rewritten since the tag, a remote that cannot be
+  asked, or a commit with no plan or a broken one. The box checkout's plan
+  is no longer used or compared for tags. Before, a tag was built with the
+  checkout's plan and refused when the two differed.
+
+  **Upgrade note:** a tag whose commit never reached the watched branch is
+  now refused; merge it and tag the merge. A box pinned to its checkout
+  (`KILN_PIPELINE_FROM=operator`, or `--pipeline`) still builds tags with
+  the operator's plan. Such a release now says so: a warning in the run log,
+  and `pipeline.operator: true` in the run's record, with the folder and
+  commit the plan was read from. An unpulled folder builds an old plan.
+
 ### Added
 
 - **A tag's release that stopped halfway is completed, not rebuilt** (#374).
@@ -35,6 +54,127 @@ All notable changes to kiln are documented here. The format follows
   with its committed `cosign.pub` and needs nothing new. `kiln doctor`
   warns about a box that publishes images on tags and can't prove them.
 
+- **Every run's record names the plan that governed it**: its `pipeline`
+  entry has `from` and `why`, as the run log already did.
+
+## [0.15.1] - 2026-12-25
+
+A fix release for what the first day on 0.15.0 showed on 16 boxes. A pull
+request whose commit was gated before it was pushed is no longer gated a
+second time. A box reinstall keeps the settings of the unit it replaces. Go
+build caches are capped in total, so a machine with many boxes no longer
+fills its disk. kiln is now licensed under Apache-2.0.
+
+### Upgrade notes
+
+1. **Go caches:** existing boxes get the total cap (16 GiB) and the free-space
+   floor (10 GiB) without setting anything. For the old behaviour, a cap per
+   cache only, set `KILN_GOCACHE_TOTAL_MAX_SIZE=0` and
+   `KILN_GOCACHE_MIN_FREE=0` and reinstall the box.
+2. **Reinstalling a box is safe from a plain terminal:** the settings come from
+   the installed unit. Read the printed notes. A unit kiln can't read whole,
+   one with an `EnvironmentFile`, or one whose engine record and
+   `DOCKER_HOST` disagree is refused, by name.
+3. **Licence:** releases from 0.15.1 on are Apache-2.0; releases published
+   under MIT keep that licence.
+
+### Added
+
+- **A trusted start also sweeps without a record, observing first.** A run
+  can delete its own sweep record, and what it left behind then outlived
+  every record-based sweep. Where no other run of the box user can be alive,
+  inside a shared user's run lock or on a box no other box unit shares its
+  user with, every trusted start now looks for every process of the box user
+  that hangs off launchd. It spares kiln's own ancestry and work, the pinned
+  engine's process tree and the system's own agents. By default it only logs
+  one line per process it would end (pid, name, start, why) and ends none:
+  which processes make up a moved box's engine can't be checked before a box
+  has moved. It logs what it spares, too. `KILN_SWEEP_UNRECORDED=end` in the
+  box's unit ends them on a box without a docker engine (with one pinned it
+  keeps trusted runs out: a run can serve its own listener on the engine's
+  socket), checks for scheduled jobs again after ending anything, and keeps
+  the trusted run out whenever it can't read something. `kiln doctor` says
+  which mode each box is in. Record deletion stays open in
+  the threat model: observed, not yet ended.
+
+- **`kiln doctor` names a box checkout that lags its watched branch (#378).**
+  kiln never moves a box checkout, and its `.kiln.yaml` still governs pull
+  requests, scheduled tasks, tags and the watch settings, while a push to the
+  watched branch follows its own commit's plan (ADR 0009). Until now only the
+  box log said a checkout lagged. Doctor now asks the pinned remote once and
+  says whether the checkout is level with the branch, behind it, ahead of it
+  or diverged, and whether its plan differs from the branch tip's (naming each
+  difference, as a refused tag does). For a checkout that is only behind, it
+  gives the fast-forward: a fetch from the pinned URL (without credentials)
+  and a `merge --ff-only` of the exact commit it looked at, every value quoted
+  for the shell. It names a `.kiln.yaml` with uncommitted changes, and reports
+  a remote it can't ask as unknown, never as level. It moves nothing.
+
+### Changed
+
+- **Go build caches are capped in total, and trimmed further when the disk
+  runs low (#367).** `KILN_GOCACHE_MAX_SIZE` (10 GiB) applies to each cache
+  separately, and every box has two, so 16 boxes held 33 GB while the disk
+  had 4 to 6 GB left. Now one tick at a time also trims every cache kiln
+  claimed under the base together: down to `KILN_GOCACHE_TOTAL_MAX_SIZE`
+  (default 16 GiB), oldest first across boxes, then further while the
+  volume has less free than `KILN_GOCACHE_MIN_FREE` (default 10 GiB),
+  stopping as soon as that is met. Nothing touched in the last hour is
+  removed, and the tick log warns when only such entries were left. The
+  lock in the base is never waited for, and the pass runs at most every ten
+  minutes. `kiln doctor` shows the total and the free space.
+
+  **Upgrade note:** existing boxes get the total cap and the floor without
+  setting anything. For the old behaviour, a cap per cache only, set
+  `KILN_GOCACHE_TOTAL_MAX_SIZE=0` and `KILN_GOCACHE_MIN_FREE=0` and
+  reinstall the box (`kiln box install` carries both). A box with its own
+  `KILN_GOCACHE` is not part of another base's total.
+
+- **The licence is now Apache-2.0 instead of MIT.** You may still use, change and
+  sell it freely; new are an explicit patent grant and that changed files must
+  say so. Releases published under MIT keep that licence.
+
+### Fixed
+
+- **A commit with a pushed, trusted note is no longer gated again on a box
+  that hasn't fetched the note yet (#384).** A skip rests on one exact note,
+  held by the box before and after warden verifies it and held by the
+  remote (#199). kiln read the box's note before warden verify had fetched
+  the remote's, so a pull request gated elsewhere and pushed with its note
+  ran the whole gate again on its first tick (since 0.15.0; 0.14.2 skipped
+  it). kiln now brings the remote's note for the commit in first, from the
+  pinned URL with its own token. The box's notes ref takes the remote's
+  history, as warden's own fetch does, so later fetches still fast-forward;
+  only notes that have really diverged get the note added on top. A note the
+  box already holds is never overwritten, and a symbolic notes ref is
+  refused. A fetch that fails stays a re-prove, and says why.
+
+- **`kiln box install` starts a reinstall from the unit it replaces
+  (#381).** It used to build the unit from the installing shell alone, so a
+  reinstall from a terminal that didn't set them dropped `KILN_COSIGN_KEY`,
+  `KILN_TRUSTED_KEYS`, the GitHub App settings and `KILN_MAX_PARALLEL`. It
+  also reset the interval to 5 minutes and replaced a wrapper program. Now
+  the unit's settings are kept: its variables (one install doesn't know
+  included), `PATH`, the interval, the branches-only mode, a program other
+  than kiln, and its `KILN_KUBECONFIG`. The installing shell or a flag
+  replaces a value only when it sets one. Every value kept over the shell's,
+  replaced or not carried over is printed by name. A hand-added `KUBECONFIG`
+  without the opt-in is not turned into one: install names it and says how
+  to keep it with `--kubeconfig FILE`. The unit's docker engine stays unless
+  the installing shell sets `DOCKER_HOST`; if that changes it, both engines
+  are named. A kept `KILN_KUBECONFIG` passes the same check as
+  `--kubeconfig`. A `KILN_REMOTE_URL` or `KILN_REMOTE_URLS` entry with a
+  credential refuses the install, and the remote is always printed
+  redacted. A unit from before the engine record keeps the engine its
+  `DOCKER_HOST` names; a record and a `DOCKER_HOST` that differ refuse the
+  install, naming both. A secret (a non-empty
+  `COSIGN_PASSWORD`, a value holding an age identity) is never copied, only
+  named. An interval under a minute is raised to the floor. A wrapper's
+  extra arguments are counted and pointed at, never printed. A Linux unit
+  that reads an `EnvironmentFile`, has an `Environment=` line it can't read
+  whole, or that install can't read at all refuses the install rather than
+  losing what is in it.
+
 ## [0.15.0] - 2026-12-25
 
 This release lets a box run as its own user, alone or in a group of boxes
@@ -59,8 +199,25 @@ kiln is pre-1.0, so these come in a minor release.
   - **The docker engine** (`KILN_DOCKER_ENGINE`, #262, #270). Without it,
     trusted runs wait.
 
-  `kiln box install --dir <checkout>` records both and keeps every other
-  setting. `kiln doctor` names a box that lacks either.
+  `kiln box install --dir <checkout>` writes both, but it does not keep the
+  other settings of the unit it replaces (#381). It takes the carried
+  settings (`KILN_COSIGN_KEY`, `KILN_TRUSTED_KEYS`, the GitHub App settings,
+  `KILN_MAX_PARALLEL`, …) and `PATH` from the shell it runs in. The interval
+  comes from `--every`, which defaults to 5 minutes. The program is the kiln
+  binary that runs the install, so a wrapper program the unit started is
+  replaced. See step 4 of *Upgrading boxes*. `kiln doctor` names a box that
+  lacks the repository or the engine.
+- **A hand-added `KUBECONFIG` in a box's unit no longer reaches a cluster
+  (ADR 0013).** Every process kiln starts now gets `KUBECONFIG` set: the one
+  file the box opted into (`KILN_KUBECONFIG`, written by
+  `kiln box install --kubeconfig FILE`), otherwise `/dev/null`. A unit that
+  had `KUBECONFIG` added by hand has no opt-in, so a `k8s://` signer or a
+  test cluster its runs used reaches nothing. Reinstall it with
+  `--kubeconfig FILE`. A file under `~/.kube`, or a copy of
+  `~/.kube/config`, is refused: that is where the operator's own clusters
+  are, often production as the current context. Give the box a dedicated,
+  least-privilege file outside `~/.kube` first, and make whatever renews its
+  token write there too.
 - **A push to the watched branch builds with its own commit's `.kiln.yaml`
   (ADR 0009, #219).** Until now every run followed the box checkout's file,
   and kiln never moves the checkout. Now a trusted push to the watched branch
@@ -127,6 +284,21 @@ After `brew upgrade --cask kiln` (or replacing the binary) on a box machine:
 4. **Reinstall every box, in one sitting:** `kiln box install --dir
    <checkout>` as before (with `--user` for a box that already runs as its
    own user). A box left on its old unit waits, or builds no checks.
+   A plain reinstall does not read the unit it replaces (#381). Before it:
+   - Copy each unit (`~/Library/LaunchAgents/de.klarlabs.kiln.<box>.plist`,
+     or the systemd user service and timer).
+   - Run the install from a shell that sets every `KILN_` variable and the
+     `PATH` that unit sets, and give `--every` the unit's interval.
+
+   - A unit with a hand-added `KUBECONFIG` (a `k8s://` signer, a test
+     cluster) needs `--kubeconfig FILE`: its runs get `/dev/null` otherwise
+     (ADR 0013). The file must live outside `~/.kube`, and whatever renews
+     its token must write there.
+
+   After it, compare the new unit with the copy. A box that ran through a
+   wrapper program, rather than kiln itself, needs that program put back in
+   the new unit. `kiln box install --user` moves an installed box's settings
+   as they are.
 5. **Run `kiln doctor` again** per box: the engine pinned, the repository
    named, the notes push probe passing (#204). A box still running as the
    operator gets a warning, which is expected until it moves.
@@ -2868,7 +3040,9 @@ Where it loses to the alternatives, and to whom, is written down in
 [`docs/competitive.md`](docs/competitive.md) rather than left for an operator
 to discover.
 
-[Unreleased]: https://github.com/klarlabs-studio/kiln/compare/v0.14.3...HEAD
+[Unreleased]: https://github.com/klarlabs-studio/kiln/compare/v0.15.1...HEAD
+[0.15.1]: https://github.com/klarlabs-studio/kiln/compare/v0.15.0...v0.15.1
+[0.15.0]: https://github.com/klarlabs-studio/kiln/compare/v0.14.3...v0.15.0
 [0.14.3]: https://github.com/klarlabs-studio/kiln/compare/v0.14.2...v0.14.3
 [0.14.2]: https://github.com/klarlabs-studio/kiln/compare/v0.14.1...v0.14.2
 [0.14.1]: https://github.com/klarlabs-studio/kiln/compare/v0.14.0...v0.14.1

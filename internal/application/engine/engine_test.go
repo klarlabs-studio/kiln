@@ -285,6 +285,7 @@ func TestTagEventPublishesASemverTag(t *testing.T) {
 	r := req(t, isolation.EventTag, false, "refs/tags/v0.2.0")
 	r.Pipeline.Publish[0].Tags = []config.Tag{config.TagSHA, config.TagSemver, config.TagLatest}
 
+	releasable(h, r) // ADR 0009, amended: a release needs its commit on the branch
 	got, err := h.engine.Execute(t.Context(), r)
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
@@ -546,6 +547,7 @@ func TestOneTagPublishesBothArtifacts(t *testing.T) {
 	r := req(t, isolation.EventTag, false, "refs/tags/v1.4.0")
 	r.Pipeline = releasePipeline(t)
 
+	releasable(h, r) // ADR 0009, amended: a release needs its commit on the branch
 	got, err := h.engine.Execute(t.Context(), r)
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
@@ -584,6 +586,7 @@ func TestTheReleaseSeesTheTagRef(t *testing.T) {
 	r := req(t, isolation.EventTag, false, "refs/tags/v1.4.0")
 	r.Pipeline = releasePipeline(t)
 
+	releasable(h, r) // ADR 0009, amended: a release needs its commit on the branch
 	if _, err := h.engine.Execute(t.Context(), r); err != nil {
 		t.Fatal(err)
 	}
@@ -602,6 +605,7 @@ func TestAFailedReleaseStopsTheRunAndKeepsWhatShipped(t *testing.T) {
 	r := req(t, isolation.EventTag, false, "refs/tags/v1.4.0")
 	r.Pipeline = releasePipeline(t)
 
+	releasable(h, r) // ADR 0009, amended: a release needs its commit on the branch
 	got, err := h.engine.Execute(t.Context(), r)
 
 	if err == nil {
@@ -657,6 +661,7 @@ func TestMissingReleasePublisherIsAFailure(t *testing.T) {
 	r := req(t, isolation.EventTag, false, "refs/tags/v1.4.0")
 	r.Pipeline = releasePipeline(t)
 
+	releasable(h, r) // ADR 0009, amended: a release needs its commit on the branch
 	_, err := h.engine.Execute(t.Context(), r)
 
 	// A kind kiln cannot honour must fail loudly rather than silently produce
@@ -711,6 +716,7 @@ func TestEachArtifactGetsItsOwnBudget(t *testing.T) {
 		return ports.PublishResult{Kind: config.KindBinaries, Digest: "sha256:b", Signed: true}, nil
 	})
 
+	releasable(h, r) // ADR 0009, amended: a release needs its commit on the branch
 	got, err := h.engine.Execute(t.Context(), r)
 	if err != nil {
 		t.Fatalf("Execute: %v", err)

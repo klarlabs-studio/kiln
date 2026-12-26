@@ -10,7 +10,7 @@
   <a href="https://pkg.go.dev/go.klarlabs.de/kiln"><img src="https://pkg.go.dev/badge/go.klarlabs.de/kiln.svg" alt="Go Reference"></a>
   <a href="https://goreportcard.com/report/go.klarlabs.de/kiln"><img src="https://goreportcard.com/badge/go.klarlabs.de/kiln" alt="Go Report Card"></a>
   <a href="https://slsa.dev/spec/v1.0/levels"><img src="https://img.shields.io/badge/SLSA-v1%20provenance-f59e0b" alt="SLSA v1 provenance"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/klarlabs-studio/kiln" alt="License: MIT"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/klarlabs-studio/kiln" alt="License: Apache-2.0"></a>
 </p>
 
 **Warden proves a commit. Kiln turns that commit into a signed artifact. RollOps is the only thing allowed to ship it.**
@@ -59,7 +59,7 @@ developer
 > step before you deploy, or at admission — and needs no kiln in the pipeline
 > that built the artifact.
 
-Status: OSS MVP, MIT, module `go.klarlabs.de/kiln`, Go 1.26.
+Status: OSS MVP, Apache-2.0, module `go.klarlabs.de/kiln`, Go 1.26.
 
 ---
 
@@ -782,4 +782,5 @@ Out of this MVP: UI/dashboard, named workspaces, billing, hosted workers, macOS 
 
 ## License
 
-MIT
+Licensed under the [Apache License 2.0](LICENSE). Copyright 2026 Klarlabs.
+Releases published under the MIT licence keep it.

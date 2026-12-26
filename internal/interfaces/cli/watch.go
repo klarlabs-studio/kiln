@@ -313,7 +313,9 @@ func goCacheTrimmer(deps *boot.Deps) ports.CacheTrimmer {
 	if deps.Env.GoCache == "" {
 		return nil
 	}
-	return gocache.NewTrimmer(deps.Env.GoCache, deps.Env.GoCacheMaxSize)
+	t := gocache.NewTrimmer(deps.Env.GoCache, deps.Env.GoCacheMaxSize)
+	t.TotalMaxSize, t.MinFree, t.FreeSpace = deps.Env.GoCacheTotalMaxSize, deps.Env.GoCacheMinFree, gocache.FreeSpace
+	return t
 }
 
 func finishTick(ctx context.Context, w *watch.Watcher, io IO, branchesOnly, dryRun bool) error {

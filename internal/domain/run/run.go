@@ -178,6 +178,9 @@ type Run struct {
 	// result: the kiln build, the tool versions and the pipeline. A commit
 	// that failed on its own merits is retried when this changes.
 	Inputs string `json:"inputs,omitempty"`
+	// Pipeline is the plan that governed the run and why (ADR 0009). A
+	// release built with the operator's own plan says so here.
+	Pipeline *PipelineSource `json:"pipeline,omitempty"`
 
 	// GateStatus is what the forge showed for warden's own commit status
 	// after this run's gate ran and passed, in a repository whose warden
@@ -599,4 +602,19 @@ type RetryRequest struct {
 	Reason      string    `json:"reason,omitempty"`
 	RequestedAt time.Time `json:"requested_at"`
 	UID         int       `json:"uid"`
+}
+
+// PipelineSource is the plan that governed a run.
+type PipelineSource struct {
+	// From is "commit <sha>", or "box checkout at <sha>[+dirty]", or "box
+	// checkout" for a file named with --pipeline.
+	From string `json:"from"`
+	Why  string `json:"why"`
+	// Operator marks a release (a tag) built with the operator's own plan
+	// (KILN_PIPELINE_FROM=operator or --pipeline) rather than its commit's.
+	Operator bool `json:"operator,omitempty"`
+	// Folder and Commit say where that plan was read: the checkout's folder
+	// or the named file, and the checkout's HEAD.
+	Folder string `json:"folder,omitempty"`
+	Commit string `json:"commit,omitempty"`
 }
