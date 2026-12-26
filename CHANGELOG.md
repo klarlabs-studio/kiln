@@ -6,6 +6,19 @@ All notable changes to kiln are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **The README installs kiln and warden by their full cask names**
+  (`klarlabs-studio/tap/kiln`, #404). On a Mac that hadn't trusted the tap,
+  Homebrew refused `brew tap … && brew install --cask kiln`; a cask named
+  in full is trusted by the install itself. The weekly README check found
+  it on its first run.
+
+### Changed
+
+- `.warden.yaml` no longer has the `hooks:` key, which warden 0.54 ignores
+  and a later warden refuses.
+
 ## [0.16.0] - 2026-12-26
 
 A release that finishes what a stopped release left, builds each release
