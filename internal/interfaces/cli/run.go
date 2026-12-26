@@ -31,7 +31,8 @@ func runRun(ctx context.Context, args []string, io IO) error {
 	pr := fs.Int("pr", 0, "pull request number; resolves --fork from the api when a token is present")
 	quiet := fs.Bool("quiet", false, "do not stream subprocess output")
 	replace := fs.String("replace-unproven", "",
-		"images of a tag's release to rebuild, and move the tags of, when this run finds them published without their proof (comma list)")
+		"images of a tag's release to rebuild, and move the tags of, when this run finds them published without their proof: "+
+			"image@sha256:<digest> each, the digest the refusal named (comma list)")
 	if err := fs.Parse(args); err != nil {
 		return wrapExit(ExitUsage, err)
 	}
@@ -100,6 +101,11 @@ func replaceUnproven(flag string, event isolation.Event) ([]string, error) {
 		i = strings.TrimSpace(i)
 		if i == "" {
 			return nil, fmt.Errorf("--replace-unproven %q holds an empty image name", flag)
+		}
+		image, digest, ok := strings.Cut(i, "@")
+		if !ok || image == "" || !isSHA256Digest(digest) {
+			return nil, fmt.Errorf("--replace-unproven %q: name each image with the digest it replaces, "+
+				"image@sha256:<64 hex>, as the refusal named it", i)
 		}
 		images = append(images, i)
 	}
@@ -271,4 +277,18 @@ func printRun(io IO, r *run.Run) {
 		io.printf("error   %s\n", r.Error)
 	}
 	io.printf("took    %s\n", r.Duration().Round(1e6))
+}
+
+// isSHA256Digest reports whether d is sha256: and 64 lowercase hex digits.
+func isSHA256Digest(d string) bool {
+	hex, ok := strings.CutPrefix(d, "sha256:")
+	if !ok || len(hex) != 64 {
+		return false
+	}
+	for _, c := range hex {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }

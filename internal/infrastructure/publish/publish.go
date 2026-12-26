@@ -248,6 +248,9 @@ func imageAttestInput(plan Plan, image, digest string, req ports.PublishRequest)
 	in.BuildArgs = plan.Args
 	// Ids only — a provenance statement is published beside the image.
 	in.SecretIDs = req.Artifact.SecretIDs()
+	// The plan entry it was built from, so a later run of the tag can prove
+	// this image is its plan's before reusing it (#374).
+	in.PlanEntry = req.Artifact.EntryDigest()
 
 	return in
 }

@@ -49,8 +49,10 @@ func TestPRNumberRefusesADisagreement(t *testing.T) {
 }
 
 // --replace-unproven is the operator's, for a tag's release only (#374):
-// a comma list of images, each named in full, never empty names.
+// a comma list of images, each with the exact digest it replaces, as the
+// refusal named it; never a bare image, never an empty name.
 func TestReplaceUnprovenNames(t *testing.T) {
+	d := "sha256:" + strings.Repeat("4", 64)
 	for _, tc := range []struct {
 		flag  string
 		event isolation.Event
@@ -58,10 +60,14 @@ func TestReplaceUnprovenNames(t *testing.T) {
 		err   string
 	}{
 		{flag: "", event: isolation.EventTag},
-		{flag: "ghcr.io/a/api", event: isolation.EventTag, want: []string{"ghcr.io/a/api"}},
-		{flag: " ghcr.io/a/api , ghcr.io/a/web ", event: isolation.EventTag, want: []string{"ghcr.io/a/api", "ghcr.io/a/web"}},
-		{flag: "ghcr.io/a/api,,", event: isolation.EventTag, err: "empty"},
-		{flag: "ghcr.io/a/api", event: isolation.EventPush, err: "only to a tag's release"},
+		{flag: "ghcr.io/a/api@" + d, event: isolation.EventTag, want: []string{"ghcr.io/a/api@" + d}},
+		{flag: " ghcr.io/a/api@" + d + " , ghcr.io/a/web@" + d + " ", event: isolation.EventTag,
+			want: []string{"ghcr.io/a/api@" + d, "ghcr.io/a/web@" + d}},
+		{flag: "ghcr.io/a/api", event: isolation.EventTag, err: "the digest it replaces"},
+		{flag: "ghcr.io/a/api@sha256:44", event: isolation.EventTag, err: "the digest it replaces"},
+		{flag: "@" + d, event: isolation.EventTag, err: "the digest it replaces"},
+		{flag: "ghcr.io/a/api@" + d + ",,", event: isolation.EventTag, err: "empty"},
+		{flag: "ghcr.io/a/api@" + d, event: isolation.EventPush, err: "only to a tag's release"},
 	} {
 		got, err := replaceUnproven(tc.flag, tc.event)
 		if tc.err != "" {

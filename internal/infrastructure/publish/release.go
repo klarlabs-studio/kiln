@@ -233,6 +233,11 @@ func mismatch(stmt attest.Statement, req ports.PublishRequest, digest string) st
 		return fmt.Sprintf("its attestation names %s, not %s", noneIfEmpty(ext.SourceRef()), req.Ref)
 	case stmt.SourceCommit() != req.SHA:
 		return fmt.Sprintf("its attestation names commit %s, not %s", noneIfEmpty(stmt.SourceCommit()), req.SHA)
+	case ext.PlanEntry == "":
+		return "its attestation names no plan entry (kiln 0.15 or earlier built it), so it cannot prove this tag's plan built it"
+	case ext.PlanEntry != req.Artifact.EntryDigest():
+		return fmt.Sprintf("its attestation names another plan entry (%s, not %s): another plan built it",
+			ext.PlanEntry, req.Artifact.EntryDigest())
 	}
 	return ""
 }

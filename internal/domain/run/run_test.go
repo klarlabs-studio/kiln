@@ -219,6 +219,7 @@ func TestCloneCopiesEverySlice(t *testing.T) {
 	r.Tags = []string{"ghcr.io/x/y:latest"}
 	r.Artifacts = []Artifact{{Names: []string{"a"}}}
 	r.Tasks = []Task{{Name: "scan", OK: true}}
+	r.OperatorReplaceUnproven = []string{"ghcr.io/x/y@sha256:" + strings.Repeat("4", 64)}
 
 	v := reflect.ValueOf(r).Elem()
 	for i := range v.NumField() {

@@ -362,6 +362,7 @@ func (g *Goreleaser) attest(
 	in.SubjectName = checksumFile
 	in.SubjectDigest = digest
 	in.ArtifactKind = string(config.KindBinaries)
+	in.PlanEntry = req.Artifact.EntryDigest()
 	if in.Config == "" {
 		in.Config = req.Artifact.Config
 	}

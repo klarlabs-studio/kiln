@@ -140,6 +140,10 @@ type Run struct {
 	// several — an image RollOps deploys and the release binaries a human
 	// downloads — so this is a list even when it usually holds one.
 	Artifacts []Artifact `json:"artifacts,omitempty"`
+	// ReplaceUnproven is --replace-unproven as the operator typed it for this
+	// run (#374): each image@digest it allowed to be rebuilt. Each rebuilt
+	// image's own entry names the digest it replaced.
+	OperatorReplaceUnproven []string `json:"replace_unproven,omitempty"`
 
 	// Digest and Tags mirror the first image artifact.
 	//
@@ -579,6 +583,9 @@ func (r *Run) Clone() *Run {
 	}
 	if r.Tasks != nil {
 		cp.Tasks = append([]Task(nil), r.Tasks...)
+	}
+	if r.OperatorReplaceUnproven != nil {
+		cp.OperatorReplaceUnproven = append([]string(nil), r.OperatorReplaceUnproven...)
 	}
 	if r.Artifacts != nil {
 		cp.Artifacts = make([]Artifact, len(r.Artifacts))

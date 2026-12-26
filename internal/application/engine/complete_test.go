@@ -70,6 +70,10 @@ func stoppedRelease() *registry {
 	}}
 }
 
+// img4Half is how the operator names the half image of stoppedRelease to
+// replace: the image and the exact digest its tags name.
+var img4Half = "ghcr.io/example/img4@sha256:" + strings.Repeat("4", 64)
+
 // publishedImages records which images the run built and pushed.
 func publishedImages(h *harness) *[]string {
 	var names []string
@@ -117,7 +121,7 @@ func TestCompletingAReleaseLeavesPublishedDigestsUntouched(t *testing.T) {
 	h.engine.Release = g
 	built := publishedImages(h)
 	rq := fiveImages(t)
-	rq.ReplaceUnproven = []string{"ghcr.io/example/img4"}
+	rq.ReplaceUnproven = []string{img4Half}
 
 	releasable(h, rq)
 	r, err := h.engine.Execute(t.Context(), rq)
@@ -144,6 +148,9 @@ func TestCompletingAReleaseLeavesPublishedDigestsUntouched(t *testing.T) {
 	if len(r.Artifacts) != 5 {
 		t.Errorf("recorded %d artifacts, want all five", len(r.Artifacts))
 	}
+	if !slices.Equal(r.OperatorReplaceUnproven, []string{img4Half}) {
+		t.Errorf("the run records --replace-unproven as %v, want %v as typed", r.OperatorReplaceUnproven, []string{img4Half})
+	}
 	if !slices.Equal(g.checked, []string{"ghcr.io/example/img1", "ghcr.io/example/img2", "ghcr.io/example/img3"}) {
 		t.Errorf("checked again %v, want the three reused images", g.checked)
 	}
@@ -157,7 +164,7 @@ func TestAReusedTagMovedDuringTheRunFailsIt(t *testing.T) {
 	g.moved = map[string]bool{"ghcr.io/example/img2": true}
 	h.engine.Release = g
 	rq := fiveImages(t)
-	rq.ReplaceUnproven = []string{"ghcr.io/example/img4"}
+	rq.ReplaceUnproven = []string{img4Half}
 
 	releasable(h, rq)
 	r, err := h.engine.Execute(t.Context(), rq)
@@ -193,7 +200,7 @@ func TestReplaceUnprovenNeverRebuildsACompleteImage(t *testing.T) {
 	h.engine.Release = stoppedRelease()
 	built := publishedImages(h)
 	rq := fiveImages(t)
-	rq.ReplaceUnproven = []string{"ghcr.io/example/img1", "ghcr.io/example/img4"}
+	rq.ReplaceUnproven = []string{"ghcr.io/example/img1@sha256:" + strings.Repeat("1", 64), img4Half}
 
 	releasable(h, rq)
 	if _, err := h.engine.Execute(t.Context(), rq); err != nil {
@@ -234,7 +241,7 @@ func TestATagThatMayNotBeReleasedIsNeverCompleted(t *testing.T) {
 	built := publishedImages(h)
 
 	rq := fiveImages(t)
-	rq.ReplaceUnproven = []string{"ghcr.io/example/img4"}
+	rq.ReplaceUnproven = []string{img4Half}
 	releasable(h, rq)
 	h.engine.Checkout = &boxCheckout{pipeline: rq.Pipeline, head: checkoutHead, onRef: false}
 
@@ -247,5 +254,32 @@ func TestATagThatMayNotBeReleasedIsNeverCompleted(t *testing.T) {
 	}
 	if len(*built) != 0 {
 		t.Errorf("built %v, want nothing", *built)
+	}
+}
+
+// --replace-unproven names the exact digest it replaces. Another digest
+// (the registry moved since the operator looked), or an image this run does
+// not find half, refuses the run before anything is built (#374).
+func TestReplaceUnprovenReplacesOnlyTheDigestItNames(t *testing.T) {
+	for name, flag := range map[string]string{
+		"another digest":           "ghcr.io/example/img4@sha256:" + strings.Repeat("9", 64),
+		"an image not found half":  "ghcr.io/example/img5@sha256:" + strings.Repeat("5", 64),
+		"an image not in the plan": "ghcr.io/example/other@sha256:" + strings.Repeat("4", 64),
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			h.engine.Release = stoppedRelease()
+			built := publishedImages(h)
+			rq := fiveImages(t)
+			rq.ReplaceUnproven = []string{img4Half, flag}
+			releasable(h, rq)
+			_, err := h.engine.Execute(t.Context(), rq)
+			if err == nil || !strings.Contains(err.Error(), flag) {
+				t.Fatalf("err = %v, want the run refused, naming %s", err, flag)
+			}
+			if len(*built) != 0 {
+				t.Errorf("built %v, want nothing", *built)
+			}
+		})
 	}
 }

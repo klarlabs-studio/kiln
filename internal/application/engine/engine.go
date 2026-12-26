@@ -36,7 +36,9 @@ type Request struct {
 	SHA string
 	// ReplaceUnproven names the images of a tag's release the operator at
 	// the keyboard lets this run rebuild when it finds them half published
-	// (#374). Never read from the plan or the clone.
+	// (#374), each as image@digest: the exact digest its tags name, as the
+	// refusal said. Set only by kiln run's flag; never read from a setting,
+	// the plan or the clone, and nothing a box runs by itself sets it.
 	ReplaceUnproven []string
 	// Event and Fork are the isolation inputs.
 	Event isolation.Event
@@ -350,6 +352,7 @@ func New(e Engine) *Engine {
 // so callers should read the *Run even when err is non-nil.
 func (e *Engine) Execute(ctx context.Context, req Request) (*run.Run, error) {
 	r := run.New(req.SHA, req.Ref, req.Event.String(), req.Fork, req.Repo)
+	r.OperatorReplaceUnproven = slices.Clone(req.ReplaceUnproven)
 	log := e.Log.With("run", r.ID, "sha", run.ShortSHA(req.SHA), "event", req.Event.String())
 
 	pipeline, source, err := e.pipelineFor(ctx, req, log)
@@ -1298,7 +1301,14 @@ func (e *Engine) lookAtRelease(
 		return nil, nil
 	}
 	found := map[int]ports.PublishedImage{}
-	var half []string
+	named := map[string]string{} // image -> the digest the operator named
+	for _, n := range req.ReplaceUnproven {
+		if at := strings.LastIndex(n, "@"); at > 0 {
+			named[n[:at]] = n[at+1:]
+		}
+	}
+	used := map[string]bool{}
+	var half, wrong []string
 	for i, a := range artifacts {
 		if a.Kind != config.KindImage {
 			continue
@@ -1312,16 +1322,31 @@ func (e *Engine) lookAtRelease(
 		case ports.ImageComplete, ports.ImageHalf:
 			found[i] = got
 		}
-		if got.State == ports.ImageHalf && !slices.Contains(req.ReplaceUnproven, a.Image) {
+		d, isNamed := named[a.Image]
+		switch {
+		case got.State == ports.ImageHalf && !isNamed:
 			half = append(half, fmt.Sprintf("image %s at %s: %s", a.Image, got.Digest, got.Why))
-		}
-		if got.State == ports.ImageComplete && slices.Contains(req.ReplaceUnproven, a.Image) {
+		case got.State == ports.ImageHalf && d != got.Digest:
+			wrong = append(wrong, fmt.Sprintf("--replace-unproven names %s@%s, but its tags name %s now", a.Image, d, got.Digest))
+			used[a.Image] = true
+		case got.State == ports.ImageHalf:
+			used[a.Image] = true
+		case got.State == ports.ImageComplete && isNamed:
 			log.Warn("--replace-unproven names an image published with its proof: it is left as it is", "image", a.Image)
+			used[a.Image] = true
 		}
+	}
+	for _, n := range req.ReplaceUnproven {
+		if at := strings.LastIndex(n, "@"); at <= 0 || !used[n[:at]] {
+			wrong = append(wrong, fmt.Sprintf("--replace-unproven names %s, an image this release does not find half published", n))
+		}
+	}
+	if len(wrong) > 0 {
+		return nil, fmt.Errorf("publish: %s: nothing was built: %s", req.Ref, strings.Join(wrong, "; "))
 	}
 	if len(half) > 0 {
 		return nil, fmt.Errorf("publish: %s was published before without the proof a release carries, nothing was built: %s. "+
-			"Rebuild it and move its tags with --replace-unproven <image>, once you know where it came from",
+			"Rebuild it and move its tags with --replace-unproven <image>@<digest>, once you know where it came from",
 			req.Ref, strings.Join(half, "; "))
 	}
 	return found, nil

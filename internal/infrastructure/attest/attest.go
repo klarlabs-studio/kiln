@@ -101,6 +101,11 @@ type ExternalParameters struct {
 	// never the values. It answers "what did this token build?" when a
 	// credential is rotated or leaks.
 	SecretIDs []string `json:"secretIds,omitempty"`
+	// PlanEntry is the digest of the pipeline entry that built the artifact
+	// (#374): a release run again reuses an image only when its provenance
+	// names the entry that run would build it from. Absent from statements
+	// of kiln 0.15 and earlier.
+	PlanEntry string `json:"planEntry,omitempty"`
 	// Workflow is where GitHub's attest-build-provenance records the ref, the
 	// repository and the workflow file. kiln never writes it; it is read so a
 	// GitHub Actions artifact verified under a policy reports its ref like
@@ -244,6 +249,7 @@ func Build(in ports.AttestInput) (Statement, error) {
 					Config:     in.Config,
 					BuildArgs:  in.BuildArgs,
 					SecretIDs:  in.SecretIDs,
+					PlanEntry:  in.PlanEntry,
 				},
 				InternalParameters: InternalParameters{
 					Isolated: in.Isolated,

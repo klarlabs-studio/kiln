@@ -125,4 +125,9 @@ func TestImageAttestInput_RecordsResolvedArgs(t *testing.T) {
 	if in.SubjectDigest != "sha256:abc" || in.SubjectName != plan.Image {
 		t.Errorf("subject = %q %q", in.SubjectName, in.SubjectDigest)
 	}
+	// The plan entry it was built from, as written (placeholders and all):
+	// a later run of the tag compares it before reusing the image (#374).
+	if want := req.Artifact.EntryDigest(); in.PlanEntry != want || want == "" {
+		t.Errorf("PlanEntry = %q, want %q", in.PlanEntry, want)
+	}
 }

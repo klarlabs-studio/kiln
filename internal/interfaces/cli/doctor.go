@@ -520,7 +520,7 @@ func (r *doctorReport) checkReleaseProof(p config.Pipeline, env envconfig.Env) {
 		}
 		r.warn("this box publishes images on tags but cannot prove what an earlier run published: "+
 			"a retried release that stopped halfway is refused until each image is named with "+
-			"kiln run --replace-unproven; %s", how)
+			"kiln run --replace-unproven <image>@<digest>; %s", how)
 	}
 }
 

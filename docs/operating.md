@@ -273,28 +273,40 @@ from the registry what an earlier run of the tag published, image by image:
 - **Complete.** Every tag of the release but `latest` names one digest. That
   digest's signature and its provenance attestation verify with the box's
   public key, and the attestation names this repository, this tag, the
-  tagged commit and this image. The image is left as it is and its digest is
+  tagged commit, this image and this tag's plan entry for it (`planEntry`, a
+  digest of the image's entry in the tagged commit's `.kiln.yaml`). The
+  image is left as it is and its digest is
   recorded as this release's (`reused` in the run record). Nothing is signed
   again, and `latest` is never moved back. Which kiln built it doesn't
   matter: a release run by hand with the same key counts. The builder is
   logged.
 - **Half.** The tag exists, but any of the above doesn't hold. The run is
   refused before anything is built, naming the image and what it lacks.
+  An image built by kiln 0.15 or earlier is always half: its provenance
+  names no plan entry, so it can't prove which plan built it. So is one
+  whose entry differs from the tag's plan now.
 
 A registry the box can't read refuses the run too; it is never taken as
 "not there". At the end of a run that reused images, each reused tag is read
 again. If one names another digest by then, the run fails and names it.
 
-To rebuild a half image and move its tags, the operator names it:
+To rebuild a half image and move its tags, the operator names it with the
+exact digest the refusal named:
 
 ```sh
 kiln run --event tag --ref refs/tags/v1.2.3 --sha "$(git rev-parse 'v1.2.3^{commit}')" \
-  --replace-unproven ghcr.io/example/app-migrate
+  --replace-unproven ghcr.io/example/app-migrate@sha256:<the digest the refusal named>
 ```
 
-The flag acts only on images this run finds half. A complete image named in
-it is left alone. The run record names the digest each replaced image had.
-The flag is never read from `.kiln.yaml` or the clone.
+The flag is typed for one run. No setting, `.kiln.yaml` or clone sets it,
+and nothing a box runs by itself (`kiln watch`, the daemon, a schedule)
+does. It acts only on images this run finds half, at the digest named:
+- **another digest** (the tag moved since the refusal), or **an image the run
+  doesn't find half**, refuses the run before anything is built;
+- **a complete image** named in it is left alone.
+
+The run record keeps the flag as typed (`replace_unproven`), and each
+replaced image's entry names the digest it replaced.
 
 **The box's public key.** A box with a repository signing key (ADR 0012)
 proves with the committed `.kiln/signing/cosign.pub`, if

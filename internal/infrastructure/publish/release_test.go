@@ -37,7 +37,8 @@ func attestation(t *testing.T, edit func(*ports.AttestInput)) string {
 	t.Helper()
 	in := ports.AttestInput{
 		SubjectName: relImage, SubjectDigest: relDigest, Repo: "example/app", SHA: relSHA, Ref: relRef,
-		Event: "tag", ArtifactKind: "image", KilnVersion: "0.15.1",
+		Event: "tag", ArtifactKind: "image", KilnVersion: "0.16.0",
+		PlanEntry: relRequest().Artifact.EntryDigest(),
 	}
 	if edit != nil {
 		edit(&in)
@@ -125,6 +126,14 @@ func TestReleaseInspectTellsAbsentCompleteAndHalf(t *testing.T) {
 			stmt: func(in *ports.AttestInput) { in.SubjectName = "ghcr.io/example/web" }},
 		{name: "another digest", tags: allTags(), state: ports.ImageHalf, why: "subject",
 			stmt: func(in *ports.AttestInput) { in.SubjectDigest = relOther }},
+		{name: "built by kiln 0.15 or earlier: no plan entry", tags: allTags(), state: ports.ImageHalf,
+			why: "names no plan entry", stmt: func(in *ports.AttestInput) { in.PlanEntry = "" }},
+		{name: "built from another plan entry", tags: allTags(), state: ports.ImageHalf, why: "another plan entry",
+			stmt: func(in *ports.AttestInput) {
+				old := relRequest().Artifact
+				old.Dockerfile = "Dockerfile.migrate"
+				in.PlanEntry = old.EntryDigest()
+			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := registryFake(t, tc.tags, attestation(t, tc.stmt), tc.noSig)
