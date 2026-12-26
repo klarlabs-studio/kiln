@@ -28,7 +28,7 @@ jobs:
     # means for this repository, so leaving it floating means anyone who can
     # push to another repository can change this one's gate. Dependabot bumps
     # it, which makes each change a reviewable diff instead of a silent one.
-    uses: klarlabs-studio/.github/.github/workflows/go-ci.yml@042a430567e3242f16b95f07cd77f0ebf9a64088 # klarlabs-studio/.github main, 2026-12-14: merge of #104 (nox 1.71.0)
+    uses: klarlabs-studio/.github/.github/workflows/go-ci.yml@ed76651885d634ded9549c525436dafff7fbd43b # klarlabs-studio/.github main, 2026-12-25: merge of #109 (nox 1.72.0; #108 stopped running the retired taint-analysis plugin)
     permissions:
       contents: read
       security-events: write
@@ -38,6 +38,13 @@ jobs:
       # Enforce the floors in .coverctl.yaml (audit L5).
       # internal/arch/coverage_test.go keeps this true.
       coverage: true
+      # nox, named here rather than left to the shared defaults, so that the
+      # local pre-push gate (scripts/nox-gate.sh) reads the same release and
+      # checksum and both gates give the same answer. These are the shared
+      # workflow's defaults at the pinned commit: CI does not change.
+      # internal/arch/noxgate_test.go keeps the two in step.
+      nox-version: "1.72.0"
+      nox-sha256: "e31e8408a50ca49e90dbada2557455a264c87d96d0e98abb6afde36b03f7dcf3"
       # The shared default (v2.12.2) is built with go1.26 and refuses a module
       # whose toolchain is go1.27 ("the Go language version used to build
       # golangci-lint is lower than the targeted Go version"). Raise it with

@@ -119,7 +119,6 @@ func CheckRegistryCredentials(registry string) CredentialState {
 // fixed name under it is opened, and nothing of its content leaves this
 // package but a CredentialState.
 func loadDockerConfig() (dockerConfig, bool) {
-	// nox:ignore TAINT-004 -- operator env, fixed file name, content never echoed
 	dir := os.Getenv("DOCKER_CONFIG")
 	if dir == "" {
 		home, err := os.UserHomeDir()

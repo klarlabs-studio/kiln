@@ -18,6 +18,16 @@ All notable changes to kiln are documented here. The format follows
 
 ### Changed
 
+- **The pre-push gate runs CI's nox gate.** `scripts/nox-gate.sh` runs the
+  nox release and sha256 that `ci.yml` now passes to the shared workflow
+  explicitly (no second pin), checks the archive on every run, and runs
+  `nox scan` and `nox ci-gate` over the committed tree, as CI's "Security
+  (nox)" job does. Off linux/amd64 it runs the same binary in docker.
+- **CI's shared workflow is pinned at `ed76651`** (nox 1.72.0). It no
+  longer installs the retired taint-analysis plugin, whose rules nox has
+  had built in since 1.33.0. The inline waiver for that plugin's one finding
+  goes with it: nox counts a waiver that matches nothing as a scan that did
+  not complete, and its gate fails.
 - `.warden.yaml` no longer has the `hooks:` key, which warden 0.54 ignores
   and a later warden refuses.
 
