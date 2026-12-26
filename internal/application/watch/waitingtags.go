@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -91,5 +92,27 @@ func ReadWaitingTags(dir string) (WaitingTags, bool) {
 	if json.Unmarshal(raw, &w) != nil {
 		return WaitingTags{}, false
 	}
+	// The file is the box's state, but on macOS a run without secrets runs
+	// as the same user and can write it: only a tag ref and a full commit id
+	// are read back, so kiln status never prints control characters or a
+	// command for anything but a tag.
+	kept := w.Tags[:0]
+	for _, t := range w.Tags {
+		if wellFormed(t) {
+			kept = append(kept, t)
+		}
+	}
+	w.Tags = kept
 	return w, true
+}
+
+var (
+	tagRefPattern   = regexp.MustCompile(`^refs/tags/[A-Za-z0-9][A-Za-z0-9._+/-]{0,199}$`)
+	commitIDPattern = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+)
+
+// wellFormed reports whether t names a tag ref and a full commit id.
+func wellFormed(t WaitingTag) bool {
+	return tagRefPattern.MatchString(t.Name) && !strings.Contains(t.Name, "..") &&
+		commitIDPattern.MatchString(t.SHA)
 }
