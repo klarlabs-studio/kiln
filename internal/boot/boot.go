@@ -352,6 +352,9 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		// Every image's Dockerfile and context are checked in the commit's
 		// tree before the first is published (#374).
 		PlanCheck: planCheck(env, runner),
+		// A tag's release that stopped halfway is completed without moving
+		// what it published with its proof (#374).
+		Release: releaseCheck(env, runner),
 		Containers: &containerguard.Guard{Runner: runner, Engine: dockerEngine, Paths: func() []string {
 			return watchedOutsideTheClone(gitGuard, tools)
 		}},
@@ -581,7 +584,38 @@ func buildPublisher(
 	d.Nox = env.Nox
 	d.PublishLock = lock.NewPublishLock(slotDir(env))
 	d.BuildKitImage = env.BuildKitImage
+	// Each new image is verified once with the box's public key, so a
+	// key pair that does not match shows in the first release (#374).
+	d.Proof = releaseProof(env, runner)
 	return d
+}
+
+// releaseProof is how the box proves what it published (#374): with the
+// repository key's committed public half when it signs with one (pinned by
+// KILN_SIGNING_KEY_FINGERPRINT), otherwise with KILN_COSIGN_PUBLIC_KEY.
+// Neither is derived from the private key: a key file would need its
+// password, a k8s:// key its secret. Nil on a dry run.
+func releaseProof(env envconfig.Env, runner execx.Runner) *publish.Release {
+	if env.Dry {
+		return nil
+	}
+	g := &publish.Release{
+		Runner: runner, Docker: "docker", Cosign: "cosign", TrustedRoot: env.CosignTrustedRoot,
+		SigningKey: env.CosignKey, Key: publish.ProofKey{File: env.CosignPublicKey},
+	}
+	if path, err := signingkey.ParseKeyRef(env.CosignKey); err == nil && signingkey.IsSopsRef(env.CosignKey) {
+		fps, _ := signingkey.ParseFingerprints(env.SigningKeyFingerprint)
+		g.Key = publish.ProofKey{CommitPath: signingkey.PublicPath(path), Fingerprints: fps}
+	}
+	return g
+}
+
+// releaseCheck is releaseProof as the engine's port, nil on a dry run.
+func releaseCheck(env envconfig.Env, runner execx.Runner) ports.ReleaseCheck {
+	if g := releaseProof(env, runner); g != nil {
+		return g
+	}
+	return nil
 }
 
 // repositoryKey is the repository signing key a sops:// KILN_COSIGN_KEY names,

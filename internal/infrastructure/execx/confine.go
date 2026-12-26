@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -98,9 +99,16 @@ func ParseConfineMode(v string) (ConfineMode, error) {
 // gets on this machine.
 func ConfineStatus() string {
 	mode, err := ParseConfineMode(os.Getenv(confineModeEnv))
-	switch {
-	case err != nil:
+	if err != nil {
 		return err.Error()
+	}
+	return ConfineStatusOf(mode)
+}
+
+// ConfineStatusOf is ConfineStatus for a mode read elsewhere: doctor reads
+// the box's unit (#383).
+func ConfineStatusOf(mode ConfineMode) string {
+	switch {
 	case mode == ConfineOff:
 		return "off (KILN_CONFINE=off): untrusted runs can read the box user's files"
 	case LandlockAvailable():
@@ -240,7 +248,7 @@ func lookupEnv(env []string, name string) string {
 // first match, so a second HOME would leave the operator's in force.
 func confinedEnv(env []string, scratch string, writable []string) []string {
 	drop := map[string]bool{
-		"GOPATH": true, "GOMODCACHE": true, "GOENV": true,
+		"GOPATH": true, "GOMODCACHE": true, "GOENV": true, "CARGO_HOME": true,
 		confinePlanEnv: true, ConfinedEnv: true,
 	}
 	// A GOCACHE kiln granted stays. One it did not would make every go
@@ -270,11 +278,48 @@ func confinedEnv(env []string, scratch string, writable []string) []string {
 	out := make([]string, 0, len(env)+len(set))
 	for _, kv := range env {
 		name, _, _ := strings.Cut(kv, "=")
-		if !drop[name] {
+		// npm reads its settings in any case: NPM_CONFIG_CACHE is the cache.
+		if !drop[name] && !strings.EqualFold(name, "npm_config_cache") {
 			out = append(out, kv)
 		}
 	}
 	return append(out, set...)
+}
+
+// scratchHome is what a run without secrets gets where the kernel cannot
+// confine it (macOS, #339): the scratch HOME and caches confinedEnv gives a
+// confined one, and nothing else. It is hygiene, not a boundary: the command
+// keeps the box user's uid and can still write the box's caches by absolute
+// path, so KILN_CONFINED stays unset. A run that publishes never reads those
+// caches (freshcache), which is what keeps such writes out of a release.
+//
+// The box's toolchains stay where they are: rustup's proxies find theirs
+// under RUSTUP_HOME, whose default is the HOME this replaces.
+func scratchHome(c Cmd, env []string) (Cmd, func(), error) {
+	noop := func() {}
+	for _, w := range c.Confine.Writable {
+		if err := os.MkdirAll(w, 0o700); err != nil {
+			return c, noop, fmt.Errorf("execx: scratch home: %w", err)
+		}
+	}
+	scratch, err := os.MkdirTemp("", "kiln-confine-*")
+	if err != nil {
+		return c, noop, fmt.Errorf("execx: scratch home: %w", err)
+	}
+	if err := goTelemetryOff(scratch); err != nil {
+		removeScratch(scratch)
+		return c, noop, fmt.Errorf("execx: scratch home: %w", err)
+	}
+	out := c
+	out.Env = confinedEnv(env, scratch, c.Confine.Writable)
+	if lookupEnv(env, "RUSTUP_HOME") == "" {
+		if home := lookupEnv(env, "HOME"); filepath.IsAbs(home) {
+			if info, err := os.Stat(filepath.Join(home, ".rustup")); err == nil && info.IsDir() {
+				out.Env = append(out.Env, "RUSTUP_HOME="+filepath.Join(home, ".rustup"))
+			}
+		}
+	}
+	return out, func() { removeScratch(scratch) }, nil
 }
 
 func granted(path string, writable []string) bool {
@@ -301,7 +346,7 @@ func confine(c Cmd, resolved string, env []string) (Cmd, func(), error) {
 	case !LandlockAvailable() && mode == ConfineRequired:
 		return c, noop, ErrConfineUnavailable
 	case !LandlockAvailable():
-		return c, noop, nil
+		return scratchHome(c, env)
 	}
 
 	self, err := os.Executable()
@@ -318,6 +363,10 @@ func confine(c Cmd, resolved string, env []string) (Cmd, func(), error) {
 		return c, noop, fmt.Errorf("execx: confine: %w", err)
 	}
 	cleanup := func() { removeScratch(scratch) }
+	if err := goTelemetryOff(scratch); err != nil {
+		cleanup()
+		return c, noop, fmt.Errorf("execx: confine: %w", err)
+	}
 
 	home, _ := os.UserHomeDir()
 	plan, err := c.Confine.plan(resolved, c.Args, env, scratch, home)
@@ -336,6 +385,28 @@ func confine(c Cmd, resolved string, env []string) (Cmd, func(), error) {
 	out.Args = nil
 	out.Env = append(confinedEnv(env, scratch, c.Confine.Writable), confinePlanEnv+"="+string(raw))
 	return out, cleanup, nil
+}
+
+// goTelemetryOff turns Go's telemetry off in a scratch HOME. In a HOME of
+// its own the first go command starts its telemetry child in a session of
+// its own, which writes into HOME after go exited: the scratch came back
+// after removeScratch, a folder left behind for every run. With the mode
+// file saying off, go starts no child. Go reads it from its config dir:
+// HOME/Library/Application Support on macOS, XDG_CONFIG_HOME (the
+// scratch's .config, confinedEnv) elsewhere.
+func goTelemetryOff(scratch string) error {
+	dir := filepath.Join(scratch, ".config")
+	if runtime.GOOS == "darwin" || runtime.GOOS == "ios" {
+		dir = filepath.Join(scratch, "Library", "Application Support")
+	}
+	dir = filepath.Join(dir, "go", "telemetry")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("go telemetry off: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "mode"), []byte("off"), 0o600); err != nil {
+		return fmt.Errorf("go telemetry off: %w", err)
+	}
+	return nil
 }
 
 // removeScratch deletes the scratch directory, including the read-only

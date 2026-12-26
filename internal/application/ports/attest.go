@@ -43,6 +43,11 @@ type AttestInput struct {
 	// is the question asked when one is rotated or leaked: "what did this
 	// token build?" A provenance that omitted it could not answer.
 	SecretIDs []string
+	// PlanEntry is the digest of the plan entry that built the artifact
+	// (config.Artifact.EntryDigest, #374). A later run of the same tag
+	// reuses a published image only when its provenance names the entry
+	// that run would build it from.
+	PlanEntry string
 
 	// Isolated reports a credential-free build (a fork pull request).
 	Isolated bool

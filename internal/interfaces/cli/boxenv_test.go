@@ -22,6 +22,7 @@ func TestBoxCarriesKilnsOperatorSettingsIntoTheUnit(t *testing.T) {
 	t.Setenv("DOCKER_HOST", "unix:///Users/me/.docker/run/docker.sock")
 	t.Setenv("KILN_SIGNING_IDENTITY", "keychain:armada")
 	t.Setenv("KILN_SIGNING_KEY_FINGERPRINT", "sha256:pinned")
+	t.Setenv("KILN_COSIGN_PUBLIC_KEY", "/etc/kiln/cosign.pub")
 	t.Setenv("KILN_GOCACHE_TOTAL_MAX_SIZE", "24GiB")
 	t.Setenv("KILN_GOCACHE_MIN_FREE", "5GiB")
 
@@ -34,6 +35,7 @@ func TestBoxCarriesKilnsOperatorSettingsIntoTheUnit(t *testing.T) {
 			"KILN_TRUSTED_KEYS", "KILN_GITHUB_APP_ID", "KILN_GITHUB_APP_KEY_FILE",
 			"KILN_GOCACHE_TOTAL_MAX_SIZE", "24GiB", "KILN_GOCACHE_MIN_FREE", "5GiB",
 			"DOCKER_HOST", "KILN_RETIRED_KEYS", "SHA256:old@" + strings.Repeat("c3", 20),
+			"KILN_COSIGN_PUBLIC_KEY", "/etc/kiln/cosign.pub",
 		} {
 			if !strings.Contains(unit, want) {
 				t.Errorf("%s unit lacks %s:\n%s", goos, want, unit)

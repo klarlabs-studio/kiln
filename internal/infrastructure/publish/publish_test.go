@@ -1050,3 +1050,47 @@ func writeSBOMForArgs(args []string) error {
 	}
 	return fmt.Errorf("nox scan was called without --output: %v", args)
 }
+
+// An image signed with a k8s:// key is verified once, after its attestation,
+// with the configured public key only (#374): a public key that is not the
+// signing key's pair fails the first release, and the secret is read by the
+// signing calls alone.
+func TestANewImageIsVerifiedWithThePublicKeyAfterSigning(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		matches bool
+	}{{"the pair matches", true}, {"another public key", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := gittest.New(t)
+			head := repo.Commit("first", "Dockerfile", "FROM scratch\n")
+			fake := dockerFake(t)
+			fake.On("cosign verify-attestation", execx.Response{Stdout: attestation(t, nil)})
+			if !tc.matches {
+				fake.On("cosign verify ", execx.Response{ExitCode: 1, Stderr: "Error: no matching signatures"})
+			}
+			d := newPublisher(fake)
+			d.SigningKey = "k8s://signing/cosign-key"
+			d.Proof = &Release{Runner: fake, Docker: "docker", Cosign: "cosign", SigningKey: d.SigningKey,
+				Key: ProofKey{File: "/etc/kiln/cosign.pub"}}
+
+			_, err := d.Publish(t.Context(), ports.PublishRequest{
+				RepoDir: repo.Dir, SHA: head, Ref: "refs/tags/v1.0.0", Artifact: cfg(config.TagSHA, config.TagSemver),
+			})
+			if tc.matches && err != nil {
+				t.Fatal(err)
+			}
+			if !tc.matches && (err == nil || !strings.Contains(err.Error(), "does not match")) {
+				t.Fatalf("err = %v, want the mismatched pair named", err)
+			}
+			v := fake.Find("cosign verify ")
+			if v == nil || !strings.Contains(v.String(), "--key /etc/kiln/cosign.pub") {
+				t.Fatalf("verified with %v, want the public key file: %s", v, fake.Transcript())
+			}
+			for _, l := range fake.Lines() {
+				if strings.Contains(l, "k8s://") && !strings.HasPrefix(l, "cosign sign") && !strings.HasPrefix(l, "cosign attest") {
+					t.Errorf("ran %q: only the signing calls may read the secret", l)
+				}
+			}
+		})
+	}
+}

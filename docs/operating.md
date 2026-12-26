@@ -260,6 +260,73 @@ watch:
   superseded_tags: true
 ```
 
+### A release that stopped halfway
+
+A tag's run publishes its images one after another. One that stops at the
+fourth of five leaves three published, the fourth perhaps pushed but not
+signed, and the fifth not built. Before a tag's run builds anything, it reads
+from the registry what an earlier run of the tag published, image by image:
+
+- **Not there.** The image's version tag (or its `sha-` tag, for an image
+  without one) doesn't exist. The image is built, signed and attested as
+  always.
+- **Complete.** Every tag of the release but `latest` names one digest. That
+  digest's signature and its provenance attestation verify with the box's
+  public key, and the attestation names this repository, this tag, the
+  tagged commit, this image and this tag's plan entry for it (`planEntry`, a
+  digest of the image's entry in the tagged commit's `.kiln.yaml`). The
+  image is left as it is and its digest is
+  recorded as this release's (`reused` in the run record). Nothing is signed
+  again, and `latest` is never moved back. Which kiln built it doesn't
+  matter: a release run by hand with the same key counts. The builder is
+  logged.
+- **Half.** The tag exists, but any of the above doesn't hold. The run is
+  refused before anything is built, naming the image and what it lacks.
+  An image built by kiln 0.15 or earlier is always half: its provenance
+  names no plan entry, so it can't prove which plan built it. So is one
+  whose entry differs from the tag's plan now.
+
+A registry the box can't read refuses the run too; it is never taken as
+"not there". At the end of a run that reused images, each reused tag is read
+again. If one names another digest by then, the run fails and names it.
+
+To rebuild a half image and move its tags, the operator names it with the
+exact digest the refusal named:
+
+```sh
+kiln run --event tag --ref refs/tags/v1.2.3 --sha "$(git rev-parse 'v1.2.3^{commit}')" \
+  --replace-unproven ghcr.io/example/app-migrate@sha256:<the digest the refusal named>
+```
+
+The flag is typed for one run. No setting, `.kiln.yaml` or clone sets it,
+and nothing a box runs by itself (`kiln watch`, the daemon, a schedule)
+does. It acts only on images this run finds half, at the digest named:
+- **another digest** (the tag moved since the refusal), or **an image the run
+  doesn't find half**, refuses the run before anything is built;
+- **a complete image** named in it is left alone.
+
+The run record keeps the flag as typed (`replace_unproven`), and each
+replaced image's entry names the digest it replaced.
+
+**The box's public key.** A box with a repository signing key (ADR 0012)
+proves with the committed `.kiln/signing/cosign.pub`, if
+`KILN_SIGNING_KEY_FINGERPRINT` pins it. A box that signs with
+`KILN_COSIGN_KEY` (a key file, `k8s://`, a KMS URI) needs
+`KILN_COSIGN_PUBLIC_KEY`: the path of that key's public half. It is never
+derived from the signing key, which would need the key file's password or
+the `k8s://` secret. Keyless signing is not supported here: a keyless
+signature can't be tied to the box without an identity, and kiln doesn't
+guess one. Without a public key, a found version tag can't be proven, and a
+retried release is refused like a half one. `kiln doctor` warns about a box
+that publishes images on tags and can't prove them.
+
+With a public key set, each new image is verified with it once after it's
+signed and attested. A public key that isn't the signing key's pair fails
+the first release, not the next completion.
+
+Binaries (goreleaser) are not covered: a GitHub release that already exists
+is not completed.
+
 ### Seeing what it would do
 
 ```bash
@@ -1295,8 +1362,8 @@ twelve hours; Go only trims entries unused for five days, so nothing kept up.
 Kiln now gives its builds a cache of their own, one per box. The base is
 `<user cache>/kiln/go-build` (`~/Library/Caches/kiln/go-build` on a Mac,
 `~/.cache/kiln/go-build` on Linux). Each box's gate, tasks and goreleaser
-release (on Linux; on macOS a release has its own, see *A publish builds
-with its own caches*) run with `GOCACHE` pointed at `<base>/<key>`, where the key is a hash
+release (on Linux; on macOS a run with secrets has its own, see *A run with
+secrets builds with its own caches*) run with `GOCACHE` pointed at `<base>/<key>`, where the key is a hash
 of the clone's path, so it stays the same across restarts. A run without
 secrets (a fork's gate, a same-repo pull request, a scrubbed task) gets the
 sibling `<key>-untrusted` instead.
@@ -1412,32 +1479,51 @@ ends, failed or cancelled:
   next publish also removes those whose process is gone. Nothing else on the
   engine is removed.
 
-### A publish builds with its own caches
+### A run with secrets builds with its own caches
 
-Every build a publish starts (`goreleaser release`, `docker buildx build`) gets caches of its own, made after the gate passed and
-removed when the publish ends, failed or cancelled:
+Every run with secrets or that may publish (every push and tag run, and a
+scheduled task with a write token) builds with caches of its own (#339,
+#340). Each phase gets a set: the gate (setup, warden, nox), the tasks, and
+every build a publish starts (`goreleaser release`, `docker buildx build`).
+A set is made before the phase's first command and removed when the phase
+ends, failed or cancelled. The event decides, before anything runs; no
+pipeline file turns it off.
 - **What's fresh:** Go's module cache, Cargo's home, npm's cache, and on
-  macOS Go's build cache. On Linux a release keeps the box's trusted Go build
+  macOS Go's build cache. On Linux a run keeps the box's trusted Go build
   cache.
 - **Checked on download:** each tool downloads what the build needs and checks
   it against the commit's lockfile (`go.sum` and the checksum database,
   `Cargo.lock`, `package-lock.json`'s `integrity`).
-- **No fallback:** a publish that can't make its caches fails before building;
-  it never falls back to the shared ones.
-- **Killed publishes:** a publish killed before it could clean up leaves a
-  `kiln-fresh-*` directory in the temporary directory. The worktree collector
-  removes it after a day.
+- **No fallback:** a phase that can't make its caches fails before its first
+  command; it never falls back to the shared ones.
+- **Killed runs:** a run killed before it could clean up (SIGKILL, power
+  loss) leaves a `kiln-fresh-*` directory in the temporary directory. The
+  worktree collector removes it after a day.
 
-The cost is a cold download and, on macOS, a cold compile per release. Measured
-on one machine: a few seconds and a few hundred MB for the modules of a
-mid-sized Go or Rust project, and tens of seconds per Go target on two cores.
+The cost is a cold download per phase and, on macOS, a cold compile: every
+push's gate compiles from cold there, not only a release's build.
+
+**What a release adds**, measured for kiln itself on two cores (macOS, Go
+build cache fresh too). The phases run one after the other and each removes
+its set when it ends, so the peak is the largest one, not their sum:
+
+| Phase | Set at its largest | Time it adds |
+|---|---|---|
+| Gate: module download, vet, race test build, lint | 884 MB (159 MB modules, 708 MB build cache) | about 2.5 minutes of cold compiling |
+| Publish: four targets of `kiln` and `kilnd` | 1.07 GB (156 MB modules, 915 MB build cache) | 84 seconds |
+
+So one release needs about 1.1 GB free while it runs, and every push's gate
+the gate's 0.9 GB. On Linux the Go build cache stays kiln's, so a set is the
+modules only. Several boxes on one machine add theirs together while their
+runs overlap.
 
 **The tools' per-user configuration isn't read by these builds.** That covers
 Go's user env file (`go env -w`, under `GOENV`), Cargo's `config.toml` and
 `credentials.toml` in `CARGO_HOME`, and npm's user and global `npmrc`. A
-release that took a private registry, a proxy or a token from them now fails
-to fetch. Give them through the box's environment (its unit), which passes
-through:
+run that took a private registry, a proxy or a token from them now fails to
+fetch, and a task that publishes with a token from them (`npm publish` with
+`~/.npmrc`, `cargo publish` with `credentials.toml`) fails to authenticate.
+Give them through the box's environment (its unit), which passes through:
 
 | Tool | Set it with |
 |---|---|

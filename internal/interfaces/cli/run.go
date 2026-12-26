@@ -30,6 +30,9 @@ func runRun(ctx context.Context, args []string, io IO) error {
 	pipelinePath := fs.String("pipeline", "", "pipeline file (default <dir>/.kiln.yaml)")
 	pr := fs.Int("pr", 0, "pull request number; resolves --fork from the api when a token is present")
 	quiet := fs.Bool("quiet", false, "do not stream subprocess output")
+	replace := fs.String("replace-unproven", "",
+		"images of a tag's release to rebuild, and move the tags of, when this run finds them published without their proof: "+
+			"image@sha256:<digest> each, the digest the refusal named (comma list)")
 	if err := fs.Parse(args); err != nil {
 		return wrapExit(ExitUsage, err)
 	}
@@ -42,6 +45,10 @@ func runRun(ctx context.Context, args []string, io IO) error {
 		return failWith(ExitUsage, "--event must be pull_request, push or tag, got %q", *event)
 	}
 	prNum, err := prNumber(*ref, *pr)
+	if err != nil {
+		return wrapExit(ExitUsage, err)
+	}
+	replaced, err := replaceUnproven(*replace, parsedEvent)
 	if err != nil {
 		return wrapExit(ExitUsage, err)
 	}
@@ -74,15 +81,41 @@ func runRun(ctx context.Context, args []string, io IO) error {
 			return withBuildSlot(ctx, deps, entry, func(slot ports.BuildSlot) error {
 				return executeRun(ctx, deps, io, slot, parsedEvent, resolved,
 					resolveFork(ctx, deps, parsedEvent, *fork, prNum),
-					defaultRef(*ref, parsedEvent, prNum))
+					defaultRef(*ref, parsedEvent, prNum), replaced)
 			})
 		})
+}
+
+// replaceUnproven reads --replace-unproven: the images of a tag's release
+// the operator lets this run rebuild when it finds them published without
+// their proof (#374).
+func replaceUnproven(flag string, event isolation.Event) ([]string, error) {
+	if strings.TrimSpace(flag) == "" {
+		return nil, nil
+	}
+	if event != isolation.EventTag {
+		return nil, errors.New("--replace-unproven applies only to a tag's release (--event tag)")
+	}
+	var images []string
+	for _, i := range strings.Split(flag, ",") {
+		i = strings.TrimSpace(i)
+		if i == "" {
+			return nil, fmt.Errorf("--replace-unproven %q holds an empty image name", flag)
+		}
+		image, digest, ok := strings.Cut(i, "@")
+		if !ok || image == "" || !isSHA256Digest(digest) {
+			return nil, fmt.Errorf("--replace-unproven %q: name each image with the digest it replaces, "+
+				"image@sha256:<64 hex>, as the refusal named it", i)
+		}
+		images = append(images, i)
+	}
+	return images, nil
 }
 
 // executeRun is the body of a locked run.
 func executeRun(
 	ctx context.Context, deps *boot.Deps, io IO, slot ports.BuildSlot,
-	event isolation.Event, sha string, fork bool, ref string,
+	event isolation.Event, sha string, fork bool, ref string, replace []string,
 ) error {
 	r, execErr := deps.Engine.Execute(ctx, engine.Request{
 		Slot:     slot,
@@ -95,6 +128,8 @@ func executeRun(
 		Pipeline: deps.Pipeline,
 		Output:   deps.Output(),
 		ByHand:   true,
+		// The operator's word only: never read from the plan or the clone.
+		ReplaceUnproven: replace,
 	})
 
 	printRun(io, r)
@@ -242,4 +277,18 @@ func printRun(io IO, r *run.Run) {
 		io.printf("error   %s\n", r.Error)
 	}
 	io.printf("took    %s\n", r.Duration().Round(1e6))
+}
+
+// isSHA256Digest reports whether d is sha256: and 64 lowercase hex digits.
+func isSHA256Digest(d string) bool {
+	hex, ok := strings.CutPrefix(d, "sha256:")
+	if !ok || len(hex) != 64 {
+		return false
+	}
+	for _, c := range hex {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }

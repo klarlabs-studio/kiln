@@ -198,6 +198,14 @@ type Verifier struct {
 // New builds a verifier.
 func New(r execx.Runner) *Verifier { return &Verifier{Runner: r, Cosign: "cosign"} }
 
+// WithCosign is the verifier with another cosign binary.
+func (v *Verifier) WithCosign(bin string) *Verifier {
+	if bin != "" {
+		v.Cosign = bin
+	}
+	return v
+}
+
 // ErrIncomplete reports a chain with a broken link.
 var ErrIncomplete = errors.New("provenance chain incomplete")
 
@@ -298,6 +306,22 @@ func (v *Verifier) checkProvenance(ctx context.Context, opts Options) (*attest.S
 		fmt.Sprintf("built from %s on %s", short(stmt.SourceCommit()),
 			orNoRef(stmt.Predicate.BuildDefinition.ExternalParameters.SourceRef())),
 	}
+}
+
+// Proof verifies an image's signature and its provenance attestation with
+// one public key, and returns the attested statement (#374). It is the
+// signature and provenance links of Verify, without a source gate or a
+// builder policy, which the caller judges on its own.
+func (v *Verifier) Proof(ctx context.Context, reference, key, trustedRoot string) (attest.Statement, error) {
+	opts := Options{Reference: reference, CosignKey: key, TrustedRoot: trustedRoot}
+	if l := v.checkSignature(ctx, opts); l.Status != Pass {
+		return attest.Statement{}, fmt.Errorf("signature: %s", l.Detail)
+	}
+	stmt, l := v.checkProvenance(ctx, opts)
+	if l.Status != Pass || stmt == nil {
+		return attest.Statement{}, fmt.Errorf("provenance: %s", l.Detail)
+	}
+	return *stmt, nil
 }
 
 // unconfigured marks a verification that could not be attempted for want of

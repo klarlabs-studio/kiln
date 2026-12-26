@@ -426,6 +426,9 @@ func TestProvenanceCoversTheChecksumManifest(t *testing.T) {
 	if got := sourceCommit(body); got != provenanceInput().SHA {
 		t.Errorf("gitCommit = %q", got)
 	}
+	if got, want := body.BuildDefinition.ExternalParameters.PlanEntry, binariesArtifact().EntryDigest(); got != want || got == "" {
+		t.Errorf("planEntry = %q, want the plan entry's digest %q (#374)", got, want)
+	}
 	// cosign derives the subject from the artifact it signs, so the manifest
 	// being the subject is asserted on the command rather than the predicate.
 	// cosign must sign the manifest itself, not the predicate file.

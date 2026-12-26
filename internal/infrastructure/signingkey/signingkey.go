@@ -104,6 +104,10 @@ var account = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 // IsSopsRef reports whether a KILN_COSIGN_KEY value names a SOPS file.
 func IsSopsRef(v string) bool { return strings.HasPrefix(strings.TrimSpace(v), Scheme) }
 
+// PublicPath is where the repository key's public half is committed, beside
+// its encrypted key at keyPath (ADR 0012).
+func PublicPath(keyPath string) string { return path.Join(path.Dir(keyPath), "cosign.pub") }
+
 // ParseKeyRef returns the repository-relative path a sops:// reference names.
 // Absolute paths and paths that leave the repository are refused: the key is
 // read from the commit, and only from inside it.

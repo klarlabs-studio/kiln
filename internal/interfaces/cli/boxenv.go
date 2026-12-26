@@ -35,6 +35,8 @@ var carried = []string{
 	"KILN_SIGNING_KEY_FINGERPRINT",
 	"KILN_COSIGN_SIGNING_CONFIG",
 	"KILN_COSIGN_TRUSTED_ROOT",
+	// The signing key's public half, which proves a tag's release (#374).
+	"KILN_COSIGN_PUBLIC_KEY",
 	"KILN_TRUSTED_KEYS",
 	// Retired signers and their last_signed bound (#323): dropped, nothing
 	// a retired key signed would be lent, and nothing would say so.

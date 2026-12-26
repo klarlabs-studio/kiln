@@ -2,6 +2,7 @@ package envconfig
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -253,5 +254,19 @@ func TestSharedUserIsOnlyTheExactMark(t *testing.T) {
 		if got := Load().SharedUser; got != c.want {
 			t.Errorf("KILN_SHARED_USER=%q: SharedUser = %v, want %v", c.value, got, c.want)
 		}
+	}
+}
+
+// LoadFrom reads a box's unit (#383): its Go cache sits under that unit's
+// HOME, not under the HOME of the shell that reads it.
+func TestLoadFromPutsTheGoCacheUnderItsOwnHome(t *testing.T) {
+	unit := map[string]string{"HOME": "/Users/_kiln-app"}
+	env := LoadFrom(func(k string) string { return unit[k] })
+	if !strings.HasPrefix(env.GoCache, "/Users/_kiln-app/") {
+		t.Errorf("GoCache = %q, want it under the unit's HOME", env.GoCache)
+	}
+	unit["GOCACHE"] = "/somewhere"
+	if env := LoadFrom(func(k string) string { return unit[k] }); env.GoCache != "" {
+		t.Errorf("GoCache = %q, want none when the unit sets GOCACHE itself", env.GoCache)
 	}
 }

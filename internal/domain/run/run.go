@@ -140,6 +140,10 @@ type Run struct {
 	// several — an image RollOps deploys and the release binaries a human
 	// downloads — so this is a list even when it usually holds one.
 	Artifacts []Artifact `json:"artifacts,omitempty"`
+	// ReplaceUnproven is --replace-unproven as the operator typed it for this
+	// run (#374): each image@digest it allowed to be rebuilt. Each rebuilt
+	// image's own entry names the digest it replaced.
+	OperatorReplaceUnproven []string `json:"replace_unproven,omitempty"`
 
 	// Digest and Tags mirror the first image artifact.
 	//
@@ -375,6 +379,12 @@ type Artifact struct {
 	// Attested records whether SLSA provenance was attached. A signature says
 	// somebody vouched for these bytes; provenance says where they came from.
 	Attested bool `json:"attested"`
+	// Reused is an image a completed release found published with its proof
+	// and left as it was (#374): not built, signed or attested by this run.
+	Reused bool `json:"reused,omitempty"`
+	// Replaced is the digest a half image's tags named before this run
+	// rebuilt it (--replace-unproven).
+	Replaced string `json:"replaced,omitempty"`
 }
 
 // AddArtifact records a published artifact, keeping the legacy Digest/Tags
@@ -575,6 +585,9 @@ func (r *Run) Clone() *Run {
 	}
 	if r.Tasks != nil {
 		cp.Tasks = append([]Task(nil), r.Tasks...)
+	}
+	if r.OperatorReplaceUnproven != nil {
+		cp.OperatorReplaceUnproven = append([]string(nil), r.OperatorReplaceUnproven...)
 	}
 	if r.Artifacts != nil {
 		cp.Artifacts = make([]Artifact, len(r.Artifacts))

@@ -15,8 +15,27 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
+
+// GoBuildFresh says whether a run's own set gives Go a fresh build cache
+// too. On macOS, yes. On Linux a run with secrets keeps kiln's trusted Go
+// build cache, which Landlock keeps runs without secrets from writing;
+// making it fresh as well is the owner's choice (ADR 0019).
+var GoBuildFresh = runtime.GOOS == "darwin"
+
+// ForRun makes the set of a run that holds secrets or may publish
+// (isolation.Policy.FreshCaches), under parent as New, with Go's build
+// cache fresh as GoBuildFresh says.
+func ForRun(parent string) (*Set, error) {
+	s, err := New(parent)
+	if err != nil {
+		return nil, err
+	}
+	s.GoBuild = GoBuildFresh
+	return s, nil
+}
 
 // Prefix begins the name of every set's directory, for the collector of
 // sets a killed publish left behind (worktree.Reap).

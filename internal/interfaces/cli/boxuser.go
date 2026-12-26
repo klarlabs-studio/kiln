@@ -133,6 +133,7 @@ var credentialFileVars = map[string]bool{
 	"KILN_COSIGN_KEY":            true,
 	"KILN_COSIGN_SIGNING_CONFIG": true,
 	"KILN_COSIGN_TRUSTED_ROOT":   true,
+	"KILN_COSIGN_PUBLIC_KEY":     true,
 	// The one kubeconfig a box opted into (#181), named twice in its unit.
 	"KUBECONFIG":          true,
 	execx.KubeconfigOptIn: true,

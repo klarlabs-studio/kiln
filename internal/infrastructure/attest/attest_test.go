@@ -315,3 +315,27 @@ func TestSecretIDsAreRecorded(t *testing.T) {
 		t.Error("a build without secrets records an empty secretIds")
 	}
 }
+
+// The provenance names the plan entry that built the artifact (#374), so a
+// release run again can tell an image its plan built from one another plan
+// built. Left out when the caller has none, as before.
+func TestTheProvenanceNamesThePlanEntryThatBuiltIt(t *testing.T) {
+	in := input()
+	in.PlanEntry = "sha256:" + strings.Repeat("e", 64)
+	s := build(t, in)
+	if got := s.Predicate.BuildDefinition.ExternalParameters.PlanEntry; got != in.PlanEntry {
+		t.Fatalf("planEntry = %q, want %q", got, in.PlanEntry)
+	}
+	raw, err := s.JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"planEntry": "`+in.PlanEntry+`"`) {
+		t.Errorf("the statement's JSON lacks planEntry:\n%s", raw)
+	}
+	in.PlanEntry = ""
+	raw, _ = build(t, in).JSON()
+	if strings.Contains(string(raw), "planEntry") {
+		t.Errorf("planEntry written without one:\n%s", raw)
+	}
+}

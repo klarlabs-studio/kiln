@@ -49,13 +49,19 @@ prove: {from: warden}
 			t.Setenv("KILN_WARDEN", fakeBin(t, "warden-plant", plantingWarden(scope, marker)))
 
 			_, errOut, code := capture(t, "run", "--sha", "HEAD", "--event", "pull_request", "--fork", "--quiet")
-			// Either the gate could not write (Landlock, on Linux) and the
-			// fork run passes, or it could and the run fails, naming what
-			// it changed. Either way nothing it planted is left.
+			// The global config is the run's own: its HOME is a scratch
+			// (#339), so what it writes there is thrown away and the run
+			// passes. The clone's .git is shared: either the gate could not
+			// write it (Landlock, on Linux) and the fork run passes, or it
+			// could and the run fails, naming what it changed. Either way
+			// nothing it planted is left.
 			if code != ExitOK && !strings.Contains(errOut, "restored") {
 				t.Fatalf("fork run failed without naming a restored change (exit %d): %s", code, errOut)
 			}
-			if code == ExitOK && runtime.GOOS != "linux" {
+			if scope == "global" && code != ExitOK {
+				t.Fatalf("a fork run's global git config reached a HOME kiln guards (exit %d): %s", code, errOut)
+			}
+			if scope == "repository" && code == ExitOK && runtime.GOOS != "linux" {
 				t.Fatalf("the fork run planted git config and passed: %s", errOut)
 			}
 			for _, f := range []string{".git/config", ".git/info/attributes"} {

@@ -34,6 +34,12 @@ var errNoOperatorURL = errors.New("the operator named no URL for it: set KILN_RE
 // asked with the box's token (token); any other URL with the plain runner,
 // so the token never reaches another host. With no setting nothing is
 // pinned, and every ask fails.
+// PinRemote is the remote trusted decisions ask, pinned from env as boot
+// pins it: doctor pins it again from a box's installed unit (#383).
+func PinRemote(plain, token execx.Runner, dir, name string, env envconfig.Env, fleet bool) remoteref.Remote {
+	return pinRemote(plain, token, dir, name, env, fleet)
+}
+
 func pinRemote(plain, token execx.Runner, dir, name string, env envconfig.Env, fleet bool) remoteref.Remote {
 	if name == "" {
 		name = "origin"

@@ -70,3 +70,24 @@ func TestEveryRunWithoutSecretsIsConfined(t *testing.T) {
 		}
 	}
 }
+
+// #339: every run with secrets, or that may publish, builds with its own
+// caches. The policy, so the event, decides it: a pull request, fork or not,
+// never needs them (its home is a scratch), and an unknown event is denied
+// everything already.
+func TestARunThatMayPublishOrHoldsSecretsBuildsWithFreshCaches(t *testing.T) {
+	for _, event := range []Event{EventPullRequest, EventPush, EventTag, Event("workflow_dispatch")} {
+		for _, fork := range []bool{true, false} {
+			p := For(event, fork)
+			want := event == EventPush || event == EventTag
+			if p.FreshCaches() != want {
+				t.Errorf("For(%s, fork=%v).FreshCaches() = %v, want %v", event, fork, p.FreshCaches(), want)
+			}
+		}
+	}
+	for _, p := range []Policy{{Secrets: true}, {Publish: true}, {Secrets: true, Dependencies: true}} {
+		if !p.FreshCaches() {
+			t.Errorf("%+v: a run with secrets or that may publish must build with fresh caches", p)
+		}
+	}
+}
