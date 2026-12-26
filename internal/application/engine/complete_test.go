@@ -92,7 +92,9 @@ func TestAReleaseWithAHalfPublishedImageIsRefusedBeforeAnythingIsBuilt(t *testin
 	h.engine.Release = g
 	built := publishedImages(h)
 
-	r, err := h.engine.Execute(t.Context(), fiveImages(t))
+	rq := fiveImages(t)
+	releasable(h, rq)
+	r, err := h.engine.Execute(t.Context(), rq)
 	if err == nil || !strings.Contains(err.Error(), "ghcr.io/example/img4") || !strings.Contains(err.Error(), "no signature") ||
 		!strings.Contains(err.Error(), "--replace-unproven") {
 		t.Fatalf("err = %v, want img4 named, what it lacks, and how to replace it", err)
@@ -117,6 +119,7 @@ func TestCompletingAReleaseLeavesPublishedDigestsUntouched(t *testing.T) {
 	rq := fiveImages(t)
 	rq.ReplaceUnproven = []string{"ghcr.io/example/img4"}
 
+	releasable(h, rq)
 	r, err := h.engine.Execute(t.Context(), rq)
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
@@ -156,6 +159,7 @@ func TestAReusedTagMovedDuringTheRunFailsIt(t *testing.T) {
 	rq := fiveImages(t)
 	rq.ReplaceUnproven = []string{"ghcr.io/example/img4"}
 
+	releasable(h, rq)
 	r, err := h.engine.Execute(t.Context(), rq)
 	if err == nil || !strings.Contains(err.Error(), "ghcr.io/example/img2") {
 		t.Fatalf("err = %v, want img2 named", err)
@@ -172,7 +176,9 @@ func TestARegistryThatCannotBeReadPublishesNothing(t *testing.T) {
 	h.engine.Release = &registry{err: errors.New("registry unreachable")}
 	built := publishedImages(h)
 
-	if _, err := h.engine.Execute(t.Context(), fiveImages(t)); err == nil || !strings.Contains(err.Error(), "registry unreachable") {
+	rq := fiveImages(t)
+	releasable(h, rq)
+	if _, err := h.engine.Execute(t.Context(), rq); err == nil || !strings.Contains(err.Error(), "registry unreachable") {
 		t.Fatalf("err = %v, want the registry's error", err)
 	}
 	if len(*built) != 0 {
@@ -189,6 +195,7 @@ func TestReplaceUnprovenNeverRebuildsACompleteImage(t *testing.T) {
 	rq := fiveImages(t)
 	rq.ReplaceUnproven = []string{"ghcr.io/example/img1", "ghcr.io/example/img4"}
 
+	releasable(h, rq)
 	if _, err := h.engine.Execute(t.Context(), rq); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
@@ -205,6 +212,7 @@ func TestOnlyATagsReleaseIsLookedAt(t *testing.T) {
 	rq := fiveImages(t)
 	rq.Event, rq.Ref = isolation.EventPush, "refs/heads/main"
 
+	releasable(h, rq)
 	if _, err := h.engine.Execute(t.Context(), rq); err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
@@ -214,3 +222,30 @@ func TestOnlyATagsReleaseIsLookedAt(t *testing.T) {
 }
 
 var _ = config.KindImage
+
+// A tag the release rule refuses (its commit not on the watched branch's
+// first-parent history, ADR 0009) is never completed either: the registry
+// is not read, nothing is built, and naming an image to replace changes
+// nothing (#374 point 4 after point 1).
+func TestATagThatMayNotBeReleasedIsNeverCompleted(t *testing.T) {
+	h := newHarness(t)
+	g := stoppedRelease()
+	h.engine.Release = g
+	built := publishedImages(h)
+
+	rq := fiveImages(t)
+	rq.ReplaceUnproven = []string{"ghcr.io/example/img4"}
+	releasable(h, rq)
+	h.engine.Checkout = &boxCheckout{pipeline: rq.Pipeline, head: checkoutHead, onRef: false}
+
+	_, err := h.engine.Execute(t.Context(), rq)
+	if err == nil || !strings.Contains(err.Error(), "no release") {
+		t.Fatalf("err = %v, want the tag refused as no release", err)
+	}
+	if len(g.inspected) != 0 {
+		t.Errorf("read the registry for %v, for a tag that may not be released", g.inspected)
+	}
+	if len(*built) != 0 {
+		t.Errorf("built %v, want nothing", *built)
+	}
+}
