@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"go.klarlabs.de/kiln/internal/gittest"
 )
 
 // requireLandlock skips without Landlock, except in the CI job that exists
@@ -136,6 +138,7 @@ func TestAConfinedCommandReadsButCannotPlantInTheBoxClone(t *testing.T) {
 		}
 	}
 	git(clone, "init", "-q")
+	gittest.Quiet(t, clone)
 	if err := os.WriteFile(filepath.Join(clone, "a.txt"), []byte("a\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
