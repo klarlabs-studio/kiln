@@ -37,6 +37,11 @@ type Question struct {
 	PolicyDigest    string
 	Repository      string
 	ReferenceCommit string
+	// Source answers, from git, the tree of a commit a re-attested note
+	// carries its proof from, and whether this clone has that commit. Nil
+	// means the reader has no repository to ask, and a re-attested note is
+	// refused for its kind, as the format allows.
+	Source func(commit string) (tree string, ok bool)
 }
 
 // RetiredKey is a retired signer, and whether git's history lets it vouch
@@ -50,6 +55,9 @@ type RetiredKey struct {
 type Verdict struct {
 	Accepted bool
 	Reason   string
+	// Detail says more about a refusal where the reason alone doesn't
+	// tell the operator what to do.
+	Detail string
 }
 
 // The reasons, the format's closed list.
@@ -98,6 +106,12 @@ func refuse(reason string) Verdict { return Verdict{Reason: reason} }
 // first check that fails. The statement is read only once a pinned key's
 // signature over it holds.
 func Check(note []byte, q Question) Verdict {
+	return check(note, q, false)
+}
+
+// check is Check; original says note is the original inside a re-attested
+// note, which must itself be a gate's note.
+func check(note []byte, q Question, original bool) Verdict {
 	env, payload, reason := openEnvelope(note)
 	if reason != "" {
 		return refuse(reason)
@@ -112,6 +126,9 @@ func Check(note []byte, q Question) Verdict {
 	}
 	if !namesAHeldKey(st.Predicate.Signer.PublicKey, held) {
 		return refuse(ReasonSigner)
+	}
+	if st.Predicate.Kind == "reattested" && !original {
+		return reattested(st, q)
 	}
 	return judge(st, q)
 }
@@ -288,6 +305,10 @@ type statement struct {
 			RequiredSteps []string `json:"requiredSteps"`
 		} `json:"reference"`
 		Repository string `json:"repository"`
+		Reattested *struct {
+			From     string          `json:"from"`
+			Original json.RawMessage `json:"original"`
+		} `json:"reattested"`
 		StartedAt  string `json:"startedAt"`
 		FinishedAt string `json:"finishedAt"`
 		Signer     struct {
@@ -387,6 +408,50 @@ func judge(st statement, q Question) Verdict {
 		return refuse(ReasonTooOld)
 	}
 	return Verdict{Accepted: true}
+}
+
+// AttestedRef is where the producer keeps, at the remote, a commit whose
+// proof a re-attested note carries over: a squash merge leaves it on no
+// branch, so a fresh clone lacks it.
+const AttestedRef = "refs/warden/attested/"
+
+// reattested judges a re-attested note as far as kiln reads one: its
+// commit and tree, then the original it carries, checked by itself as a
+// gate's note by the pinned keys, for a source commit this clone has and
+// the tree git gives it. Without that commit the tree is only what the
+// note says. kiln accepts no re-attested note (ADR 0022): the rest of the
+// rules need the producer's policy at the commit.
+func reattested(st statement, q Question) Verdict {
+	p := st.Predicate
+	switch {
+	case st.Subject[0].Digest.GitCommit != q.Commit:
+		return refuse(ReasonCommit)
+	case p.Tree != q.Tree:
+		return refuse(ReasonTree)
+	case q.Source == nil:
+		return refuse(ReasonKind)
+	case p.Reattested == nil || len(p.Reattested.Original) == 0:
+		return refuse(ReasonSchema)
+	}
+	from := p.Reattested.From
+	tree, ok := q.Source(from)
+	if !ok {
+		return Verdict{Reason: ReasonTree, Detail: fmt.Sprintf(
+			"the proof was re-attested from commit %s, which this clone doesn't have; fetch it with: git fetch origin %s%s",
+			from, AttestedRef, from)}
+	}
+	orig := q
+	orig.Commit, orig.Tree = from, tree
+	// A retired key's cover was worked out for the commit asked about,
+	// not for the source.
+	orig.RetiredKeys = nil
+	if v := check(p.Reattested.Original, orig, true); !v.Accepted {
+		return v
+	}
+	if tree != p.Tree {
+		return refuse(ReasonTree)
+	}
+	return Verdict{Reason: ReasonKind, Detail: "kiln accepts no re-attested proof yet: its original holds, but the rest of the rules need the producer's policy"}
 }
 
 // reference checks the producer's comparison with a target branch's policy:

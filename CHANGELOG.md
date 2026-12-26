@@ -24,8 +24,11 @@ All notable changes to kiln are documented here. The format follows
   the keyid; retired keys by git's history; the producer's schema; commit,
   tree, kind, scope, required steps, policy, repository, reference and the
   clock. It gives all 72 of the producer's shared test vectors the
-  producer's verdict and reason. Nothing uses it yet: builds still take
-  their proof as before.
+  producer's verdict and reason. It accepts no re-attested statement
+  (one carried over to a squash merge), but checks the original inside it
+  first: a source commit the clone lacks is refused with the command that
+  fetches it, and an original no pinned key signed is refused for its
+  signer. Nothing uses it yet: builds still take their proof as before.
 
 - **Same-tree merges are counted dry (ADR 0021, step 1).** A trusted push
   to the watched branch that runs its gate now records whether its

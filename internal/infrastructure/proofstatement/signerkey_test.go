@@ -56,7 +56,7 @@ func newKey(t *testing.T, seed byte) (string, ed25519.PrivateKey) {
 // pinned key whose signature holds: a statement that names one key and is
 // signed by another, even another pinned one, is refused.
 func TestTheNamedSignerIsTheKeyWhoseSignatureHolds(t *testing.T) {
-	note, q := acceptedCase(t, "accept-plain")
+	note, q := acceptedCase(t)
 	a, privA := newKey(t, 1)
 	b, _ := newKey(t, 2)
 	unpinned, _ := newKey(t, 3)

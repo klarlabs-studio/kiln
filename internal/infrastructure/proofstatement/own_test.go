@@ -12,9 +12,9 @@ import (
 
 // acceptedCase reads a shared vector the producer accepts, for kiln's own
 // tests to change one thing about.
-func acceptedCase(t *testing.T, name string) ([]byte, Question) {
+func acceptedCase(t *testing.T) ([]byte, Question) {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("testdata", "statement-v2", name+".json")) //nolint:gosec // the test's own fixtures
+	raw, err := os.ReadFile(filepath.Join("testdata", "statement-v2", "accept-plain.json")) //nolint:gosec // the test's own fixtures
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +37,7 @@ func acceptedCase(t *testing.T, name string) ([]byte, Question) {
 // it is otherwise a good note: the size is the reader's bound on work done
 // for an unsigned input.
 func TestANoteOverTheSizeLimitIsRefused(t *testing.T) {
-	note, q := acceptedCase(t, "accept-plain")
+	note, q := acceptedCase(t)
 	padded := append(bytes.Repeat([]byte(" "), maxNoteSize), note...)
 	if got := Check(padded, q); got != (Verdict{Reason: ReasonEnvelope}) {
 		t.Errorf("got %+v for a %d-byte note", got, len(padded))
