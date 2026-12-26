@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -298,6 +299,10 @@ func scratchHome(c Cmd, env []string) (Cmd, func(), error) {
 	if err != nil {
 		return c, noop, fmt.Errorf("execx: scratch home: %w", err)
 	}
+	if err := goTelemetryOff(scratch); err != nil {
+		removeScratch(scratch)
+		return c, noop, fmt.Errorf("execx: scratch home: %w", err)
+	}
 	out := c
 	out.Env = confinedEnv(env, scratch, c.Confine.Writable)
 	if lookupEnv(env, "RUSTUP_HOME") == "" {
@@ -351,6 +356,10 @@ func confine(c Cmd, resolved string, env []string) (Cmd, func(), error) {
 		return c, noop, fmt.Errorf("execx: confine: %w", err)
 	}
 	cleanup := func() { removeScratch(scratch) }
+	if err := goTelemetryOff(scratch); err != nil {
+		cleanup()
+		return c, noop, fmt.Errorf("execx: confine: %w", err)
+	}
 
 	home, _ := os.UserHomeDir()
 	plan, err := c.Confine.plan(resolved, c.Args, env, scratch, home)
@@ -369,6 +378,28 @@ func confine(c Cmd, resolved string, env []string) (Cmd, func(), error) {
 	out.Args = nil
 	out.Env = append(confinedEnv(env, scratch, c.Confine.Writable), confinePlanEnv+"="+string(raw))
 	return out, cleanup, nil
+}
+
+// goTelemetryOff turns Go's telemetry off in a scratch HOME. In a HOME of
+// its own the first go command starts its telemetry child in a session of
+// its own, which writes into HOME after go exited: the scratch came back
+// after removeScratch, a folder left behind for every run. With the mode
+// file saying off, go starts no child. Go reads it from its config dir:
+// HOME/Library/Application Support on macOS, XDG_CONFIG_HOME (the
+// scratch's .config, confinedEnv) elsewhere.
+func goTelemetryOff(scratch string) error {
+	dir := filepath.Join(scratch, ".config")
+	if runtime.GOOS == "darwin" || runtime.GOOS == "ios" {
+		dir = filepath.Join(scratch, "Library", "Application Support")
+	}
+	dir = filepath.Join(dir, "go", "telemetry")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("go telemetry off: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "mode"), []byte("off"), 0o600); err != nil {
+		return fmt.Errorf("go telemetry off: %w", err)
+	}
+	return nil
 }
 
 // removeScratch deletes the scratch directory, including the read-only
