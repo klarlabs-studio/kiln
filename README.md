@@ -71,7 +71,7 @@ This needs no build box, no repository and no account — kiln and cosign:
 ```bash
 brew tap klarlabs-studio/tap && brew install --cask kiln && brew install cosign
 
-curl -fsSLO https://raw.githubusercontent.com/klarlabs-studio/kiln/main/examples/policy.github-actions.example.yaml
+curl -fsSLO https://github.com/klarlabs-studio/kiln/releases/latest/download/policy.github-actions.example.yaml
 kiln verify --policy policy.github-actions.example.yaml \
   ghcr.io/actions/actions-runner@sha256:6d0b2d80d80f143f77dcb676e50920100bbb547e39e883454d57f45ab8c31300
 ```

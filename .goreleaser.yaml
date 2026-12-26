@@ -46,6 +46,10 @@ archives:
 checksum:
   name_template: checksums.txt
   algorithm: sha256
+  # The README's first example fetches this policy from the latest release,
+  # so it is in the signed manifest like the archives (#388).
+  extra_files:
+    - glob: ./examples/policy.github-actions.example.yaml
 
 # Kiln refuses to publish a release whose config has no signs: block, so this
 # is not optional decoration — it is what makes the release publishable at all.
@@ -120,3 +124,9 @@ release:
     name: kiln
   draft: false
   prerelease: auto
+  # The README's first example downloads its policy from the latest release,
+  # never from main, so the policy and the kiln a reader installs are always
+  # one release's: a policy field main has and the release cannot read never
+  # reaches a reader (#388).
+  extra_files:
+    - glob: ./examples/policy.github-actions.example.yaml
