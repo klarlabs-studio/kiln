@@ -3,7 +3,6 @@
 # This is the only check language kiln speaks. `.kiln.yaml` says what to
 # publish; this file says what "passing" means, and `kiln run` executes exactly
 # these steps by shelling out to `warden run pre-push`.
-hooks: { pre_commit: true, pre_push: true }
 commands:
   # --allow-parallel-runners: the lock golangci-lint takes is machine-global,
   # so a lint in any other checkout blocks this one and the gate exits 75 on a
