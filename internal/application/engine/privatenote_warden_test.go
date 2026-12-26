@@ -37,7 +37,7 @@ func TestASameRepositoryPullRequestWithARealWarden(t *testing.T) {
 
 	upstream := gittest.New(t)
 	boxKey := wardenKey(t, bin, upstream.Dir)
-	upstream.Write(".warden.yaml", "hooks: { pre_push: true }\nsteps: { pre_push: [lint] }\n"+
+	upstream.Write(".warden.yaml", "steps: { pre_push: [lint] }\n"+
 		"commands: { lint: \"true\" }\nrules: []\n")
 	repos := noteRepos{upstream: upstream}
 	repos.sha = upstream.Commit("first", "app.txt", "one\n")
@@ -111,7 +111,7 @@ func TestAPushedNoteSkipsTheGateOnAFreshCloneWithARealWarden(t *testing.T) {
 
 	upstream := gittest.New(t)
 	boxKey := wardenKey(t, bin, upstream.Dir)
-	upstream.Write(".warden.yaml", "hooks: { pre_push: true }\nsteps: { pre_push: [lint] }\n"+
+	upstream.Write(".warden.yaml", "steps: { pre_push: [lint] }\n"+
 		"commands: { lint: \"true\" }\nrules: []\n")
 	first := noteRepos{upstream: upstream}
 	first.sha = upstream.Commit("first", "app.txt", "one\n")
