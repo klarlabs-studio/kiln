@@ -156,6 +156,9 @@ type Env struct {
 	// ProofKey is KILN_PROOF_KEY: "" or "commit" (a proof covers its own
 	// commit only), or "tree" (#191, warden ADR 0010).
 	ProofKey string
+	// SameTree is KILN_SAME_TREE: "" or "dry" (count ADR 0021's reuse
+	// without skipping), or "off".
+	SameTree string
 	// Repository is GITHUB_REPOSITORY, owner/name: the box's GitHub
 	// repository when no github.com URL is pinned, and the remote's URL when
 	// none is set (#220, #236). Never in a fleet.
@@ -312,6 +315,7 @@ func LoadFrom(get func(string) string) Env {
 
 		PipelineFrom: loadPipelineFrom(get(VarPipelineFrom)),
 		ProofKey:     loadProofKey(get(VarProofKey)),
+		SameTree:     loadSameTree(get(VarSameTree)),
 
 		MCPAllowRun:   truthy(get("KILN_MCP_ALLOW_RUN")),
 		Addr:          firstNonEmpty(get("KILN_ADDR"), DefaultAddr),

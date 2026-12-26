@@ -778,6 +778,10 @@ func (r *doctorReport) checkCredentials(ctx context.Context, deps *boot.Deps) {
 			len(keys), from)
 	}
 	r.checkRetiredKeys(ctx, deps)
+	if env, _ := r.settings(deps); env.SameTreeDry() {
+		r.note("KILN_SAME_TREE=dry: each trusted push to the watched branch records whether its same-tree " +
+			"parent's proof would stand in for its gate (ADR 0021); nothing is skipped, and kiln status --stats sums it")
+	}
 }
 
 // checkRetiredKeys reports the retired signers (KILN_RETIRED_KEYS, #323)

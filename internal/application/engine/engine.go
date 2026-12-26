@@ -194,6 +194,9 @@ type Engine struct {
 	// trusted proof of a merge result stands for the update-branch commit
 	// with the same tree and parents. Nil, the default, never lends one.
 	EquivalentProofs ports.EquivalentProofs
+	// SameTree is ADR 0021's check, counted dry (KILN_SAME_TREE): nil on a
+	// box that doesn't count. It never changes what a run does.
+	SameTree ports.SameTreeProofs
 	// Republisher publishes a note the box holds with kiln's own git and
 	// token: the one warden wrote in this run when warden's push failed
 	// (#193), and one an earlier run left, for Republish (#188). Nil leaves
@@ -762,6 +765,9 @@ func (e *Engine) doProve(
 		}
 	}
 	log.Info("provenance", "decision", string(verdict.Decision), "reason", verdict.Reason)
+	if !verdict.Skip() {
+		e.countSameTree(ctx, req, policy, r, log)
+	}
 
 	var err error
 	if verdict.Skip() {

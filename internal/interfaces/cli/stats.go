@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -43,6 +44,8 @@ type statsJSON struct {
 	// passing gates that post it, by what the forge showed (#343).
 	GateStatusLooked int            `json:"gate_status_looked"`
 	GateStatus       map[string]int `json:"gate_status"`
+	// SameTree is ADR 0021's dry count over the window.
+	SameTree sameTreeJSON `json:"same_tree"`
 }
 
 type memoryJSON struct {
@@ -130,7 +133,48 @@ func toStatsJSON(box string, s runstats.Summary) statsJSON {
 		InconclusiveRate: s.InconclusiveRate, ByOutcome: by, Triggers: s.Triggers,
 		Memory: toMemoryJSON(s.Memory), UntrustedMemory: toMemoryJSON(s.UntrustedMemory), MemoryUnknown: s.MemoryUnknown,
 		GateStatusLooked: s.GateStatusLooked, GateStatus: gateStatusJSON(s.GateStatus),
+		SameTree: toSameTreeJSON(s.SameTree),
 	}
+}
+
+// sameTreeJSON is ADR 0021's dry count: the counted pushes, the ones whose
+// parent's proof would have stood in and their gate time, and what stopped
+// the others, by condition number.
+type sameTreeJSON struct {
+	Counted   int            `json:"counted"`
+	Would     int            `json:"would_reuse"`
+	WouldGate string         `json:"would_save_gate"`
+	StoppedBy map[string]int `json:"stopped_by"`
+}
+
+func toSameTreeJSON(st runstats.SameTreeStat) sameTreeJSON {
+	by := map[string]int{}
+	for c, n := range st.StoppedBy {
+		by[strconv.Itoa(c)] = n
+	}
+	return sameTreeJSON{Counted: st.Counted, Would: st.Would, WouldGate: st.WouldGate.String(), StoppedBy: by}
+}
+
+// printSameTree says ADR 0021's dry count, when there is one.
+func printSameTree(io IO, st runstats.SameTreeStat) {
+	if st.Counted == 0 {
+		return
+	}
+	conditions := make([]int, 0, len(st.StoppedBy))
+	for c := range st.StoppedBy {
+		conditions = append(conditions, c)
+	}
+	sort.Ints(conditions)
+	parts := make([]string, 0, len(conditions))
+	for _, c := range conditions {
+		parts = append(parts, fmt.Sprintf("condition %d: %d", c, st.StoppedBy[c]))
+	}
+	stopped := "none stopped"
+	if len(parts) > 0 {
+		stopped = "stopped by " + strings.Join(parts, ", ")
+	}
+	io.printf("  same tree  %d of %d trusted pushes would reuse their parent's proof (%s of gate time); %s "+
+		"(ADR 0021, counted dry: every gate ran)\n", st.Would, st.Counted, st.WouldGate, stopped)
 }
 
 func gateStatusJSON(by map[run.GateStatus]int) map[string]int {
@@ -231,6 +275,7 @@ func printStats(io IO, name string, s runstats.Summary) {
 	}
 	printMemory(io, s)
 	printGateStatus(io, s)
+	printSameTree(io, s.SameTree)
 }
 
 // printGateStatus is the count warden ADR 0015 asks for (#343): after how

@@ -389,6 +389,13 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 			"of the update-branch commit with the same tree and parents", "trusted_keys", len(env.TrustedKeys),
 			"retired_keys", len(env.RetiredKeys))
 	}
+	if env.SameTreeDry() {
+		// ADR 0021, counted dry before it skips anything: each trusted push
+		// to the watched branch that runs its gate records whether its
+		// same-tree parent's proof would have stood in. KILN_SAME_TREE=off
+		// turns the count off; nothing turns the reuse on yet.
+		deps.Engine.SameTree = provenance.NewSameTree(runner, env.Warden, env.TrustedKeys)
+	}
 	wirePipelineSource(deps.Engine, env, runner, deps.Remote, opts.PipelinePath, log, deps.Dir)
 
 	// The engine does not know about Options.Output; surfaces attach it per
