@@ -772,7 +772,7 @@ func (r *doctorReport) checkCredentials(ctx context.Context, deps *boot.Deps) {
 	if len(keys) == 0 {
 		// Not a failure: a box that always re-proves is correct, just slower.
 		r.warn("no KILN_TRUSTED_KEYS (%s): every run re-proves, because kiln only skips for a note "+
-			"signed by a key the operator pinned", from)
+			"signed by a key the operator pinned%s", from, r.reproveCostOf(deps))
 	} else if len(env.RetiredKeys) == 0 {
 		r.ok("%d trusted signing key(s) pinned (%s): a matching warden note may skip the re-prove",
 			len(keys), from)
@@ -1158,4 +1158,50 @@ func printRecordedRefusal(io IO, opts boot.Options) {
 	}
 	io.printf("refusing  this box refuses trusted runs since %s: %s\n  clear: %s\n\n",
 		refusalTime(rec.Since), r.Reason, clearCommand(r.Kind, "--dir "+dir))
+}
+
+// reproveWindow is how far back doctor counts what re-proving cost.
+const reproveWindow = 7 * 24 * time.Hour
+
+// reproveCostOf says what re-proving cost this box over reproveWindow, from
+// its ledger (#373), or nothing when the ledger has no gate to count.
+func (r *doctorReport) reproveCostOf(deps *boot.Deps) string {
+	if deps == nil || deps.Store == nil {
+		return ""
+	}
+	runs, err := deps.Store.List()
+	if err != nil {
+		return ""
+	}
+	n, total := reproveCost(runs, time.Now())
+	if n == 0 {
+		return ""
+	}
+	noun := "runs"
+	if n == 1 {
+		noun = "run"
+	}
+	return fmt.Sprintf("; the last 7 days: %d %s re-proved, %s of gate time", n, noun, total.Round(time.Second))
+}
+
+// reproveCost counts the runs of the last reproveWindow that ran the gate
+// rather than inheriting a proof, and their recorded gate time. A run
+// without a readable gate time is not counted.
+func reproveCost(runs []*run.Run, now time.Time) (int, time.Duration) {
+	var (
+		n     int
+		total time.Duration
+	)
+	for _, r := range runs {
+		if r.Skipped || r.Timing == nil || now.Sub(r.StartedAt) > reproveWindow {
+			continue
+		}
+		gate, err := time.ParseDuration(r.Timing.Gate)
+		if err != nil || gate <= 0 {
+			continue
+		}
+		n++
+		total += gate
+	}
+	return n, total
 }

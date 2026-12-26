@@ -41,6 +41,18 @@ All notable changes to kiln are documented here. The format follows
 
 ### Added
 
+- **A box that doesn't build tags says which tags wait (#373).** With
+  `watch.tags: false` and a plan that does something on a tag, each tick
+  lists the remote's tags (without fetching them) and names every one the
+  box would otherwise build: in the box log, and at the top of
+  `kiln status`, with the `kiln run --event tag` command that builds it.
+  A tag already built, or overtaken by a newer release, is not named.
+
+- **`kiln doctor` names what re-proving costs (#373).** Without
+  `KILN_TRUSTED_KEYS` every run re-proves; the warning now adds how many
+  runs did so on this box in the last 7 days, and their gate time, from
+  the ledger.
+
 - **`signature.provenanceOnly` in a verification policy (#388).** An image
   GitHub Actions attests with `actions/attest-build-provenance` carries a
   signed provenance attestation and no image signature, so `kiln verify`

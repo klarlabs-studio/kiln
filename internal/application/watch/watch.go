@@ -267,6 +267,7 @@ func (w *Watcher) Once(ctx context.Context, dryRun bool) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	w.sayWaitingTags(remote, dryRun)
 
 	all := jobs
 	jobs, base, err := w.applyBaseline(ctx, jobs, remote, pulls.authoritative, dryRun)
@@ -1460,7 +1461,9 @@ func (w *Watcher) branch() string {
 // askRemote is the tick's one question to the remote: the branch, and the
 // tags and pull request heads a box that builds them needs.
 func (w *Watcher) askRemote(ctx context.Context) (ports.RemoteRefs, error) {
-	tags := !w.BranchesOnly && w.Pipeline.WatchTags()
+	// A box that keeps tags off still lists them when its pipeline does
+	// something on a tag, to say which wait (#373); it fetches none.
+	tags := !w.BranchesOnly && (w.Pipeline.WatchTags() || w.tellsOfTags())
 	pulls := !w.BranchesOnly
 	refs, err := w.Git.RemoteRefs(ctx, w.Dir, w.remote(), w.branch(), tags, pulls)
 	if err != nil {

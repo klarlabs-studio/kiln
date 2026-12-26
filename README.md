@@ -272,7 +272,7 @@ watch:
   remote: origin
   ref: main
   pull_requests: true
-  tags: true
+  tags: true              # false: tags are built by hand; the box log and kiln status name each waiting tag
   superseded_tags: false   # true also builds tags a newer release on their major line overtook
 ```
 
