@@ -41,9 +41,15 @@ type vector struct {
 }
 
 // refusesMore lists the cases kiln refuses although the producer accepts
-// them (ADR 0022: a reader may refuse more, by name). Empty: kiln judges
-// every case as the producer does.
-var refusesMore = map[string]string{}
+// them (ADR 0022: a reader may refuse more, by name).
+var refusesMore = map[string]string{
+	// The statement is signed by the retired key but names the current one
+	// as its signer. The producer's reader adds the same rule and changes
+	// these cases; this list empties when the vectors are pinned at it.
+	"accept-retired-key":             "names another key than the one whose signature holds",
+	"accept-retired-key-last-commit": "names another key than the one whose signature holds",
+	"accept-retired-key-merged":      "names another key than the one whose signature holds",
+}
 
 // ADR 0022: kiln's reader gives every shared vector the producer's verdict
 // and reason, and never accepts a case the producer refuses. Retired keys

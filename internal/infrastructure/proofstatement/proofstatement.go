@@ -8,6 +8,7 @@
 package proofstatement
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
@@ -101,12 +102,16 @@ func Check(note []byte, q Question) Verdict {
 	if reason != "" {
 		return refuse(reason)
 	}
-	if reason := signedBy(env, payload, q); reason != "" {
+	held, reason := signedBy(env, payload, q)
+	if reason != "" {
 		return refuse(reason)
 	}
 	st, reason := readStatement(payload)
 	if reason != "" {
 		return refuse(reason)
+	}
+	if !namesAHeldKey(st.Predicate.Signer.PublicKey, held) {
+		return refuse(ReasonSigner)
 	}
 	return judge(st, q)
 }
@@ -208,10 +213,14 @@ func holds(key string, env envelope, payload []byte) bool {
 	return false
 }
 
-func signedBy(env envelope, payload []byte, q Question) string {
+// signedBy returns the keys whose signature over payload holds and that
+// may vouch for the commit: pinned keys, and retired keys git's history
+// lets vouch for it.
+func signedBy(env envelope, payload []byte, q Question) ([]string, string) {
+	var held []string
 	for _, k := range q.Keys {
 		if holds(k, env, payload) {
-			return ""
+			held = append(held, k)
 		}
 	}
 	retiredSigned := false
@@ -219,14 +228,34 @@ func signedBy(env envelope, payload []byte, q Question) string {
 		if holds(rk.Key, env, payload) {
 			retiredSigned = true
 			if rk.Covers {
-				return ""
+				held = append(held, rk.Key)
 			}
 		}
 	}
-	if retiredSigned {
-		return ReasonRetiredSigner
+	switch {
+	case len(held) > 0:
+		return held, ""
+	case retiredSigned:
+		return nil, ReasonRetiredSigner
 	}
-	return ReasonSigner
+	return nil, ReasonSigner
+}
+
+// namesAHeldKey reports whether the statement's own signer, in canonical
+// base64, is one of the keys whose signature holds. A statement that names
+// one key and is signed by another, even another pinned one, says something
+// false about itself.
+func namesAHeldKey(named string, held []string) bool {
+	raw, ok := strictBase64(named)
+	if !ok {
+		return false
+	}
+	for _, k := range held {
+		if pinned, err := base64.StdEncoding.DecodeString(k); err == nil && bytes.Equal(raw, pinned) {
+			return true
+		}
+	}
+	return false
 }
 
 // step is one step as the statement records it.
@@ -263,6 +292,7 @@ type statement struct {
 		FinishedAt string `json:"finishedAt"`
 		Signer     struct {
 			Algorithm string `json:"algorithm"`
+			PublicKey string `json:"publicKey"`
 		} `json:"signer"`
 	} `json:"predicate"`
 }
