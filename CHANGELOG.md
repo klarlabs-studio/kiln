@@ -25,6 +25,20 @@ All notable changes to kiln are documented here. The format follows
   and `pipeline.operator: true` in the run's record, with the folder and
   commit the plan was read from. An unpulled folder builds an old plan.
 
+- **A retried tag no longer rebuilds images an earlier run published**
+  (#374). It completes the release, as above. On a box that can't prove what
+  it published, a found version tag now refuses the retry where it used to
+  rebuild every image and move its tags. That is a box that signs with
+  `KILN_COSIGN_KEY` without the new `KILN_COSIGN_PUBLIC_KEY` (the path of
+  the signing key's public half; `kiln box install` carries it into the
+  unit), or that signs keyless, which is not supported for this. Set
+  `KILN_COSIGN_PUBLIC_KEY`, or name each image with
+  `kiln run --replace-unproven <image>@<digest>`. A release that stopped
+  halfway under kiln 0.15 or earlier can't be completed: each image it
+  published is rebuilt that way, once its origin is known. A box with a repository signing key proves
+  with its committed `cosign.pub` and needs nothing new. `kiln doctor`
+  warns about a box that publishes images on tags and can't prove them.
+
 ### Added
 
 - **A tag's release that stopped halfway is completed, not rebuilt** (#374).
@@ -43,22 +57,6 @@ All notable changes to kiln are documented here. The format follows
   key set, each new image is verified with it once after signing, so a key
   pair that doesn't match fails the first release. See "A release that
   stopped halfway" in docs/operating.md.
-
-### Changed
-
-- **A retried tag no longer rebuilds images an earlier run published**
-  (#374). It completes the release, as above. On a box that can't prove what
-  it published, a found version tag now refuses the retry where it used to
-  rebuild every image and move its tags. That is a box that signs with
-  `KILN_COSIGN_KEY` without the new `KILN_COSIGN_PUBLIC_KEY` (the path of
-  the signing key's public half; `kiln box install` carries it into the
-  unit), or that signs keyless, which is not supported for this. Set
-  `KILN_COSIGN_PUBLIC_KEY`, or name each image with
-  `kiln run --replace-unproven <image>@<digest>`. A release that stopped
-  halfway under kiln 0.15 or earlier can't be completed: each image it
-  published is rebuilt that way, once its origin is known. A box with a repository signing key proves
-  with its committed `cosign.pub` and needs nothing new. `kiln doctor`
-  warns about a box that publishes images on tags and can't prove them.
 
 - **Every run's record names the plan that governed it**: its `pipeline`
   entry has `from` and `why`, as the run log already did.
