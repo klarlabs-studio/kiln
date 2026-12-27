@@ -57,8 +57,6 @@ func (e *Engine) proveFromStatement(
 		// in kiln status.
 		if errors.Is(err, ErrAwaitingStatement) {
 			log.Info("waiting for a source proof", "why", err.Error(), "since", r.AwaitingSince, "until", e.waitEnds(r))
-		} else {
-			log.Info("no verdict on the source proof", "why", err.Error())
 		}
 		return verdict, err
 	}
@@ -274,9 +272,10 @@ func (e *Engine) waitStart(req Request) (time.Time, bool, error) {
 	sort.SliceStable(mine, func(a, b int) bool { return when(mine[a]).After(when(mine[b])) })
 	for _, r := range mine {
 		switch {
-		case r.Cause == run.CauseAwaitingStatement && r.AwaitingSince != "":
-			// Only a run that waited starts the wait, and never in the
-			// future: a ledger entry can't stretch it.
+		case (r.Cause == run.CauseAwaitingStatement || r.Cause == run.CauseStatement) && r.AwaitingSince != "":
+			// Only a run that waited, or whose wait ran out, carries the
+			// start, and never one in the future: a ledger entry can't
+			// stretch the wait.
 			t, err := time.Parse(time.RFC3339, r.AwaitingSince)
 			if err != nil {
 				return time.Time{}, false, fmt.Errorf("run %s's wait start %q: %w", r.ID, r.AwaitingSince, err)

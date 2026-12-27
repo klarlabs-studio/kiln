@@ -326,3 +326,36 @@ func TestOnlyAWaitingRunStartsTheWaitAndNeverInTheFuture(t *testing.T) {
 		})
 	}
 }
+
+// A run whose wait ran out still carries its start: with the waiting
+// runs gone from the ledger, a retry does not start another full wait.
+func TestAnExpiredWaitIsNotStartedAgain(t *testing.T) {
+	h, _, r := statementBox(t, &remoteNotes{}, true)
+	start := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	now := start
+	h.engine.Now = func() time.Time { return now }
+	h.engine.StatementWait = 24 * time.Hour
+	if _, err := h.engine.Execute(t.Context(), r); !errors.Is(err, ErrAwaitingStatement) {
+		t.Fatalf("first attempt: %v", err)
+	}
+	now = start.Add(25 * time.Hour)
+	if _, err := h.engine.Execute(t.Context(), r); !errors.Is(err, ErrNoStatementArrived) {
+		t.Fatalf("after the wait: %v", err)
+	}
+	runs, err := h.store.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, old := range runs {
+		if old.Cause == run.CauseAwaitingStatement {
+			old.Cause, old.AwaitingSince = run.CauseEnvironment, ""
+			if err := h.store.Save(old); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	now = start.Add(26 * time.Hour)
+	if _, err := h.engine.Execute(t.Context(), r); !errors.Is(err, ErrNoStatementArrived) {
+		t.Errorf("a retry after the wait ran out: %v, want it failed at once", err)
+	}
+}

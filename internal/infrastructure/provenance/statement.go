@@ -229,6 +229,10 @@ func covered(ctx context.Context, objects gitobj.Store, commit, last string) (bo
 	if !isFullSHA(last) {
 		return false, fmt.Errorf("%q is not a full commit id", last)
 	}
+	if commit == last {
+		// Covered by itself: no history to read.
+		return true, nil
+	}
 	parents, err := objects.Ancestors(ctx, last, maxAncestry)
 	if err != nil {
 		return false, err
