@@ -191,3 +191,20 @@ func TestARedHeadWithATrustedNoteRunsOnABusyMachine(t *testing.T) {
 		}
 	}
 }
+
+// A poll of the branch alone discovers no pull request: it neither writes
+// nor removes the held list, whatever the setting (#412 review).
+func TestABranchOnlyPollLeavesTheHeldList(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		f, job := redPull(t)
+		f.watcher.RerunRedWhenIdle, f.watcher.Line = true, line{others: 1}
+		f.watcher.sayWaitingReruns(Result{Waiting: []Wait{{Job: job, Idle: true}}})
+		f.watcher.BranchesOnly, f.watcher.RerunRedWhenIdle = true, on
+		if _, err := f.watcher.Once(t.Context(), false); err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := ReadWaitingReruns(f.watcher.Dir); !ok || len(got.Reruns) != 1 {
+			t.Errorf("setting on=%v: a branch-only poll changed the held list: %+v (file there: %v)", on, got, ok)
+		}
+	}
+}

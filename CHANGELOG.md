@@ -62,9 +62,12 @@ All notable changes to kiln are documented here. The format follows
 
 - **The box's state files are read and written as plain files only.** The
   run ledger and the lists a tick leaves for `kiln status` are opened,
-  replaced and removed with no link followed from `.kiln` down, a read
-  never waits on anything but a regular file, and each has a size limit.
-  An entry that is not a plain file or folder is reported, not used.
+  replaced and removed with no link followed from `.kiln` down, and a read
+  never waits on anything but a regular file. Reading and writing share
+  one limit of 64 MiB: a write above it is refused with an error, so
+  nothing is written that could not be read back. An entry that is not a
+  plain file or folder is reported, not used. A ledger placed outside
+  `.kiln` (`KILN_DB`) still has its folder made when missing.
 
 - **CI installs warden v0.56.0** for the clean-machine verify and the
   real-warden tests (was v0.52.0), verified against its signed checksums as

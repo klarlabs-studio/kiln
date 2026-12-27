@@ -4,11 +4,14 @@ package watch
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"syscall"
 	"testing"
 	"time"
+
+	"go.klarlabs.de/kiln/internal/infrastructure/statefile"
 )
 
 // A run without secrets can write in the box's directory. The box's state
@@ -96,10 +99,10 @@ func TestAStateFileThatIsALinkIsNotFollowed(t *testing.T) {
 
 func TestAnOversizedStateFileIsNotRead(t *testing.T) {
 	dir := t.TempDir()
-	big := append([]byte(heldList[:len(heldList)-1]), bytes.Repeat([]byte(" "), 2<<20)...)
+	big := append([]byte(heldList[:len(heldList)-1]), bytes.Repeat([]byte(" "), statefile.MaxSize)...)
 	write(t, filepath.Join(dir, WaitingRerunsFile), append(big, '}'))
 	if _, ok := ReadWaitingReruns(dir); ok {
-		t.Error("read a held list of over 2 MiB")
+		t.Error("read a held list over the state file limit")
 	}
 	write(t, filepath.Join(dir, WaitingRerunsFile), []byte(heldList))
 	if w, ok := ReadWaitingReruns(dir); !ok || len(w.Reruns) != 1 {
@@ -164,5 +167,25 @@ func write(t *testing.T, path string, data []byte) {
 	}
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A baseline counts every pull ref, closed ones too: one over a megabyte
+// is read back as written (#412 review).
+func TestABaselineOverAMegabyteIsReadBack(t *testing.T) {
+	dir := t.TempDir()
+	b := &Baseline{Recorded: time.Now().UTC(), Tags: map[string]string{}, Pulls: map[string]string{}}
+	for i := range 20000 {
+		b.Pulls[fmt.Sprintf("refs/pull/%d/head", i)] = fmt.Sprintf("%040x", i)
+	}
+	if err := SaveBaseline(dir, b); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(filepath.Join(dir, BaselineFile)); err != nil || info.Size() <= 1<<20 {
+		t.Fatalf("the baseline is %v bytes (%v), want over a megabyte", info, err)
+	}
+	got, err := LoadBaseline(dir)
+	if err != nil || got == nil || len(got.Pulls) != 20000 {
+		t.Fatalf("read back: %v, err %v", got != nil, err)
 	}
 }

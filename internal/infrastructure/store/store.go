@@ -30,10 +30,6 @@ var ErrNotFound = errors.New("run not found")
 // stays something you can open in an editor.
 const MaxRuns = 500
 
-// maxLedgerBytes bounds a ledger read. MaxRuns runs come to well under a
-// megabyte; anything near this is not the box's own ledger.
-const maxLedgerBytes = 64 << 20
-
 // Memory is an in-process ledger.
 type Memory struct {
 	mu   sync.RWMutex
@@ -170,7 +166,7 @@ func (f *File) snapshot() ([]*run.Run, error) {
 // read loads the ledger. A missing file is an empty ledger, not an error: the
 // first run on a fresh checkout must not have to initialise anything.
 func (f *File) read() ([]*run.Run, error) {
-	data, err := statefile.Read(f.path, maxLedgerBytes)
+	data, err := statefile.Read(f.path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, nil

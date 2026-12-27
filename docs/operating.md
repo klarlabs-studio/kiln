@@ -1259,7 +1259,7 @@ Gate keys rotate the same way, with `KILN_TRUSTED_KEYS` and a policy's
 
 A pull request whose head failed on its own merits is built again with no new commit when the box's inputs change (a new kiln, a tool's version) or its daily recheck comes. Such a rerun mostly comes back red again, and it takes a build slot other work waits for.
 
-With `KILN_RERUN_RED=idle`, a box holds that rerun until no other build waits for the machine: no other place in the machine's queue, waited in or reserved, and a build slot free. What can't be told counts as busy.
+With `KILN_RERUN_RED=idle`, a box holds that rerun until no other build waits for the machine: no other place in the machine's queue, waited in or reserved, and a build slot free. What can't be told counts as busy. Once the rerun is let through it waits for the load like any build, and may take the slot ahead of a build that joined the line during that wait.
 
 **What is never held:**
 - a new commit on the pull request, which is a new head;

@@ -2,21 +2,28 @@
 // the run ledger and the lists a tick leaves for kiln status.
 //
 // A build can write in the box's directory. So from the box's state folder,
-// .kiln, down to the file, no name is followed when it is a link: a link
-// there is refused, never written through, read through or removed
-// through. The folders above .kiln are the operator's, named by the box's
-// configuration, and are taken as they are. A path with no .kiln in it (a
-// ledger the operator placed elsewhere) is anchored at its own folder: only
-// the file itself is never followed.
+// .kiln, down to the file, no name is used when it is a link: a link there
+// is refused, never written through, read through or removed through. The
+// folders above .kiln are the operator's, named by the box's configuration,
+// and are taken as they are (and made when missing). A path with no .kiln
+// in it (a ledger the operator placed elsewhere) is anchored at its own
+// folder: only the file itself is never a link.
 //
-// A read opens without waiting on a pipe, takes only a regular file and
-// at most a stated size.
+// Every step goes through os.Root, which never leaves the folder it was
+// opened on, and each entry is checked after it is opened: the entry at
+// the name is no link, and is the very file or folder that was opened.
+// A read never waits on anything but a regular file. Reading and writing
+// share one limit, MaxSize: what Write took, Read gives back.
 package statefile
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 )
@@ -24,34 +31,34 @@ import (
 // StateDir is the name of the box's state folder.
 const StateDir = ".kiln"
 
-// ErrNotStateFile is a name below the anchor that is a link, or not the
-// kind of entry it should be (a folder, or a regular file), or a file over
-// its size limit.
-var ErrNotStateFile = errors.New("not a plain state file")
+// MaxSize is the most a state file may hold, read or written. The largest
+// is the baseline, which counts every pull ref a repository ever had, and
+// the ledger, which keeps MaxRuns runs: each far below this.
+const MaxSize = 64 << 20
 
-// Read returns the content of the state file at path, at most limit bytes.
-// A missing file is fs.ErrNotExist.
-func Read(path string, limit int64) ([]byte, error) {
-	base, dirs, name, err := split(path)
-	if err != nil {
-		return nil, err
-	}
-	data, err := read(base, dirs, name, limit)
+var (
+	// ErrNotStateFile is a name from .kiln down that is a link, or not the
+	// kind of entry it should be (a folder, or a regular file).
+	ErrNotStateFile = errors.New("not a plain state file")
+	// ErrTooLarge is a state file over MaxSize.
+	ErrTooLarge = fmt.Errorf("larger than a state file may be (%d MiB)", MaxSize>>20)
+)
+
+// Read returns the content of the state file at path. A missing file is
+// fs.ErrNotExist.
+func Read(path string) ([]byte, error) {
+	data, err := read(path)
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
 	return data, nil
 }
 
-// Write replaces the state file at path with data, the way the run ledger
-// has always been written: a fresh temporary file beside it, synced, given
-// perm, then renamed into place. A missing folder from .kiln down is made.
+// Write replaces the state file at path with data: a fresh temporary file
+// beside it, synced, given perm, then renamed into place. A missing folder
+// is made, the operator's as before and the ones from .kiln down.
 func Write(path string, data []byte, perm fs.FileMode) error {
-	base, dirs, name, err := split(path)
-	if err != nil {
-		return err
-	}
-	if err := write(base, dirs, name, data, perm); err != nil {
+	if err := write(path, data, perm); err != nil {
 		return fmt.Errorf("replace %s: %w", path, err)
 	}
 	return nil
@@ -59,19 +66,179 @@ func Write(path string, data []byte, perm fs.FileMode) error {
 
 // Remove removes the state file at path. A missing file is fs.ErrNotExist.
 func Remove(path string) error {
-	base, dirs, name, err := split(path)
-	if err != nil {
-		return err
-	}
-	if err := remove(base, dirs, name); err != nil {
+	if err := remove(path); err != nil {
 		return fmt.Errorf("remove %s: %w", path, err)
 	}
 	return nil
 }
 
+func read(path string) ([]byte, error) {
+	dir, name, err := openFolder(path, false)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = dir.Close() }()
+	f, err := dir.OpenFile(name, os.O_RDONLY|nonBlock, 0)
+	if err != nil {
+		return nil, linkOr(dir, name, err)
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if err := same(dir, name, info); err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s: %w", name, ErrNotStateFile)
+	}
+	if info.Size() > MaxSize {
+		return nil, fmt.Errorf("%s: %w", name, ErrTooLarge)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, MaxSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > MaxSize {
+		return nil, fmt.Errorf("%s: %w", name, ErrTooLarge)
+	}
+	return data, nil
+}
+
+func write(path string, data []byte, perm fs.FileMode) error {
+	if int64(len(data)) > MaxSize {
+		return ErrTooLarge
+	}
+	dir, name, err := openFolder(path, true)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+	var salt [8]byte
+	if _, err := rand.Read(salt[:]); err != nil {
+		return err
+	}
+	tmp := "." + name + "-" + hex.EncodeToString(salt[:])
+	f, err := dir.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm.Perm())
+	if err != nil {
+		return err
+	}
+	// After the rename the name is gone and this is a no-op; on any early
+	// return it removes the debris.
+	defer func() { _ = dir.Remove(tmp) }()
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	// fsync before rename: a rename orders, it does not make durable.
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	// The umask may have narrowed perm at the open; a state file has
+	// exactly perm.
+	if err := f.Chmod(perm.Perm()); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	// The rename replaces a link at name; it never writes through one.
+	return dir.Rename(tmp, name)
+}
+
+func remove(path string) error {
+	dir, name, err := openFolder(path, false)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+	// A link at name is removed as itself, never what it names.
+	return dir.Remove(name)
+}
+
+// openFolder opens the folder that holds path's file, and returns it with
+// the file's name: the anchor as given (made when create says so), then
+// each folder from .kiln down, each checked to be no link.
+func openFolder(path string, create bool) (*os.Root, string, error) {
+	base, dirs, name, err := split(path)
+	if err != nil {
+		return nil, "", err
+	}
+	if create {
+		// The operator's own folders: made as they always were.
+		if err := os.MkdirAll(base, 0o750); err != nil {
+			return nil, "", err
+		}
+	}
+	root, err := os.OpenRoot(base)
+	if err != nil {
+		return nil, "", err
+	}
+	for _, d := range dirs {
+		next, err := openSub(root, d, create)
+		_ = root.Close()
+		if err != nil {
+			return nil, "", err
+		}
+		root = next
+	}
+	return root, name, nil
+}
+
+// openSub opens folder d of root, made when create says so, and checks
+// that the entry at d is a folder, no link, and the one opened.
+func openSub(root *os.Root, d string, create bool) (*os.Root, error) {
+	if err := plainName(d); err != nil {
+		return nil, err
+	}
+	if create {
+		if err := root.Mkdir(d, 0o750); err != nil && !errors.Is(err, fs.ErrExist) {
+			return nil, err
+		}
+	}
+	sub, err := root.OpenRoot(d)
+	if err != nil {
+		return nil, linkOr(root, d, err)
+	}
+	info, err := sub.Stat(".")
+	if err == nil {
+		err = same(root, d, info)
+	}
+	if err != nil {
+		_ = sub.Close()
+		return nil, err
+	}
+	return sub, nil
+}
+
+// same checks that the entry at name in dir is no link and is opened, the
+// file or folder that was opened: whatever was opened through a link, or
+// swapped in after, is refused.
+func same(dir *os.Root, name string, opened fs.FileInfo) error {
+	entry, err := dir.Lstat(name)
+	if err != nil {
+		return err
+	}
+	if entry.Mode()&fs.ModeSymlink != 0 || !os.SameFile(entry, opened) {
+		return fmt.Errorf("%s: %w", name, ErrNotStateFile)
+	}
+	return nil
+}
+
+// linkOr names a failed open of a link as ErrNotStateFile (os.Root
+// refuses one that leaves the folder), and keeps any other error.
+func linkOr(dir *os.Root, name string, err error) error {
+	if entry, lerr := dir.Lstat(name); lerr == nil && entry.Mode()&fs.ModeSymlink != 0 {
+		return fmt.Errorf("%s: %w", name, ErrNotStateFile)
+	}
+	return err
+}
+
 // plainName refuses a name that is not one plain entry of a folder: empty,
-// "." or "..", or holding a separator. split only hands out such names;
-// each function that joins or opens one checks it again itself.
+// "." or "..", or holding a separator.
 func plainName(name string) error {
 	if name == "" || name == "." || name == ".." || !filepath.IsLocal(name) || filepath.Base(name) != name ||
 		strings.ContainsRune(name, '/') || strings.ContainsRune(name, filepath.Separator) {
@@ -85,7 +252,7 @@ func plainName(name string) error {
 func split(path string) (base string, dirs []string, name string, err error) {
 	clean := filepath.Clean(path)
 	name = filepath.Base(clean)
-	if name == StateDir || name == "." || name == ".." || name == string(filepath.Separator) {
+	if err := plainName(name); err != nil || name == StateDir {
 		return "", nil, "", fmt.Errorf("%s: %w", path, ErrNotStateFile)
 	}
 	parent := filepath.Dir(clean)

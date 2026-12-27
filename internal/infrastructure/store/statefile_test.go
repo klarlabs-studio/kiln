@@ -82,3 +82,16 @@ func TestALedgerThatIsALinkOrAPipeIsNotRead(t *testing.T) {
 		}
 	})
 }
+
+// A ledger the operator placed outside .kiln, in a folder not made yet, is
+// made with its folder, as before (#412 review).
+func TestALedgerInAFolderNotMadeYetIsMadeWithIt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "not", "made", "yet", "ledger.json")
+	f := NewFile(path)
+	if err := f.Save(run.New("0123456789012345678901234567890123456789", "refs/heads/main", "push", false, "o/r")); err != nil {
+		t.Fatal(err)
+	}
+	if runs, err := f.List(); err != nil || len(runs) != 1 {
+		t.Errorf("read back %d runs, err %v", len(runs), err)
+	}
+}

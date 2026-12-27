@@ -4,10 +4,6 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/statefile"
 )
 
-// maxStateFile bounds what a tick's list may hold. The lists are a few
-// lines; anything near this is not the box's own.
-const maxStateFile = 1 << 20
-
 // writeStateFile replaces path with data the way the run ledger is written:
 // a fresh temporary file beside it, synced, then renamed into place. A
 // reader never sees a half-written file, two writers never share a
@@ -18,7 +14,8 @@ func writeStateFile(path string, data []byte) error {
 }
 
 // readStateFile reads the state file at path: no link from .kiln down, no
-// pipe, a regular file of at most maxStateFile bytes.
+// pipe, a regular file of at most statefile.MaxSize bytes, the limit
+// writeStateFile keeps too.
 func readStateFile(path string) ([]byte, error) {
-	return statefile.Read(path, maxStateFile)
+	return statefile.Read(path)
 }

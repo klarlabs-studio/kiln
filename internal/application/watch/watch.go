@@ -286,12 +286,15 @@ func (w *Watcher) Once(ctx context.Context, dryRun bool) (Result, error) {
 
 	result, err := w.runJobs(ctx, jobs, dryRun)
 	switch {
-	case dryRun:
-	case w.RerunRedWhenIdle:
+	case dryRun, w.BranchesOnly:
+		// A poll of the branch alone discovered no pull request: the last
+		// list stays as the last tick that looked left it.
+	case w.RerunRedWhenIdle && w.Pipeline.WatchPullRequests():
 		w.sayWaitingReruns(result)
 	default:
-		// Switched off, nothing is held: the last list must not go on
-		// telling kiln status that a rerun waits.
+		// Switched off, or a plan that watches no pull request: nothing is
+		// held, and the last list must not go on telling kiln status that
+		// a rerun waits.
 		w.forgetWaitingReruns()
 	}
 	// After the jobs, against the head this tick fetched: discovery and the
