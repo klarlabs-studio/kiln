@@ -359,3 +359,28 @@ func TestAnExpiredWaitIsNotStartedAgain(t *testing.T) {
 		t.Errorf("a retry after the wait ran out: %v, want it failed at once", err)
 	}
 }
+
+// A waiting run that holds no start is the box's failure, like an
+// unreadable start: never a wait started over.
+func TestAWaitingRunWithNoStartIsTheBoxsFailure(t *testing.T) {
+	h, _, r := statementBox(t, &remoteNotes{}, true)
+	start := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	now := start
+	h.engine.Now = func() time.Time { return now }
+	h.engine.StatementWait = 24 * time.Hour
+	if _, err := h.engine.Execute(t.Context(), r); !errors.Is(err, ErrAwaitingStatement) {
+		t.Fatalf("first attempt: %v", err)
+	}
+	runs, err := h.store.List()
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("%d runs, err %v", len(runs), err)
+	}
+	runs[0].AwaitingSince = ""
+	if err := h.store.Save(runs[0]); err != nil {
+		t.Fatal(err)
+	}
+	now = start.Add(25 * time.Hour)
+	if _, err := h.engine.Execute(t.Context(), r); err == nil || errors.Is(err, ErrAwaitingStatement) {
+		t.Errorf("a waiting run with no start: %v, want the box's failure", err)
+	}
+}

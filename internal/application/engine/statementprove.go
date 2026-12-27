@@ -272,6 +272,8 @@ func (e *Engine) waitStart(req Request) (time.Time, bool, error) {
 	sort.SliceStable(mine, func(a, b int) bool { return when(mine[a]).After(when(mine[b])) })
 	for _, r := range mine {
 		switch {
+		case r.Cause == run.CauseAwaitingStatement && r.AwaitingSince == "":
+			return time.Time{}, false, fmt.Errorf("run %s waited for its statement but holds no wait start", r.ID)
 		case (r.Cause == run.CauseAwaitingStatement || r.Cause == run.CauseStatement) && r.AwaitingSince != "":
 			// Only a run that waited, or whose wait ran out, carries the
 			// start, and never one in the future: a ledger entry can't
