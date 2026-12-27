@@ -205,3 +205,28 @@ func TestAnUnreadableLedgerDoesNotStartTheWaitOver(t *testing.T) {
 		t.Fatalf("after: %v, want the wait over, counted from the first attempt", err)
 	}
 }
+
+// A wait's start the ledger holds but that can't be read is the box's
+// failure, never a wait started over.
+func TestAnUnreadableWaitStartDoesNotStartTheWaitOver(t *testing.T) {
+	h, _, r := statementBox(t, &remoteNotes{}, true)
+	start := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	now := start
+	h.engine.Now = func() time.Time { return now }
+	h.engine.StatementWait = 24 * time.Hour
+	if _, err := h.engine.Execute(t.Context(), r); !errors.Is(err, ErrAwaitingStatement) {
+		t.Fatalf("first attempt: %v", err)
+	}
+	runs, err := h.store.List()
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("%d runs, err %v", len(runs), err)
+	}
+	runs[0].AwaitingSince = "not a time"
+	if err := h.store.Save(runs[0]); err != nil {
+		t.Fatal(err)
+	}
+	now = start.Add(time.Hour)
+	if _, err := h.engine.Execute(t.Context(), r); err == nil || errors.Is(err, ErrAwaitingStatement) {
+		t.Errorf("an unreadable start: %v, want the box's failure", err)
+	}
+}

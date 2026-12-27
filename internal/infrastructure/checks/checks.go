@@ -34,6 +34,10 @@ type GitHub struct {
 	// concluded, because nothing finished.
 	mu   sync.Mutex
 	runs map[string]int64
+	// started marks the ids this process opened with Start for its own
+	// run: those it concludes as they are, with no lookup. An id a wait
+	// opened or took up is looked up again (openRun).
+	started map[string]bool
 	// statuses records that the Checks API refused this token, so the rest of
 	// the process posts commit statuses without asking again.
 	statuses bool
@@ -72,10 +76,23 @@ func NewGitHub(c *github.Client, log ports.Logger) *GitHub {
 	if log == nil {
 		log = obs.Discard()
 	}
-	return &GitHub{Client: c, Log: log, runs: map[string]int64{}}
+	return &GitHub{Client: c, Log: log, runs: map[string]int64{}, started: map[string]bool{}}
 }
 
 func (g *GitHub) Start(ctx context.Context, name, sha string) error {
+	if err := g.open(ctx, name, sha); err != nil {
+		return err
+	}
+	g.mu.Lock()
+	if _, ok := g.runs[key(name, sha)]; ok {
+		g.started[key(name, sha)] = true
+	}
+	g.mu.Unlock()
+	return nil
+}
+
+// open opens a check run of name on sha, in progress, and holds its id.
+func (g *GitHub) open(ctx context.Context, name, sha string) error {
 	if !g.Client.Enabled() {
 		return nil
 	}
@@ -113,13 +130,22 @@ func (g *GitHub) Complete(ctx context.Context, name, sha string, c ports.Conclus
 		return g.Client.CreateStatus(ctx, sha, statusState(c), name, title)
 	}
 
-	// Asked again too: the verdict goes to the commit's open check, never
-	// to one another process concluded since this one cached it.
-	id, ok, err := g.openRun(ctx, name, sha)
-	if err != nil {
-		// The verdict matters more than one check too many: concluded on
-		// a new one.
-		g.Log.Debug("could not read the commit's check; concluding on a new one", "check", name, "sha", sha, "err", err)
+	g.mu.Lock()
+	id, ok := g.runs[key(name, sha)]
+	own := g.started[key(name, sha)]
+	g.mu.Unlock()
+	if !own {
+		// A check a wait opened or took up is asked again: the verdict
+		// goes to the commit's open check, never to one another process
+		// concluded since. When that can't be read, the one held.
+		found, open, err := g.openRun(ctx, name, sha)
+		switch {
+		case err != nil:
+			g.Log.Debug("could not read the commit's check; concluding the one held, or a new one",
+				"check", name, "sha", sha, "err", err)
+		default:
+			id, ok = found, open
+		}
 	}
 	if !ok {
 		// Start failed or was never called — a transient API error at the
@@ -142,6 +168,7 @@ func (g *GitHub) Complete(ctx context.Context, name, sha string, c ports.Conclus
 	// Concluded: never reopened. The next run of the commit opens its own.
 	g.mu.Lock()
 	delete(g.runs, key(name, sha))
+	delete(g.started, key(name, sha))
 	g.mu.Unlock()
 	g.Log.Debug("check completed", "check", name, "sha", sha, "conclusion", string(c))
 	return nil
@@ -165,7 +192,7 @@ func (g *GitHub) Wait(ctx context.Context, name, sha, title, summary string) err
 		return fmt.Errorf("checks: read %q on the commit: %w", name, err)
 	}
 	if !ok {
-		if err := g.Start(ctx, name, sha); err != nil {
+		if err := g.open(ctx, name, sha); err != nil {
 			return err
 		}
 		if g.statusesOnly() {
@@ -187,8 +214,8 @@ func (g *GitHub) Wait(ctx context.Context, name, sha, title, summary string) err
 // A concluded one is never reopened, another app's never taken up, and
 // with no numeric app id of its own kiln takes up none and asks nothing.
 // GitHub is asked even when this process holds an id, which is dropped
-// when its check is no longer open; with nothing to ask, the id stands. err is a lookup that
-// failed: not known, which is not "none".
+// when its check is no longer open; with nothing to ask, the id stands.
+// err is a lookup that failed: not known, which is not "none".
 func (g *GitHub) openRun(ctx context.Context, name, sha string) (int64, bool, error) {
 	g.mu.Lock()
 	id, ok := g.runs[key(name, sha)]
@@ -207,6 +234,7 @@ func (g *GitHub) openRun(ctx context.Context, name, sha string) (int64, bool, er
 	if !found || latest.Status == "completed" || !g.Client.Own(latest) {
 		g.mu.Lock()
 		delete(g.runs, key(name, sha))
+		delete(g.started, key(name, sha))
 		g.mu.Unlock()
 		return 0, false, nil
 	}

@@ -205,3 +205,41 @@ func TestAVerdictGoesToTheOpenCheck(t *testing.T) {
 		t.Errorf("check runs: %v, want both concluded, the verdict on the second", api.runs)
 	}
 }
+
+// A check this process started is its own: its verdict concludes it, with
+// no lookup, whatever other check of the name the commit has, also when
+// the lookup would fail.
+func TestAStartedCheckIsConcludedAsItself(t *testing.T) {
+	api := &checkRunsAPI{}
+	first, second := kilnReporter(t, api), kilnReporter(t, api)
+	if err := first.Start(t.Context(), ports.NameProve, "abc"); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.Start(t.Context(), ports.NameProve, "abc"); err != nil {
+		t.Fatal(err)
+	}
+	api.broken = true
+	if err := first.Complete(t.Context(), ports.NameProve, "abc", ports.ConclusionSuccess, "passed", "x"); err != nil {
+		t.Fatal(err)
+	}
+	if len(api.runs) != 2 || api.runs[0]["status"] != "completed" || api.runs[1]["status"] != "in_progress" {
+		t.Errorf("check runs: %v, want the first concluded and the second left to its own run", api.runs)
+	}
+}
+
+// A taken-up check whose lookup fails at the verdict is concluded as the
+// one held, not left open beside a new one.
+func TestATakenUpCheckIsConcludedWhenTheLookupFails(t *testing.T) {
+	api := &checkRunsAPI{}
+	g := kilnReporter(t, api)
+	if err := g.Wait(t.Context(), ports.NameProve, "abc", "Waiting for a source proof", "x"); err != nil {
+		t.Fatal(err)
+	}
+	api.broken = true
+	if err := g.Complete(t.Context(), ports.NameProve, "abc", ports.ConclusionSuccess, "built", "y"); err != nil {
+		t.Fatal(err)
+	}
+	if len(api.runs) != 1 || api.runs[0]["status"] != "completed" {
+		t.Errorf("check runs: %v, want the one held concluded", api.runs)
+	}
+}

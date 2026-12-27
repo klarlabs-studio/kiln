@@ -268,7 +268,10 @@ func (e *Engine) waitStart(req Request) (time.Time, bool, error) {
 		switch {
 		case r.AwaitingSince != "":
 			t, err := time.Parse(time.RFC3339, r.AwaitingSince)
-			return t, err == nil, nil
+			if err != nil {
+				return time.Time{}, false, fmt.Errorf("run %s's wait start %q: %w", r.ID, r.AwaitingSince, err)
+			}
+			return t, true, nil
 		case r.StatementNote != "", r.Phase == run.PhaseSucceeded:
 			return time.Time{}, false, nil
 		}
