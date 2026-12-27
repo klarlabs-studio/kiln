@@ -141,8 +141,10 @@ func (g *GitHub) Complete(ctx context.Context, name, sha string, c ports.Conclus
 }
 
 // WaitOn keeps the held check in progress and says what it waits for, or
-// opens one when none is held, and returns its id. With commit statuses,
-// the status stays pending with title as its description.
+// opens one when none is held, and returns its id. A held id is used only
+// once read back as this commit's open check of that name; any other opens
+// a check of its own. With commit statuses, the status stays pending with
+// title as its description.
 func (g *GitHub) WaitOn(ctx context.Context, name, sha, held, title, summary string) (string, error) {
 	if !g.Client.Enabled() {
 		return "", nil
@@ -150,37 +152,67 @@ func (g *GitHub) WaitOn(ctx context.Context, name, sha, held, title, summary str
 	if g.statusesOnly() {
 		return "", g.Client.CreateStatus(ctx, sha, "pending", name, title)
 	}
-	if id, err := strconv.ParseInt(held, 10, 64); err == nil && id > 0 {
-		if err := g.Client.WaitCheckRun(ctx, id, title, summary); err != nil {
-			return held, fmt.Errorf("checks: say what %q waits for: %w", name, err)
-		}
-		return held, nil
-	}
-	created, err := g.Client.CreateCheckRun(ctx, name, sha)
-	if errors.Is(err, github.ErrNeedsGitHubApp) {
-		g.useStatuses()
-		return "", g.Client.CreateStatus(ctx, sha, "pending", name, title)
-	}
+	id, open, err := g.heldOpen(ctx, name, sha, held)
 	if err != nil {
-		return "", fmt.Errorf("checks: open %q: %w", name, err)
+		// Unread, the check is still the commit's: kept, for the next tick.
+		return held, fmt.Errorf("checks: read the held %q: %w", name, err)
 	}
-	opened := strconv.FormatInt(created.ID, 10)
-	if err := g.Client.WaitCheckRun(ctx, created.ID, title, summary); err != nil {
+	if !open {
+		created, err := g.Client.CreateCheckRun(ctx, name, sha)
+		if errors.Is(err, github.ErrNeedsGitHubApp) {
+			g.useStatuses()
+			return "", g.Client.CreateStatus(ctx, sha, "pending", name, title)
+		}
+		if err != nil {
+			return "", fmt.Errorf("checks: open %q: %w", name, err)
+		}
+		id = created.ID
+	}
+	opened := strconv.FormatInt(id, 10)
+	if err := g.Client.WaitCheckRun(ctx, id, title, summary); err != nil {
 		return opened, fmt.Errorf("checks: say what %q waits for: %w", name, err)
 	}
 	return opened, nil
 }
 
-// ConcludeOn concludes the held check, or a new one when none is held.
+// ConcludeOn concludes the held check once read back as this commit's open
+// check of that name; otherwise, a held id unread included, it concludes a
+// check of its own, which the forge shows as the commit's latest.
 func (g *GitHub) ConcludeOn(ctx context.Context, name, sha, held string, c ports.Conclusion, title, summary string) error {
-	id, err := strconv.ParseInt(held, 10, 64)
-	if !g.Client.Enabled() || g.statusesOnly() || err != nil || id <= 0 {
+	if !g.Client.Enabled() || g.statusesOnly() {
 		return g.Complete(ctx, name, sha, c, title, summary)
+	}
+	id, open, err := g.heldOpen(ctx, name, sha, held)
+	if err != nil || !open {
+		created, err := g.Client.CreateCheckRun(ctx, name, sha)
+		if errors.Is(err, github.ErrNeedsGitHubApp) {
+			g.useStatuses()
+			return g.Complete(ctx, name, sha, c, title, summary)
+		}
+		if err != nil {
+			return fmt.Errorf("checks: open %q to conclude it: %w", name, err)
+		}
+		id = created.ID
 	}
 	if err := g.Client.CompleteCheckRun(ctx, id, string(c), title, summary); err != nil {
 		return fmt.Errorf("checks: conclude %q: %w", name, err)
 	}
+	g.Log.Debug("check completed", "check", name, "sha", sha, "conclusion", string(c))
 	return nil
+}
+
+// heldOpen reads the held check back: open is true only for an in-progress
+// check of that name on that commit. No id held is no error.
+func (g *GitHub) heldOpen(ctx context.Context, name, sha, held string) (int64, bool, error) {
+	id, err := strconv.ParseInt(held, 10, 64)
+	if err != nil || id <= 0 {
+		return 0, false, nil
+	}
+	run, err := g.Client.GetCheckRun(ctx, id)
+	if err != nil {
+		return 0, false, err
+	}
+	return id, run.Name == name && run.HeadSHA == sha && run.Status != "completed", nil
 }
 
 func key(name, sha string) string { return name + "@" + sha }

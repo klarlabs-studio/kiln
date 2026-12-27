@@ -258,3 +258,50 @@ func TestAWaitingCommitKeepsOneProveCheck(t *testing.T) {
 		t.Errorf("said on %q, want a new check, then %q twice", said, first.ProveCheck)
 	}
 }
+
+// A run that read a note but could not judge it ends no wait: only a
+// refusal or a pass does.
+func TestAnUndecidedNoteEndsNoWait(t *testing.T) {
+	n := &remoteNotes{}
+	h, checks, r := statementBox(t, n, true)
+	start := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	now := start
+	h.engine.Now = func() time.Time { return now }
+	h.engine.StatementWait = 24 * time.Hour
+	if _, err := h.engine.Execute(t.Context(), r); !errors.Is(err, ErrAwaitingStatement) {
+		t.Fatalf("first attempt: %v", err)
+	}
+	now = start.Add(time.Hour)
+	n.published, n.gates = true, 1
+	checks.verdict = ports.ProvenanceResult{Decision: ports.DecisionUnjudged, Reason: "the box could not read the note"}
+	if _, err := h.engine.Execute(t.Context(), r); err == nil || errors.Is(err, ErrAwaitingStatement) {
+		t.Fatalf("an undecided note: %v, want the box's failure", err)
+	}
+	n.published, n.gates = false, 0
+	now = start.Add(25 * time.Hour)
+	if _, err := h.engine.Execute(t.Context(), r); !errors.Is(err, ErrNoStatementArrived) {
+		t.Errorf("25 hours after the first attempt: %v, want the wait over", err)
+	}
+}
+
+// A ledger that can't be read tells nothing about the check a commit
+// holds: the run fails as the box's, and no other check is opened.
+func TestAnUnreadableLedgerOpensNoOtherCheck(t *testing.T) {
+	n := &remoteNotes{}
+	h, _, r := statementBox(t, n, true)
+	if _, err := h.engine.Execute(t.Context(), r); !errors.Is(err, ErrAwaitingStatement) {
+		t.Fatal(err)
+	}
+	before := len(h.checks.Events)
+	fail := true
+	h.engine.Store = flakyLedger{Ledger: h.engine.Store, fail: &fail}
+	n.published, n.gates = true, 1
+	if _, err := h.engine.Execute(t.Context(), r); err == nil {
+		t.Fatal("ran with the ledger unreadable")
+	}
+	for _, e := range h.checks.Events[before:] {
+		if e.Name == ports.NameProve {
+			t.Errorf("a prove check was said on with the ledger unreadable: %+v", e)
+		}
+	}
+}

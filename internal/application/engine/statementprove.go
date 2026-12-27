@@ -42,7 +42,12 @@ var (
 func (e *Engine) proveFromStatement(
 	ctx context.Context, req Request, r *run.Run, policy isolation.Policy, log ports.Logger,
 ) (ports.ProvenanceResult, error) {
-	held := e.heldProveCheck(req)
+	held, err := e.heldProveCheck(req)
+	if err != nil {
+		// The ledger says which check the commit holds: unread, no check
+		// is said on, and the run is the box's failure.
+		return ports.ProvenanceResult{}, fmt.Errorf("the box could not read which prove check the commit holds: %w", err)
+	}
 	verdict, err := e.statementVerdict(ctx, req, r, policy)
 	if errors.Is(err, ErrAwaitingStatement) {
 		err = e.boundWait(req, r, err)
@@ -88,13 +93,13 @@ func (e *Engine) proveFromStatement(
 // heldProveCheck is the prove check the commit's newest run on the ref
 // kept in progress while it waited for its statement, "" when that run did
 // not wait (or none ran): a run after a verdict opens its own.
-func (e *Engine) heldProveCheck(req Request) string {
+func (e *Engine) heldProveCheck(req Request) (string, error) {
 	if e.Store == nil {
-		return ""
+		return "", nil
 	}
 	runs, err := e.Store.List()
 	if err != nil {
-		return ""
+		return "", err
 	}
 	var newest *run.Run
 	for _, r := range runs {
@@ -106,9 +111,9 @@ func (e *Engine) heldProveCheck(req Request) string {
 		}
 	}
 	if newest == nil || newest.Cause != run.CauseAwaitingStatement {
-		return ""
+		return "", nil
 	}
-	return newest.ProveCheck
+	return newest.ProveCheck, nil
 }
 
 func finishedAt(r *run.Run) time.Time {
@@ -149,7 +154,9 @@ func (e *Engine) statementVerdict(ctx context.Context, req Request, r *run.Run, 
 	case ports.DecisionSkipped:
 	case ports.DecisionUnjudged:
 		// The box's fault: the environment's backoff, never a refusal
-		// that waits for a new note.
+		// that waits for a new note. Nothing was judged, so no note is
+		// recorded: the wait goes on from where it started.
+		r.StatementNote, r.StatementBasis = "", ""
 		return v, errors.New("the box could not judge the statement: " + v.Reason)
 	case ports.DecisionNotYet:
 		r.StatementRetryAt = v.RetryAt.UTC().Format(time.RFC3339)

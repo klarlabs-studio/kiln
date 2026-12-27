@@ -228,8 +228,20 @@ func (e *APIError) Retryable() bool {
 
 // CheckRun is the subset of a check run Kiln reads back.
 type CheckRun struct {
-	ID   int64  `json:"id"`
-	Name string `json:"name"`
+	ID      int64  `json:"id"`
+	Name    string `json:"name"`
+	HeadSHA string `json:"head_sha"`
+	Status  string `json:"status"`
+}
+
+// GetCheckRun reads one check run by its id.
+func (c *Client) GetCheckRun(ctx context.Context, id int64) (CheckRun, error) {
+	if err := c.need(ctx, "checks", "read", "reading a check run"); err != nil {
+		return CheckRun{}, err
+	}
+	var out CheckRun
+	err := c.do(ctx, http.MethodGet, c.path(fmt.Sprintf("check-runs/%d", id)), nil, &out)
+	return out, err
 }
 
 // CreateCheckRun opens an in-progress check run for a commit.

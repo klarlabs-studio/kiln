@@ -26,9 +26,16 @@ func (a *checkRunsAPI) serve(w http.ResponseWriter, req *http.Request) {
 	case req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/check-runs"):
 		var body map[string]any
 		_ = json.NewDecoder(req.Body).Decode(&body)
-		run := map[string]any{"id": len(a.runs) + 1, "name": body["name"], "status": body["status"]}
+		run := map[string]any{"id": len(a.runs) + 1, "name": body["name"], "status": body["status"], "head_sha": body["head_sha"]}
 		a.runs = append(a.runs, run)
 		_ = json.NewEncoder(w).Encode(run)
+	case req.Method == http.MethodGet && strings.Contains(req.URL.Path, "/check-runs/") && !a.broken:
+		id, _ := strconv.Atoi(req.URL.Path[strings.LastIndex(req.URL.Path, "/")+1:])
+		if id < 1 || id > len(a.runs) {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(a.runs[id-1])
 	case req.Method == http.MethodPatch && !a.broken:
 		id, _ := strconv.Atoi(req.URL.Path[strings.LastIndex(req.URL.Path, "/")+1:])
 		var body map[string]any
@@ -83,9 +90,50 @@ func TestAnotherRunsCheckIsLeftAlone(t *testing.T) {
 // A wait on the held check that fails keeps it held: the next tick says
 // it again on the same check, never a new one.
 func TestAFailedWaitKeepsTheHeldCheck(t *testing.T) {
-	api := &checkRunsAPI{runs: []map[string]any{{"id": 1, "name": ports.NameProve, "status": "in_progress"}}, broken: true}
+	api := &checkRunsAPI{runs: []map[string]any{{"id": 1, "name": ports.NameProve, "status": "in_progress", "head_sha": "abc"}}, broken: true}
 	got, err := testReporter(t, api.serve).WaitOn(t.Context(), ports.NameProve, "abc", "1", "Waiting for a source proof", "x")
 	if err == nil || got != "1" || len(api.runs) != 1 {
 		t.Errorf("held %q, err %v, %d checks; want check 1 kept, the failure said, none opened", got, err, len(api.runs))
+	}
+}
+
+// A verdict with no held check opens its own: never a check of the commit
+// an earlier run of this process left in its cache.
+func TestAVerdictWithNoHeldCheckOpensItsOwn(t *testing.T) {
+	api := &checkRunsAPI{}
+	g := testReporter(t, api.serve)
+	if err := g.Start(t.Context(), ports.NameProve, "abc"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Complete(t.Context(), ports.NameProve, "abc", ports.ConclusionFailure, "gate failed", "x"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.ConcludeOn(t.Context(), ports.NameProve, "abc", "", ports.ConclusionSuccess, "built", "y"); err != nil {
+		t.Fatal(err)
+	}
+	if len(api.runs) != 2 {
+		t.Errorf("check runs: %v, want the statement's verdict on a check of its own", api.runs)
+	}
+}
+
+// A held id is used only for an open prove check of this commit: one that
+// names another commit, another check or is concluded is left alone, and
+// the wait or verdict goes on a check of its own.
+func TestAHeldIdIsUsedOnlyForThisCommitsOpenCheck(t *testing.T) {
+	for name, held := range map[string]map[string]any{
+		"another commit": {"id": 1, "name": ports.NameProve, "status": "in_progress", "head_sha": "other"},
+		"another check":  {"id": 1, "name": ports.NamePublish, "status": "in_progress", "head_sha": "abc"},
+		"concluded":      {"id": 1, "name": ports.NameProve, "status": "completed", "head_sha": "abc"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api := &checkRunsAPI{runs: []map[string]any{held}}
+			g := testReporter(t, api.serve)
+			if err := g.ConcludeOn(t.Context(), ports.NameProve, "abc", "1", ports.ConclusionSuccess, "built", "y"); err != nil {
+				t.Fatal(err)
+			}
+			if len(api.runs) != 2 || api.runs[0]["status"] != held["status"] {
+				t.Errorf("check runs: %v, want the held one untouched and a new one concluded", api.runs)
+			}
+		})
 	}
 }
