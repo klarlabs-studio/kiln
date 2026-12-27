@@ -1968,7 +1968,7 @@ type pathsVerdict struct {
 // git to ask, a base git can't compare with. A tag or a schedule runs every
 // task.
 func (e *Engine) taskPaths(ctx context.Context, req Request, nt config.NamedTask, dir string) pathsVerdict {
-	v := pathsVerdict{definition: nt.Task.Definition()}
+	v := pathsVerdict{definition: e.taskDefinition(nt, req.Pipeline)}
 	if len(nt.Task.Paths) == 0 {
 		return v
 	}
@@ -1979,6 +1979,7 @@ func (e *Engine) taskPaths(ctx context.Context, req Request, nt config.NamedTask
 	if req.Event != isolation.EventPush && req.Event != isolation.EventPullRequest {
 		return ran("a " + req.Event.String() + " runs every task")
 	}
+
 	if e.Changes == nil || e.Store == nil {
 		return ran("this box cannot tell what changed")
 	}
@@ -2007,9 +2008,25 @@ func (e *Engine) taskPaths(ctx context.Context, req Request, nt config.NamedTask
 	return v
 }
 
+// taskDefinition is what a pass of the task is remembered by: the task
+// itself and everything else of kiln's that can change what it runs, the
+// run's inputs (kiln's version, its tools and the whole plan, services
+// included). "" when either can't be told; such a task always runs.
+func (e *Engine) taskDefinition(nt config.NamedTask, p config.Pipeline) string {
+	task, inputs := nt.Task.Definition(), e.Inputs(p)
+	if task == "" || inputs == "" {
+		return ""
+	}
+	return task + "-" + inputs
+}
+
 // lastPass is the newest commit on ref where the task named name, with
-// this definition, ran and passed. A skipped task is never OK.
+// this definition, ran and passed. A skipped task is never OK, and an
+// empty definition, as in a record from before paths, never matches.
 func lastPass(s ports.Ledger, repo, ref, name, definition string) (string, error) {
+	if definition == "" {
+		return "", nil
+	}
 	runs, err := s.List()
 	if err != nil {
 		return "", err

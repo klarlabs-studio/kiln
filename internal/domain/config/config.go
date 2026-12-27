@@ -650,9 +650,6 @@ func (p Pipeline) validate() error {
 	return p.validateNoDuplicateImages()
 }
 
-// validateNoDuplicateImages catches two entries publishing the same image.
-// They would race each other onto the same moving tag, and which one won would
-// depend on ordering nobody wrote down.
 // validatePaths refuses paths that could never limit the task as meant
 // (#400): an empty list, a glob pathglob cannot read, or paths on a task
 // routed only to tags or a schedule, which always run every task.
@@ -811,6 +808,9 @@ func (p Pipeline) validateServices() error {
 	return nil
 }
 
+// validateNoDuplicateImages catches two entries publishing the same image.
+// They would race each other onto the same moving tag, and which one won would
+// depend on ordering nobody wrote down.
 func (p Pipeline) validateNoDuplicateImages() error {
 	seen := make(map[string]int, len(p.Publish))
 	for i, a := range p.Publish {

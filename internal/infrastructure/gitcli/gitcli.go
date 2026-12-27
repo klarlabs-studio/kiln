@@ -250,8 +250,11 @@ func (g *Git) Since(ctx context.Context, dir, base, head string) ([]string, erro
 	}
 	out, err := g.Runner.Run(ctx, execx.Cmd{
 		Name: "git",
-		Args: []string{"-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", "-z", base, head, "--"},
-		Dir:  dir,
+		// --ignore-submodules=none: .gitmodules in the commit itself may
+		// say to ignore a submodule, and a moved submodule must still count.
+		Args: []string{"-c", "core.quotePath=false", "diff", "--name-only", "--no-renames",
+			"--ignore-submodules=none", "-z", base, head, "--"},
+		Dir: dir,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("git: what changed since %s: %w", base, err)

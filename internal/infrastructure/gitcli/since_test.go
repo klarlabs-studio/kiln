@@ -45,3 +45,31 @@ func TestSinceListsWhatChangedAndRefusesWhatItCannotTell(t *testing.T) {
 		t.Errorf("a shallow clone: err = %v, want refused as shallow", err)
 	}
 }
+
+// A submodule the commit's own .gitmodules says to ignore still counts as
+// changed when it moved: the repository can't hide a change from a task.
+func TestSinceListsASubmoduleTheRepositorySaysToIgnore(t *testing.T) {
+	sub := gittest.New(t)
+	sub.Commit("first", "lib.txt", "a\n")
+	repo := gittest.New(t)
+	repo.Commit("first", "app.txt", "x\n")
+	repo.Git("-c", "protocol.file.allow=always", "submodule", "add", "-q", "file://"+sub.Dir, "vendor/lib")
+	repo.Git("config", "-f", ".gitmodules", "submodule.vendor/lib.ignore", "all")
+	repo.Git("add", ".gitmodules")
+	repo.Git("commit", "-q", "-m", "submodule, ignored")
+	base := repo.Head()
+
+	// git add itself obeys ignore = all and would stage nothing: the moved
+	// submodule commit is staged directly, as a pushed commit would carry it.
+	moved := sub.Commit("second", "lib.txt", "b\n")
+	repo.Git("update-index", "--cacheinfo", "160000,"+moved+",vendor/lib")
+	repo.Git("commit", "-q", "-m", "move the submodule")
+
+	got, err := New(execx.NewSystem()).Since(t.Context(), repo.Dir, base, repo.Head())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(got, "vendor/lib") {
+		t.Errorf("Since = %q, want the moved submodule vendor/lib", got)
+	}
+}

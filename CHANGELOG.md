@@ -34,7 +34,8 @@ All notable changes to kiln are documented here. The format follows
 
 - **A task can name the paths it is about (#400).** `paths: ["db/**", ...]`
   runs it on a push or pull request only when a matching file changed since
-  the last commit on that ref where the task, as defined now, passed. A
+  the last commit on that ref where the task, as defined now and with the
+  same plan, services, kiln and tools, passed. A moved submodule counts. A
   failed or skipped run never moves that base, so a failure can't turn green
   by a later unrelated change. It fails closed: no earlier pass, a rewritten
   branch, a shallow clone or a missing commit runs the task. Tags run every

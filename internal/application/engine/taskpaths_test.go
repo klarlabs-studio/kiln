@@ -248,3 +248,38 @@ func TestWithoutGitAPathsTaskRuns(t *testing.T) {
 		t.Errorf("task = %+v, want it run", got)
 	}
 }
+
+// A record from before paths has no definition, and nothing with an empty
+// definition is ever a base: such a pass is no proof of this task.
+func TestARecordWithoutADefinitionIsNoBase(t *testing.T) {
+	b := newPathsBox(t)
+	old := run.New(c1, main, "push", false, "klarlabs-studio/kiln")
+	old.Tasks = []run.Task{{Name: "db", OK: true}}
+	old.Succeed()
+	if err := b.h.store.Save(old); err != nil {
+		t.Fatal(err)
+	}
+	if base, err := lastPass(b.h.store, "klarlabs-studio/kiln", main, "db", ""); err != nil || base != "" {
+		t.Fatalf("lastPass with no definition = %q, %v; want none", base, err)
+	}
+	b.git.changed[c1+".."+c2] = []string{"docs/a.md"}
+	got := b.build(t, c2, main)
+	if got.Skipped || !strings.Contains(got.Why, "no earlier pass") {
+		t.Errorf("task = %+v, want it run: an old record is no base", got)
+	}
+}
+
+// What else changes what a task runs is part of its definition: a task
+// reaches the plan's services by name, so a pass from before a service's
+// new version is no base.
+func TestAPassBeforeTheServicesChangedIsNoBase(t *testing.T) {
+	b := newPathsBox(t)
+	b.plan.Services = map[string]config.Service{"db": {Image: "postgres:16"}}
+	b.build(t, c1, main)
+	b.plan.Services = map[string]config.Service{"db": {Image: "postgres:17"}}
+	b.git.changed[c1+".."+c2] = []string{"docs/a.md"}
+	got := b.build(t, c2, main)
+	if got.Skipped || !strings.Contains(got.Why, "no earlier pass") {
+		t.Errorf("task = %+v, want it run after the services changed", got)
+	}
+}

@@ -577,8 +577,17 @@ globs changed since its **base**: the last commit on the same ref where this
 task, as it is defined now, ran and passed. A failed or skipped run is never a
 base, so a task that failed on a change to `db/` runs again on the next push
 even when that push changes only docs, and stays red until it passes. A skip
-carries the base on. Change anything in the task's definition (its command,
-`paths`, `workdir`, `on`, ...) and the earlier passes no longer count.
+carries the base on.
+
+A pass counts only for what ran then: the task as it is defined (its command,
+`paths`, `workdir`, `on`, ...) and everything else of kiln's that can change
+what it runs, which is the whole plan (services included), kiln's version and
+the tools kiln records. Change any of them and the earlier passes no longer
+count, so the task runs once more. What kiln does not record is not covered:
+the box's own environment, such as a program on its `PATH` that changed. A
+change there that matters to a task is a reason to leave `paths` out of it, or
+to change the task so that its next run is not skipped. A submodule that moved
+counts as changed, whatever `.gitmodules` says about ignoring it.
 
 It fails closed: the task runs whenever what changed can't be told, with no
 earlier pass, a base that is no ancestor of the commit (a rewritten branch), a
