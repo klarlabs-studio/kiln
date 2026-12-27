@@ -137,3 +137,13 @@ func TestAHeldIdIsUsedOnlyForThisCommitsOpenCheck(t *testing.T) {
 		})
 	}
 }
+
+// A held id GitHub no longer knows is no open check: the wait goes on a
+// check of its own, not an error at every tick.
+func TestAHeldIdThatIsGoneOpensItsOwn(t *testing.T) {
+	api := &checkRunsAPI{}
+	got, err := testReporter(t, api.serve).WaitOn(t.Context(), ports.NameProve, "abc", "9", "Waiting for a source proof", "x")
+	if err != nil || got != "1" || len(api.runs) != 1 {
+		t.Errorf("held %q, err %v, %d checks; want a check of its own", got, err, len(api.runs))
+	}
+}

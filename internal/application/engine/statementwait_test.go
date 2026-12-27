@@ -305,3 +305,29 @@ func TestAnUnreadableLedgerOpensNoOtherCheck(t *testing.T) {
 		}
 	}
 }
+
+// A run that failed before it judged anything, the box's failure, does
+// not drop the check the commit holds: the next run still says on it.
+func TestABoxFailureInBetweenKeepsTheHeldCheck(t *testing.T) {
+	n := &remoteNotes{}
+	h, _, r := statementBox(t, n, true)
+	first, err := h.engine.Execute(t.Context(), r)
+	if !errors.Is(err, ErrAwaitingStatement) || first.ProveCheck == "" {
+		t.Fatalf("first wait: %v, held %q", err, first.ProveCheck)
+	}
+	store := h.engine.Store
+	fail := true
+	h.engine.Store = flakyLedger{Ledger: store, fail: &fail}
+	if _, err := h.engine.Execute(t.Context(), r); err == nil {
+		t.Fatal("ran with the ledger unreadable")
+	}
+	h.engine.Store = store
+	n.published, n.gates = true, 1
+	if _, err := h.engine.Execute(t.Context(), r); err != nil {
+		t.Fatal(err)
+	}
+	last := h.checks.Events[len(h.checks.Events)-1]
+	if last.Name != ports.NameProve || last.Held != first.ProveCheck {
+		t.Errorf("verdict said on %q, want the held %q", last.Held, first.ProveCheck)
+	}
+}

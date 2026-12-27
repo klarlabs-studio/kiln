@@ -90,9 +90,11 @@ func (e *Engine) proveFromStatement(
 	return verdict, err
 }
 
-// heldProveCheck is the prove check the commit's newest run on the ref
-// kept in progress while it waited for its statement, "" when that run did
-// not wait (or none ran): a run after a verdict opens its own.
+// heldProveCheck is the prove check the commit's runs on the ref keep in
+// progress while it waits for its statement: the newest run that waited
+// holds it, unless a later run judged the commit (a verdict opens its own).
+// A run that failed before judging anything, the box's failure, passes it
+// on.
 func (e *Engine) heldProveCheck(req Request) (string, error) {
 	if e.Store == nil {
 		return "", nil
@@ -101,19 +103,22 @@ func (e *Engine) heldProveCheck(req Request) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var newest *run.Run
+	var mine []*run.Run
 	for _, r := range runs {
-		if r == nil || r.SHA != req.SHA || r.Ref != req.Ref || !r.Phase.Terminal() {
-			continue
-		}
-		if newest == nil || finishedAt(r).After(finishedAt(newest)) {
-			newest = r
+		if r != nil && r.SHA == req.SHA && r.Ref == req.Ref && r.Phase.Terminal() {
+			mine = append(mine, r)
 		}
 	}
-	if newest == nil || newest.Cause != run.CauseAwaitingStatement {
-		return "", nil
+	sort.SliceStable(mine, func(a, b int) bool { return finishedAt(mine[a]).After(finishedAt(mine[b])) })
+	for _, r := range mine {
+		switch {
+		case r.Cause == run.CauseAwaitingStatement:
+			return r.ProveCheck, nil
+		case r.StatementNote != "", r.Phase == run.PhaseSucceeded:
+			return "", nil
+		}
 	}
-	return newest.ProveCheck, nil
+	return "", nil
 }
 
 func finishedAt(r *run.Run) time.Time {

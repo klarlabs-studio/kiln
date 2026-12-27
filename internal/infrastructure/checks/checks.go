@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"sync"
 
@@ -209,6 +210,11 @@ func (g *GitHub) heldOpen(ctx context.Context, name, sha, held string) (int64, b
 		return 0, false, nil
 	}
 	run, err := g.Client.GetCheckRun(ctx, id)
+	var apiErr *github.APIError
+	if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
+		// Gone: no open check.
+		return 0, false, nil
+	}
 	if err != nil {
 		return 0, false, err
 	}
