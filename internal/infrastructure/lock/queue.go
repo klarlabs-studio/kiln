@@ -417,8 +417,26 @@ func (q *Queue) Reserve(ctx context.Context, entry ports.QueueEntry) (int, error
 	return n, err
 }
 
-// Others counts the places in line that are not entry's ref's own (#412).
-func (q *Queue) Others(ctx context.Context, entry ports.QueueEntry) (int, error) { return 0, nil }
+// Others counts the places in line that are not entry's ref's own (#412):
+// waited in, reserved by a deferred build, or a run by hand, which has no
+// ref and so is never entry's own.
+func (q *Queue) Others(ctx context.Context, entry ports.QueueEntry) (int, error) {
+	n := 0
+	err := q.locked(ctx, func(*slotEntry) error {
+		places, err := q.sweep()
+		if err != nil {
+			return err
+		}
+		me := q.placeFor(entry)
+		for _, p := range places {
+			if !me.sameRef(p) {
+				n++
+			}
+		}
+		return nil
+	})
+	return n, err
+}
 
 func (q *Queue) placeFor(entry ports.QueueEntry) place {
 	me := place{priority: int(entry.Priority), repo: unkeyed, ref: unkeyed, sha: entry.SHA}

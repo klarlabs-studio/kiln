@@ -3,6 +3,7 @@ package watch
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
@@ -12,9 +13,17 @@ import (
 
 // line is the machine's queue as #412 asks it: how many places of other
 // refs there are.
-type line struct{ others int }
+type line struct {
+	others int
+	err    error
+}
 
-func (l line) Others(context.Context, ports.QueueEntry) (int, error) { return l.others, nil }
+func (l line) Others(context.Context, ports.QueueEntry) (int, error) { return l.others, l.err }
+
+// fullSlots is a machine whose build slots are all held.
+type fullSlots struct{ ports.BuildSlots }
+
+func (fullSlots) Probe() error { return ports.ErrNoBuildSlot }
 
 // redPull is a box whose pull request #7 head failed on its own merits
 // under inputs the box no longer has, so the next tick would build it again
@@ -62,6 +71,28 @@ func TestARedPullRequestIsRerunOnlyWhenNoOtherBuildWaits(t *testing.T) {
 	}
 }
 
+// What can't be told counts as busy: the rerun waits for the next tick,
+// listed, never lost.
+func TestAnUnknownOrFullMachineIsBusy(t *testing.T) {
+	t.Run("the line can't be read", func(t *testing.T) {
+		f, job := redPull(t)
+		f.watcher.RerunRedWhenIdle, f.watcher.Line = true, line{err: errors.New("queue: permission denied")}
+		res, _ := f.watcher.runJobs(t.Context(), []Job{job}, false)
+		if len(res.Executed) != 0 || len(res.Waiting) != 1 || !res.Waiting[0].Idle {
+			t.Errorf("%+v", res)
+		}
+	})
+	t.Run("every build slot is held", func(t *testing.T) {
+		f, job := redPull(t)
+		f.watcher.RerunRedWhenIdle, f.watcher.Line = true, line{}
+		f.watcher.Admission.Slots = fullSlots{}
+		res, _ := f.watcher.runJobs(t.Context(), []Job{job}, false)
+		if len(res.Executed) != 0 || len(res.Waiting) != 1 || !res.Waiting[0].Idle {
+			t.Errorf("%+v", res)
+		}
+	})
+}
+
 // A new commit on the pull request, or a person asking, runs at once.
 func TestANewHeadOrARequestRunsAtOnce(t *testing.T) {
 	t.Run("a new head", func(t *testing.T) {
@@ -83,4 +114,29 @@ func TestANewHeadOrARequestRunsAtOnce(t *testing.T) {
 			t.Errorf("a request waited: %+v", res)
 		}
 	})
+}
+
+// A held rerun is written where kiln status reads it, and the list is
+// rewritten every tick, so a rerun that ran is no longer listed. What a run
+// without secrets could plant there is not read back.
+func TestAHeldRerunIsListedForKilnStatus(t *testing.T) {
+	f, job := redPull(t)
+	f.watcher.RerunRedWhenIdle, f.watcher.Line = true, line{others: 1}
+	f.watcher.sayWaitingReruns(Result{Waiting: []Wait{{Job: job, Idle: true}, {Job: Job{Ref: "refs/pull/9/head", SHA: job.SHA}}}})
+	got, ok := ReadWaitingReruns(f.watcher.Dir)
+	if !ok || len(got.Reruns) != 1 || got.Reruns[0].Ref != job.Ref || got.Reruns[0].SHA != job.SHA {
+		t.Fatalf("listed %+v", got)
+	}
+	f.watcher.sayWaitingReruns(Result{})
+	if got, _ := ReadWaitingReruns(f.watcher.Dir); len(got.Reruns) != 0 {
+		t.Errorf("a rerun that no longer waits is still listed: %+v", got)
+	}
+
+	planted := `{"reruns":[{"ref":"refs/pull/7/head\u001b[2J","sha":"` + job.SHA + `"},{"ref":"refs/heads/main","sha":"` + job.SHA + `"},{"ref":"refs/pull/8/head","sha":"x"}]}`
+	if err := writeStateFile(filepath.Join(f.watcher.Dir, WaitingRerunsFile), []byte(planted)); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := ReadWaitingReruns(f.watcher.Dir); len(got.Reruns) != 0 {
+		t.Errorf("planted entries read back: %+v", got)
+	}
 }

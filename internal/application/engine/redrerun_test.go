@@ -26,6 +26,8 @@ func TestOnlyAnAutomaticRerunOfARedPullRequestIsHeld(t *testing.T) {
 		"red, from a kiln before causes": {pr, "", false, true},
 		"never built":                    {pr, "", true, false},
 		"a push to main":                 {"refs/heads/main", run.CauseCommit, false, false},
+		"a tag":                          {"refs/tags/v1.0.0", run.CauseCommit, false, false},
+		"a branch named like a pull":     {"refs/heads/refs/pull/7/head", run.CauseCommit, false, false},
 		"its head moved back":            {pr, run.CauseSuperseded, false, false},
 		"its proof only failed to post":  {pr, run.CauseProvenance, false, false},
 	} {

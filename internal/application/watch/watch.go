@@ -285,6 +285,9 @@ func (w *Watcher) Once(ctx context.Context, dryRun bool) (Result, error) {
 	jobs = w.dropSuperseded(jobs, all, base)
 
 	result, err := w.runJobs(ctx, jobs, dryRun)
+	if !dryRun && w.RerunRedWhenIdle {
+		w.sayWaitingReruns(result)
+	}
 	// After the jobs, against the head this tick fetched: discovery and the
 	// tick's builds never wait behind a scheduled task, which waits in the
 	// machine's line like them (#196).
@@ -320,6 +323,15 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 			w.logger().Info("running on the operator's retry request", "ref", job.Ref,
 				"sha", run.ShortSHA(job.SHA), "request", asked.ID, "reason", asked.Reason)
 			verdict, wait = engine.Build, 0
+		}
+		if verdict == engine.Build && asked == nil && !dryRun && w.RerunRedWhenIdle &&
+			engine.RedRerun(w.Store, job.SHA, job.Ref) && !w.machineIdle(ctx, job) {
+			// A red head, unchanged, waits for an idle machine (#412). Said
+			// every tick, never dropped: it runs once nobody waits.
+			w.logger().Info("red pull request head waits for an idle machine to run again",
+				"ref", job.Ref, "sha", run.ShortSHA(job.SHA))
+			result.Waiting = append(result.Waiting, Wait{Job: job, Idle: true})
+			continue
 		}
 		if verdict == engine.Republish && !dryRun {
 			// A proof that only failed to publish is published without the
@@ -577,6 +589,22 @@ func (w *Watcher) coverage(job Job) (engine.Verdict, time.Duration) {
 			"wait", engine.DescribeBackoff(wait))
 	}
 	return verdict, wait
+}
+
+// machineIdle reports whether no build but job's own waits for the machine
+// and a build slot is free (#412). What can't be told counts as busy: the
+// rerun waits for the next tick, it is never lost.
+func (w *Watcher) machineIdle(ctx context.Context, job Job) bool {
+	if w.Line != nil {
+		n, err := w.Line.Others(ctx, w.queueEntry(ctx, job))
+		if err != nil || n > 0 {
+			return false
+		}
+	}
+	if w.Admission.Slots != nil && w.Admission.Slots.Probe() != nil {
+		return false
+	}
+	return true
 }
 
 // admit waits for job's turn on the machine and returns a held build slot.

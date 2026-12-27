@@ -1255,6 +1255,27 @@ not optional.
 Gate keys rotate the same way, with `KILN_TRUSTED_KEYS` and a policy's
 `source.keys`, which have always been lists.
 
+### Red pull requests rerun only when the machine is idle: `KILN_RERUN_RED`
+
+A pull request whose head failed is built again with no new commit when the box's inputs change (a new kiln, a tool's version) or a backoff runs out. Such a rerun mostly comes back red again, and it takes a build slot other work waits for.
+
+With `KILN_RERUN_RED=idle`, a box holds that rerun until no other build waits for the machine: no other place in the machine's queue, waited in or reserved, and a build slot free. What can't be told counts as busy.
+
+**What is never held:**
+- a new commit on the pull request, which is a new head;
+- a person asking (`kiln retry`);
+- a push or a tag;
+- a proof that only failed to publish.
+
+**A held rerun is never dropped silently:**
+- every tick logs it at Info;
+- the tick's summary says `wait … (red, unchanged: runs again once no other build waits for the machine)`;
+- `kiln status` lists it with the command that runs it now.
+
+Its check stays as the failed run left it.
+
+Unset keeps today's behaviour, a rerun at once. Any other value stops boot.
+
 ### Proofs a retired gate key signed: `KILN_RETIRED_KEYS`
 
 A warden signing-key rotation moves the old key to `retired_keys` in
