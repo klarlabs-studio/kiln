@@ -285,8 +285,14 @@ func (w *Watcher) Once(ctx context.Context, dryRun bool) (Result, error) {
 	jobs = w.dropSuperseded(jobs, all, base)
 
 	result, err := w.runJobs(ctx, jobs, dryRun)
-	if !dryRun && w.RerunRedWhenIdle {
+	switch {
+	case dryRun:
+	case w.RerunRedWhenIdle:
 		w.sayWaitingReruns(result)
+	default:
+		// Switched off, nothing is held: the last list must not go on
+		// telling kiln status that a rerun waits.
+		w.forgetWaitingReruns()
 	}
 	// After the jobs, against the head this tick fetched: discovery and the
 	// tick's builds never wait behind a scheduled task, which waits in the

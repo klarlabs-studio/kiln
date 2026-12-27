@@ -1257,7 +1257,7 @@ Gate keys rotate the same way, with `KILN_TRUSTED_KEYS` and a policy's
 
 ### Red pull requests rerun only when the machine is idle: `KILN_RERUN_RED`
 
-A pull request whose head failed is built again with no new commit when the box's inputs change (a new kiln, a tool's version) or a backoff runs out. Such a rerun mostly comes back red again, and it takes a build slot other work waits for.
+A pull request whose head failed on its own merits is built again with no new commit when the box's inputs change (a new kiln, a tool's version) or its daily recheck comes. Such a rerun mostly comes back red again, and it takes a build slot other work waits for.
 
 With `KILN_RERUN_RED=idle`, a box holds that rerun until no other build waits for the machine: no other place in the machine's queue, waited in or reserved, and a build slot free. What can't be told counts as busy.
 
@@ -1265,7 +1265,8 @@ With `KILN_RERUN_RED=idle`, a box holds that rerun until no other build waits fo
 - a new commit on the pull request, which is a new head;
 - a person asking (`kiln retry`);
 - a push or a tag;
-- a proof that only failed to publish.
+- a proof that only failed to publish;
+- a head that failed for the box's reasons: its rerun is its way back to green, already under the environment backoff.
 
 **A held rerun is never dropped silently:**
 - every tick logs it at Info;
@@ -1274,7 +1275,7 @@ With `KILN_RERUN_RED=idle`, a box holds that rerun until no other build waits fo
 
 Its check stays as the failed run left it.
 
-Unset keeps today's behaviour, a rerun at once. Any other value stops boot.
+Unset keeps today's behaviour, a rerun at once. Any other value stops boot. Switched off, the box drops its list of held reruns at its next tick, so `kiln status` no longer names any.
 
 ### Proofs a retired gate key signed: `KILN_RETIRED_KEYS`
 

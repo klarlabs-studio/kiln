@@ -10,8 +10,9 @@ All notable changes to kiln are documented here. The format follows
 
 - **A red pull request can wait for an idle machine before it is rerun
   (#412).** With `KILN_RERUN_RED=idle`, a box holds the rerun of a failed
-  pull request head with no new commit, after its inputs changed or a
-  backoff ran out, until no other build waits for the machine. A new head
+  pull request head that failed on its own merits, with no new commit,
+  until no other build waits for the machine. A head red for the box's
+  reasons is not held: its rerun is its way back to green. A new head
   or `kiln retry` runs at once. A held rerun is logged every tick and
   listed by `kiln status`. Unset, nothing changes.
 

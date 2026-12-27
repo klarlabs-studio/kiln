@@ -140,3 +140,25 @@ func TestAHeldRerunIsListedForKilnStatus(t *testing.T) {
 		t.Errorf("planted entries read back: %+v", got)
 	}
 }
+
+// Switched off, the box forgets what it held: kiln status must not go on
+// saying a rerun waits for an idle machine when nothing holds it.
+func TestSwitchedOffTheHeldListIsForgotten(t *testing.T) {
+	f, job := redPull(t)
+	f.watcher.RerunRedWhenIdle, f.watcher.Line = true, line{others: 1}
+	if _, err := f.watcher.Once(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	f.watcher.sayWaitingReruns(Result{Waiting: []Wait{{Job: job, Idle: true}}})
+	if got, _ := ReadWaitingReruns(f.watcher.Dir); len(got.Reruns) != 1 {
+		t.Fatalf("on and held: listed %+v", got)
+	}
+
+	f.watcher.RerunRedWhenIdle = false
+	if _, err := f.watcher.Once(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := ReadWaitingReruns(f.watcher.Dir); ok || len(got.Reruns) != 0 {
+		t.Errorf("switched off, still listed: %+v (file there: %v)", got, ok)
+	}
+}

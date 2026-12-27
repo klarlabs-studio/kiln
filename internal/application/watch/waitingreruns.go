@@ -2,6 +2,8 @@ package watch
 
 import (
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -40,6 +42,15 @@ func (w *Watcher) sayWaitingReruns(res Result) {
 	}
 	if err != nil {
 		w.logger().Debug("could not record the held reruns", "err", err)
+	}
+}
+
+// forgetWaitingReruns removes the list, as a box with the setting off holds
+// nothing. A list already gone is not an error.
+func (w *Watcher) forgetWaitingReruns() {
+	err := os.Remove(filepath.Join(w.Dir, WaitingRerunsFile))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		w.logger().Debug("could not remove the held reruns' list", "err", err)
 	}
 }
 

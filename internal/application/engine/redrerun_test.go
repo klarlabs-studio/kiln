@@ -21,8 +21,10 @@ func TestOnlyAnAutomaticRerunOfARedPullRequestIsHeld(t *testing.T) {
 		none  bool
 		want  bool
 	}{
-		"red on its own merits":          {pr, run.CauseCommit, false, true},
-		"red for the box's reasons":      {pr, run.CauseEnvironment, false, true},
+		"red on its own merits": {pr, run.CauseCommit, false, true},
+		// Red through the box, not its own fault: the rerun is its way back
+		// to green, already under the environment backoff.
+		"red for the box's reasons":      {pr, run.CauseEnvironment, false, false},
 		"red, from a kiln before causes": {pr, "", false, true},
 		"never built":                    {pr, "", true, false},
 		"a push to main":                 {"refs/heads/main", run.CauseCommit, false, false},
