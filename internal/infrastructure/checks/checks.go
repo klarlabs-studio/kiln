@@ -181,7 +181,7 @@ func (g *GitHub) Wait(ctx context.Context, name, sha, title, summary string) err
 // process opened, or else the newest of kiln's own app on the commit while
 // it is not concluded, as an earlier tick of a commit that waits leaves it.
 // A concluded one is never reopened, another app's never taken up, and
-// with no app id of its own kiln takes up none. err is a lookup that
+// with no numeric app id of its own kiln takes up none and asks nothing. err is a lookup that
 // failed: not known, which is not "none".
 func (g *GitHub) openRun(ctx context.Context, name, sha string) (int64, bool, error) {
 	g.mu.Lock()
@@ -190,7 +190,7 @@ func (g *GitHub) openRun(ctx context.Context, name, sha string) (int64, bool, er
 	if ok {
 		return id, true, nil
 	}
-	if g.Client.AppID == "" {
+	if _, known := g.Client.OwnApp(); !known {
 		return 0, false, nil
 	}
 	latest, found, err := g.Client.LatestCheckRun(ctx, name, sha)

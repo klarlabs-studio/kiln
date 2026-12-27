@@ -145,3 +145,19 @@ func TestAFailedLookupIsNoAnswer(t *testing.T) {
 		t.Errorf("check runs: %v, want one, concluded", api.runs)
 	}
 }
+
+// GitHub also takes an app's client ID, letters, where kiln names its app:
+// that is no app id a check run carries, so kiln takes up nothing and asks
+// nothing, and a wait still opens its check.
+func TestAnAppIdThatIsNoNumberTakesUpNothing(t *testing.T) {
+	api := &checkRunsAPI{broken: true, runs: []map[string]any{{"id": 1, "name": ports.NameProve, "status": "in_progress",
+		"app": map[string]any{"id": kilnApp}}}}
+	g := testReporter(t, api.serve)
+	g.Client.AppID = "Iv23liAbCdEfGh"
+	if err := g.Wait(t.Context(), ports.NameProve, "abc", "Waiting for a source proof", "x"); err != nil {
+		t.Fatalf("a wait with a client ID for an app id: %v", err)
+	}
+	if len(api.runs) != 2 {
+		t.Errorf("check runs: %v, want kiln's own opened", api.runs)
+	}
+}

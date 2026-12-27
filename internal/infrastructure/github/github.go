@@ -240,10 +240,20 @@ type CheckRun struct {
 	} `json:"app"`
 }
 
+// OwnApp is kiln's own app id as a check run carries it, a number, and
+// whether kiln knows one. GitHub also takes an app's client ID (letters)
+// where kiln names its app: that names no check run's app, so it is no id
+// known here.
+func (c *Client) OwnApp() (int64, bool) {
+	id, err := strconv.ParseInt(c.AppID, 10, 64)
+	return id, err == nil && id > 0
+}
+
 // Own reports whether r is a check run of kiln's own app: never when kiln
-// knows no app of its own.
+// knows no app id of its own.
 func (c *Client) Own(r CheckRun) bool {
-	return c.AppID != "" && strconv.FormatInt(r.App.ID, 10) == c.AppID
+	id, ok := c.OwnApp()
+	return ok && r.App.ID == id
 }
 
 // LatestCheckRun is the newest check run named name on sha, and whether
@@ -256,8 +266,8 @@ func (c *Client) LatestCheckRun(ctx context.Context, name, sha string) (CheckRun
 		CheckRuns []CheckRun `json:"check_runs"`
 	}
 	q := url.Values{"check_name": {name}, "filter": {"latest"}}
-	if c.AppID != "" {
-		q.Set("app_id", c.AppID)
+	if id, ok := c.OwnApp(); ok {
+		q.Set("app_id", strconv.FormatInt(id, 10))
 	}
 	if err := c.do(ctx, http.MethodGet, c.path("commits/"+url.PathEscape(sha)+"/check-runs?"+q.Encode()), nil, &out); err != nil {
 		return CheckRun{}, false, err
