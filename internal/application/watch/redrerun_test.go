@@ -226,3 +226,25 @@ func TestATickThatFailsKeepsTheHeldList(t *testing.T) {
 		t.Errorf("after a failed tick: %+v (read %v), want the last list kept", got, ok)
 	}
 }
+
+// cancellingLine is a queue that stops the tick while it is asked.
+type cancellingLine struct{ cancel context.CancelFunc }
+
+func (l cancellingLine) Others(ctx context.Context, _ ports.QueueEntry) (int, error) {
+	l.cancel()
+	return 0, ctx.Err()
+}
+
+// A tick stopped while it asks the queue for a red head ends with that:
+// not "busy", which would end the tick as if it had looked at every job,
+// and Once then keeps the last held list (TestATickThatFailsKeepsTheHeldList).
+func TestATickStoppedWhileHoldingEndsWithThat(t *testing.T) {
+	f, job := redPull(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	f.watcher.RerunRedWhenIdle, f.watcher.Line = true, cancellingLine{cancel: cancel}
+	res, err := f.watcher.runJobs(ctx, []Job{job}, false)
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want the tick stopped; result %+v", err, res)
+	}
+}

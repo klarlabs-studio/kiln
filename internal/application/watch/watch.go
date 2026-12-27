@@ -372,6 +372,11 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 		}
 		if verdict == engine.Build && asked == nil && !dryRun && w.RerunRedWhenIdle &&
 			engine.RedRerun(w.Store, job.SHA, job.Ref) && !w.machineIdle(ctx, job) {
+			if ctx.Err() != nil {
+				// Stopped while the queue was asked: not "busy", the end
+				// of the tick.
+				return result, ctx.Err()
+			}
 			// A red head, unchanged, waits for an idle machine (#412). Said
 			// every tick, never dropped: it runs once nobody waits. After
 			// the slotless try: a trusted note needs no slot, so a busy
