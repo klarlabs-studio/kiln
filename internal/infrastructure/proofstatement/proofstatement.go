@@ -45,6 +45,10 @@ type Question struct {
 	PolicyDigest    string
 	Repository      string
 	ReferenceCommit string
+	// CanonicalRepository compares repositories by identity
+	// (RepositoryIdentity) instead of byte for byte: Repository is then
+	// already an identity, and a statement must name a repository.
+	CanonicalRepository bool
 	// Source answers, from git, the tree of a commit a re-attested note
 	// carries its proof from, and whether this clone has that commit. Nil
 	// means the reader has no repository to ask, and a re-attested note is
@@ -55,8 +59,13 @@ type Question struct {
 // RetiredKey is a retired signer, and whether git's history lets it vouch
 // for the commit asked about.
 type RetiredKey struct {
-	Key    string
-	Covers bool
+	// Key is the retired signer, or Fingerprint pins it by fingerprint
+	// (KILN_RETIRED_KEYS), as Question.KeyFingerprints does.
+	Key, Fingerprint string
+	Covers           bool
+	// Unknown is a retired key whose history could not be told: a
+	// statement it signed is undecided, never refused for its signer.
+	Unknown bool
 }
 
 // Verdict is the answer: accepted, or the reason it was refused.
@@ -66,6 +75,13 @@ type Verdict struct {
 	// Detail says more about a refusal where the reason alone doesn't
 	// tell the operator what to do.
 	Detail string
+	// CountsFrom is, for a refusal for the future, the first moment the
+	// statement can count: its run's end less the clock skew allowed.
+	CountsFrom time.Time
+	// Undecided is a refusal the reader could not make for certain: a
+	// retired signer whose history could not be told, or a repository it
+	// could not take apart. Not the statement's verdict.
+	Undecided bool
 }
 
 // The reasons, the format's closed list.
@@ -124,16 +140,22 @@ func check(note []byte, q Question, original bool) Verdict {
 	if reason != "" {
 		return refuse(reason)
 	}
-	held, reason := signedBy(env, payload, q)
+	held, reason, unknown := signedBy(env, payload, q)
 	if reason != "" {
-		return refuse(reason)
+		v := refuse(reason)
+		v.Undecided = len(unknown) > 0
+		return v
 	}
 	st, reason := readStatement(payload)
 	if reason != "" {
 		return refuse(reason)
 	}
 	if !namesAHeldKey(st.Predicate.Signer.PublicKey, held) {
-		return refuse(ReasonSigner)
+		v := refuse(ReasonSigner)
+		// It names a retired signer whose history could not be told: not
+		// decided, whatever other key's signature holds beside it.
+		v.Undecided = namesAHeldKey(st.Predicate.Signer.PublicKey, unknown)
+		return v
 	}
 	if st.Predicate.Kind == "reattested" && !original {
 		return reattested(st, q)
@@ -241,7 +263,11 @@ func holds(key string, env envelope, payload []byte) bool {
 // signedBy returns the keys whose signature over payload holds and that
 // may vouch for the commit: pinned keys, and retired keys git's history
 // lets vouch for it.
-func signedBy(env envelope, payload []byte, q Question) ([]string, string) {
+//
+// unknown are the retired keys whose signature holds and whose own history
+// could not be told (RetiredKey.Unknown): only such a signer leaves a
+// refusal undecided, another retired key's never does.
+func signedBy(env envelope, payload []byte, q Question) (keys []string, reason string, unknown []string) {
 	var held []string
 	for _, k := range q.Keys {
 		if holds(k, env, payload) {
@@ -255,20 +281,30 @@ func signedBy(env envelope, payload []byte, q Question) ([]string, string) {
 	}
 	retiredSigned := false
 	for _, rk := range q.RetiredKeys {
+		if rk.Key == "" && rk.Fingerprint != "" {
+			named, ok := namedKeyPinnedBy(payload, []string{rk.Fingerprint})
+			if !ok {
+				continue
+			}
+			rk.Key = named
+		}
 		if holds(rk.Key, env, payload) {
 			retiredSigned = true
-			if rk.Covers {
+			switch {
+			case rk.Covers:
 				held = append(held, rk.Key)
+			case rk.Unknown:
+				unknown = append(unknown, rk.Key)
 			}
 		}
 	}
 	switch {
 	case len(held) > 0:
-		return held, ""
+		return held, "", unknown
 	case retiredSigned:
-		return nil, ReasonRetiredSigner
+		return nil, ReasonRetiredSigner, unknown
 	}
-	return nil, ReasonSigner
+	return nil, ReasonSigner, nil
 }
 
 // namedKeyPinnedBy reads the one field a fingerprint pin needs before the
@@ -427,8 +463,8 @@ func judge(st statement, q Question) Verdict {
 	if q.PolicyDigest != "" && q.PolicyDigest != p.Policy.Digest {
 		return refuse(ReasonPolicy)
 	}
-	if q.Repository != "" && q.Repository != p.Repository {
-		return refuse(ReasonRepository)
+	if v, refused := judgeRepository(p.Repository, q); refused {
+		return v
 	}
 	if q.ReferenceCommit != "" {
 		if reason := reference(p.Reference, p.Steps, q.ReferenceCommit); reason != "" {
@@ -441,7 +477,9 @@ func judge(st statement, q Question) Verdict {
 	case errStart != nil || errEnd != nil || end.Before(start):
 		return refuse(ReasonSchema)
 	case end.After(q.Now.Add(clockSkew)):
-		return refuse(ReasonFuture)
+		v := refuse(ReasonFuture)
+		v.CountsFrom = end.Add(-clockSkew)
+		return v
 	case q.MaxAge > 0 && q.Now.Sub(end) > q.MaxAge:
 		return refuse(ReasonTooOld)
 	}
@@ -531,4 +569,26 @@ func Covers(parents map[string][]string, last, commit string) bool {
 		todo = append(todo, parents[c]...)
 	}
 	return seen[commit]
+}
+
+// judgeRepository pins the statement's repository: byte for byte, or with
+// CanonicalRepository by identity, where a statement must name one and a
+// form RepositoryIdentity can't take apart is undecided, never a match.
+func judgeRepository(stated string, q Question) (Verdict, bool) {
+	switch {
+	case q.CanonicalRepository && stated == "":
+		return Verdict{Reason: ReasonRepository, Detail: "the statement names no repository"}, true
+	case q.CanonicalRepository:
+		got, ok := RepositoryIdentity(stated)
+		switch {
+		case !ok:
+			return Verdict{Reason: ReasonRepository, Undecided: true,
+				Detail: "the statement's repository can't be taken apart as a host and a path"}, true
+		case got != q.Repository:
+			return Verdict{Reason: ReasonRepository, Detail: "the statement names " + got + ", the box " + q.Repository}, true
+		}
+	case q.Repository != "" && q.Repository != stated:
+		return refuse(ReasonRepository), true
+	}
+	return Verdict{}, false
 }

@@ -21,6 +21,36 @@ import (
 
 // runRun builds one commit.
 func runRun(ctx context.Context, args []string, io IO) error {
+	building := false
+	err := runRunPhases(ctx, args, io, &building)
+	return stoppedRun(ctx, err, building)
+}
+
+// stoppedRun says what a run stopped by its context did, and never lets it
+// exit 0 (#399): report reads a cancellation as a clean stop, which is right
+// for a watch loop and wrong for a run asked for by name. Before the build
+// a stop shows up as whatever its phase made of a killed git (a "not a git
+// repository", a lock or queue error), so any error then is the stop's.
+func stoppedRun(ctx context.Context, err error, building bool) error {
+	if err == nil || ctx.Err() == nil {
+		return err
+	}
+	var exit *exitError
+	if errors.As(err, &exit) && exit.code == ExitBusy && !errors.Is(err, context.Canceled) {
+		return err // said already, by the phase that saw the stop (the slot wait)
+	}
+	if !building {
+		return wrapExit(ExitBusy, fmt.Errorf("stopped before the build started; nothing was built, "+
+			"recorded or signed (%v)", ctx.Err()))
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		// Not wrapped: report would read it as a clean stop.
+		return wrapExit(ExitBusy, fmt.Errorf("stopped while building; the run did not finish (%v)", err))
+	}
+	return err
+}
+
+func runRunPhases(ctx context.Context, args []string, io IO, building *bool) error {
 	fs := newFlagSet("run", io)
 	sha := fs.String("sha", "", `commit to build; "HEAD" and other commit-ish values are resolved`)
 	event := fs.String("event", "", "pull_request, push or tag")
@@ -79,7 +109,7 @@ func runRun(ctx context.Context, args []string, io IO) error {
 		func() error {
 			entry := handEntry(ctx, deps, holder, defaultRef(*ref, parsedEvent, prNum), resolved, parsedEvent)
 			return runOne(ctx, deps, io, runGate(deps, parsedEvent), entry, parsedEvent, resolved,
-				resolveFork(ctx, deps, parsedEvent, *fork, prNum), defaultRef(*ref, parsedEvent, prNum), replaced)
+				resolveFork(ctx, deps, parsedEvent, *fork, prNum), defaultRef(*ref, parsedEvent, prNum), replaced, building)
 		})
 }
 
@@ -88,9 +118,10 @@ func runRun(ctx context.Context, args []string, io IO) error {
 // slot (#398), anything else once admitted.
 func runOne(
 	ctx context.Context, deps *boot.Deps, io IO, gate slotGate, entry ports.QueueEntry,
-	event isolation.Event, sha string, fork bool, ref string, replace []string,
+	event isolation.Event, sha string, fork bool, ref string, replace []string, building *bool,
 ) error {
 	if event == isolation.EventPullRequest && !fork {
+		*building = true
 		r, err := deps.Engine.Execute(ctx, engine.Request{
 			SHA: sha, Event: event, Ref: ref, Repo: repoName(deps), Dir: deps.Dir,
 			Pipeline: deps.Pipeline, Output: deps.Output(), ByHand: true, Slotless: true,
@@ -99,8 +130,10 @@ func runOne(
 			printRun(io, r)
 			return classify(err)
 		}
+		*building = false
 	}
 	return withBuildSlot(ctx, gate, entry, func(slot ports.BuildSlot) error {
+		*building = true
 		return executeRun(ctx, deps, io, slot, event, sha, fork, ref, replace)
 	})
 }

@@ -26,6 +26,8 @@ func failedWith(cause run.Cause) *run.Run {
 func TestStatusSaysWhoseFailureItWas(t *testing.T) {
 	refused := failedWith(run.CauseProvenance)
 	refused.RepublishRefused = "the note is not a trusted proof"
+	awaiting := failedWith(run.CauseAwaitingStatement)
+	awaiting.AwaitingSince = "2027-01-01T12:00:00Z"
 	for name, c := range map[string]struct {
 		r    *run.Run
 		want string
@@ -43,6 +45,12 @@ func TestStatusSaysWhoseFailureItWas(t *testing.T) {
 			"15m doubling to 1h"},
 		"superseded": {failedWith(run.CauseSuperseded), "cause   superseded: its pull request head moved on; " +
 			"nothing was learnt about the commit"},
+		"awaiting a statement": {awaiting, "cause   not the commit's: its delivered statement has not arrived " +
+			"(waiting since 2027-01-01T12:00:00Z); asked again at every tick, until KILN_STATEMENT_WAIT from the " +
+			"first attempt (default 24h)"},
+		"a statement refused": {failedWith(run.CauseStatement), "cause   the commit's statement: it did not count, " +
+			"or none arrived within KILN_STATEMENT_WAIT; judged again at the first tick after the remote's note for " +
+			"the commit changes"},
 		"none recorded": {failedWith(""), "cause   not recorded (a run from before kiln recorded causes): " +
 			"retried on the box's backoff, 15m doubling to 1h"},
 	} {
@@ -97,5 +105,17 @@ func TestStatusListSaysTheCauseOfAFailure(t *testing.T) {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("list lacks %q:\n%s", want, out.String())
 		}
+	}
+}
+
+// A commit waiting for its statement (ADR 0022) is not red: status names
+// it waiting, in the list and for the run.
+func TestStatusShowsAWaitingCommitAsWaiting(t *testing.T) {
+	r := failedWith(run.CauseAwaitingStatement)
+	if got := phaseLabel(r); got != "waiting" {
+		t.Errorf("phase = %q, want waiting", got)
+	}
+	if got := phaseLabel(failedWith(run.CauseCommit)); got != "failed" {
+		t.Errorf("a failed commit's phase = %q", got)
 	}
 }

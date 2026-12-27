@@ -30,7 +30,8 @@ on:
   tag:          [prove, publish]  # omit to inherit `push`
 
 prove:
-  from: warden        # only accepted value
+  from: warden        # warden | statement
+  require: []         # from: statement only: steps it must show executed
   nox: false          # run `nox scan .` after the gate
   materialize: []     # gitignored dirs the gate needs, e.g. [node_modules]
   setup: ""           # script run in the worktree before the gate, e.g. npm ci
@@ -80,9 +81,57 @@ suppresses it at run time and `kiln doctor` warns about it. See
 
 ## `prove`
 
-`from` exists as a field only so the coupling to Warden is explicit in the
-file. `warden` is its only value; anything else is a load error naming
-`.warden.yaml`.
+`from` says where a commit's proof comes from.
+
+- **`warden`** (the default in every example): the box runs warden's gate
+  on the commit, or takes a trusted warden note in its place.
+- **`statement`**: the box runs no gate. It builds a commit only from the
+  commit's own delivered statement, which kiln checks itself, without a
+  warden program (ADR 0022).
+
+### `from: statement`
+
+```yaml
+prove:
+  from: statement
+  require: [lint, test]
+```
+
+The statement is the commit's note in `refs/notes/warden` on the remote
+the box watches, in the v2 format; the box's own copy never stands in for
+it (without a remote, a local checkout, the box's own note). It counts
+only when:
+
+- the box's pinned keys signed it (`KILN_TRUSTED_KEYS`, or a retired key
+  in `KILN_RETIRED_KEYS` up to its last signed commit), as ed25519, by the
+  whole key or its 16-hex fingerprint;
+- it is about this commit and the tree git gives it, and is a full gate;
+- every step in `require`, and every step the box requires
+  (`KILN_STATEMENT_REQUIRE`), passed and was executed, not cached,
+  predicted or skipped.
+
+Without a statement there is no build:
+
+- **None yet:** the commit waits for one, and every tick looks again. No
+  check is posted while it waits, nor when the box could not judge a
+  statement: a required check that is missing passes nothing, and the
+  reason stands in the log and in `kiln status`. After
+  `KILN_STATEMENT_WAIT` (default 24h) from its first attempt it fails as
+  "no source proof arrived". Every verdict concludes a check of its own.
+- **One that doesn't count:** the commit fails at once, with the reason.
+- **Either way, a new note is judged at the next tick.** While the commit
+  waits or is red for its statement, a tick reads only the remote's note
+  for it: the same object as last judged, nothing happens and nothing is
+  recorded; another one (a re-signed note, or a late one), it is judged.
+  A built commit is never judged again.
+- **A fork's pull request** is never built from a statement.
+- **A tag** is judged by the statement of the commit it points to.
+
+The plan refuses `require` with `from: warden`, a statement plan without
+`require`, an empty or repeated step, a name a statement can't carry, and
+`nox`, `setup` or `materialize`, since no gate runs to use them. Both the
+plan's list and the box's minimum are required: the plan is the commit's
+own, so it can't lower what the box asks for.
 
 `nox: true` runs `nox scan .` in the same worktree *after* the gate passes. If
 `.warden.yaml` already runs nox as a step, this makes it run twice — set it

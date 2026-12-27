@@ -334,6 +334,9 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 				"sha", run.ShortSHA(job.SHA), "request", asked.ID, "reason", asked.Reason)
 			verdict, wait = engine.Build, 0
 		}
+		if verdict == engine.AwaitStatement && !dryRun {
+			verdict = w.awaitStatement(ctx, job)
+		}
 		if verdict == engine.Republish && !dryRun {
 			// A proof that only failed to publish is published without the
 			// gate, and without a build slot: it is a push, not a build
@@ -392,7 +395,7 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 			result.Skipped = append(result.Skipped, job)
 			continue
 		case verdict == engine.Backoff || verdict == engine.Settled || verdict == engine.Stopped ||
-			verdict == engine.Exhausted:
+			verdict == engine.Exhausted || verdict == engine.AwaitStatement:
 			result.Waiting = append(result.Waiting, Wait{
 				Job: job, Retry: wait, Settled: verdict == engine.Settled, Stopped: verdict == engine.Stopped,
 				Exhausted: verdict == engine.Exhausted,
@@ -543,7 +546,7 @@ func (w *Watcher) claimRequests(jobs []Job, dryRun bool) map[int]*run.RetryReque
 func (w *Watcher) failedLast(job Job) bool {
 	verdict, _ := engine.Decide(w.Store, job.SHA, job.Ref, w.now(), w.Engine.Inputs(w.Pipeline))
 	switch verdict {
-	case engine.Backoff, engine.Settled, engine.Stopped, engine.Exhausted, engine.Republish:
+	case engine.Backoff, engine.Settled, engine.Stopped, engine.Exhausted, engine.Republish, engine.AwaitStatement:
 		return true
 	case engine.Build:
 		return engine.LatestFailed(w.Store, job.SHA, job.Ref)
@@ -622,6 +625,29 @@ func (w *Watcher) machineIdle(ctx context.Context, job Job) bool {
 		return false
 	}
 	return true
+}
+
+// awaitStatement asks whether a commit waiting for its statement, or red
+// for one, has something new to judge (ADR 0022): Build when it has, else
+// it keeps waiting, with nothing recorded. One read of the remote's note.
+func (w *Watcher) awaitStatement(ctx context.Context, job Job) engine.Verdict {
+	log := w.logger()
+	moved, err := w.Engine.StatementMoved(ctx, engine.Request{
+		SHA: job.SHA, Event: job.Event, Fork: job.Fork, Ref: job.Ref,
+		Repo: w.Repo, Dir: w.Dir, Pipeline: w.Pipeline,
+	})
+	switch {
+	case err != nil:
+		log.Info("could not read the commit's statement; asking again at the next tick",
+			"ref", job.Ref, "sha", run.ShortSHA(job.SHA), "err", err)
+		return engine.AwaitStatement
+	case moved:
+		log.Info("the commit's statement changed, or its wait ended: judging it",
+			"ref", job.Ref, "sha", run.ShortSHA(job.SHA))
+		return engine.Build
+	}
+	log.Debug("the commit's statement is unchanged", "ref", job.Ref, "sha", run.ShortSHA(job.SHA))
+	return engine.AwaitStatement
 }
 
 // admit waits for job's turn on the machine and returns a held build slot.

@@ -18,6 +18,43 @@ All notable changes to kiln are documented here. The format follows
   listed by `kiln status`; the list is read as a plain file (no link
   followed, no waiting on a pipe, 64 KiB at most). Unset, nothing changes.
 
+- **A box can build from a delivered statement, with no gate of its own
+  (ADR 0022, step 2).** With `prove: {from: statement, require: [...]}`,
+  kiln reads the commit's v2 statement and checks it itself, with no warden
+  program. The checks are the pinned keys, the commit and its tree, a full
+  gate, every required step executed, and the same note on the remote.
+  - **The box's floor.** `KILN_STATEMENT_REQUIRE` names the steps every
+    statement must show on that box, on top of the plan's own list. Empty,
+    the box builds nothing from statements.
+  - **A commit whose statement hasn't arrived waits,** up to
+    `KILN_STATEMENT_WAIT` (default 24h) from the first attempt; a retry
+    after that fails at once. While it waits, or when the box could not
+    judge the statement, no check is posted: a required check that is
+    missing passes nothing, and the reason stands in the log and in
+    `kiln status`. A verdict concludes a check of its own. A statement
+    that doesn't count fails the commit at once.
+  - **The box's repository.** A statement must name the repository the
+    box's own remote names (`KILN_REMOTE_URL` or `GITHUB_REPOSITORY`),
+    compared by host and path: the host without case, the path exactly
+    but for a trailing `.git` or slash; scheme, user and the ports 22 and
+    443 don't count; in git's `host:path` form only the login `git` is
+    taken apart. A statement naming none is refused; a form kiln can't take
+    apart, an `ssh://` URL included, is not judged.
+  - **A new note is judged at the next tick.** The statement is the
+    remote's note, never the box's copy. While a commit waits or is red
+    for its statement, a tick reads only that note, and judges it again
+    only when it is another object.
+  - **Never for a fork's pull request.**
+  - **Retired keys and fingerprints.** A retired key pinned by fingerprint
+    (`KILN_RETIRED_KEYS`) counts up to its last signed commit. Commits,
+    their trees and that history are read from the commits' own bytes,
+    checked against their ids.
+  - **A plan from the commit.** A release, or a trusted push to the
+    watched branch, is judged again only when the plan that governs it
+    changed, not the box checkout's.
+  - **`kiln doctor`** checks such a box. warden is needed there only for
+    the source summary a publish attaches.
+
 - **A pull request whose own trusted note stands in for its gate no longer
   waits for a build slot (#398).** The box, and `kiln run`, check the note
   as the run would before asking for a slot: when it verifies, the box
@@ -82,6 +119,12 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **A `kiln run` stopped before its build starts exits 75 and says that
+  nothing was built, whatever the phase** (#399). 0.16.0 covered only a
+  stop during the wait for a build slot. A stop that came earlier, while
+  the run read its configuration or resolved the commit, exited 3 with a
+  wrong "not a git repository", or 0. A stop during the build exits 75
+  too: the run did not finish.
 - **The README installs kiln and warden by their full cask names**
   (`klarlabs-studio/tap/kiln`, #404). On a Mac that hadn't trusted the tap,
   Homebrew refused `brew tap … && brew install --cask kiln`; a cask named

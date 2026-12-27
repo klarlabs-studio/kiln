@@ -165,7 +165,7 @@ func printList(io IO, ledger *store.File, limit int, asJSON bool) error {
 
 	for _, r := range runs {
 		phase := phaseLabel(r)
-		if r.Phase == run.PhaseFailed && r.Cause != "" {
+		if r.Phase == run.PhaseFailed && r.Cause != "" && r.Cause != run.CauseAwaitingStatement {
 			phase += " (" + string(r.Cause) + ")"
 		}
 		if r.GateStatus != "" && r.GateStatus != run.GateStatusSuccess {
@@ -281,6 +281,13 @@ func causeLabel(r *run.Run) string {
 			backoff
 	case run.CauseSuperseded:
 		return "superseded: its pull request head moved on; nothing was learnt about the commit"
+	case run.CauseStatement:
+		return "the commit's statement: it did not count, or none arrived within KILN_STATEMENT_WAIT; " +
+			"judged again at the first tick after the remote's note for the commit changes"
+	case run.CauseAwaitingStatement:
+		return "not the commit's: its delivered statement has not arrived (waiting since " + r.AwaitingSince +
+			"); asked again at every tick, until KILN_STATEMENT_WAIT from the first attempt (default " +
+			span(engine.DefaultStatementWait) + ")"
 	default:
 		return "not recorded (a run from before kiln recorded causes): retried on " + backoff
 	}
@@ -348,6 +355,10 @@ func taskLabel(t run.Task) string {
 // as merely "proving" would leave an operator waiting for something that will
 // never finish.
 func phaseLabel(r *run.Run) string {
+	if r.Phase == run.PhaseFailed && r.Cause == run.CauseAwaitingStatement {
+		// Not red: nothing was said about the commit yet (ADR 0022).
+		return "waiting"
+	}
 	if r.Phase.Terminal() || time.Since(r.StartedAt) < engine.StaleAfter {
 		return string(r.Phase)
 	}

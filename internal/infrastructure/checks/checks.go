@@ -113,8 +113,11 @@ func (g *GitHub) Complete(ctx context.Context, name, sha string, c ports.Conclus
 		return g.Client.CreateStatus(ctx, sha, statusState(c), name, title)
 	}
 
+	// A concluded check is never touched again: its id leaves the cache,
+	// and a later verdict on the same commit and name opens its own.
 	g.mu.Lock()
 	id, ok := g.runs[key(name, sha)]
+	delete(g.runs, key(name, sha))
 	g.mu.Unlock()
 
 	if !ok {

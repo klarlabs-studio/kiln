@@ -306,3 +306,32 @@ func TestPublishSummaryForAFailure(t *testing.T) {
 		t.Errorf("summary = %q", summary)
 	}
 }
+
+// A concluded check is never touched again: a later verdict on the same
+// commit and name, another run's, concludes a check of its own.
+func TestALaterVerdictOpensItsOwnCheck(t *testing.T) {
+	var created int
+	var patched []string
+	r := testReporter(t, func(w http.ResponseWriter, req *http.Request) {
+		switch req.Method {
+		case http.MethodPost:
+			created++
+			_ = json.NewEncoder(w).Encode(github.CheckRun{ID: int64(40 + created)})
+		case http.MethodPatch:
+			patched = append(patched, req.URL.Path[strings.LastIndex(req.URL.Path, "/")+1:])
+			w.WriteHeader(http.StatusOK)
+		}
+	})
+	if err := r.Start(t.Context(), ports.NameProve, "abc"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Complete(t.Context(), ports.NameProve, "abc", ports.ConclusionFailure, "gate failed", "x"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Complete(t.Context(), ports.NameProve, "abc", ports.ConclusionSuccess, "built", "y"); err != nil {
+		t.Fatal(err)
+	}
+	if created != 2 || len(patched) != 2 || patched[0] == patched[1] {
+		t.Errorf("created %d, concluded %v; want the later verdict on a check of its own", created, patched)
+	}
+}

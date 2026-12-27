@@ -220,6 +220,14 @@ type Engine struct {
 	// NoteVerifier verifies one exact note object. Without it kiln neither
 	// pushes a gate's note itself nor accepts another note on the remote.
 	NoteVerifier ports.NoteVerifier
+	// Statements checks a commit's delivered statement, for a plan that
+	// builds from one (ADR 0022). Nil, such a plan builds nothing.
+	Statements ports.StatementChecks
+	// StatementWait bounds how long a commit waits for its statement, from
+	// its first attempt (KILN_STATEMENT_WAIT). Zero is DefaultStatementWait.
+	StatementWait time.Duration
+	// Now is the clock; nil is the machine's.
+	Now func() time.Time
 	// Notes confirms that a passing gate's note reached the remote. Nil skips
 	// the confirmation, which is what a test that is not about it should get.
 	// See ports.NotePublication.
@@ -738,6 +746,11 @@ func (e *Engine) doProve(
 
 	r.Phase = run.PhaseProving
 	e.persist(r, log)
+	if req.Pipeline.FromStatement() {
+		// No check is started: a commit that waits posts none, and its
+		// verdict concludes a check of its own.
+		return e.proveFromStatement(ctx, req, r, policy, log)
+	}
 	e.report(ctx, func() error { return e.Checks.Start(ctx, ports.NameProve, req.SHA) }, log, ports.NameProve)
 
 	// This gate's own note, besides: none from a gate in a repository of
@@ -938,6 +951,8 @@ func slotlessRefusal(req Request, policy isolation.Policy) string {
 		return "only a pull request's skip runs without a slot; a push or tag still builds"
 	case !policy.Skip:
 		return "a fork's pull request is never granted a skip"
+	case req.Pipeline.FromStatement():
+		return "a plan built from statements is judged in its slot"
 	case req.Retry != nil:
 		return "the operator asked for the gate"
 	case !slices.Equal(req.Pipeline.Steps(event), []config.Step{config.StepProve}):

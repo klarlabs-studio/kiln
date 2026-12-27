@@ -324,7 +324,16 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		// Every note kiln publishes or accepts is verified as that exact
 		// object first (#206, #210).
 		NoteVerifier: wardenProvenance,
-		Tasks:        buildTasks(env, runner),
+		// A plan that builds from a delivered statement has it checked by
+		// kiln itself, no warden program (ADR 0022).
+		Statements: &provenance.Statement{
+			Runner: runner, TrustedKeys: env.TrustedKeys, RetiredKeys: env.RetiredKeys, Minimum: env.StatementRequire,
+			// The box's own remote, as the operator configured it: the
+			// repository every statement must name.
+			Repository: deps.Remote.URL, RepositoryFrom: deps.Remote.From,
+		},
+		StatementWait: env.StatementWait,
+		Tasks:         buildTasks(env, runner),
 		// What a commit changed since its task's last pass, for a task
 		// with paths (#400).
 		Changes:   gitcli.New(runner),

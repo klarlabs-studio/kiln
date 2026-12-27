@@ -84,6 +84,13 @@ type Env struct {
 	// ancestor. Operator-pinned like TrustedKeys; never sourced from a PR
 	// head or a checkout.
 	RetiredKeys []string
+	// StatementRequire are the steps every delivered statement must show
+	// executed on this box (KILN_STATEMENT_REQUIRE, ADR 0022), joined with
+	// a plan's prove.require. Empty, the box builds from no statement.
+	StatementRequire []string
+	// StatementWait bounds how long a commit waits for its statement
+	// (KILN_STATEMENT_WAIT). Zero is the engine's default, 24 hours.
+	StatementWait time.Duration
 	// CosignKey is the signing key for publish (KILN_COSIGN_KEY). Empty selects
 	// keyless signing, which mints an ephemeral key against an OIDC identity.
 	//
@@ -298,7 +305,10 @@ func LoadFrom(get func(string) string) Env {
 		Goreleaser:  firstNonEmpty(get("KILN_GORELEASER"), DefaultGoreleaser),
 		TrustedKeys: splitList(get("KILN_TRUSTED_KEYS")),
 		RetiredKeys: splitList(get("KILN_RETIRED_KEYS")),
-		CosignKey:   strings.TrimSpace(get("KILN_COSIGN_KEY")),
+
+		StatementRequire: splitList(get("KILN_STATEMENT_REQUIRE")),
+		StatementWait:    duration(get("KILN_STATEMENT_WAIT"), 0),
+		CosignKey:        strings.TrimSpace(get("KILN_COSIGN_KEY")),
 
 		SigningIdentity:       strings.TrimSpace(get(VarSigningIdentity)),
 		SigningKeyFingerprint: strings.TrimSpace(get("KILN_SIGNING_KEY_FINGERPRINT")),

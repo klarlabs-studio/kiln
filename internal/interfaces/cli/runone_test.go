@@ -100,7 +100,7 @@ prove: {from: warden}
 			gate := slotGate{Gate: admission.Gate{Slots: slots}}
 
 			err = runOne(t.Context(), deps, IO{Out: io.Discard, Err: io.Discard}, gate, ports.QueueEntry{},
-				c.event, strings.Repeat("a", 40), false, c.ref, nil)
+				c.event, strings.Repeat("a", 40), false, c.ref, nil, new(bool))
 
 			var exit *exitError
 			busy := errors.As(err, &exit) && exit.code == ExitBusy

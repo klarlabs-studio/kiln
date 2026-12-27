@@ -89,6 +89,9 @@ func (e Env) Validate() error {
 	if err := e.validateGitFilters(); err != nil {
 		return err
 	}
+	if err := e.validateStatementRequire(); err != nil {
+		return err
+	}
 	if err := e.validateRetiredKeys(); err != nil {
 		return err
 	}

@@ -2,6 +2,7 @@ package proofstatement
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -100,5 +101,37 @@ func TestAnUnknownSchemaKeywordIsRefused(t *testing.T) {
 	}
 	if loadErr != nil {
 		t.Fatalf("the producer's schema doesn't load: %v", loadErr)
+	}
+}
+
+// A statement refused for the future says when it can first count: the
+// run's end less the clock skew allowed.
+func TestAFutureRefusalSaysWhenItCounts(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "statement-v2", "refuse-future.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v vector
+	if err := json.Unmarshal(raw, &v); err != nil {
+		t.Fatal(err)
+	}
+	var env struct{ Payload string }
+	if err := json.Unmarshal([]byte(v.Note), &env); err != nil {
+		t.Fatal(err)
+	}
+	body, _ := base64.StdEncoding.DecodeString(env.Payload)
+	var st struct {
+		Predicate struct{ FinishedAt string } `json:"predicate"`
+	}
+	if err := json.Unmarshal(body, &st); err != nil {
+		t.Fatal(err)
+	}
+	end, err := time.Parse(time.RFC3339Nano, st.Predicate.FinishedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := Check([]byte(v.Note), questionOf(t, v))
+	if got.Reason != ReasonFuture || !got.CountsFrom.Equal(end.Add(-clockSkew)) {
+		t.Errorf("got %+v, want counts from %s", got, end.Add(-clockSkew))
 	}
 }

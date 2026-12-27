@@ -46,6 +46,10 @@ const (
 	// back from the hourly backoff to the daily retry, like Settled, until
 	// the commit or its inputs change (#303 review).
 	Exhausted
+	// AwaitStatement means the commit waits for its delivered statement, or
+	// is red for one (ADR 0022): the watch loop asks Engine.StatementMoved,
+	// one read of the remote's note, and builds only when it says so.
+	AwaitStatement
 )
 
 // EnvironmentRetryLimit is how many failures in a row for the box's reasons,
@@ -126,6 +130,11 @@ func decideRetry(s ports.Ledger, sha, ref string, now time.Time, inputs string, 
 	// Deliberate, and rare: the head was current again, so worth a run.
 	if latest.Cause == run.CauseSuperseded {
 		return Build, 0
+	}
+	// Waiting for its statement, or red for one (ADR 0022): what changes
+	// the outcome is the remote's note, which only StatementMoved reads.
+	if latest.Cause == run.CauseAwaitingStatement || latest.Cause == run.CauseStatement {
+		return AwaitStatement, 0
 	}
 
 	if gateDrivenStreak(s, sha, ref, inputs, "") >= SelfOversubscribedLimit {
@@ -384,8 +393,14 @@ func causeOf(err error) run.Cause {
 		errors.Is(err, ports.ErrGateUnavailable),
 		errors.Is(err, ports.ErrGateKilled):
 		return run.CauseEnvironment
+	case errors.Is(err, ErrAwaitingStatement):
+		return run.CauseAwaitingStatement
+	case errors.Is(err, ErrStatementRefused),
+		errors.Is(err, ErrNoStatementArrived):
+		return run.CauseStatement
 	case errors.Is(err, ports.ErrGateFailed),
-		errors.Is(err, ports.ErrTaskFailed):
+		errors.Is(err, ports.ErrTaskFailed),
+		errors.Is(err, ErrForkStatement):
 		return run.CauseCommit
 	default:
 		return run.CauseEnvironment
