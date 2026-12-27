@@ -25,7 +25,7 @@ All notable changes to kiln are documented here. The format follows
   signature must then hold; retired keys by git's history; the producer's
   schema; commit, tree, kind, scope, required steps, policy, repository,
   reference and the clock. It gives all 75 of the producer's shared test
-  vectors, pinned at warden 2f2f8d8, the producer's verdict and reason. It
+  vectors, pinned at warden v0.56.0, the producer's verdict and reason. It
   accepts no re-attested statement (one carried over to a squash merge),
   but checks the original inside it first: a source commit the clone lacks
   is refused with the command that fetches it, and an original no pinned
