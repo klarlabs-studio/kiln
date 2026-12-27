@@ -25,7 +25,7 @@ All notable changes to kiln are documented here. The format follows
     compared by host and path: the host without case, the path exactly
     but for a trailing `.git` or slash; scheme, user and the ports 22 and
     443 don't count. A statement naming none is refused; a form kiln can't
-    take apart is not judged.
+    take apart, an `ssh://` URL included, is not judged.
   - **A new note is judged at the next tick.** The statement is the
     remote's note, never the box's copy. While a commit waits or is red
     for its statement, a tick reads only that note, and judges it again

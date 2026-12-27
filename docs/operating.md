@@ -1280,7 +1280,9 @@ compared by host and path:
   slash;
 - scheme, user, and the ports 22 and 443 don't count, so
   `git@github.com:o/r.git` and `https://github.com/o/r` name the same
-  repository.
+  repository;
+- an `ssh://` URL is not taken apart: name the remote in the https or
+  `git@host:path` form.
 
 A statement that names no repository is refused. A URL kiln can't take
 apart, on either side, is not judged, and the box asks again; with no

@@ -102,7 +102,7 @@ func TestAStatementMustNameTheBoxsRepository(t *testing.T) {
 		want   ports.Decision
 	}{
 		"the same URL":                          {vectorRepo, vectorRepo, ports.DecisionSkipped},
-		"ssh with a user and port 22":           {"ssh://git@git.example:22/project", vectorRepo, ports.DecisionSkipped},
+		"an ssh URL, not taken apart":           {"ssh://git@git.example:22/project", vectorRepo, ports.DecisionUnjudged},
 		"scp form, host in capitals, a slash":   {"git@GIT.Example:project.git/", vectorRepo, ports.DecisionSkipped},
 		"https with a user and port 443":        {"https://kiln@git.example:443/project", vectorRepo, ports.DecisionSkipped},
 		"another repository":                    {vectorRepo, "https://git.example/fork.git", ports.DecisionReprove},

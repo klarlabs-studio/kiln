@@ -10,12 +10,12 @@ import (
 // path: "host/path", or "host:port/path" for a port other than 22 or 443.
 // The host is lower-cased; the path is kept exactly, but for one leading
 // and one trailing slash and one trailing ".git". The scheme (https, http,
-// ssh, git), a user and its password, and the ports 22 and 443 don't count;
-// git's scp form, [user@]host:path with a relative path, is the same as
-// ssh. ok is false for any
-// form it can't take apart: a local path, a query or fragment, an escape,
-// an empty or dotted path segment, an IP literal. Such a URL is never a
-// match.
+// git), a user and its password, and the ports 22 and 443 don't count, and
+// git's scp form, [user@]host:path with a relative path, names the same.
+// ok is false for any form it can't take apart: an ssh:// URL (its path is
+// from the root, the scp form's from the login's home), a local path, a
+// query or fragment, an escape, an empty or dotted path segment, an IP
+// address. Such a URL is never a match.
 func RepositoryIdentity(raw string) (identity string, ok bool) {
 	if raw == "" || strings.ContainsAny(raw, " \t\r\n\\%?#[]") || strings.IndexFunc(raw, isControl) >= 0 {
 		return "", false
@@ -54,7 +54,10 @@ func splitRemote(raw string) (host, port, path string, ok bool) {
 			return "", "", "", false
 		}
 		switch strings.ToLower(u.Scheme) {
-		case "https", "http", "ssh", "git", "git+ssh", "ssh+git":
+		// An ssh URL's path is from the root, the scp form's from the
+		// login's home: the same words name two places, so ssh URLs are
+		// not taken apart.
+		case "https", "http", "git":
 		default:
 			return "", "", "", false
 		}

@@ -10,12 +10,10 @@ func TestARepositorysIdentityIsItsHostAndPath(t *testing.T) {
 		"https://github.com/o/r/":               same,
 		"https://github.com/o/r.git/":           same,
 		"git@github.com:o/r.git":                same,
-		"ssh://git@github.com:22/o/r.git":       same,
 		"https://x:token@GitHub.COM:443/o/r":    same,
 		"git://github.com/o/r.git":              same,
 		"https://github.com/O/R":                "github.com/O/R",
 		"https://github.com:8443/o/r":           "github.com:8443/o/r",
-		"ssh://git@github.com:2222/o/r":         "github.com:2222/o/r",
 		"https://github.com/o/r.git.git":        "github.com/o/r.git",
 		"https://git.example/group/sub/project": "git.example/group/sub/project",
 	} {
@@ -34,6 +32,10 @@ func TestARepositorysIdentityIsItsHostAndPath(t *testing.T) {
 		// than the relative one: not taken apart, never a match.
 		"https://127.0.0.1/project.git", "git@10.0.0.1:project.git",
 		"git@host:/project.git", "git@host:~/project.git", "git@host:~git/project.git", "ssh://host/~git/project.git",
+		// An ssh URL's path is from the root, git's scp form's from the
+		// login's home: never taken apart, so never a match.
+		"ssh://git@github.com:22/o/r.git", "ssh://git@github.com/o/r.git", "git+ssh://github.com/o/r",
+		"ssh+git://github.com/o/r",
 	} {
 		if got, ok := RepositoryIdentity(in); ok {
 			t.Errorf("%q taken apart as %q, want refused", in, got)
