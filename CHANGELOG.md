@@ -21,14 +21,16 @@ All notable changes to kiln are documented here. The format follows
   kiln can now check a source proof delivered as a DSSE envelope with an
   in-toto statement (predicate `https://warden.klarlabs.de/provenance/v2`)
   by itself, with no warden program: the pinned public key itself, never
-  the keyid; retired keys by git's history; the producer's schema; commit,
-  tree, kind, scope, required steps, policy, repository, reference and the
-  clock. It gives all 72 of the producer's shared test vectors the
-  producer's verdict and reason. It accepts no re-attested statement
-  (one carried over to a squash merge), but checks the original inside it
-  first: a source commit the clone lacks is refused with the command that
-  fetches it, and an original no pinned key signed is refused for its
-  signer. Nothing uses it yet: builds still take their proof as before.
+  the keyid, or a pinned fingerprint of the key the statement names, whose
+  signature must then hold; retired keys by git's history; the producer's
+  schema; commit, tree, kind, scope, required steps, policy, repository,
+  reference and the clock. It gives all 75 of the producer's shared test
+  vectors, pinned at warden 2f2f8d8, the producer's verdict and reason. It
+  accepts no re-attested statement (one carried over to a squash merge),
+  but checks the original inside it first: a source commit the clone lacks
+  is refused with the command that fetches it, and an original no pinned
+  key signed is refused for its signer. Nothing uses it yet: builds still
+  take their proof as before.
 
 - **Same-tree merges are counted dry (ADR 0021, step 1).** A trusted push
   to the watched branch that runs its gate now records whether its

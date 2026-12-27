@@ -148,10 +148,10 @@
         },
         "steps": {
           "type": "array",
-          "minItems": 1,
           "items": {
             "$ref": "#/$defs/step"
-          }
+          },
+          "description": "the steps, in order. For kind reattested: only those run again on this commit, which may be none"
         },
         "policy": {
           "type": "object",
@@ -345,7 +345,8 @@
             }
           },
           "required": [
-            "from"
+            "from",
+            "original"
           ],
           "additionalProperties": false
         },
@@ -402,7 +403,10 @@
           },
           "else": {
             "properties": {
-              "reattested": false
+              "reattested": false,
+              "steps": {
+                "minItems": 1
+              }
             }
           }
         },

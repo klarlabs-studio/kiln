@@ -1,2 +1,2 @@
-warden fea24ac00292e9f0b49c456a502a3b3b02d8d54f
-NOT MERGED: development copy only; re-pin at the merged commit before any push.
+warden 2f2f8d820b2a83d1a70af56b31dbde6a9bcadafa
+Merged on warden main: testdata/statement-v2 and internal/domain/schema/provenance-v2.schema.json, byte for byte.

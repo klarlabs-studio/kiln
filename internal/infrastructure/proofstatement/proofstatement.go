@@ -10,9 +10,12 @@ package proofstatement
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -23,6 +26,11 @@ type Question struct {
 	Commit, Tree string
 	// Keys are the pinned signers, base64 ed25519 public keys.
 	Keys []string
+	// KeyFingerprints pin signers by fingerprint where the whole key is not
+	// at hand: the first 8 bytes of the SHA-256 of the raw public key, in
+	// lowercase hex. The key itself is then the one the statement names.
+	// Pin the whole key where you can.
+	KeyFingerprints []string
 	// RetiredKeys are retired signers, each with whether git's history lets
 	// it vouch for Commit (Covers).
 	RetiredKeys []RetiredKey
@@ -240,6 +248,11 @@ func signedBy(env envelope, payload []byte, q Question) ([]string, string) {
 			held = append(held, k)
 		}
 	}
+	if len(q.KeyFingerprints) > 0 {
+		if k, ok := namedKeyPinnedBy(payload, q.KeyFingerprints); ok && holds(k, env, payload) {
+			held = append(held, k)
+		}
+	}
 	retiredSigned := false
 	for _, rk := range q.RetiredKeys {
 		if holds(rk.Key, env, payload) {
@@ -256,6 +269,31 @@ func signedBy(env envelope, payload []byte, q Question) ([]string, string) {
 		return nil, ReasonRetiredSigner
 	}
 	return nil, ReasonSigner
+}
+
+// namedKeyPinnedBy reads the one field a fingerprint pin needs before the
+// signature is checked, predicate.signer.publicKey, under the same limits
+// as the whole payload, and returns that key when it is canonical base64
+// and its fingerprint is pinned; holds then refuses any but an ed25519
+// key. Nothing else in the payload is read before a signature holds.
+func namedKeyPinnedBy(payload []byte, pins []string) (string, bool) {
+	v, err := decodeStrict(payload)
+	if err != nil {
+		return "", false
+	}
+	st, _ := v.(map[string]any)
+	pred, _ := st["predicate"].(map[string]any)
+	signer, _ := pred["signer"].(map[string]any)
+	named, _ := signer["publicKey"].(string)
+	raw, ok := strictBase64(named)
+	if !ok {
+		return "", false
+	}
+	sum := sha256.Sum256(raw)
+	if !slices.Contains(pins, hex.EncodeToString(sum[:8])) {
+		return "", false
+	}
+	return named, true
 }
 
 // namesAHeldKey reports whether the statement's own signer, in canonical

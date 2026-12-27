@@ -16,10 +16,11 @@ import (
 type vector struct {
 	Description string `json:"description"`
 	Question    struct {
-		Commit      string   `json:"commit"`
-		Tree        string   `json:"tree"`
-		Keys        []string `json:"keys"`
-		RetiredKeys []struct {
+		Commit          string   `json:"commit"`
+		Tree            string   `json:"tree"`
+		Keys            []string `json:"keys"`
+		KeyFingerprints []string `json:"keyFingerprints"`
+		RetiredKeys     []struct {
 			Key    string `json:"key"`
 			Covers bool   `json:"covers"`
 		} `json:"retiredKeys"`
@@ -42,14 +43,7 @@ type vector struct {
 
 // refusesMore lists the cases kiln refuses although the producer accepts
 // them (ADR 0022: a reader may refuse more, by name).
-var refusesMore = map[string]string{
-	// The statement is signed by the retired key but names the current one
-	// as its signer. The producer's reader adds the same rule and changes
-	// these cases; this list empties when the vectors are pinned at it.
-	"accept-retired-key":             "names another key than the one whose signature holds",
-	"accept-retired-key-last-commit": "names another key than the one whose signature holds",
-	"accept-retired-key-merged":      "names another key than the one whose signature holds",
-}
+var refusesMore = map[string]string{}
 
 // ADR 0022: kiln's reader gives every shared vector the producer's verdict
 // and reason, and never accepts a case the producer refuses. Retired keys
@@ -73,8 +67,9 @@ func TestEverySharedVector(t *testing.T) {
 			}
 			q := Question{
 				Commit: v.Question.Commit, Tree: v.Question.Tree, Keys: v.Question.Keys,
-				MaxAge:        time.Duration(v.Question.MaxAgeSeconds) * time.Second,
-				RequiredSteps: v.Question.RequiredSteps, ExecutedOnly: v.Question.ExecutedOnly,
+				KeyFingerprints: v.Question.KeyFingerprints,
+				MaxAge:          time.Duration(v.Question.MaxAgeSeconds) * time.Second,
+				RequiredSteps:   v.Question.RequiredSteps, ExecutedOnly: v.Question.ExecutedOnly,
 				PolicyDigest: v.Question.PolicyDigest, Repository: v.Question.Repository,
 				ReferenceCommit: v.Question.ReferenceCommit,
 			}
