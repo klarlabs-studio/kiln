@@ -4,10 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"regexp"
 	"time"
+
+	"go.klarlabs.de/kiln/internal/infrastructure/statefile"
 )
 
 // WaitingRerunsFile lists the red pull request heads a box holds until no
@@ -46,9 +47,10 @@ func (w *Watcher) sayWaitingReruns(res Result) {
 }
 
 // forgetWaitingReruns removes the list, as a box with the setting off holds
-// nothing. A list already gone is not an error.
+// nothing. A list already gone is not an error. From .kiln down no link
+// is followed: a linked .kiln removes nothing elsewhere.
 func (w *Watcher) forgetWaitingReruns() {
-	err := os.Remove(filepath.Join(w.Dir, WaitingRerunsFile))
+	err := statefile.Remove(filepath.Join(w.Dir, WaitingRerunsFile))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		w.logger().Debug("could not remove the held reruns' list", "err", err)
 	}
@@ -58,7 +60,7 @@ func (w *Watcher) forgetWaitingReruns() {
 // and a full commit id are read back: a run without secrets can write the
 // box's state on macOS, and kiln status must print nothing else.
 func ReadWaitingReruns(dir string) (WaitingReruns, bool) {
-	raw, err := os.ReadFile(filepath.Join(dir, WaitingRerunsFile)) //nolint:gosec // the box's own state file
+	raw, err := readStateFile(filepath.Join(dir, WaitingRerunsFile))
 	if err != nil {
 		return WaitingReruns{}, false
 	}

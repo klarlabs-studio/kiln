@@ -12,8 +12,9 @@ All notable changes to kiln are documented here. The format follows
   (#412).** With `KILN_RERUN_RED=idle`, a box holds the rerun of a failed
   pull request head that failed on its own merits, with no new commit,
   until no other build waits for the machine. A head red for the box's
-  reasons is not held: its rerun is its way back to green. A new head
-  or `kiln retry` runs at once. A held rerun is logged every tick and
+  reasons is not held: its rerun is its way back to green. A new head,
+  `kiln retry`, or a head whose own trusted note stands in for its gate
+  (which needs no slot) runs at once. A held rerun is logged every tick and
   listed by `kiln status`. Unset, nothing changes.
 
 - **A pull request whose own trusted note stands in for its gate no longer
@@ -58,6 +59,12 @@ All notable changes to kiln are documented here. The format follows
   setting into the unit.
 
 ### Changed
+
+- **The box's state files are read and written as plain files only.** The
+  run ledger and the lists a tick leaves for `kiln status` are opened,
+  replaced and removed with no link followed from `.kiln` down, a read
+  never waits on anything but a regular file, and each has a size limit.
+  An entry that is not a plain file or folder is reported, not used.
 
 - **CI installs warden v0.56.0** for the clean-machine verify and the
   real-warden tests (was v0.52.0), verified against its signed checksums as

@@ -1,0 +1,168 @@
+//go:build unix
+
+package watch
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// A run without secrets can write in the box's directory. The box's state
+// files are read without waiting on a pipe, without following a link, and
+// only up to a size; and with .kiln itself a link, nothing is read, written
+// or removed through it (#412 review).
+
+const heldList = `{"checked":"2026-12-27T10:00:00Z","reruns":[{"ref":"refs/pull/7/head","sha":"0123456789012345678901234567890123456789"}]}`
+
+// readers are the box's state file readers, each with a plain content it
+// reads and reporting whether it read anything.
+var readers = map[string]struct {
+	file, sample string
+	read         func(dir string) bool
+}{
+	"held reruns": {WaitingRerunsFile, heldList, func(dir string) bool { _, ok := ReadWaitingReruns(dir); return ok }},
+	"waiting tags": {WaitingTagsFile, `{"checked":"2026-12-27T10:00:00Z","tags":[]}`,
+		func(dir string) bool { _, ok := ReadWaitingTags(dir); return ok }},
+	"discovered": {DiscoveredFile, `{"refs/pull/7/head 01":"2026-12-27T10:00:00Z"}`,
+		func(dir string) bool { return len(loadDiscoveries(dir)) > 0 }},
+	"baseline": {BaselineFile, `{"recorded":"2026-12-27T10:00:00Z","tags":{}}`, func(dir string) bool {
+		b, err := LoadBaseline(dir)
+		return err == nil && b != nil
+	}},
+}
+
+// within fails the test when read does not return in time: a pipe would
+// hold it forever.
+func within(t *testing.T, read func() bool) bool {
+	t.Helper()
+	done := make(chan bool, 1)
+	go func() { done <- read() }()
+	select {
+	case ok := <-done:
+		return ok
+	case <-time.After(10 * time.Second):
+		t.Fatal("the read waits on the state file")
+		return false
+	}
+}
+
+func TestAStateFileThatIsAPipeIsNotWaitedOn(t *testing.T) {
+	for name, r := range readers {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, r.file)
+			if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Mkfifo(path, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if within(t, func() bool { return r.read(dir) }) {
+				t.Error("read something from a pipe")
+			}
+		})
+	}
+}
+
+func TestAStateFileThatIsALinkIsNotFollowed(t *testing.T) {
+	for name, r := range readers {
+		t.Run(name, func(t *testing.T) {
+			dir, elsewhere := t.TempDir(), t.TempDir()
+			target := filepath.Join(elsewhere, "state.json")
+			write(t, target, []byte(r.sample))
+			// The control: the same content as a plain file is read.
+			plain := t.TempDir()
+			write(t, filepath.Join(plain, r.file), []byte(r.sample))
+			if !r.read(plain) {
+				t.Fatal("the plain file was not read")
+			}
+			path := filepath.Join(dir, r.file)
+			if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, path); err != nil {
+				t.Fatal(err)
+			}
+			if r.read(dir) {
+				t.Error("read through a link")
+			}
+		})
+	}
+}
+
+func TestAnOversizedStateFileIsNotRead(t *testing.T) {
+	dir := t.TempDir()
+	big := append([]byte(heldList[:len(heldList)-1]), bytes.Repeat([]byte(" "), 2<<20)...)
+	write(t, filepath.Join(dir, WaitingRerunsFile), append(big, '}'))
+	if _, ok := ReadWaitingReruns(dir); ok {
+		t.Error("read a held list of over 2 MiB")
+	}
+	write(t, filepath.Join(dir, WaitingRerunsFile), []byte(heldList))
+	if w, ok := ReadWaitingReruns(dir); !ok || len(w.Reruns) != 1 {
+		t.Errorf("a plain held list was not read: %+v %v", w, ok)
+	}
+}
+
+// linkedStateDir is a box whose .kiln is a link to another folder holding
+// a held list.
+func linkedStateDir(t *testing.T) (dir, elsewhere string) {
+	t.Helper()
+	dir, elsewhere = t.TempDir(), t.TempDir()
+	write(t, filepath.Join(elsewhere, filepath.Base(WaitingRerunsFile)), []byte(heldList))
+	if err := os.Symlink(elsewhere, filepath.Join(dir, ".kiln")); err != nil {
+		t.Fatal(err)
+	}
+	return dir, elsewhere
+}
+
+func TestALinkedStateFolderIsNotReadThrough(t *testing.T) {
+	dir, _ := linkedStateDir(t)
+	if _, ok := ReadWaitingReruns(dir); ok {
+		t.Error("read the held list through a linked .kiln")
+	}
+}
+
+func TestALinkedStateFolderIsNotRemovedThrough(t *testing.T) {
+	dir, elsewhere := linkedStateDir(t)
+	(&Watcher{Dir: dir}).forgetWaitingReruns()
+	if _, err := os.Lstat(filepath.Join(elsewhere, filepath.Base(WaitingRerunsFile))); err != nil {
+		t.Errorf("the other folder's file was removed: %v", err)
+	}
+}
+
+func TestALinkedStateFolderIsNotWrittenThrough(t *testing.T) {
+	dir, elsewhere := linkedStateDir(t)
+	w := &Watcher{Dir: dir}
+	w.sayWaitingReruns(Result{})
+	if err := (discoveries{"refs/pull/7/head 01": time.Now()}).save(dir, time.Now()); err == nil {
+		t.Error("the discovered list was written through a linked .kiln")
+	}
+	if err := SaveBaseline(dir, &Baseline{}); err == nil {
+		t.Error("the baseline was written through a linked .kiln")
+	}
+	entries, err := os.ReadDir(elsewhere)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Errorf("the other folder holds %d entries, want only its own", len(entries))
+	}
+	got, err := os.ReadFile(filepath.Join(elsewhere, filepath.Base(WaitingRerunsFile)))
+	if err != nil || string(got) != heldList {
+		t.Errorf("the other folder's file changed: %q %v", got, err)
+	}
+}
+
+func write(t *testing.T, path string, data []byte) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}

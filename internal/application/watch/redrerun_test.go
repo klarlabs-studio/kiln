@@ -162,3 +162,32 @@ func TestSwitchedOffTheHeldListIsForgotten(t *testing.T) {
 		t.Errorf("switched off, still listed: %+v (file there: %v)", got, ok)
 	}
 }
+
+// A red head whose own trusted note stands in for its gate needs no slot:
+// it runs on a busy machine, before the hold for an idle one (#412 review).
+func TestARedHeadWithATrustedNoteRunsOnABusyMachine(t *testing.T) {
+	f, pr, _, proved := slotlessFixture(t)
+	red := run.New(pr, "refs/pull/9/head", "pull_request", false, f.watcher.Repo)
+	red.Fail(errors.New("warden gate failed: step test failed"))
+	red.Cause, red.Inputs = run.CauseCommit, "inputs-of-an-older-kiln"
+	if err := f.store.Save(red); err != nil {
+		t.Fatal(err)
+	}
+	f.watcher.RerunRedWhenIdle, f.watcher.Line = true, line{others: 2}
+	res, err := f.watcher.Once(t.Context(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := executedOf(res, pr)
+	if got == nil || got.Err != nil || got.Run == nil || !got.Run.Skipped {
+		t.Fatalf("pull request 9: %+v, want a skipped run; waiting: %+v", got, res.Waiting)
+	}
+	if *proved != 0 {
+		t.Errorf("the gate ran %d time(s)", *proved)
+	}
+	for _, w := range res.Waiting {
+		if w.Job.SHA == pr {
+			t.Errorf("also held for an idle machine: %+v", w)
+		}
+	}
+}

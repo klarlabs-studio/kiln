@@ -330,15 +330,6 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 				"sha", run.ShortSHA(job.SHA), "request", asked.ID, "reason", asked.Reason)
 			verdict, wait = engine.Build, 0
 		}
-		if verdict == engine.Build && asked == nil && !dryRun && w.RerunRedWhenIdle &&
-			engine.RedRerun(w.Store, job.SHA, job.Ref) && !w.machineIdle(ctx, job) {
-			// A red head, unchanged, waits for an idle machine (#412). Said
-			// every tick, never dropped: it runs once nobody waits.
-			w.logger().Info("red pull request head waits for an idle machine to run again",
-				"ref", job.Ref, "sha", run.ShortSHA(job.SHA))
-			result.Waiting = append(result.Waiting, Wait{Job: job, Idle: true})
-			continue
-		}
 		if verdict == engine.Republish && !dryRun {
 			// A proof that only failed to publish is published without the
 			// gate, and without a build slot: it is a push, not a build
@@ -374,6 +365,17 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 				}
 				continue
 			}
+		}
+		if verdict == engine.Build && asked == nil && !dryRun && w.RerunRedWhenIdle &&
+			engine.RedRerun(w.Store, job.SHA, job.Ref) && !w.machineIdle(ctx, job) {
+			// A red head, unchanged, waits for an idle machine (#412). Said
+			// every tick, never dropped: it runs once nobody waits. After
+			// the slotless try: a trusted note needs no slot, so a busy
+			// machine never holds it back.
+			w.logger().Info("red pull request head waits for an idle machine to run again",
+				"ref", job.Ref, "sha", run.ShortSHA(job.SHA))
+			result.Waiting = append(result.Waiting, Wait{Job: job, Idle: true})
+			continue
 		}
 		switch {
 		case verdict == engine.Built:

@@ -14,12 +14,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
+	"io/fs"
 	"sort"
 	"sync"
 
 	"go.klarlabs.de/kiln/internal/domain/run"
+	"go.klarlabs.de/kiln/internal/infrastructure/statefile"
 )
 
 // ErrNotFound reports that no run has the requested id.
@@ -29,6 +29,10 @@ var ErrNotFound = errors.New("run not found")
 // grows the file forever; with one, the oldest entries fall off and the file
 // stays something you can open in an editor.
 const MaxRuns = 500
+
+// maxLedgerBytes bounds a ledger read. MaxRuns runs come to well under a
+// megabyte; anything near this is not the box's own ledger.
+const maxLedgerBytes = 64 << 20
 
 // Memory is an in-process ledger.
 type Memory struct {
@@ -166,9 +170,9 @@ func (f *File) snapshot() ([]*run.Run, error) {
 // read loads the ledger. A missing file is an empty ledger, not an error: the
 // first run on a fresh checkout must not have to initialise anything.
 func (f *File) read() ([]*run.Run, error) {
-	data, err := os.ReadFile(f.path) //nolint:gosec // operator-configured ledger path
+	data, err := statefile.Read(f.path, maxLedgerBytes)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, fs.ErrNotExist) {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("read ledger %s: %w", f.path, err)
@@ -186,45 +190,16 @@ func (f *File) read() ([]*run.Run, error) {
 }
 
 func (f *File) write(runs []*run.Run) error {
-	dir := filepath.Dir(f.path)
-	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return fmt.Errorf("create ledger dir %s: %w", dir, err)
-	}
-
 	data, err := json.MarshalIndent(runs, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode ledger: %w", err)
 	}
 	data = append(data, '\n')
-
-	tmp, err := os.CreateTemp(dir, ".state-*.json")
-	if err != nil {
-		return fmt.Errorf("create temp ledger: %w", err)
-	}
-	tmpName := tmp.Name()
-	// Best-effort cleanup: after a successful rename the path is gone and the
-	// Remove is a no-op, but on any early return it removes the debris.
-	defer func() { _ = os.Remove(tmpName) }()
-
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("write temp ledger: %w", err)
-	}
-	// fsync before rename: a rename is atomic with respect to *ordering*, not
-	// to durability. Without this a crash can leave the new name pointing at
-	// an empty inode.
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("sync temp ledger: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close temp ledger: %w", err)
-	}
-	if err := os.Chmod(tmpName, 0o600); err != nil {
-		return fmt.Errorf("chmod temp ledger: %w", err)
-	}
-	if err := os.Rename(tmpName, f.path); err != nil {
-		return fmt.Errorf("replace ledger %s: %w", f.path, err)
+	// A fresh temporary file beside the ledger, synced (a rename orders, it
+	// does not make durable), mode 0600, renamed into place; from .kiln down
+	// no link is followed (statefile).
+	if err := statefile.Write(f.path, data, 0o600); err != nil {
+		return fmt.Errorf("write ledger: %w", err)
 	}
 	return nil
 }

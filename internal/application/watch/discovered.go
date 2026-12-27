@@ -2,7 +2,6 @@ package watch
 
 import (
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"time"
 )
@@ -24,7 +23,7 @@ func discoveryKey(j Job) string { return j.Ref + " " + j.SHA }
 
 func loadDiscoveries(dir string) discoveries {
 	d := discoveries{}
-	raw, err := os.ReadFile(filepath.Join(dir, DiscoveredFile)) //nolint:gosec // the box's own state file
+	raw, err := readStateFile(filepath.Join(dir, DiscoveredFile))
 	if err == nil {
 		_ = json.Unmarshal(raw, &d)
 	}

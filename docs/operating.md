@@ -1267,6 +1267,7 @@ With `KILN_RERUN_RED=idle`, a box holds that rerun until no other build waits fo
 - a push or a tag;
 - a proof that only failed to publish;
 - a head that failed for the box's reasons: its rerun is its way back to green, already under the environment backoff.
+- a head whose own trusted note stands in for its gate: that needs no build slot, so it runs on a busy machine too.
 
 **A held rerun is never dropped silently:**
 - every tick logs it at Info;
