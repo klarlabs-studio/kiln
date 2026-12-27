@@ -92,6 +92,12 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **A `kiln run` stopped before its build starts exits 75 and says that
+  nothing was built, whatever the phase** (#399). 0.16.0 covered only a
+  stop during the wait for a build slot. A stop that came earlier, while
+  the run read its configuration or resolved the commit, exited 3 with a
+  wrong "not a git repository", or 0. A stop during the build exits 75
+  too: the run did not finish.
 - **The README installs kiln and warden by their full cask names**
   (`klarlabs-studio/tap/kiln`, #404). On a Mac that hadn't trusted the tap,
   Homebrew refused `brew tap … && brew install --cask kiln`; a cask named

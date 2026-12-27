@@ -61,6 +61,7 @@ func TestWhatAStoppedRunSays(t *testing.T) {
 	}{
 		"finished, then stopped":           {stopped, nil, true, ExitOK, ""},
 		"an error, not stopped":            {context.Background(), gateFailed, true, ExitFailed, "gate failed"},
+		"a config error, not stopped":      {context.Background(), wrapExit(ExitConfig, errors.New("not a git repository")), false, ExitConfig, "not a git repository"},
 		"stopped in config (a killed git)": {stopped, wrapExit(ExitConfig, errors.New("not a git repository")), false, ExitBusy, "nothing was built"},
 		"stopped, cancellation wrapped":    {stopped, fmt.Errorf("resolve: %w", context.Canceled), false, ExitBusy, "nothing was built"},
 		"stopped in the slot wait":         {stopped, slotStop, false, ExitBusy, "waiting for a build slot"},
