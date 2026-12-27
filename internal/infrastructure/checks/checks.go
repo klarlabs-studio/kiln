@@ -113,7 +113,7 @@ func (g *GitHub) Complete(ctx context.Context, name, sha string, c ports.Conclus
 		return g.Client.CreateStatus(ctx, sha, statusState(c), name, title)
 	}
 
-	id, ok, err := g.openRun(ctx, name, sha)
+	id, ok, err := g.openRun(ctx, name, sha, false)
 	if err != nil {
 		// The verdict matters more than one check too many: concluded on
 		// a new one.
@@ -154,7 +154,9 @@ func (g *GitHub) Wait(ctx context.Context, name, sha, title, summary string) err
 	if g.statusesOnly() {
 		return g.Client.CreateStatus(ctx, sha, "pending", name, title)
 	}
-	id, ok, err := g.openRun(ctx, name, sha)
+	// Asked again every time, never the cached id alone: another process
+	// may have concluded the check since, and a wait never reopens one.
+	id, ok, err := g.openRun(ctx, name, sha, true)
 	if err != nil {
 		// Not known whether the commit's check is open: nothing opened,
 		// the next tick asks again.
@@ -181,16 +183,19 @@ func (g *GitHub) Wait(ctx context.Context, name, sha, title, summary string) err
 // process opened, or else the newest of kiln's own app on the commit while
 // it is not concluded, as an earlier tick of a commit that waits leaves it.
 // A concluded one is never reopened, another app's never taken up, and
-// with no numeric app id of its own kiln takes up none and asks nothing. err is a lookup that
+// with no numeric app id of its own kiln takes up none and asks nothing.
+// fresh asks GitHub even when this process holds an id, and drops the id
+// when that check is no longer open; with nothing to ask, the id stands. err is a lookup that
 // failed: not known, which is not "none".
-func (g *GitHub) openRun(ctx context.Context, name, sha string) (int64, bool, error) {
+func (g *GitHub) openRun(ctx context.Context, name, sha string, fresh bool) (int64, bool, error) {
 	g.mu.Lock()
 	id, ok := g.runs[key(name, sha)]
 	g.mu.Unlock()
-	if ok {
+	_, known := g.Client.OwnApp()
+	switch {
+	case ok && (!fresh || !known):
 		return id, true, nil
-	}
-	if _, known := g.Client.OwnApp(); !known {
+	case !known:
 		return 0, false, nil
 	}
 	latest, found, err := g.Client.LatestCheckRun(ctx, name, sha)
@@ -198,6 +203,9 @@ func (g *GitHub) openRun(ctx context.Context, name, sha string) (int64, bool, er
 		return 0, false, err
 	}
 	if !found || latest.Status == "completed" || !g.Client.Own(latest) {
+		g.mu.Lock()
+		delete(g.runs, key(name, sha))
+		g.mu.Unlock()
 		return 0, false, nil
 	}
 	g.mu.Lock()

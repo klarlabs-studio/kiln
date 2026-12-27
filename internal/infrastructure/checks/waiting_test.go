@@ -161,3 +161,23 @@ func TestAnAppIdThatIsNoNumberTakesUpNothing(t *testing.T) {
 		t.Errorf("check runs: %v, want kiln's own opened", api.runs)
 	}
 }
+
+// A check another process concluded is never reopened through the id this
+// process cached: a wait looks the commit's check up again.
+func TestAWaitDoesNotReopenACheckAnotherProcessConcluded(t *testing.T) {
+	api := &checkRunsAPI{}
+	g := kilnReporter(t, api)
+	if err := g.Wait(t.Context(), ports.NameProve, "abc", "Waiting for a source proof", "first"); err != nil {
+		t.Fatal(err)
+	}
+	// Another process concludes it.
+	if err := kilnReporter(t, api).Complete(t.Context(), ports.NameProve, "abc", ports.ConclusionFailure, "refused", "x"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Wait(t.Context(), ports.NameProve, "abc", "Waiting for a source proof", "again"); err != nil {
+		t.Fatal(err)
+	}
+	if len(api.runs) != 2 || api.runs[0]["status"] != "completed" || api.runs[1]["status"] != "in_progress" {
+		t.Errorf("check runs: %v, want the concluded one left and a new one waiting", api.runs)
+	}
+}
