@@ -8,7 +8,7 @@ import (
 	"regexp"
 	"time"
 
-	"go.klarlabs.de/kiln/internal/infrastructure/statefile"
+	"go.klarlabs.de/kiln/internal/application/statefile"
 )
 
 // WaitingRerunsFile lists the red pull request heads a box holds until no

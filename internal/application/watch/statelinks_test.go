@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"go.klarlabs.de/kiln/internal/infrastructure/statefile"
+	"go.klarlabs.de/kiln/internal/application/statefile"
 )
 
 // A run without secrets can write in the box's directory. The box's state

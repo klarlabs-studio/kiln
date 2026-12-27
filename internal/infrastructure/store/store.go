@@ -18,8 +18,8 @@ import (
 	"sort"
 	"sync"
 
+	"go.klarlabs.de/kiln/internal/application/statefile"
 	"go.klarlabs.de/kiln/internal/domain/run"
-	"go.klarlabs.de/kiln/internal/infrastructure/statefile"
 )
 
 // ErrNotFound reports that no run has the requested id.

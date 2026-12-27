@@ -1,7 +1,7 @@
 package watch
 
 import (
-	"go.klarlabs.de/kiln/internal/infrastructure/statefile"
+	"go.klarlabs.de/kiln/internal/application/statefile"
 )
 
 // writeStateFile replaces path with data the way the run ledger is written:
