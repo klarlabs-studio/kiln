@@ -84,7 +84,8 @@ func TestACommitWithAPassingStatementBuildsWithoutAGate(t *testing.T) {
 }
 
 // No statement yet: the commit waits for one. Not a red failure: the run
-// is recorded as waiting and its check stays in progress.
+// is recorded as waiting, and no prove check is opened: a missing required
+// check passes nothing.
 func TestACommitWithNoStatementYetWaitsForOne(t *testing.T) {
 	for name, n := range map[string]*remoteNotes{
 		"none on the box":           {published: false, gates: 0},
@@ -99,11 +100,8 @@ func TestACommitWithNoStatementYetWaitsForOne(t *testing.T) {
 			if got.Cause != run.CauseAwaitingStatement || h.proved != 0 {
 				t.Errorf("cause = %q, proved = %d", got.Cause, h.proved)
 			}
-			if w := h.checks.WaitingTitle(ports.NameProve); w != "Waiting for a source proof" {
-				t.Errorf("the check says %q, want it waiting for a source proof", w)
-			}
-			if c, done := h.checks.Conclusions(ports.NameProve); done {
-				t.Errorf("check completed as %s while waiting for a statement", c)
+			if said := proveEvents(h.checks); len(said) != 0 {
+				t.Errorf("prove check said while waiting for a statement: %+v", said)
 			}
 			if !strings.Contains(err.Error(), "refs/notes/warden") {
 				t.Errorf("err %q does not say where it looked", err)

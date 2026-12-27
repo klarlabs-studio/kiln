@@ -1282,7 +1282,9 @@ compared by host and path:
   `git@github.com:o/r.git` and `https://github.com/o/r` name the same
   repository;
 - an `ssh://` URL is not taken apart: name the remote in the https or
-  `git@host:path` form.
+  `git@host:path` form;
+- in the `host:path` form the path is from the login's home, so only the
+  login `git` is taken apart; any other login, or none, is not judged.
 
 A statement that names no repository is refused. A URL kiln can't take
 apart, on either side, is not judged, and the box asks again; with no

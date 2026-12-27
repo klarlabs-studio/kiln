@@ -16,16 +16,20 @@ All notable changes to kiln are documented here. The format follows
   - **The box's floor.** `KILN_STATEMENT_REQUIRE` names the steps every
     statement must show on that box, on top of the plan's own list. Empty,
     the box builds nothing from statements.
-  - **A commit whose statement hasn't arrived waits.** Its one check stays
-    in progress across ticks, up to `KILN_STATEMENT_WAIT` (default 24h)
-    from the first attempt; a retry after that fails at once. A statement
+  - **A commit whose statement hasn't arrived waits,** up to
+    `KILN_STATEMENT_WAIT` (default 24h) from the first attempt; a retry
+    after that fails at once. While it waits, or when the box could not
+    judge the statement, no check is posted: a required check that is
+    missing passes nothing, and the reason stands in the log and in
+    `kiln status`. A verdict concludes a check of its own. A statement
     that doesn't count fails the commit at once.
   - **The box's repository.** A statement must name the repository the
     box's own remote names (`KILN_REMOTE_URL` or `GITHUB_REPOSITORY`),
     compared by host and path: the host without case, the path exactly
     but for a trailing `.git` or slash; scheme, user and the ports 22 and
-    443 don't count. A statement naming none is refused; a form kiln can't
-    take apart, an `ssh://` URL included, is not judged.
+    443 don't count; in git's `host:path` form only the login `git` is
+    taken apart. A statement naming none is refused; a form kiln can't take
+    apart, an `ssh://` URL included, is not judged.
   - **A new note is judged at the next tick.** The statement is the
     remote's note, never the box's copy. While a commit waits or is red
     for its statement, a tick reads only that note, and judges it again

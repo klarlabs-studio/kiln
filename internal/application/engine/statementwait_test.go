@@ -10,6 +10,7 @@ import (
 	"go.klarlabs.de/kiln/internal/domain/config"
 	"go.klarlabs.de/kiln/internal/domain/isolation"
 	"go.klarlabs.de/kiln/internal/domain/run"
+	"go.klarlabs.de/kiln/internal/infrastructure/checks"
 )
 
 // A wait that ran out stays run out: a retry with still no statement fails
@@ -34,8 +35,8 @@ func TestARetryAfterTheWaitRanOutDoesNotWaitAgain(t *testing.T) {
 	if !errors.Is(err, ErrNoStatementArrived) || got.Cause != run.CauseStatement {
 		t.Fatalf("a retry with no statement: err = %v, cause = %q, want it failed at once", err, got.Cause)
 	}
-	if w := h.checks.WaitingTitle(ports.NameProve); w != "" {
-		t.Errorf("the check waits again: %q", w)
+	if c, done := h.checks.Conclusions(ports.NameProve); !done || c != ports.ConclusionFailure {
+		t.Errorf("the retry's verdict: %s (said %v), want failure", c, done)
 	}
 	if got.AwaitingSince != start.Format(time.RFC3339) {
 		t.Errorf("waiting since %q, want the first attempt's %s", got.AwaitingSince, start.Format(time.RFC3339))
@@ -231,34 +232,6 @@ func TestAnUnreadableWaitStartDoesNotStartTheWaitOver(t *testing.T) {
 	}
 }
 
-// The commit keeps one prove check across its runs: the first wait's
-// check is recorded on the run, the next wait says what it waits for on
-// it, and the verdict concludes it.
-func TestAWaitingCommitKeepsOneProveCheck(t *testing.T) {
-	n := &remoteNotes{}
-	h, _, r := statementBox(t, n, true)
-	first, err := h.engine.Execute(t.Context(), r)
-	if !errors.Is(err, ErrAwaitingStatement) || first.ProveCheck == "" {
-		t.Fatalf("first wait: %v, held %q", err, first.ProveCheck)
-	}
-	if _, err := h.engine.Execute(t.Context(), r); !errors.Is(err, ErrAwaitingStatement) {
-		t.Fatalf("second wait: %v", err)
-	}
-	n.published, n.gates = true, 1
-	if _, err := h.engine.Execute(t.Context(), r); err != nil {
-		t.Fatal(err)
-	}
-	var said []string
-	for _, e := range h.checks.Events {
-		if e.Name == ports.NameProve && !e.Started {
-			said = append(said, e.Held)
-		}
-	}
-	if len(said) != 3 || said[0] != "" || said[1] != first.ProveCheck || said[2] != first.ProveCheck {
-		t.Errorf("said on %q, want a new check, then %q twice", said, first.ProveCheck)
-	}
-}
-
 // A run that read a note but could not judge it ends no wait: only a
 // refusal or a pass does.
 func TestAnUndecidedNoteEndsNoWait(t *testing.T) {
@@ -284,50 +257,72 @@ func TestAnUndecidedNoteEndsNoWait(t *testing.T) {
 	}
 }
 
-// A ledger that can't be read tells nothing about the check a commit
-// holds: the run fails as the box's, and no other check is opened.
-func TestAnUnreadableLedgerOpensNoOtherCheck(t *testing.T) {
-	n := &remoteNotes{}
-	h, _, r := statementBox(t, n, true)
-	if _, err := h.engine.Execute(t.Context(), r); !errors.Is(err, ErrAwaitingStatement) {
-		t.Fatal(err)
+// A run that could not judge the statement, the box's failure, says
+// nothing on GitHub: only a verdict concludes a check.
+func TestAnUndecidedRunSaysNothing(t *testing.T) {
+	n := &remoteNotes{published: true, gates: 1}
+	h, judge, r := statementBox(t, n, true)
+	judge.verdict = ports.ProvenanceResult{Decision: ports.DecisionUnjudged, Reason: "the box could not read the note"}
+	if _, err := h.engine.Execute(t.Context(), r); err == nil || errors.Is(err, ErrAwaitingStatement) {
+		t.Fatalf("an undecided note: %v, want the box's failure", err)
 	}
-	before := len(h.checks.Events)
-	fail := true
-	h.engine.Store = flakyLedger{Ledger: h.engine.Store, fail: &fail}
-	n.published, n.gates = true, 1
-	if _, err := h.engine.Execute(t.Context(), r); err == nil {
-		t.Fatal("ran with the ledger unreadable")
-	}
-	for _, e := range h.checks.Events[before:] {
-		if e.Name == ports.NameProve {
-			t.Errorf("a prove check was said on with the ledger unreadable: %+v", e)
-		}
+	if said := proveEvents(h.checks); len(said) != 0 {
+		t.Errorf("prove check said for an undecided run: %+v", said)
 	}
 }
 
-// A run that failed before it judged anything, the box's failure, does
-// not drop the check the commit holds: the next run still says on it.
-func TestABoxFailureInBetweenKeepsTheHeldCheck(t *testing.T) {
-	n := &remoteNotes{}
-	h, _, r := statementBox(t, n, true)
-	first, err := h.engine.Execute(t.Context(), r)
-	if !errors.Is(err, ErrAwaitingStatement) || first.ProveCheck == "" {
-		t.Fatalf("first wait: %v, held %q", err, first.ProveCheck)
+// proveEvents are the prove check's events the recording holds.
+func proveEvents(rec *checks.Recording) []checks.Event {
+	var out []checks.Event
+	for _, e := range rec.Events {
+		if e.Name == ports.NameProve {
+			out = append(out, e)
+		}
 	}
-	store := h.engine.Store
-	fail := true
-	h.engine.Store = flakyLedger{Ledger: store, fail: &fail}
-	if _, err := h.engine.Execute(t.Context(), r); err == nil {
-		t.Fatal("ran with the ledger unreadable")
-	}
-	h.engine.Store = store
-	n.published, n.gates = true, 1
-	if _, err := h.engine.Execute(t.Context(), r); err != nil {
-		t.Fatal(err)
-	}
-	last := h.checks.Events[len(h.checks.Events)-1]
-	if last.Name != ports.NameProve || last.Held != first.ProveCheck {
-		t.Errorf("verdict said on %q, want the held %q", last.Held, first.ProveCheck)
+	return out
+}
+
+// Only a run that waited for its statement starts the wait, and a start in
+// the future is the box's failure like an unreadable one: a ledger entry
+// can't stretch the wait.
+func TestOnlyAWaitingRunStartsTheWaitAndNeverInTheFuture(t *testing.T) {
+	for name, plant := range map[string]func(*run.Run, time.Time){
+		"a start in the future": func(r *run.Run, start time.Time) {
+			r.AwaitingSince = start.Add(1000 * time.Hour).Format(time.RFC3339)
+		},
+		"a start on a run that did not wait": func(r *run.Run, start time.Time) {
+			r.Cause, r.AwaitingSince = run.CauseEnvironment, start.Add(20*time.Hour).Format(time.RFC3339)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, _, r := statementBox(t, &remoteNotes{}, true)
+			start := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+			now := start
+			h.engine.Now = func() time.Time { return now }
+			h.engine.StatementWait = 24 * time.Hour
+			if _, err := h.engine.Execute(t.Context(), r); !errors.Is(err, ErrAwaitingStatement) {
+				t.Fatalf("first attempt: %v", err)
+			}
+			now = start.Add(time.Hour)
+			if _, err := h.engine.Execute(t.Context(), r); !errors.Is(err, ErrAwaitingStatement) {
+				t.Fatalf("second attempt: %v", err)
+			}
+			runs, err := h.store.List()
+			if err != nil || len(runs) != 2 {
+				t.Fatalf("%d runs, err %v", len(runs), err)
+			}
+			newest := runs[0]
+			if runs[1].FinishedAt.After(newest.FinishedAt) {
+				newest = runs[1]
+			}
+			plant(newest, start)
+			if err := h.store.Save(newest); err != nil {
+				t.Fatal(err)
+			}
+			now = start.Add(25 * time.Hour)
+			if _, err := h.engine.Execute(t.Context(), r); errors.Is(err, ErrAwaitingStatement) {
+				t.Errorf("25 hours after the first attempt: %v, want no more waiting", err)
+			}
+		})
 	}
 }

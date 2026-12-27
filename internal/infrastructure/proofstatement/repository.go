@@ -11,7 +11,7 @@ import (
 // The host is lower-cased; the path is kept exactly, but for one leading
 // and one trailing slash and one trailing ".git". The scheme (https, http,
 // git), a user and its password, and the ports 22 and 443 don't count, and
-// git's scp form, [user@]host:path with a relative path, names the same.
+// git's scp form, git@host:path with a relative path, names the same.
 // ok is false for any form it can't take apart: an ssh:// URL (its path is
 // from the root, the scp form's from the login's home), a local path, a
 // query or fragment, an escape, an empty or dotted path segment, an IP
@@ -77,11 +77,11 @@ func splitRemote(raw string) (host, port, path string, ok bool) {
 	if strings.Contains(host, "/") || strings.HasPrefix(path, "/") || strings.HasPrefix(path, "~") {
 		return "", "", "", false
 	}
-	if at := strings.LastIndex(host, "@"); at >= 0 {
-		if at == 0 {
-			return "", "", "", false
-		}
-		host = host[at+1:]
+	// The path is from that login's home, so only the login forges use,
+	// git, is taken apart: another login, or none, may name another place.
+	login, host, found := strings.Cut(host, "@")
+	if !found || login != "git" {
+		return "", "", "", false
 	}
 	return host, "", path, true
 }

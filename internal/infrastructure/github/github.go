@@ -228,20 +228,8 @@ func (e *APIError) Retryable() bool {
 
 // CheckRun is the subset of a check run Kiln reads back.
 type CheckRun struct {
-	ID      int64  `json:"id"`
-	Name    string `json:"name"`
-	HeadSHA string `json:"head_sha"`
-	Status  string `json:"status"`
-}
-
-// GetCheckRun reads one check run by its id.
-func (c *Client) GetCheckRun(ctx context.Context, id int64) (CheckRun, error) {
-	if err := c.need(ctx, "checks", "read", "reading a check run"); err != nil {
-		return CheckRun{}, err
-	}
-	var out CheckRun
-	err := c.do(ctx, http.MethodGet, c.path(fmt.Sprintf("check-runs/%d", id)), nil, &out)
-	return out, err
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
 }
 
 // CreateCheckRun opens an in-progress check run for a commit.
@@ -284,21 +272,6 @@ func (c *Client) CompleteCheckRun(ctx context.Context, id int64, conclusion, tit
 		"status":       "completed",
 		"conclusion":   conclusion,
 		"completed_at": time.Now().UTC().Format(time.RFC3339),
-		"output": map[string]any{
-			"title":   truncate(title, 255),
-			"summary": truncate(summary, 65000),
-		},
-	}
-	return c.do(ctx, http.MethodPatch, c.path(fmt.Sprintf("check-runs/%d", id)), payload, nil)
-}
-
-// WaitCheckRun keeps a check run in progress and says what it waits for.
-func (c *Client) WaitCheckRun(ctx context.Context, id int64, title, summary string) error {
-	if err := c.need(ctx, "checks", "write", "updating a check run"); err != nil {
-		return err
-	}
-	payload := map[string]any{
-		"status": "in_progress",
 		"output": map[string]any{
 			"title":   truncate(title, 255),
 			"summary": truncate(summary, 65000),

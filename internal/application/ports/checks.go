@@ -20,19 +20,6 @@ type Reporter interface {
 	Complete(ctx context.Context, name, sha string, conclusion Conclusion, title, summary string) error
 }
 
-// HeldCheck is a Reporter that keeps one check across the runs of a
-// commit that waits (ADR 0022): a wait is no failure, which a neutral or
-// failed conclusion would misstate. held is the check's id as an earlier
-// run's WaitOn returned it and the run recorded it, "" for none.
-type HeldCheck interface {
-	// WaitOn keeps the held check in progress, saying what it waits for,
-	// or opens one when none is held. It returns the check's id, "" where
-	// the forge gives none (a commit status).
-	WaitOn(ctx context.Context, name, sha, held, title, summary string) (string, error)
-	// ConcludeOn concludes the held check, or a new one when none is held.
-	ConcludeOn(ctx context.Context, name, sha, held string, conclusion Conclusion, title, summary string) error
-}
-
 // NoopReporter reports nowhere.
 //
 // This is what a run without GITHUB_TOKEN gets. It is a deliberate, quiet

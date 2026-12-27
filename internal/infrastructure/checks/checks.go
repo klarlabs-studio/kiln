@@ -13,8 +13,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
-	"strconv"
 	"sync"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
@@ -141,108 +139,22 @@ func (g *GitHub) Complete(ctx context.Context, name, sha string, c ports.Conclus
 	return nil
 }
 
-// WaitOn keeps the held check in progress and says what it waits for, or
-// opens one when none is held, and returns its id. A held id is used only
-// once read back as this commit's open check of that name; any other opens
-// a check of its own. With commit statuses, the status stays pending with
-// title as its description.
-func (g *GitHub) WaitOn(ctx context.Context, name, sha, held, title, summary string) (string, error) {
-	if !g.Client.Enabled() {
-		return "", nil
-	}
-	if g.statusesOnly() {
-		return "", g.Client.CreateStatus(ctx, sha, "pending", name, title)
-	}
-	id, open, err := g.heldOpen(ctx, name, sha, held)
-	if err != nil {
-		// Unread, the check is still the commit's: kept, for the next tick.
-		return held, fmt.Errorf("checks: read the held %q: %w", name, err)
-	}
-	if !open {
-		created, err := g.Client.CreateCheckRun(ctx, name, sha)
-		if errors.Is(err, github.ErrNeedsGitHubApp) {
-			g.useStatuses()
-			return "", g.Client.CreateStatus(ctx, sha, "pending", name, title)
-		}
-		if err != nil {
-			return "", fmt.Errorf("checks: open %q: %w", name, err)
-		}
-		id = created.ID
-	}
-	opened := strconv.FormatInt(id, 10)
-	if err := g.Client.WaitCheckRun(ctx, id, title, summary); err != nil {
-		return opened, fmt.Errorf("checks: say what %q waits for: %w", name, err)
-	}
-	return opened, nil
-}
-
-// ConcludeOn concludes the held check once read back as this commit's open
-// check of that name; otherwise, a held id unread included, it concludes a
-// check of its own, which the forge shows as the commit's latest.
-func (g *GitHub) ConcludeOn(ctx context.Context, name, sha, held string, c ports.Conclusion, title, summary string) error {
-	if !g.Client.Enabled() || g.statusesOnly() {
-		return g.Complete(ctx, name, sha, c, title, summary)
-	}
-	id, open, err := g.heldOpen(ctx, name, sha, held)
-	if err != nil || !open {
-		created, err := g.Client.CreateCheckRun(ctx, name, sha)
-		if errors.Is(err, github.ErrNeedsGitHubApp) {
-			g.useStatuses()
-			return g.Complete(ctx, name, sha, c, title, summary)
-		}
-		if err != nil {
-			return fmt.Errorf("checks: open %q to conclude it: %w", name, err)
-		}
-		id = created.ID
-	}
-	if err := g.Client.CompleteCheckRun(ctx, id, string(c), title, summary); err != nil {
-		return fmt.Errorf("checks: conclude %q: %w", name, err)
-	}
-	g.Log.Debug("check completed", "check", name, "sha", sha, "conclusion", string(c))
-	return nil
-}
-
-// heldOpen reads the held check back: open is true only for an in-progress
-// check of that name on that commit. No id held is no error.
-func (g *GitHub) heldOpen(ctx context.Context, name, sha, held string) (int64, bool, error) {
-	id, err := strconv.ParseInt(held, 10, 64)
-	if err != nil || id <= 0 {
-		return 0, false, nil
-	}
-	run, err := g.Client.GetCheckRun(ctx, id)
-	var apiErr *github.APIError
-	if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
-		// Gone: no open check.
-		return 0, false, nil
-	}
-	if err != nil {
-		return 0, false, err
-	}
-	return id, run.Name == name && run.HeadSHA == sha && run.Status != "completed", nil
-}
-
 func key(name, sha string) string { return name + "@" + sha }
 
 // Recording captures calls in memory, for tests and for `--dry-run`.
 type Recording struct {
 	mu     sync.Mutex
 	Events []Event
-	opened int
 }
 
 // Event is one recorded call.
 type Event struct {
-	Name    string
-	SHA     string
-	Started bool
-	// Waiting is a check kept in progress, saying what it waits for.
-	Waiting    bool
+	Name       string
+	SHA        string
+	Started    bool
 	Conclusion ports.Conclusion
 	Title      string
 	Summary    string
-	// Held is the check a wait or a verdict was said on, by id: "" for a
-	// check that was opened for it.
-	Held string
 }
 
 func (r *Recording) Start(_ context.Context, name, sha string) error {
@@ -262,51 +174,12 @@ func (r *Recording) Complete(_ context.Context, name, sha string, c ports.Conclu
 }
 
 // Wait records a check kept in progress, with what it waits for.
-// WaitOn records a check kept in progress, with what it waits for, on the
-// held check, or on one it opens: "check-N", by how many it opened.
-func (r *Recording) WaitOn(_ context.Context, name, sha, held, title, summary string) (string, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.Events = append(r.Events, Event{Name: name, SHA: sha, Waiting: true, Title: title, Summary: summary, Held: held})
-	if held != "" {
-		return held, nil
-	}
-	r.opened++
-	return "check-" + strconv.Itoa(r.opened), nil
-}
-
-// ConcludeOn records a verdict, on the held check or a new one.
-func (r *Recording) ConcludeOn(_ context.Context, name, sha, held string, c ports.Conclusion, title, summary string) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.Events = append(r.Events, Event{Name: name, SHA: sha, Conclusion: c, Title: title, Summary: summary, Held: held})
-	return nil
-}
-
-// WaitingTitle is what the check last said it waits for, while no verdict
-// came after it.
-func (r *Recording) WaitingTitle(name string) string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for i := len(r.Events) - 1; i >= 0; i-- {
-		e := r.Events[i]
-		switch {
-		case e.Name != name || e.Started:
-		case e.Waiting:
-			return e.Title
-		default:
-			return ""
-		}
-	}
-	return ""
-}
-
 // Conclusions returns the verdict recorded for a check, and whether one was.
 func (r *Recording) Conclusions(name string) (ports.Conclusion, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for i := len(r.Events) - 1; i >= 0; i-- {
-		if r.Events[i].Name == name && !r.Events[i].Started && !r.Events[i].Waiting {
+		if r.Events[i].Name == name && !r.Events[i].Started {
 			return r.Events[i].Conclusion, true
 		}
 	}
@@ -330,7 +203,7 @@ func (r *Recording) Summary(name string) string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for i := len(r.Events) - 1; i >= 0; i-- {
-		if r.Events[i].Name == name && !r.Events[i].Started && !r.Events[i].Waiting {
+		if r.Events[i].Name == name && !r.Events[i].Started {
 			return r.Events[i].Summary
 		}
 	}

@@ -42,90 +42,39 @@ var (
 func (e *Engine) proveFromStatement(
 	ctx context.Context, req Request, r *run.Run, policy isolation.Policy, log ports.Logger,
 ) (ports.ProvenanceResult, error) {
-	held, err := e.heldProveCheck(req)
-	if err != nil {
-		// The ledger says which check the commit holds: unread, no check
-		// is said on, and the run is the box's failure.
-		return ports.ProvenanceResult{}, fmt.Errorf("the box could not read which prove check the commit holds: %w", err)
-	}
 	verdict, err := e.statementVerdict(ctx, req, r, policy)
 	if errors.Is(err, ErrAwaitingStatement) {
 		err = e.boundWait(req, r, err)
-	}
-	if errors.Is(err, ErrAwaitingStatement) {
-		// Not concluded: neither failed nor neutral, which would satisfy a
-		// required check. In progress until the statement arrives or the
-		// wait ends.
-		log.Info("waiting for a source proof", "why", err.Error(), "since", r.AwaitingSince)
-		if hc, ok := e.Checks.(ports.HeldCheck); ok {
-			// One check across the commit's runs: its id is recorded on
-			// this run, for the next one to say on and conclude.
-			r.ProveCheck = held
-			e.report(ctx, func() error {
-				id, err := hc.WaitOn(ctx, ports.NameProve, req.SHA, held, "Waiting for a source proof", verdict.Reason+
-					"\n\nNo gate runs on this box: it builds from the commit's delivered statement, and asks for it "+
-					"again at the next tick, until "+e.waitEnds(r)+".")
-				if id != "" {
-					r.ProveCheck = id
-				}
-				return err
-			}, log, ports.NameProve)
-		}
-		return verdict, err
 	}
 	if err == nil {
 		r.Skipped = true
 		r.ProofNote = verdict.ProvenNote
 	}
+	if !isStatementVerdict(err) {
+		// Waiting for the statement, or the box could not judge it: no
+		// check is opened. A required check that is missing does not
+		// pass, so nothing gets through; the reason stands in the log and
+		// in kiln status.
+		if errors.Is(err, ErrAwaitingStatement) {
+			log.Info("waiting for a source proof", "why", err.Error(), "since", r.AwaitingSince, "until", e.waitEnds(r))
+		} else {
+			log.Info("no verdict on the source proof", "why", err.Error())
+		}
+		return verdict, err
+	}
 	conclusion, title, summary := ports.ProveSummary(r.Skipped, verdict.Reason, err)
 	e.report(ctx, func() error {
-		hc, ok := e.Checks.(ports.HeldCheck)
-		if !ok {
-			return e.complete(ctx, ports.NameProve, req.SHA, conclusion, title, summary)
-		}
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), completeTimeout)
-		defer cancel()
-		return hc.ConcludeOn(ctx, ports.NameProve, req.SHA, held, conclusion, title, summary)
+		return e.complete(ctx, ports.NameProve, req.SHA, conclusion, title, summary)
 	}, log, ports.NameProve)
 	return verdict, err
 }
 
-// heldProveCheck is the prove check the commit's runs on the ref keep in
-// progress while it waits for its statement: the newest run that waited
-// holds it, unless a later run judged the commit (a verdict opens its own).
-// A run that failed before judging anything, the box's failure, passes it
-// on.
-func (e *Engine) heldProveCheck(req Request) (string, error) {
-	if e.Store == nil {
-		return "", nil
-	}
-	runs, err := e.Store.List()
-	if err != nil {
-		return "", err
-	}
-	var mine []*run.Run
-	for _, r := range runs {
-		if r != nil && r.SHA == req.SHA && r.Ref == req.Ref && r.Phase.Terminal() {
-			mine = append(mine, r)
-		}
-	}
-	sort.SliceStable(mine, func(a, b int) bool { return finishedAt(mine[a]).After(finishedAt(mine[b])) })
-	for _, r := range mine {
-		switch {
-		case r.Cause == run.CauseAwaitingStatement:
-			return r.ProveCheck, nil
-		case r.StatementNote != "", r.Phase == run.PhaseSucceeded:
-			return "", nil
-		}
-	}
-	return "", nil
-}
-
-func finishedAt(r *run.Run) time.Time {
-	if r.FinishedAt.IsZero() {
-		return r.StartedAt
-	}
-	return r.FinishedAt
+// isStatementVerdict reports that err, a proof from statements' end, is a
+// verdict on the commit: built, refused, no statement within the wait, or a
+// fork's. Every verdict concludes a check of its own.
+func isStatementVerdict(err error) bool {
+	return err == nil || errors.Is(err, ErrStatementRefused) || errors.Is(err, ErrNoStatementArrived) ||
+		errors.Is(err, ErrForkStatement)
 }
 
 // statementVerdict judges the commit's statement: the result, carrying the
@@ -325,10 +274,15 @@ func (e *Engine) waitStart(req Request) (time.Time, bool, error) {
 	sort.SliceStable(mine, func(a, b int) bool { return when(mine[a]).After(when(mine[b])) })
 	for _, r := range mine {
 		switch {
-		case r.AwaitingSince != "":
+		case r.Cause == run.CauseAwaitingStatement && r.AwaitingSince != "":
+			// Only a run that waited starts the wait, and never in the
+			// future: a ledger entry can't stretch it.
 			t, err := time.Parse(time.RFC3339, r.AwaitingSince)
 			if err != nil {
 				return time.Time{}, false, fmt.Errorf("run %s's wait start %q: %w", r.ID, r.AwaitingSince, err)
+			}
+			if t.After(e.now()) {
+				return time.Time{}, false, fmt.Errorf("run %s's wait start %s is in the future", r.ID, r.AwaitingSince)
 			}
 			return t, true, nil
 		case r.StatementNote != "", r.Phase == run.PhaseSucceeded:

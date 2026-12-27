@@ -36,6 +36,9 @@ func TestARepositorysIdentityIsItsHostAndPath(t *testing.T) {
 		// login's home: never taken apart, so never a match.
 		"ssh://git@github.com:22/o/r.git", "ssh://git@github.com/o/r.git", "git+ssh://github.com/o/r",
 		"ssh+git://github.com/o/r",
+		// In git's scp form the path is from the login's home: only the
+		// login git, which forges use, is taken apart.
+		"alice@host:project.git", "host:o/r.git",
 	} {
 		if got, ok := RepositoryIdentity(in); ok {
 			t.Errorf("%q taken apart as %q, want refused", in, got)

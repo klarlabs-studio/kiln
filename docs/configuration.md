@@ -112,10 +112,12 @@ only when:
 
 Without a statement there is no build:
 
-- **None yet:** the commit waits for one. Its check stays in progress,
-  titled "Waiting for a source proof", and every tick looks again. After
+- **None yet:** the commit waits for one, and every tick looks again. No
+  check is posted while it waits, nor when the box could not judge a
+  statement: a required check that is missing passes nothing, and the
+  reason stands in the log and in `kiln status`. After
   `KILN_STATEMENT_WAIT` (default 24h) from its first attempt it fails as
-  "no source proof arrived".
+  "no source proof arrived". Every verdict concludes a check of its own.
 - **One that doesn't count:** the commit fails at once, with the reason.
 - **Either way, a new note is judged at the next tick.** While the commit
   waits or is red for its statement, a tick reads only the remote's note
