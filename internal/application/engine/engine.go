@@ -75,6 +75,14 @@ type Request struct {
 	// ADR 0018). It changes only that the gate runs: no provenance skip,
 	// no reuse. Every isolation rule applies as to any run.
 	Retry *run.RetryRequest
+	// Slotless asks for a run without a build slot (#398): a same-repository
+	// pull request whose own trusted note stands in for its gate, with
+	// nothing else routed for it. Anything else returns ErrNeedsSlot before
+	// the run is recorded or a check is posted.
+	Slotless bool
+	// decided is the slotless run's skip, decided before it was recorded:
+	// the gate's verdict, never asked again.
+	decided *ownNote
 }
 
 // requestedGate is the provenance verdict of a run the operator asked for
@@ -360,6 +368,9 @@ func (e *Engine) Execute(ctx context.Context, req Request) (*run.Run, error) {
 
 	pipeline, source, err := e.pipelineFor(ctx, req, log)
 	if err != nil {
+		if req.Slotless {
+			return nil, needsSlot(run.WithoutOutput(err))
+		}
 		return e.failed(r, err, log)
 	}
 	r.Pipeline = source
@@ -380,11 +391,21 @@ func (e *Engine) Execute(ctx context.Context, req Request) (*run.Run, error) {
 	r.Retry = req.Retry
 
 	if err := validate(req); err != nil {
+		if req.Slotless {
+			return nil, needsSlot(err.Error())
+		}
 		return e.failed(r, err, log)
 	}
 
 	r.Phase = run.PhaseIsolating
 	policy := isolation.For(req.Event, req.Fork)
+	if req.Slotless {
+		decided, err := e.slotlessStart(ctx, req, policy, log)
+		if err != nil {
+			return nil, err
+		}
+		req.decided = decided
+	}
 	log.Info("run started",
 		"ref", req.Ref, "fork", req.Fork,
 		"secrets", policy.Secrets, "may_publish", policy.Publish, "may_skip", policy.Skip)
@@ -715,33 +736,17 @@ func (e *Engine) doProve(
 	e.persist(r, log)
 	e.report(ctx, func() error { return e.Checks.Start(ctx, ports.NameProve, req.SHA) }, log, ports.NameProve)
 
-	// The box's note before warden reads or writes it: the object a skip
-	// verifies, and the one a gate that writes no note of its own leaves
-	// behind (#199, #206).
-	expects := e.expectsPublishedNote(policy)
 	// This gate's own note, besides: none from a gate in a repository of
 	// its own, whose note stays there (#350).
-	expectsGateNote := expects && !e.ownRepository(policy)
-	var prior priorNote
-	if expects {
-		prior = e.readPriorNote(ctx, req)
+	expectsGateNote := e.expectsPublishedNote(policy) && !e.ownRepository(policy)
+	own := req.decided
+	if own == nil {
+		decided := e.ownNoteVerdict(ctx, req, policy, log)
+		own = &decided
 	}
-	verdict := e.Provenance.Verify(ctx, req.Dir, req.SHA, policy)
-	if req.Retry != nil {
-		// The operator asked for the gate again (ADR 0018): no note, tree
-		// or merge-result proof stands in for it.
-		verdict = requestedGate(req.Retry)
-	}
-	// A note only this box holds is no reason to skip: nobody else can verify
-	// it, and skipping keeps warden from running again to publish it and post
-	// its status. Asked before the skip rather than after, so the run that
-	// can fix it is this one rather than the next retry.
-	confirmed := false
-	if verdict.Skip() && expects {
-		verdict, confirmed = e.confirmSkip(ctx, req, policy, verdict, prior, log)
-		if confirmed {
-			r.ProofNote = prior.id
-		}
+	verdict, prior, confirmed := own.verdict, own.prior, own.confirmed
+	if confirmed {
+		r.ProofNote = prior.id
 	}
 	// Only when the commit's own note did not stand: the exact proof always
 	// comes first, then the tree key, then the equivalent key (#208); both
@@ -770,9 +775,14 @@ func (e *Engine) doProve(
 	}
 
 	var err error
-	if verdict.Skip() {
+	switch {
+	case verdict.Skip():
 		r.Skipped = true
-	} else {
+	case req.Slotless:
+		// Never reached: a slotless run starts only on a skip it decided
+		// before it was recorded. Never a gate without a slot, all the same.
+		err = needsSlot("its skip did not stand: " + verdict.Reason)
+	default:
 		load := e.watchLoad(ctx)
 		cpu := e.startGateCPU()
 		gateStarted := time.Now()
@@ -838,6 +848,82 @@ func (e *Engine) doProve(
 		return verdict, err
 	}
 	return verdict, nil
+}
+
+// ownNote is what the commit's own note says about its gate: the verdict,
+// the box's note it rests on, and whether that note was confirmed on the
+// remote.
+type ownNote struct {
+	verdict   ports.ProvenanceResult
+	prior     priorNote
+	confirmed bool
+}
+
+// ownNoteVerdict asks whether the commit's own note stands in for its gate.
+func (e *Engine) ownNoteVerdict(ctx context.Context, req Request, policy isolation.Policy, log ports.Logger) ownNote {
+	// The box's note before warden reads or writes it: the object a skip
+	// verifies, and the one a gate that writes no note of its own leaves
+	// behind (#199, #206).
+	expects := e.expectsPublishedNote(policy)
+	var prior priorNote
+	if expects {
+		prior = e.readPriorNote(ctx, req)
+	}
+	verdict := e.Provenance.Verify(ctx, req.Dir, req.SHA, policy)
+	if req.Retry != nil {
+		// The operator asked for the gate again (ADR 0018): no note, tree
+		// or merge-result proof stands in for it.
+		verdict = requestedGate(req.Retry)
+	}
+	// A note only this box holds is no reason to skip: nobody else can verify
+	// it, and skipping keeps warden from running again to publish it and post
+	// its status. Asked before the skip rather than after, so the run that
+	// can fix it is this one rather than the next retry.
+	confirmed := false
+	if verdict.Skip() && expects {
+		verdict, confirmed = e.confirmSkip(ctx, req, policy, verdict, prior, log)
+	}
+	return ownNote{verdict: verdict, prior: prior, confirmed: confirmed}
+}
+
+func needsSlot(why string) error { return fmt.Errorf("%w: %s", ErrNeedsSlot, why) }
+
+// slotlessStart decides, before a slotless run is recorded, that it needs
+// no build slot (#398): a same-repository pull request with only prove
+// routed, whose own note stands in for the gate, confirmed on the remote,
+// as a slot run would decide it, only earlier. Anything else is
+// ErrNeedsSlot, and the run that takes a slot decides again from the start.
+// Such a run holds no secrets, so it has no trusted start checks to pass;
+// the guards still watch it once it is recorded, as any run without them.
+func (e *Engine) slotlessStart(ctx context.Context, req Request, policy isolation.Policy, log ports.Logger) (*ownNote, error) {
+	if why := slotlessRefusal(req, policy); why != "" {
+		return nil, needsSlot(why)
+	}
+	own := e.ownNoteVerdict(ctx, req, policy, log)
+	if !own.verdict.Skip() || !own.confirmed {
+		return nil, needsSlot("no note of its own stands in for the gate: " + own.verdict.Reason)
+	}
+	return &own, nil
+}
+
+// slotlessRefusal says why req is no slotless run, or "".
+func slotlessRefusal(req Request, policy isolation.Policy) string {
+	event := req.Event.String()
+	switch {
+	case req.Event != isolation.EventPullRequest:
+		return "only a pull request's skip runs without a slot; a push or tag still builds"
+	case !policy.Skip:
+		return "a fork's pull request is never granted a skip"
+	case req.Retry != nil:
+		return "the operator asked for the gate"
+	case !slices.Equal(req.Pipeline.Steps(event), []config.Step{config.StepProve}):
+		return "more than prove is routed for " + event
+	case len(req.Pipeline.TasksFor(event)) > 0:
+		return "a task is routed for " + event
+	case len(req.Pipeline.Services) > 0:
+		return "the gate starts services"
+	}
+	return ""
 }
 
 // priorNote is the box's note for the commit as it stood before warden ran
@@ -937,6 +1023,10 @@ func (e *Engine) standOnRemoteNote(
 	}
 	return err
 }
+
+// ErrNeedsSlot is a slotless run given back: it needs a build slot, and
+// nothing was recorded, posted or run.
+var ErrNeedsSlot = errors.New("this run needs a build slot")
 
 // errNoteUntrusted marks a note kiln refused to publish because it did not
 // verify.

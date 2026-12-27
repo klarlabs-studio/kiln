@@ -338,6 +338,16 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 		var discovered time.Time
 		if verdict == engine.Build && !dryRun {
 			discovered = seen.first(job, w.now())
+			// A pull request whose own trusted note stands in for its gate
+			// runs before admission, without a slot, also when every slot
+			// is held (#398). One at a time: the tick holds the repository.
+			if outcome, ok := w.slotless(ctx, job, discovered, asked); ok {
+				result.Executed = append(result.Executed, outcome)
+				if ctx.Err() != nil {
+					return result, ctx.Err()
+				}
+				continue
+			}
 		}
 		switch {
 		case verdict == engine.Built:
@@ -825,6 +835,31 @@ func (w *Watcher) execute(ctx context.Context, job Job, at attempt) Outcome {
 		log.Error("job failed", "ref", job.Ref, "sha", run.ShortSHA(job.SHA), "err", runErr)
 	}
 	return Outcome{Job: job, Run: r, Err: runErr}
+}
+
+// slotless runs a pull request whose own trusted note stands in for its
+// gate without a build slot (#398). ok is false when the engine gave the
+// job back unstarted: it needs a slot, and is admitted like any build.
+func (w *Watcher) slotless(ctx context.Context, job Job, discovered time.Time, asked *run.RetryRequest) (Outcome, bool) {
+	if job.Event != isolation.EventPullRequest {
+		return Outcome{}, false
+	}
+	r, err := w.Engine.Execute(ctx, engine.Request{
+		SHA: job.SHA, Event: job.Event, Fork: job.Fork, Ref: job.Ref,
+		Repo: w.Repo, Dir: w.Dir, Pipeline: w.Pipeline, Output: w.Output,
+		Discovered: discovered, Retry: asked, Slotless: true,
+	})
+	if errors.Is(err, engine.ErrNeedsSlot) {
+		w.logger().Debug("needs a build slot", "ref", job.Ref, "sha", run.ShortSHA(job.SHA), "why", err)
+		return Outcome{}, false
+	}
+	if err != nil {
+		w.logger().Error("job failed", "ref", job.Ref, "sha", run.ShortSHA(job.SHA), "err", err)
+	} else {
+		w.logger().Info("a trusted note stands in for the gate; ran without a build slot",
+			"ref", job.Ref, "sha", run.ShortSHA(job.SHA))
+	}
+	return Outcome{Job: job, Run: r, Err: err}, true
 }
 
 // republish publishes the proof an earlier run of the job left on the box.

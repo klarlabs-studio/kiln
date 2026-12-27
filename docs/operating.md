@@ -384,6 +384,21 @@ So builds also take a **machine build slot**. `KILN_MAX_PARALLEL` (default
 repository lock it is released by the kernel when a build dies however it
 dies. A slot is held around the build only — fetching and discovery are free.
 
+**A pull request whose own note stands in for its gate takes no slot
+([#398](https://github.com/klarlabs-studio/kiln/issues/398)).** Before it
+asks for one, a box (and `kiln run`) checks a same-repository pull request
+exactly as its run would: the box's note for the commit verifies as signed by
+a trusted key, the box still holds that same note afterwards, and the remote
+holds it too. If it does, and `prove` is the only step routed for
+`pull_request` (no task, no service), the run is recorded and its check
+posted as a skip, in about ten seconds, while every slot may be held by a
+long build. Anything else, including a note that changed or went away during
+those checks, or an operator's retry request, records nothing and posts
+nothing, and the run asks for a slot as before and decides again; the gate
+never runs without one. A tree-keyed or equivalent proof still takes a slot.
+Pushes and tags always do: their skip still builds and publishes. These runs
+hold the repository lock like any other, so on one box they run one at a time.
+
 Boxes that run as their own users ([ADR 0017](adr/0017-a-user-per-box.md))
 still take the machine's slots in turn, from one directory: the migration
 script makes `/Library/Kiln/slots` (`/var/lib/kiln/slots` on Linux), root's,
