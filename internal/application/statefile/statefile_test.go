@@ -220,3 +220,63 @@ func TestAFilesOwnLimit(t *testing.T) {
 		t.Errorf("a read over its limit: %v", err)
 	}
 }
+
+// A file with another name elsewhere is no plain state file either: it is
+// read as nothing.
+func TestAFileWithASecondNameIsRefused(t *testing.T) {
+	box, elsewhere := t.TempDir(), t.TempDir()
+	outside := filepath.Join(elsewhere, "theirs.json")
+	if err := os.WriteFile(outside, []byte("theirs"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(box, ".kiln", "x.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(outside, path); err != nil {
+		t.Skipf("no second name here: %v", err)
+	}
+	if got, err := Read(path); !errors.Is(err, ErrNotStateFile) {
+		t.Errorf("read %q, %v; want refused", got, err)
+	}
+}
+
+// Remove removes a file or a link at the name, never a folder there.
+func TestRemoveLeavesAFolderAtTheName(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".kiln", "x.json")
+	if err := os.MkdirAll(path, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := Remove(path); !errors.Is(err, ErrNotStateFile) {
+		t.Errorf("%v, want refused", err)
+	}
+	if info, err := os.Stat(path); err != nil || !info.IsDir() {
+		t.Errorf("the folder is gone: %v", err)
+	}
+}
+
+// The operator's part of the path is the system's to resolve: a link
+// followed by ".." there means what it always meant.
+func TestTheOperatorsPathIsResolvedAsGiven(t *testing.T) {
+	root := t.TempDir()
+	sub := filepath.Join(root, "data", "sub")
+	if err := os.MkdirAll(sub, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "box"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(sub, filepath.Join(root, "box", "link")); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "box", "link") + "/../ledger.json"
+	if err := Write(path, []byte("[]"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "data", "ledger.json")); err != nil {
+		t.Errorf("not written where the system resolves the path: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "box", "ledger.json")); err == nil {
+		t.Error("written where Clean folds the path")
+	}
+}

@@ -132,7 +132,9 @@ func readOnce(dir *os.Root, name string, limit int64) ([]byte, error) {
 	case err != nil:
 		return nil, err
 	}
-	if !info.Mode().IsRegular() {
+	// A regular file with another name elsewhere (a hard link) is no
+	// plain state file either.
+	if !info.Mode().IsRegular() || links(info) > 1 {
 		return nil, fmt.Errorf("%s: %w", name, ErrNotStateFile)
 	}
 	if info.Size() > limit {
@@ -196,7 +198,15 @@ func remove(path string) error {
 		return err
 	}
 	defer func() { _ = dir.Close() }()
-	// A link at name is removed as itself, never what it names.
+	entry, err := dir.Lstat(name)
+	if err != nil {
+		return err
+	}
+	// A file, or a link at name removed as itself, never what it names;
+	// anything else there is not the box's state file.
+	if !entry.Mode().IsRegular() && entry.Mode()&fs.ModeSymlink == 0 {
+		return fmt.Errorf("%s: %w", name, ErrNotStateFile)
+	}
 	return dir.Remove(name)
 }
 
@@ -299,30 +309,37 @@ func plainName(name string) error {
 }
 
 // split anchors path: base is the folder above the last .kiln in it, dirs
-// the folders from .kiln down, name the file's own name.
+// the folders from .kiln down, name the file's own name. The path is not
+// cleaned: the operator's part is the system's to resolve, a link followed
+// by ".." included, and from .kiln down every name must be plain.
 func split(path string) (base string, dirs []string, name string, err error) {
-	clean := filepath.Clean(path)
-	name = filepath.Base(clean)
+	sep := string(filepath.Separator)
+	parts := strings.Split(path, sep)
+	name = parts[len(parts)-1]
 	if err := plainName(name); err != nil || name == StateDir {
 		return "", nil, "", fmt.Errorf("%s: %w", path, ErrNotStateFile)
 	}
-	parent := filepath.Dir(clean)
-	parts := strings.Split(parent, string(filepath.Separator))
-	at := -1
-	for i, p := range parts {
+	parent := parts[:len(parts)-1]
+	at := len(parent)
+	for i, p := range parent {
 		if p == StateDir {
 			at = i
 		}
 	}
-	if at < 0 {
-		return parent, nil, name, nil
+	for _, d := range parent[at:] {
+		if err := plainName(d); err != nil {
+			return "", nil, "", fmt.Errorf("%s: %w", path, ErrNotStateFile)
+		}
 	}
-	base = strings.Join(parts[:at], string(filepath.Separator))
+	base = strings.Join(parent[:at], sep)
 	switch {
-	case base == "" && filepath.IsAbs(clean):
-		base = string(filepath.Separator)
+	case base == "" && strings.HasPrefix(path, sep):
+		base = sep
 	case base == "":
 		base = "."
 	}
-	return base, parts[at:], name, nil
+	if at == len(parent) {
+		return base, nil, name, nil
+	}
+	return base, parent[at:], name, nil
 }
