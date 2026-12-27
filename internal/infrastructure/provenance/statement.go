@@ -2,7 +2,6 @@ package provenance
 
 import (
 	"context"
-	"crypto/sha1" //nolint:gosec // git's object ids, not a security hash of ours
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -16,6 +15,7 @@ import (
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/domain/isolation"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
+	"go.klarlabs.de/kiln/internal/infrastructure/gitobj"
 	"go.klarlabs.de/kiln/internal/infrastructure/proofstatement"
 )
 
@@ -185,17 +185,7 @@ func (s *Statement) blob(ctx context.Context, repoDir, note string) ([]byte, err
 		return nil, fmt.Errorf("note %s is not a blob the box holds", shortSHA(note))
 	}
 	body := []byte(res.Stdout)
-	header := fmt.Sprintf("blob %d\x00", len(body))
-	var got string
-	switch len(note) {
-	case 40:
-		sum := sha1.Sum(append([]byte(header), body...)) //nolint:gosec // git's object id
-		got = hex.EncodeToString(sum[:])
-	default:
-		sum := sha256.Sum256(append([]byte(header), body...))
-		got = hex.EncodeToString(sum[:])
-	}
-	if got != note {
+	if got := gitobj.ObjectID("blob", body, len(note)); got != note {
 		return nil, fmt.Errorf("the bytes the box holds under %s hash to %s: the object was substituted", shortSHA(note), shortSHA(got))
 	}
 	return body, nil
