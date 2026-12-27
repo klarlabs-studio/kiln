@@ -78,12 +78,31 @@ func runRun(ctx context.Context, args []string, io IO) error {
 	return withRepoLock(deps.Dir, "kiln run --sha "+run.ShortSHA(resolved), busyRefusal,
 		func() error {
 			entry := handEntry(ctx, deps, holder, defaultRef(*ref, parsedEvent, prNum), resolved, parsedEvent)
-			return withBuildSlot(ctx, runGate(deps, parsedEvent), entry, func(slot ports.BuildSlot) error {
-				return executeRun(ctx, deps, io, slot, parsedEvent, resolved,
-					resolveFork(ctx, deps, parsedEvent, *fork, prNum),
-					defaultRef(*ref, parsedEvent, prNum), replaced)
-			})
+			return runOne(ctx, deps, io, runGate(deps, parsedEvent), entry, parsedEvent, resolved,
+				resolveFork(ctx, deps, parsedEvent, *fork, prNum), defaultRef(*ref, parsedEvent, prNum), replaced)
 		})
+}
+
+// runOne runs the commit, holding the repository: a same-repository pull
+// request whose own trusted note stands in for its gate without a build
+// slot (#398), anything else once admitted.
+func runOne(
+	ctx context.Context, deps *boot.Deps, io IO, gate slotGate, entry ports.QueueEntry,
+	event isolation.Event, sha string, fork bool, ref string, replace []string,
+) error {
+	if event == isolation.EventPullRequest && !fork {
+		r, err := deps.Engine.Execute(ctx, engine.Request{
+			SHA: sha, Event: event, Ref: ref, Repo: repoName(deps), Dir: deps.Dir,
+			Pipeline: deps.Pipeline, Output: deps.Output(), ByHand: true, Slotless: true,
+		})
+		if !errors.Is(err, engine.ErrNeedsSlot) {
+			printRun(io, r)
+			return classify(err)
+		}
+	}
+	return withBuildSlot(ctx, gate, entry, func(slot ports.BuildSlot) error {
+		return executeRun(ctx, deps, io, slot, event, sha, fork, ref, replace)
+	})
 }
 
 // replaceUnproven reads --replace-unproven: the images of a tag's release

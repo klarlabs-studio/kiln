@@ -8,6 +8,15 @@ All notable changes to kiln are documented here. The format follows
 
 ### Added
 
+- **A pull request whose own trusted note stands in for its gate no longer
+  waits for a build slot (#398).** The box, and `kiln run`, check the note
+  as the run would before asking for a slot: when it verifies, the box
+  still holds it and the remote holds it too, and only `prove` is routed
+  for pull requests, the run completes as a skip without one, also while
+  every slot is held. Anything else, a note that changed during the checks
+  included, leaves no record and no check and waits for a slot as before;
+  the gate never runs without one. Pushes and tags still take a slot.
+
 - **Same-tree merges are counted dry (ADR 0021, step 1).** A trusted push
   to the watched branch that runs its gate now records whether its
   same-tree parent's proof would have stood in for it, or which condition
