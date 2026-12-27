@@ -307,38 +307,31 @@ func TestPublishSummaryForAFailure(t *testing.T) {
 	}
 }
 
-// A check waiting for something that is no failure (a statement not yet
-// delivered, ADR 0022) stays in progress and says what it waits for:
-// never a conclusion, which neutral or failed would be.
-func TestAWaitingCheckStaysInProgressAndSaysWhy(t *testing.T) {
-	var body map[string]any
-	var patchedPath string
+// A concluded check is never touched again: a later verdict on the same
+// commit and name, another run's, concludes a check of its own.
+func TestALaterVerdictOpensItsOwnCheck(t *testing.T) {
+	var created int
+	var patched []string
 	r := testReporter(t, func(w http.ResponseWriter, req *http.Request) {
 		switch req.Method {
 		case http.MethodPost:
-			_ = json.NewEncoder(w).Encode(github.CheckRun{ID: 41})
+			created++
+			_ = json.NewEncoder(w).Encode(github.CheckRun{ID: int64(40 + created)})
 		case http.MethodPatch:
-			patchedPath = req.URL.Path
-			_ = json.NewDecoder(req.Body).Decode(&body)
+			patched = append(patched, req.URL.Path[strings.LastIndex(req.URL.Path, "/")+1:])
 			w.WriteHeader(http.StatusOK)
 		}
 	})
 	if err := r.Start(t.Context(), ports.NameProve, "abc"); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.Wait(t.Context(), ports.NameProve, "abc", "Waiting for a source proof", "none on the remote yet"); err != nil {
+	if err := r.Complete(t.Context(), ports.NameProve, "abc", ports.ConclusionFailure, "gate failed", "x"); err != nil {
 		t.Fatal(err)
 	}
-	out, _ := body["output"].(map[string]any)
-	if !strings.HasSuffix(patchedPath, "/41") || body["status"] != "in_progress" || body["conclusion"] != nil ||
-		out["title"] != "Waiting for a source proof" || out["summary"] != "none on the remote yet" {
-		t.Errorf("patched %s with %v", patchedPath, body)
+	if err := r.Complete(t.Context(), ports.NameProve, "abc", ports.ConclusionSuccess, "built", "y"); err != nil {
+		t.Fatal(err)
 	}
-
-	rec := &Recording{}
-	_ = rec.Start(t.Context(), ports.NameProve, "abc")
-	_ = rec.Wait(t.Context(), ports.NameProve, "abc", "Waiting for a source proof", "why")
-	if _, done := rec.Conclusions(ports.NameProve); done || rec.WaitingTitle(ports.NameProve) != "Waiting for a source proof" {
-		t.Errorf("recording: done = %v, waiting %q", done, rec.WaitingTitle(ports.NameProve))
+	if created != 2 || len(patched) != 2 || patched[0] == patched[1] {
+		t.Errorf("created %d, concluded %v; want the later verdict on a check of its own", created, patched)
 	}
 }

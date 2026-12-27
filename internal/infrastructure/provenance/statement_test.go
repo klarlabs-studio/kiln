@@ -105,7 +105,7 @@ func TestTheBoxChecksACommitsStatementItself(t *testing.T) {
 	other, _ := statementKey(8)
 	repo, first, head, tree := statementRepo(t)
 	checker := func(keys, require []string) *Statement {
-		return (&Statement{Runner: execx.NewSystem(), TrustedKeys: keys, Minimum: []string{"lint"}, Now: vectorNow}).For(require)
+		return (&Statement{Runner: execx.NewSystem(), TrustedKeys: keys, Minimum: []string{"lint"}, Now: vectorNow, Repository: vectorRepo}).For(require)
 	}
 
 	note := attach(t, repo, head, statementFor(t, head, tree, priv, nil))
@@ -122,9 +122,9 @@ func TestTheBoxChecksACommitsStatementItself(t *testing.T) {
 		// The box's own settings: it could not judge, never a refusal.
 		{"no key pinned", checker(nil, []string{"test"}), trustingPolicy, ports.DecisionUnjudged, "KILN_TRUSTED_KEYS"},
 		{"a required step that was skipped", checker([]string{key}, []string{"review"}), trustingPolicy, ports.DecisionReprove, "required-step"},
-		{"a box minimum the statement lacks", (&Statement{Runner: execx.NewSystem(), TrustedKeys: []string{key}, Minimum: []string{"vet"}, Now: vectorNow}).For([]string{"test"}), trustingPolicy, ports.DecisionReprove, "required-step"},
+		{"a box minimum the statement lacks", (&Statement{Runner: execx.NewSystem(), TrustedKeys: []string{key}, Minimum: []string{"vet"}, Now: vectorNow, Repository: vectorRepo}).For([]string{"test"}), trustingPolicy, ports.DecisionReprove, "required-step"},
 		{"a fork", checker([]string{key}, []string{"test"}), isolation.Policy{}, ports.DecisionForbidden, ""},
-		{"no box minimum", (&Statement{Runner: execx.NewSystem(), TrustedKeys: []string{key}, Now: vectorNow}).For([]string{"test"}), trustingPolicy, ports.DecisionUnjudged, "KILN_STATEMENT_REQUIRE"},
+		{"no box minimum", (&Statement{Runner: execx.NewSystem(), TrustedKeys: []string{key}, Now: vectorNow, Repository: vectorRepo}).For([]string{"test"}), trustingPolicy, ports.DecisionUnjudged, "KILN_STATEMENT_REQUIRE"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -166,7 +166,7 @@ func TestARetiredKeyVouchesUpToItsLastSignedCommit(t *testing.T) {
 	note := attach(t, repo, head, statementFor(t, head, tree, privOld, nil))
 	check := func(retired string) ports.ProvenanceResult {
 		s := &Statement{Runner: execx.NewSystem(), TrustedKeys: []string{current}, RetiredKeys: []string{retired},
-			Minimum: []string{"test"}, Now: vectorNow}
+			Minimum: []string{"test"}, Now: vectorNow, Repository: vectorRepo}
 		return s.For(nil).VerifyNote(t.Context(), repo.Dir, head, note, trustingPolicy)
 	}
 	if got := check(keyFingerprint(old) + "@" + head); !got.Skip() {
@@ -192,7 +192,7 @@ func TestARequiredStepThatWasCachedDoesNotCount(t *testing.T) {
 			}
 		}
 	}))
-	s := (&Statement{Runner: execx.NewSystem(), TrustedKeys: []string{key}, Minimum: []string{"test"}, Now: vectorNow}).For(nil)
+	s := (&Statement{Runner: execx.NewSystem(), TrustedKeys: []string{key}, Minimum: []string{"test"}, Now: vectorNow, Repository: vectorRepo}).For(nil)
 	if got := s.VerifyNote(t.Context(), repo.Dir, head, note, trustingPolicy); got.Skip() || !strings.Contains(got.Reason, "required-step") {
 		t.Errorf("a cached required step: %+v, want refused as a required step", got)
 	}
@@ -218,7 +218,7 @@ func TestASubstitutedNoteObjectIsRefused(t *testing.T) {
 	if err := os.WriteFile(loose(other), body, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	s := (&Statement{Runner: execx.NewSystem(), TrustedKeys: []string{key}, Minimum: []string{"test"}, Now: vectorNow}).For(nil)
+	s := (&Statement{Runner: execx.NewSystem(), TrustedKeys: []string{key}, Minimum: []string{"test"}, Now: vectorNow, Repository: vectorRepo}).For(nil)
 	// The box's object store holds other bytes under the remote's id: the
 	// box's fault, which no note the commit's author pushes can repair.
 	got := s.VerifyNote(t.Context(), repo.Dir, head, other, trustingPolicy)
@@ -239,7 +239,7 @@ func TestWhatTheBoxCannotJudgeIsNoRefusal(t *testing.T) {
 	byOld := statementFor(t, head, tree, privOld, nil)
 	checker := func(trusted string, retired ...string) *Statement {
 		return (&Statement{Runner: execx.NewSystem(), TrustedKeys: []string{trusted}, RetiredKeys: retired,
-			Minimum: []string{"test"}, Now: vectorNow}).For(nil)
+			Minimum: []string{"test"}, Now: vectorNow, Repository: vectorRepo}).For(nil)
 	}
 	missing := strings.Repeat("ab", 20)
 	oldFP := keyFingerprint(base64.StdEncoding.EncodeToString(privOld.Public().(ed25519.PublicKey)))
@@ -276,7 +276,7 @@ func TestAStatementFromTheFutureIsAskedAgain(t *testing.T) {
 		p := st["predicate"].(map[string]any)
 		p["finishedAt"] = finished.Format(time.RFC3339)
 	}))
-	s := (&Statement{Runner: execx.NewSystem(), TrustedKeys: []string{key}, Minimum: []string{"test"}, Now: vectorNow}).For(nil)
+	s := (&Statement{Runner: execx.NewSystem(), TrustedKeys: []string{key}, Minimum: []string{"test"}, Now: vectorNow, Repository: vectorRepo}).For(nil)
 	got := s.VerifyNote(t.Context(), repo.Dir, head, note, trustingPolicy)
 	// The first moment it can count: the run's end less the skew the
 	// checker allows. Absolute, so a box whose clock is corrected still
@@ -307,6 +307,9 @@ func TestTheBoxsFingerprint(t *testing.T) {
 		"keys":         fp([]string{key}, []string{"abcdabcdabcdabcd@" + strings.Repeat("c", 40)}, []string{"lint", "test"}),
 		"retired keys": fp([]string{key, other}, nil, []string{"lint", "test"}),
 		"minimum":      fp([]string{key, other}, []string{"abcdabcdabcdabcd@" + strings.Repeat("c", 40)}, []string{"lint"}),
+		"repository": (&Statement{TrustedKeys: []string{key, other},
+			RetiredKeys: []string{"abcdabcdabcdabcd@" + strings.Repeat("c", 40)}, Minimum: []string{"lint", "test"},
+			Repository: vectorRepo}).Fingerprint(),
 	} {
 		if got == base {
 			t.Errorf("other %s, same fingerprint", name)

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -45,29 +46,33 @@ func (e *Engine) proveFromStatement(
 	if errors.Is(err, ErrAwaitingStatement) {
 		err = e.boundWait(req, r, err)
 	}
-	if errors.Is(err, ErrAwaitingStatement) {
-		// Not concluded: neither failed nor neutral, which would satisfy a
-		// required check. In progress until the statement arrives or the
-		// wait ends.
-		log.Info("waiting for a source proof", "why", err.Error(), "since", r.AwaitingSince)
-		if w, ok := e.Checks.(ports.Waiter); ok {
-			e.report(ctx, func() error {
-				return w.Wait(ctx, ports.NameProve, req.SHA, "Waiting for a source proof", verdict.Reason+
-					"\n\nNo gate runs on this box: it builds from the commit's delivered statement, and asks for it "+
-					"again at the next tick, until "+e.waitEnds(r)+".")
-			}, log, ports.NameProve)
-		}
-		return verdict, err
-	}
 	if err == nil {
 		r.Skipped = true
 		r.ProofNote = verdict.ProvenNote
+	}
+	if !isStatementVerdict(err) {
+		// Waiting for the statement, or the box could not judge it: no
+		// check is opened. A required check that is missing does not
+		// pass, so nothing gets through; the reason stands in the log and
+		// in kiln status.
+		if errors.Is(err, ErrAwaitingStatement) {
+			log.Info("waiting for a source proof", "why", err.Error(), "since", r.AwaitingSince, "until", e.waitEnds(r))
+		}
+		return verdict, err
 	}
 	conclusion, title, summary := ports.ProveSummary(r.Skipped, verdict.Reason, err)
 	e.report(ctx, func() error {
 		return e.complete(ctx, ports.NameProve, req.SHA, conclusion, title, summary)
 	}, log, ports.NameProve)
 	return verdict, err
+}
+
+// isStatementVerdict reports that err, a proof from statements' end, is a
+// verdict on the commit: built, refused, no statement within the wait, or a
+// fork's. Every verdict concludes a check of its own.
+func isStatementVerdict(err error) bool {
+	return err == nil || errors.Is(err, ErrStatementRefused) || errors.Is(err, ErrNoStatementArrived) ||
+		errors.Is(err, ErrForkStatement)
 }
 
 // statementVerdict judges the commit's statement: the result, carrying the
@@ -101,7 +106,9 @@ func (e *Engine) statementVerdict(ctx context.Context, req Request, r *run.Run, 
 	case ports.DecisionSkipped:
 	case ports.DecisionUnjudged:
 		// The box's fault: the environment's backoff, never a refusal
-		// that waits for a new note.
+		// that waits for a new note. Nothing was judged, so no note is
+		// recorded: the wait goes on from where it started.
+		r.StatementNote, r.StatementBasis = "", ""
 		return v, errors.New("the box could not judge the statement: " + v.Reason)
 	case ports.DecisionNotYet:
 		r.StatementRetryAt = v.RetryAt.UTC().Format(time.RFC3339)
@@ -155,8 +162,17 @@ func (e *Engine) StatementMoved(ctx context.Context, req Request) (bool, error) 
 	}
 	// A refusal rests on the note and on what judged it. Without a note,
 	// what judges is never asked, so only a note can change the answer.
-	if last.StatementNote != "" && last.StatementBasis != e.StatementBasis(req.Pipeline) {
-		return true, nil
+	// What judged is the plan that governs the run, as Execute takes it:
+	// the commit's own for a release or a trusted push to the watched
+	// branch, never the copy this process loaded at its start.
+	if last.StatementNote != "" {
+		governing, _, err := e.pipelineFor(ctx, req, ports.DiscardLogger())
+		if err != nil {
+			return false, err
+		}
+		if last.StatementBasis != e.StatementBasis(governing) {
+			return true, nil
+		}
 	}
 	note, _, err := e.statementNote(ctx, req)
 	if err != nil {
@@ -208,10 +224,14 @@ func (e *Engine) statementWait() time.Duration {
 func (e *Engine) boundWait(req Request, r *run.Run, awaiting error) error {
 	now := e.now()
 	since := now
-	if prev := e.lastWaiting(req); prev != nil {
-		if t, err := time.Parse(time.RFC3339, prev.AwaitingSince); err == nil {
-			since = t
-		}
+	t, ok, err := e.waitStart(req)
+	if err != nil {
+		// What the commit waited for so far can't be told: the box's
+		// failure, never a wait started over.
+		return fmt.Errorf("read the commit's wait from the run ledger: %w", err)
+	}
+	if ok {
+		since = t
 	}
 	r.AwaitingSince = since.UTC().Format(time.RFC3339)
 	wait := e.statementWait()
@@ -222,17 +242,55 @@ func (e *Engine) boundWait(req Request, r *run.Run, awaiting error) error {
 	return awaiting
 }
 
-// lastWaiting is the latest finished run of the commit on the ref, when it
-// waited for its statement.
-func (e *Engine) lastWaiting(req Request) *run.Run {
+// waitStart is when the commit's current wait for its statement began:
+// the newest finished run of it on the ref decides. One that waited
+// carries it on, a run that timed out its wait included, so a retry or a
+// later tick never starts the bound over. One that judged a note, refused
+// or passed, ends the wait: one after it starts afresh. A run that never
+// got as far (a note it could not read, the box's own failure) neither
+// carries nor ends it.
+func (e *Engine) waitStart(req Request) (time.Time, bool, error) {
 	if e.Store == nil {
-		return nil
+		return time.Time{}, false, nil
 	}
-	_, _, latest := failureHistory(e.Store, req.SHA, req.Ref)
-	if latest == nil || latest.Cause != run.CauseAwaitingStatement {
-		return nil
+	runs, err := e.Store.List()
+	if err != nil {
+		return time.Time{}, false, err
 	}
-	return latest
+	var mine []*run.Run
+	for _, r := range runs {
+		if r != nil && r.SHA == req.SHA && r.Ref == req.Ref && r.Phase.Terminal() {
+			mine = append(mine, r)
+		}
+	}
+	when := func(r *run.Run) time.Time {
+		if r.FinishedAt.IsZero() {
+			return r.StartedAt
+		}
+		return r.FinishedAt
+	}
+	sort.SliceStable(mine, func(a, b int) bool { return when(mine[a]).After(when(mine[b])) })
+	for _, r := range mine {
+		switch {
+		case r.Cause == run.CauseAwaitingStatement && r.AwaitingSince == "":
+			return time.Time{}, false, fmt.Errorf("run %s waited for its statement but holds no wait start", r.ID)
+		case (r.Cause == run.CauseAwaitingStatement || r.Cause == run.CauseStatement) && r.AwaitingSince != "":
+			// Only a run that waited, or whose wait ran out, carries the
+			// start, and never one in the future: a ledger entry can't
+			// stretch the wait.
+			t, err := time.Parse(time.RFC3339, r.AwaitingSince)
+			if err != nil {
+				return time.Time{}, false, fmt.Errorf("run %s's wait start %q: %w", r.ID, r.AwaitingSince, err)
+			}
+			if t.After(e.now()) {
+				return time.Time{}, false, fmt.Errorf("run %s's wait start %s is in the future", r.ID, r.AwaitingSince)
+			}
+			return t, true, nil
+		case r.StatementNote != "", r.Phase == run.PhaseSucceeded:
+			return time.Time{}, false, nil
+		}
+	}
+	return time.Time{}, false, nil
 }
 
 // waitEnds is when the commit's wait for its statement ends.

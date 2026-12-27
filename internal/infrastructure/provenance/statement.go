@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -41,17 +42,25 @@ type Statement struct {
 	required []string
 	// Now is the clock; nil is the machine's.
 	Now func() time.Time
+	// Repository is the box's own remote URL, as the operator configured
+	// it (never read from the clone): a statement must name the same
+	// repository, by host and path (proofstatement.RepositoryIdentity).
+	Repository string
+	// RepositoryFrom names the setting Repository came from: a reason names
+	// it, never the URL, which may carry a password.
+	RepositoryFrom string
 }
 
 // StatementFor is For, as the engine asks for it.
 func (s *Statement) StatementFor(require []string) ports.NoteVerifier { return s.For(require) }
 
 // Fingerprint hashes what the box's judgments rest on: its pinned and
-// retired keys and its minimum steps, each sorted. Only the hash leaves
-// the box's settings, never a key.
+// retired keys and its minimum steps, each sorted, and its repository.
+// Only the hash leaves the box's settings, never a key.
 func (s *Statement) Fingerprint() string {
 	sorted := func(l []string) []string { c := slices.Clone(l); slices.Sort(c); return c }
-	b, _ := json.Marshal([3][]string{sorted(s.TrustedKeys), sorted(s.RetiredKeys), sorted(s.Minimum)})
+	repository, _ := proofstatement.RepositoryIdentity(s.Repository)
+	b, _ := json.Marshal([4][]string{sorted(s.TrustedKeys), sorted(s.RetiredKeys), sorted(s.Minimum), {repository}})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:8])
 }
@@ -116,12 +125,32 @@ func (s *Statement) VerifyNote(ctx context.Context, repoDir, sha, note string, p
 	if err != nil {
 		return unjudged("%v", err)
 	}
-	tree, err := s.git(ctx, repoDir, "rev-parse", "--verify", "-q", sha+"^{tree}")
-	if err != nil {
-		return unjudged("the box does not hold commit %s", shortSHA(sha))
+	repository, ok := proofstatement.RepositoryIdentity(s.Repository)
+	switch {
+	case !ok && s.Repository == "":
+		return unjudged("the box names no remote URL to pin a statement's repository to: " +
+			"set KILN_REMOTE_URL or GITHUB_REPOSITORY")
+	case !ok:
+		from := s.RepositoryFrom
+		if from == "" {
+			from = "the box's settings"
+		}
+		return unjudged("the box's remote URL (%s) can't be taken apart as a host and a path: "+
+			"a statement's repository is pinned to it", from)
+	}
+	// Commits are read only from their own bytes, checked against their
+	// ids (gitobj): the tree here, the history a retired key covers below.
+	objects := gitobj.Store{Runner: s.Runner, Dir: repoDir}
+	tree, _, err := objects.Commit(ctx, sha)
+	switch {
+	case errors.Is(err, gitobj.ErrSubstituted):
+		return unjudged("the bytes the box holds for commit %s were substituted: %v", shortSHA(sha), err)
+	case err != nil:
+		return unjudged("the box does not hold commit %s: %v", shortSHA(sha), err)
 	}
 	q := proofstatement.Question{
 		Commit: sha, Tree: tree, RequiredSteps: s.required, ExecutedOnly: true, Now: s.now(),
+		Repository: repository, CanonicalRepository: true,
 	}
 	for _, k := range s.TrustedKeys {
 		switch {
@@ -131,15 +160,13 @@ func (s *Statement) VerifyNote(ctx context.Context, repoDir, sha, note string, p
 			q.KeyFingerprints = append(q.KeyFingerprints, k)
 		}
 	}
-	unanswered := false
 	for _, pin := range s.RetiredKeys {
 		fp, last, ok := strings.Cut(pin, "@")
 		if !ok || !fingerprintForm.MatchString(fp) {
 			continue
 		}
-		covers, err := s.ancestor(ctx, repoDir, sha, last)
-		unanswered = unanswered || err != nil
-		q.RetiredKeys = append(q.RetiredKeys, proofstatement.RetiredKey{Fingerprint: fp, Covers: covers})
+		covers, err := covered(ctx, objects, sha, last)
+		q.RetiredKeys = append(q.RetiredKeys, proofstatement.RetiredKey{Fingerprint: fp, Covers: covers, Unknown: err != nil})
 	}
 	v := proofstatement.Check(body, q)
 	if !v.Accepted {
@@ -149,9 +176,11 @@ func (s *Statement) VerifyNote(ctx context.Context, repoDir, sha, note string, p
 		}
 		refusal := fmt.Sprintf("statement %s for %s refused: %s", shortSHA(note), shortSHA(sha), why)
 		switch {
-		case v.Reason == proofstatement.ReasonRetiredSigner && unanswered:
-			// Signed by a retired key whose history git could not tell.
-			return unjudged("%s, but git could not tell whether a retired key's last signed commit covers it", refusal)
+		case v.Undecided:
+			// Signed by a retired key whose own history could not be told,
+			// or naming a repository kiln can't take apart: the box could
+			// not decide, and asks again.
+			return unjudged("%s, but the box could not decide it", refusal)
 		case v.Reason == proofstatement.ReasonFuture:
 			// Refused only until its run's end, less the skew allowed: asked
 			// again exactly then, an absolute time, so a box whose clock is
@@ -191,29 +220,24 @@ func (s *Statement) blob(ctx context.Context, repoDir, note string) ([]byte, err
 	return body, nil
 }
 
-// ancestor reports whether git says commit is last or one of its
-// ancestors: exit 1 is no; anything else git can't answer is an error,
-// never a no.
-func (s *Statement) ancestor(ctx context.Context, repoDir, commit, last string) (bool, error) {
+// covered reports whether a retired key whose last signed commit is last
+// vouches for commit: commit is last or one of its ancestors, through every
+// parent, in last's history read from its own checked bytes (gitobj). A
+// history that can't be read, is cut short, or holds a substituted commit
+// is an error, never a cover.
+func covered(ctx context.Context, objects gitobj.Store, commit, last string) (bool, error) {
 	if !isFullSHA(last) {
 		return false, fmt.Errorf("%q is not a full commit id", last)
 	}
-	_, err := s.Runner.Run(ctx, execx.Cmd{Name: "git", Args: []string{"merge-base", "--is-ancestor", commit, last}, Dir: repoDir})
-	if err == nil {
+	if commit == last {
+		// Covered by itself: no history to read.
 		return true, nil
 	}
-	if code, ok := execx.ExitCode(err); ok && code == 1 {
-		return false, nil
-	}
-	return false, err
-}
-
-func (s *Statement) git(ctx context.Context, repoDir string, args ...string) (string, error) {
-	res, err := s.Runner.Run(ctx, execx.Cmd{Name: "git", Args: args, Dir: repoDir})
+	parents, err := objects.Ancestors(ctx, last, maxAncestry)
 	if err != nil {
-		return "", err
+		return false, err
 	}
-	return strings.TrimSpace(res.Stdout), nil
+	return proofstatement.Covers(parents, last, commit), nil
 }
 
 func (s *Statement) now() time.Time {

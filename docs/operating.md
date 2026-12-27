@@ -1272,6 +1272,28 @@ A statement is signed with ed25519: a `KILN_TRUSTED_KEYS` or
 `KILN_RETIRED_KEYS` entry in SSH form can't vouch for one. `kiln doctor`
 says which entries count.
 
+A statement must name the box's own repository: the one its remote names,
+`KILN_REMOTE_URL` or `GITHUB_REPOSITORY`, never the clone's. They are
+compared by host and path:
+
+- the host without case, the path exactly, but for a trailing `.git` or
+  slash;
+- scheme, user, and the ports 22 and 443 don't count, so
+  `git@github.com:o/r.git` and `https://github.com/o/r` name the same
+  repository;
+- an `ssh://` URL is not taken apart: name the remote in the https or
+  `git@host:path` form;
+- in the `host:path` form the path is from the login's home, so only the
+  login `git` is taken apart; any other login, or none, is not judged.
+
+A statement that names no repository is refused. A URL kiln can't take
+apart, on either side, is not judged, and the box asks again; with no
+remote URL the box builds nothing from statements.
+
+warden itself isn't needed on such a box, since no gate runs. Publishing
+still asks it for the source summary: without it none is attached, and
+with `KILN_WARDEN_SIGNER=ssh` the publish fails. `kiln doctor` says which.
+
 ### Proofs a retired gate key signed: `KILN_RETIRED_KEYS`
 
 A warden signing-key rotation moves the old key to `retired_keys` in

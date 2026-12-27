@@ -20,13 +20,6 @@ type Reporter interface {
 	Complete(ctx context.Context, name, sha string, conclusion Conclusion, title, summary string) error
 }
 
-// Waiter is a Reporter that can say what an in-progress check waits for,
-// without concluding it: a wait that is no failure, which a neutral or
-// failed conclusion would misstate (ADR 0022).
-type Waiter interface {
-	Wait(ctx context.Context, name, sha, title, summary string) error
-}
-
 // NoopReporter reports nowhere.
 //
 // This is what a run without GITHUB_TOKEN gets. It is a deliberate, quiet
