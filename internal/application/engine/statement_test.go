@@ -15,13 +15,16 @@ import (
 // statementChecks answers every note with verdict, recording what the plan
 // required and which note it was asked about.
 type statementChecks struct {
-	refuses  string
-	verdict  ports.ProvenanceResult
-	required []string
-	asked    []string
+	refuses     string
+	fingerprint string
+	verdict     ports.ProvenanceResult
+	required    []string
+	asked       []string
 }
 
 func (s *statementChecks) Refuses() string { return s.refuses }
+
+func (s *statementChecks) Fingerprint() string { return s.fingerprint }
 
 func (s *statementChecks) StatementFor(require []string) ports.NoteVerifier {
 	s.required = require
@@ -325,5 +328,115 @@ func TestAStatementAfterTheWaitEndedIsBuiltAtTheNextTick(t *testing.T) {
 	runs, _ := h.store.List()
 	if len(runs) != 3 {
 		t.Errorf("%d runs recorded, want 3: the wait's start, its end, the build", len(runs))
+	}
+}
+
+// refusedOnce is a box whose commit's statement was refused, with the box's
+// keys fingerprinted as fp.
+func refusedOnce(t *testing.T) (*harness, *statementChecks, Request) {
+	t.Helper()
+	h, checks, r := statementBox(t, &remoteNotes{published: true, gates: 1}, false)
+	checks.fingerprint = "keys-1"
+	if _, err := h.engine.Execute(t.Context(), r); !errors.Is(err, ErrStatementRefused) {
+		t.Fatal(err)
+	}
+	return h, checks, r
+}
+
+// A refusal rests on the note and on what the box judged it with: its keys,
+// retired keys and minimum, and the run's inputs. Either changing means
+// judge again; neither changing means nothing runs (#402 review, a and b).
+func TestARefusedStatementIsJudgedAgainWhenWhatItRestedOnChanges(t *testing.T) {
+	t.Run("nothing changed", func(t *testing.T) {
+		h, checks, r := refusedOnce(t)
+		if moved, err := h.engine.StatementMoved(t.Context(), r); err != nil || moved {
+			t.Errorf("moved = %v, err = %v", moved, err)
+		}
+		if len(checks.asked) != 1 {
+			t.Errorf("checked again: %q", checks.asked)
+		}
+	})
+	t.Run("the operator repaired the keys", func(t *testing.T) {
+		h, checks, r := refusedOnce(t)
+		checks.fingerprint = "keys-2"
+		if moved, _ := h.engine.StatementMoved(t.Context(), r); !moved {
+			t.Error("new keys, and the refusal stands")
+		}
+	})
+	t.Run("a new kiln", func(t *testing.T) {
+		h, _, r := refusedOnce(t)
+		h.engine.KilnVersion = "v9.9.9"
+		if moved, _ := h.engine.StatementMoved(t.Context(), r); !moved {
+			t.Error("a new kiln, and the refusal stands")
+		}
+	})
+	t.Run("the plan requires other steps", func(t *testing.T) {
+		h, _, r := refusedOnce(t)
+		p, err := config.Parse(strings.NewReader(strings.Replace(statementYAML, "[lint, test]", "[lint]", 1)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Pipeline = p
+		if moved, _ := h.engine.StatementMoved(t.Context(), r); !moved {
+			t.Error("another require, and the refusal stands")
+		}
+	})
+}
+
+// What the box could not judge fails the run as the box's own, on the
+// usual backoff: never a refusal that waits for a new note (#402 review, c).
+func TestAStatementTheBoxCouldNotJudgeIsTheBoxsFailure(t *testing.T) {
+	h, checks, r := statementBox(t, &remoteNotes{published: true, gates: 1}, false)
+	checks.verdict = ports.ProvenanceResult{Decision: ports.DecisionUnjudged, Reason: "note abc is not a blob the box holds"}
+	got, err := h.engine.Execute(t.Context(), r)
+	if err == nil || errors.Is(err, ErrStatementRefused) || got.Cause != run.CauseEnvironment {
+		t.Fatalf("err = %v, cause = %q", err, got.Cause)
+	}
+	if v, _ := Decide(h.store, r.SHA, r.Ref, time.Now(), h.engine.Inputs(r.Pipeline)); v == AwaitStatement {
+		t.Error("a box's fault waits for a new note")
+	}
+}
+
+// A statement from the future is red for now and asked again by the time
+// it gives, with the note unchanged (#402 review, d).
+func TestAStatementFromTheFutureIsAskedAgainByItsTime(t *testing.T) {
+	h, checks, r := statementBox(t, &remoteNotes{published: true, gates: 1}, false)
+	start := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	now := start
+	h.engine.Now = func() time.Time { return now }
+	// Its run ends in 3 hours: it counts from then, less the skew.
+	countsFrom := start.Add(3*time.Hour - 5*time.Minute)
+	checks.verdict = ports.ProvenanceResult{Decision: ports.DecisionNotYet,
+		Reason: "statement refused: future, counts from " + countsFrom.Format(time.RFC3339), RetryAt: countsFrom}
+	got, err := h.engine.Execute(t.Context(), r)
+	if !errors.Is(err, ErrStatementRefused) || got.Cause != run.CauseStatement {
+		t.Fatalf("err = %v, cause = %q", err, got.Cause)
+	}
+	if !strings.Contains(err.Error(), countsFrom.Format(time.RFC3339)) {
+		t.Errorf("err %q does not say when it counts", err)
+	}
+	for _, at := range []time.Duration{10 * time.Minute, time.Hour, 3*time.Hour - 6*time.Minute} {
+		now = start.Add(at)
+		if moved, _ := h.engine.StatementMoved(t.Context(), r); moved {
+			t.Errorf("asked again at +%s, before it can count", at)
+		}
+	}
+	now = countsFrom
+	if moved, _ := h.engine.StatementMoved(t.Context(), r); !moved {
+		t.Error("not asked again when it can count")
+	}
+}
+
+// With no note, the box's keys never judged anything: changing them does
+// not restart a commit's wait or judge it again; only a note does.
+func TestNoNoteMeansTheBoxsKeysChangeNothing(t *testing.T) {
+	h, checks, r := statementBox(t, &remoteNotes{published: true}, true)
+	checks.fingerprint = "keys-1"
+	if _, err := h.engine.Execute(t.Context(), r); !errors.Is(err, ErrAwaitingStatement) {
+		t.Fatal(err)
+	}
+	checks.fingerprint = "keys-2"
+	if moved, err := h.engine.StatementMoved(t.Context(), r); err != nil || moved {
+		t.Errorf("moved = %v, err = %v", moved, err)
 	}
 }

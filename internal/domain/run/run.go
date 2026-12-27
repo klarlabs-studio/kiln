@@ -186,6 +186,13 @@ type Run struct {
 	// for the commit, "" for none: the commit is judged again only once the
 	// remote's note is another.
 	StatementNote string `json:"statement_note,omitempty"`
+	// StatementBasis fingerprints what that judgment rested on: the run's
+	// inputs and the box's keys, retired keys and minimum, as a hash and
+	// never a key. Another basis means judge again.
+	StatementBasis string `json:"statement_basis,omitempty"`
+	// StatementRetryAt is when a statement refused only for now (its run
+	// ends in the future) is asked again (RFC 3339).
+	StatementRetryAt string `json:"statement_retry_at,omitempty"`
 
 	// Trigger is why this attempt ran, apart from how it ended (#192): a
 	// commit can fail again on a retry that was meant to fix it. Empty in

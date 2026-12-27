@@ -2,12 +2,15 @@ package engine
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
+	"go.klarlabs.de/kiln/internal/domain/config"
 	"go.klarlabs.de/kiln/internal/domain/isolation"
 	"go.klarlabs.de/kiln/internal/domain/run"
 )
@@ -92,9 +95,18 @@ func (e *Engine) statementVerdict(ctx context.Context, req Request, r *run.Run, 
 	case note == "":
 		return awaiting(fmt.Sprintf("no statement for %s in refs/notes/warden on %s", run.ShortSHA(req.SHA), where))
 	}
-	r.StatementNote = note
+	r.StatementNote, r.StatementBasis = note, e.StatementBasis(req.Pipeline)
 	v := e.Statements.StatementFor(req.Pipeline.Prove.Require).VerifyNote(ctx, req.Dir, req.SHA, note, policy)
-	if !v.Skip() {
+	switch v.Decision {
+	case ports.DecisionSkipped:
+	case ports.DecisionUnjudged:
+		// The box's fault: the environment's backoff, never a refusal
+		// that waits for a new note.
+		return v, errors.New("the box could not judge the statement: " + v.Reason)
+	case ports.DecisionNotYet:
+		r.StatementRetryAt = v.RetryAt.UTC().Format(time.RFC3339)
+		return refused(v.Reason)
+	default:
 		return refused(v.Reason)
 	}
 	v.ProvenNote = note
@@ -138,11 +150,31 @@ func (e *Engine) StatementMoved(ctx context.Context, req Request) (bool, error) 
 	if last.Cause == run.CauseAwaitingStatement && e.waitOver(last) {
 		return true, nil
 	}
+	if at, err := time.Parse(time.RFC3339, last.StatementRetryAt); err == nil && !e.now().Before(at) {
+		return true, nil
+	}
+	// A refusal rests on the note and on what judged it. Without a note,
+	// what judges is never asked, so only a note can change the answer.
+	if last.StatementNote != "" && last.StatementBasis != e.StatementBasis(req.Pipeline) {
+		return true, nil
+	}
 	note, _, err := e.statementNote(ctx, req)
 	if err != nil {
 		return false, err
 	}
 	return note != last.StatementNote, nil
+}
+
+// StatementBasis fingerprints what a judgment of a statement under p rests
+// on: the run's inputs (kiln, its tools, the plan with its require) and the
+// box's keys, retired keys and minimum. A hash, never a key.
+func (e *Engine) StatementBasis(p config.Pipeline) string {
+	box := ""
+	if e.Statements != nil {
+		box = e.Statements.Fingerprint()
+	}
+	sum := sha256.Sum256([]byte(e.Inputs(p) + "\n" + box))
+	return hex.EncodeToString(sum[:8])
 }
 
 // lastStatementRun is the latest finished failed run of the commit on the

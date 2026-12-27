@@ -3,6 +3,7 @@ package ports
 import (
 	"context"
 	"errors"
+	"time"
 
 	"go.klarlabs.de/kiln/internal/domain/config"
 	"go.klarlabs.de/kiln/internal/domain/isolation"
@@ -25,6 +26,13 @@ const (
 	// a fork pull request. The note is not even consulted: it was authored on
 	// the same untrusted head, so reading it proves nothing.
 	DecisionForbidden Decision = "forbidden"
+	// DecisionUnjudged means the box could not judge the note: a read that
+	// failed, an object the box does not hold or holds wrongly. The box's
+	// fault, never the commit's.
+	DecisionUnjudged Decision = "unjudged"
+	// DecisionNotYet means the note is refused only for now: it says its
+	// run ends in the future. Asked again by RetryAt.
+	DecisionNotYet Decision = "not-yet"
 )
 
 type ProvenanceResult struct {
@@ -38,6 +46,8 @@ type ProvenanceResult struct {
 	// one (kiln#239, warden verify --note-object): the object the lent proof
 	// rests on. Empty otherwise.
 	ProvenNote string
+	// RetryAt is when a DecisionNotYet is asked again.
+	RetryAt time.Time
 }
 
 // SourceSummary is warden's signed verification summary (VSA) of one note
@@ -159,6 +169,9 @@ type NoteVerifier interface {
 // require, each to be shown executed.
 type StatementChecks interface {
 	StatementFor(require []string) NoteVerifier
+	// Fingerprint hashes what the box's judgments rest on: its pinned and
+	// retired keys and its minimum steps, sorted. No key appears in it.
+	Fingerprint() string
 	// Refuses says why this box judges no statement at all, or "": no
 	// pinned key, or no minimum steps (KILN_STATEMENT_REQUIRE). The box's
 	// fault, never the commit's.

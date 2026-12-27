@@ -68,6 +68,9 @@ type Verdict struct {
 	// Detail says more about a refusal where the reason alone doesn't
 	// tell the operator what to do.
 	Detail string
+	// CountsFrom is, for a refusal for the future, the first moment the
+	// statement can count: its run's end less the clock skew allowed.
+	CountsFrom time.Time
 }
 
 // The reasons, the format's closed list.
@@ -450,7 +453,9 @@ func judge(st statement, q Question) Verdict {
 	case errStart != nil || errEnd != nil || end.Before(start):
 		return refuse(ReasonSchema)
 	case end.After(q.Now.Add(clockSkew)):
-		return refuse(ReasonFuture)
+		v := refuse(ReasonFuture)
+		v.CountsFrom = end.Add(-clockSkew)
+		return v
 	case q.MaxAge > 0 && q.Now.Sub(end) > q.MaxAge:
 		return refuse(ReasonTooOld)
 	}

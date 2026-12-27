@@ -119,11 +119,12 @@ func TestTheBoxChecksACommitsStatementItself(t *testing.T) {
 		{"pinned key, steps executed", checker([]string{key}, []string{"test"}), trustingPolicy, ports.DecisionSkipped, ""},
 		{"pinned by fingerprint", checker([]string{keyFingerprint(key)}, []string{"test"}), trustingPolicy, ports.DecisionSkipped, ""},
 		{"another key pinned", checker([]string{other}, []string{"test"}), trustingPolicy, ports.DecisionReprove, "signer"},
-		{"no key pinned", checker(nil, []string{"test"}), trustingPolicy, ports.DecisionReprove, "KILN_TRUSTED_KEYS"},
+		// The box's own settings: it could not judge, never a refusal.
+		{"no key pinned", checker(nil, []string{"test"}), trustingPolicy, ports.DecisionUnjudged, "KILN_TRUSTED_KEYS"},
 		{"a required step that was skipped", checker([]string{key}, []string{"review"}), trustingPolicy, ports.DecisionReprove, "required-step"},
 		{"a box minimum the statement lacks", (&Statement{Runner: execx.NewSystem(), TrustedKeys: []string{key}, Minimum: []string{"vet"}, Now: vectorNow}).For([]string{"test"}), trustingPolicy, ports.DecisionReprove, "required-step"},
 		{"a fork", checker([]string{key}, []string{"test"}), isolation.Policy{}, ports.DecisionForbidden, ""},
-		{"no box minimum", (&Statement{Runner: execx.NewSystem(), TrustedKeys: []string{key}, Now: vectorNow}).For([]string{"test"}), trustingPolicy, ports.DecisionReprove, "KILN_STATEMENT_REQUIRE"},
+		{"no box minimum", (&Statement{Runner: execx.NewSystem(), TrustedKeys: []string{key}, Now: vectorNow}).For([]string{"test"}), trustingPolicy, ports.DecisionUnjudged, "KILN_STATEMENT_REQUIRE"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -218,8 +219,97 @@ func TestASubstitutedNoteObjectIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := (&Statement{Runner: execx.NewSystem(), TrustedKeys: []string{key}, Minimum: []string{"test"}, Now: vectorNow}).For(nil)
+	// The box's object store holds other bytes under the remote's id: the
+	// box's fault, which no note the commit's author pushes can repair.
 	got := s.VerifyNote(t.Context(), repo.Dir, head, other, trustingPolicy)
-	if got.Skip() || !strings.Contains(got.Reason, "substituted") {
-		t.Errorf("a substituted object: %+v", got)
+	if got.Decision != ports.DecisionUnjudged || !strings.Contains(got.Reason, "substituted") {
+		t.Errorf("a substituted object: %+v, want unjudged", got)
+	}
+}
+
+// What the box could not judge is its own fault, never a refusal of the
+// commit: a note it can't read, a commit it doesn't hold, a retired key's
+// history git can't answer (#402 review).
+func TestWhatTheBoxCannotJudgeIsNoRefusal(t *testing.T) {
+	key, priv := statementKey(7)
+	current, _ := statementKey(2)
+	_, privOld := statementKey(9)
+	repo, _, head, tree := statementRepo(t)
+	note := attach(t, repo, head, statementFor(t, head, tree, priv, nil))
+	byOld := statementFor(t, head, tree, privOld, nil)
+	checker := func(trusted string, retired ...string) *Statement {
+		return (&Statement{Runner: execx.NewSystem(), TrustedKeys: []string{trusted}, RetiredKeys: retired,
+			Minimum: []string{"test"}, Now: vectorNow}).For(nil)
+	}
+	missing := strings.Repeat("ab", 20)
+	oldFP := keyFingerprint(base64.StdEncoding.EncodeToString(privOld.Public().(ed25519.PublicKey)))
+
+	for name, c := range map[string]struct {
+		s         *Statement
+		sha, note string
+		attachOld bool
+	}{
+		"a note the box does not hold":             {checker(key), head, missing, false},
+		"a commit the box does not hold":           {checker(key), missing, note, false},
+		"a retired key's history git can't answer": {checker(current, oldFP+"@"+missing), head, "", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := c.note
+			if c.attachOld {
+				n = attach(t, repo, head, byOld)
+			}
+			got := c.s.VerifyNote(t.Context(), repo.Dir, c.sha, n, trustingPolicy)
+			if got.Decision != ports.DecisionUnjudged {
+				t.Errorf("got %+v, want unjudged", got)
+			}
+		})
+	}
+}
+
+// A statement whose run ends in the future is refused for now, and asked
+// again by then: never refused for good.
+func TestAStatementFromTheFutureIsAskedAgain(t *testing.T) {
+	key, priv := statementKey(7)
+	repo, _, head, tree := statementRepo(t)
+	finished := vectorNow().Add(3 * time.Hour)
+	note := attach(t, repo, head, statementFor(t, head, tree, priv, func(st map[string]any) {
+		p := st["predicate"].(map[string]any)
+		p["finishedAt"] = finished.Format(time.RFC3339)
+	}))
+	s := (&Statement{Runner: execx.NewSystem(), TrustedKeys: []string{key}, Minimum: []string{"test"}, Now: vectorNow}).For(nil)
+	got := s.VerifyNote(t.Context(), repo.Dir, head, note, trustingPolicy)
+	// The first moment it can count: the run's end less the skew the
+	// checker allows. Absolute, so a box whose clock is corrected still
+	// meets it; named, so a person sees why it waits.
+	countsFrom := finished.Add(-5 * time.Minute)
+	if got.Decision != ports.DecisionNotYet || !got.RetryAt.Equal(countsFrom) ||
+		!strings.Contains(got.Reason, countsFrom.UTC().Format(time.RFC3339)) {
+		t.Errorf("got %+v, want not yet until %s, named", got, countsFrom)
+	}
+}
+
+// The box's fingerprint changes with its keys, retired keys and minimum,
+// not with their order, and holds no key.
+func TestTheBoxsFingerprint(t *testing.T) {
+	key, _ := statementKey(7)
+	other, _ := statementKey(8)
+	fp := func(trusted, retired, minimum []string) string {
+		return (&Statement{TrustedKeys: trusted, RetiredKeys: retired, Minimum: minimum}).Fingerprint()
+	}
+	base := fp([]string{key, other}, []string{"abcdabcdabcdabcd@" + strings.Repeat("c", 40)}, []string{"lint", "test"})
+	if base == "" || strings.Contains(base, key) || strings.Contains(base, "abcdabcd") {
+		t.Fatalf("fingerprint %q", base)
+	}
+	if fp([]string{other, key}, []string{"abcdabcdabcdabcd@" + strings.Repeat("c", 40)}, []string{"test", "lint"}) != base {
+		t.Error("the order changed the fingerprint")
+	}
+	for name, got := range map[string]string{
+		"keys":         fp([]string{key}, []string{"abcdabcdabcdabcd@" + strings.Repeat("c", 40)}, []string{"lint", "test"}),
+		"retired keys": fp([]string{key, other}, nil, []string{"lint", "test"}),
+		"minimum":      fp([]string{key, other}, []string{"abcdabcdabcdabcd@" + strings.Repeat("c", 40)}, []string{"lint"}),
+	} {
+		if got == base {
+			t.Errorf("other %s, same fingerprint", name)
+		}
 	}
 }

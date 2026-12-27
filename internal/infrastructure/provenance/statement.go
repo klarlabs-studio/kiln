@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -45,6 +46,16 @@ type Statement struct {
 // StatementFor is For, as the engine asks for it.
 func (s *Statement) StatementFor(require []string) ports.NoteVerifier { return s.For(require) }
 
+// Fingerprint hashes what the box's judgments rest on: its pinned and
+// retired keys and its minimum steps, each sorted. Only the hash leaves
+// the box's settings, never a key.
+func (s *Statement) Fingerprint() string {
+	sorted := func(l []string) []string { c := slices.Clone(l); slices.Sort(c); return c }
+	b, _ := json.Marshal([3][]string{sorted(s.TrustedKeys), sorted(s.RetiredKeys), sorted(s.Minimum)})
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:8])
+}
+
 // Refuses says why this box judges no statement at all, or "".
 func (s *Statement) Refuses() string {
 	switch {
@@ -77,7 +88,7 @@ func (s *Statement) Verify(ctx context.Context, repoDir, sha string, policy isol
 	note, err := (&Notes{Runner: s.Runner}).LocalNote(ctx, repoDir, sha)
 	switch {
 	case err != nil:
-		return reproveStatement("the box's note could not be read: %v", err)
+		return unjudged("the box's note could not be read: %v", err)
 	case note == "":
 		return reproveStatement("no statement for %s in %s", shortSHA(sha), NotesRef)
 	}
@@ -89,20 +100,25 @@ func (s *Statement) VerifyNote(ctx context.Context, repoDir, sha, note string, p
 	switch {
 	case !policy.Skip:
 		return forbidden()
+	// From here on, anything that is not the note's own verdict is the
+	// box's: it could not judge, and says so, never refuses the commit.
 	case len(s.TrustedKeys) == 0:
-		return reproveStatement("no KILN_TRUSTED_KEYS pinned: a statement counts only when a key the operator trusts signed it")
+		return unjudged("no KILN_TRUSTED_KEYS pinned: a statement counts only when a key the operator trusts signed it")
 	case len(s.Minimum) == 0:
-		return reproveStatement("KILN_STATEMENT_REQUIRE is empty: this box counts no statement until it names the steps every one must show executed")
+		return unjudged("KILN_STATEMENT_REQUIRE is empty: this box counts no statement until it names the steps every one must show executed")
 	case !isFullSHA(sha) || !isFullSHA(note):
-		return reproveStatement("%q or %q is not a full object id", sha, note)
+		return unjudged("%q or %q is not a full object id", sha, note)
 	}
+	// A substituted object is the box's too: the id is the remote's, the
+	// bytes are the box's object store's, and git never replaces an object
+	// it holds, so no note the commit's author pushes can repair it.
 	body, err := s.blob(ctx, repoDir, note)
 	if err != nil {
-		return reproveStatement("%v", err)
+		return unjudged("%v", err)
 	}
 	tree, err := s.git(ctx, repoDir, "rev-parse", "--verify", "-q", sha+"^{tree}")
 	if err != nil {
-		return reproveStatement("the box does not hold commit %s", shortSHA(sha))
+		return unjudged("the box does not hold commit %s", shortSHA(sha))
 	}
 	q := proofstatement.Question{
 		Commit: sha, Tree: tree, RequiredSteps: s.required, ExecutedOnly: true, Now: s.now(),
@@ -115,14 +131,15 @@ func (s *Statement) VerifyNote(ctx context.Context, repoDir, sha, note string, p
 			q.KeyFingerprints = append(q.KeyFingerprints, k)
 		}
 	}
+	unanswered := false
 	for _, pin := range s.RetiredKeys {
 		fp, last, ok := strings.Cut(pin, "@")
 		if !ok || !fingerprintForm.MatchString(fp) {
 			continue
 		}
-		q.RetiredKeys = append(q.RetiredKeys, proofstatement.RetiredKey{
-			Fingerprint: fp, Covers: s.ancestor(ctx, repoDir, sha, last),
-		})
+		covers, err := s.ancestor(ctx, repoDir, sha, last)
+		unanswered = unanswered || err != nil
+		q.RetiredKeys = append(q.RetiredKeys, proofstatement.RetiredKey{Fingerprint: fp, Covers: covers})
 	}
 	v := proofstatement.Check(body, q)
 	if !v.Accepted {
@@ -130,7 +147,20 @@ func (s *Statement) VerifyNote(ctx context.Context, repoDir, sha, note string, p
 		if v.Detail != "" {
 			why += ": " + v.Detail
 		}
-		return reproveStatement("statement %s for %s refused: %s", shortSHA(note), shortSHA(sha), why)
+		refusal := fmt.Sprintf("statement %s for %s refused: %s", shortSHA(note), shortSHA(sha), why)
+		switch {
+		case v.Reason == proofstatement.ReasonRetiredSigner && unanswered:
+			// Signed by a retired key whose history git could not tell.
+			return unjudged("%s, but git could not tell whether a retired key's last signed commit covers it", refusal)
+		case v.Reason == proofstatement.ReasonFuture:
+			// Refused only until its run's end, less the skew allowed: asked
+			// again exactly then, an absolute time, so a box whose clock is
+			// corrected meets it too. Named, so a person sees why it waits.
+			at := v.CountsFrom.UTC()
+			return ports.ProvenanceResult{Decision: ports.DecisionNotYet, RetryAt: at,
+				Reason: refusal + ", counts from " + at.Format(time.RFC3339)}
+		}
+		return reproveStatement("%s", refusal)
 	}
 	return ports.ProvenanceResult{Decision: ports.DecisionSkipped, Reason: fmt.Sprintf(
 		"statement %s for %s is signed by a pinned key and shows %s executed",
@@ -172,13 +202,20 @@ func (s *Statement) blob(ctx context.Context, repoDir, note string) ([]byte, err
 }
 
 // ancestor reports whether git says commit is last or one of its
-// ancestors. Anything git can't answer is no.
-func (s *Statement) ancestor(ctx context.Context, repoDir, commit, last string) bool {
+// ancestors: exit 1 is no; anything else git can't answer is an error,
+// never a no.
+func (s *Statement) ancestor(ctx context.Context, repoDir, commit, last string) (bool, error) {
 	if !isFullSHA(last) {
-		return false
+		return false, fmt.Errorf("%q is not a full commit id", last)
 	}
 	_, err := s.Runner.Run(ctx, execx.Cmd{Name: "git", Args: []string{"merge-base", "--is-ancestor", commit, last}, Dir: repoDir})
-	return err == nil
+	if err == nil {
+		return true, nil
+	}
+	if code, ok := execx.ExitCode(err); ok && code == 1 {
+		return false, nil
+	}
+	return false, err
 }
 
 func (s *Statement) git(ctx context.Context, repoDir string, args ...string) (string, error) {
@@ -199,6 +236,10 @@ func (s *Statement) now() time.Time {
 func forbidden() ports.ProvenanceResult {
 	return ports.ProvenanceResult{Decision: ports.DecisionForbidden,
 		Reason: "isolation policy forbids a statement for this event: a fork's pull request is never built from one"}
+}
+
+func unjudged(format string, a ...any) ports.ProvenanceResult {
+	return ports.ProvenanceResult{Decision: ports.DecisionUnjudged, Reason: fmt.Sprintf(format, a...)}
 }
 
 func reproveStatement(format string, a ...any) ports.ProvenanceResult {

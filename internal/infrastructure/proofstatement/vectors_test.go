@@ -65,29 +65,7 @@ func TestEverySharedVector(t *testing.T) {
 			if err := json.Unmarshal(raw, &v); err != nil {
 				t.Fatalf("vector: %v", err)
 			}
-			q := Question{
-				Commit: v.Question.Commit, Tree: v.Question.Tree, Keys: v.Question.Keys,
-				KeyFingerprints: v.Question.KeyFingerprints,
-				MaxAge:          time.Duration(v.Question.MaxAgeSeconds) * time.Second,
-				RequiredSteps:   v.Question.RequiredSteps, ExecutedOnly: v.Question.ExecutedOnly,
-				PolicyDigest: v.Question.PolicyDigest, Repository: v.Question.Repository,
-				ReferenceCommit: v.Question.ReferenceCommit,
-			}
-			if q.Now, err = time.Parse(time.RFC3339, v.Question.Now); err != nil {
-				t.Fatalf("now: %v", err)
-			}
-			for _, rk := range v.Question.RetiredKeys {
-				covers := rk.Covers
-				if v.History != nil {
-					covers = Covers(v.History.Parents, v.History.LastSigned[rk.Key], q.Commit)
-					if covers != rk.Covers {
-						t.Errorf("kiln's ancestry walk says covers=%v, the producer %v", covers, rk.Covers)
-					}
-				}
-				q.RetiredKeys = append(q.RetiredKeys, RetiredKey{Key: rk.Key, Covers: covers})
-			}
-
-			got := Check([]byte(v.Note), q)
+			got := Check([]byte(v.Note), questionOf(t, v))
 			if why, ok := refusesMore[name]; ok {
 				if got.Accepted || v.Verdict != "accept" {
 					t.Errorf("listed as refused by kiln only (%s), but got %+v for a %s case", why, got, v.Verdict)
@@ -95,11 +73,44 @@ func TestEverySharedVector(t *testing.T) {
 				return
 			}
 			want := Verdict{Accepted: v.Verdict == "accept", Reason: v.Reason}
+			// When a refusal for the future lifts is kiln's addition, not
+			// the format's: the vectors pin the format's fields.
+			got.CountsFrom = time.Time{}
 			if got != want {
 				t.Errorf("%s\ngot %+v, want %+v", v.Description, got, want)
 			}
 		})
 	}
+}
+
+// questionOf is the question a vector asks, with retired keys judged by
+// kiln's own ancestry walk over the case's history, checked against the
+// producer's answer.
+func questionOf(t *testing.T, v vector) Question {
+	t.Helper()
+	var err error
+	q := Question{
+		Commit: v.Question.Commit, Tree: v.Question.Tree, Keys: v.Question.Keys,
+		KeyFingerprints: v.Question.KeyFingerprints,
+		MaxAge:          time.Duration(v.Question.MaxAgeSeconds) * time.Second,
+		RequiredSteps:   v.Question.RequiredSteps, ExecutedOnly: v.Question.ExecutedOnly,
+		PolicyDigest: v.Question.PolicyDigest, Repository: v.Question.Repository,
+		ReferenceCommit: v.Question.ReferenceCommit,
+	}
+	if q.Now, err = time.Parse(time.RFC3339, v.Question.Now); err != nil {
+		t.Fatalf("now: %v", err)
+	}
+	for _, rk := range v.Question.RetiredKeys {
+		covers := rk.Covers
+		if v.History != nil {
+			covers = Covers(v.History.Parents, v.History.LastSigned[rk.Key], q.Commit)
+			if covers != rk.Covers {
+				t.Errorf("kiln's ancestry walk says covers=%v, the producer %v", covers, rk.Covers)
+			}
+		}
+		q.RetiredKeys = append(q.RetiredKeys, RetiredKey{Key: rk.Key, Covers: covers})
+	}
+	return q
 }
 
 // The reasons kiln gives are the producer's closed list.

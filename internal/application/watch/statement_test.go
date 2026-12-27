@@ -53,6 +53,7 @@ func TestACommitRedForItsStatementWaitsForANewNote(t *testing.T) {
 	refused := run.New(head, "refs/heads/main", "push", false, f.watcher.Repo)
 	refused.Fail(errors.New("source proof refused: required-step"))
 	refused.Cause, refused.StatementNote = run.CauseStatement, "note-refused"
+	refused.StatementBasis = eng.StatementBasis(f.watcher.Pipeline)
 	if err := f.store.Save(refused); err != nil {
 		t.Fatal(err)
 	}
