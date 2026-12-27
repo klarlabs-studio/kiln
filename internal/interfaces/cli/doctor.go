@@ -1226,7 +1226,7 @@ func reproveCost(runs []*run.Run, now time.Time) (int, time.Duration) {
 // sign summaries with.
 func (r *doctorReport) wardenForStatements(deps *boot.Deps, warden string, sshSigner bool) {
 	switch {
-	case !deps.Pipeline.WantsPublish():
+	case !deps.Pipeline.WantsPublish() || deps.Dry():
 		r.ok("%s not found: not needed, no gate runs on this box (the plan builds from statements)", warden)
 	case sshSigner:
 		r.fail("%s not found: the box signs source summaries with an SSH key (KILN_WARDEN_SIGNER=ssh), "+

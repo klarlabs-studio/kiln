@@ -16,7 +16,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -91,9 +90,6 @@ func DiscoverRepo(ctx context.Context, r execx.Runner, dir, remote, envRepo stri
 // pull in more surface than the whole rest of this package.
 type Client struct {
 	Token string
-	// AppID is kiln's own GitHub App, when it runs as one
-	// (KILN_GITHUB_APP_ID): a check run of another app is never kiln's.
-	AppID string
 	// Tokens, when set, supplies the token for each request instead of
 	// Token: a GitHub App installation token expires within the hour.
 	Tokens  TokenSource
@@ -232,52 +228,8 @@ func (e *APIError) Retryable() bool {
 
 // CheckRun is the subset of a check run Kiln reads back.
 type CheckRun struct {
-	ID     int64  `json:"id"`
-	Name   string `json:"name"`
-	Status string `json:"status"`
-	App    struct {
-		ID int64 `json:"id"`
-	} `json:"app"`
-}
-
-// OwnApp is kiln's own app id as a check run carries it, a number, and
-// whether kiln knows one. GitHub also takes an app's client ID (letters)
-// where kiln names its app: that names no check run's app, so it is no id
-// known here.
-func (c *Client) OwnApp() (int64, bool) {
-	id, err := strconv.ParseInt(c.AppID, 10, 64)
-	return id, err == nil && id > 0
-}
-
-// Own reports whether r is a check run of kiln's own app: never when kiln
-// knows no app id of its own.
-func (c *Client) Own(r CheckRun) bool {
-	id, ok := c.OwnApp()
-	return ok && r.App.ID == id
-}
-
-// LatestCheckRun is the newest check run named name on sha, and whether
-// there is one: what a check shows on the commit.
-func (c *Client) LatestCheckRun(ctx context.Context, name, sha string) (CheckRun, bool, error) {
-	if err := c.need(ctx, "checks", "write", "reading a check run"); err != nil {
-		return CheckRun{}, false, err
-	}
-	var out struct {
-		CheckRuns []CheckRun `json:"check_runs"`
-	}
-	q := url.Values{"check_name": {name}, "filter": {"latest"}}
-	if id, ok := c.OwnApp(); ok {
-		q.Set("app_id", strconv.FormatInt(id, 10))
-	}
-	if err := c.do(ctx, http.MethodGet, c.path("commits/"+url.PathEscape(sha)+"/check-runs?"+q.Encode()), nil, &out); err != nil {
-		return CheckRun{}, false, err
-	}
-	for _, r := range out.CheckRuns {
-		if r.Name == name {
-			return r, true, nil
-		}
-	}
-	return CheckRun{}, false, nil
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
 }
 
 // CreateCheckRun opens an in-progress check run for a commit.

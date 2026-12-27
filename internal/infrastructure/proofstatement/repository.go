@@ -1,6 +1,7 @@
 package proofstatement
 
 import (
+	"net"
 	"net/url"
 	"strings"
 )
@@ -82,9 +83,10 @@ func splitRemote(raw string) (host, port, path string, ok bool) {
 	return host, "", path, true
 }
 
-// plainHost is a DNS name: letters, digits, dots, hyphens, underscores.
+// plainHost is a DNS name: letters, digits, dots, hyphens, underscores;
+// never an IP address.
 func plainHost(host string) bool {
-	if host == "" {
+	if host == "" || net.ParseIP(host) != nil {
 		return false
 	}
 	for _, r := range host {

@@ -323,11 +323,9 @@ func TestAWaitingCheckStaysInProgressAndSaysWhy(t *testing.T) {
 			w.WriteHeader(http.StatusOK)
 		}
 	})
-	if err := r.Start(t.Context(), ports.NameProve, "abc"); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.Wait(t.Context(), ports.NameProve, "abc", "Waiting for a source proof", "none on the remote yet"); err != nil {
-		t.Fatal(err)
+	id, err := r.WaitOn(t.Context(), ports.NameProve, "abc", "", "Waiting for a source proof", "none on the remote yet")
+	if err != nil || id != "41" {
+		t.Fatalf("opened %q, %v; want check 41", id, err)
 	}
 	out, _ := body["output"].(map[string]any)
 	if !strings.HasSuffix(patchedPath, "/41") || body["status"] != "in_progress" || body["conclusion"] != nil ||
@@ -336,8 +334,7 @@ func TestAWaitingCheckStaysInProgressAndSaysWhy(t *testing.T) {
 	}
 
 	rec := &Recording{}
-	_ = rec.Start(t.Context(), ports.NameProve, "abc")
-	_ = rec.Wait(t.Context(), ports.NameProve, "abc", "Waiting for a source proof", "why")
+	_, _ = rec.WaitOn(t.Context(), ports.NameProve, "abc", "", "Waiting for a source proof", "why")
 	if _, done := rec.Conclusions(ports.NameProve); done || rec.WaitingTitle(ports.NameProve) != "Waiting for a source proof" {
 		t.Errorf("recording: done = %v, waiting %q", done, rec.WaitingTitle(ports.NameProve))
 	}

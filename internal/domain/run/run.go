@@ -182,6 +182,10 @@ type Run struct {
 	// statement (RFC 3339), carried on by every run that waits again: the
 	// wait is bounded from it.
 	AwaitingSince string `json:"awaiting_since,omitempty"`
+	// ProveCheck is the prove check a run that waited for its statement
+	// kept in progress, by the forge's id: the commit's next run says what
+	// it waits for on the same check, and its verdict concludes it.
+	ProveCheck string `json:"prove_check,omitempty"`
 	// StatementNote is the note object a run built from statements judged
 	// for the commit, "" for none: the commit is judged again only once the
 	// remote's note is another.

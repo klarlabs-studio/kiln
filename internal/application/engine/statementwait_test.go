@@ -230,3 +230,31 @@ func TestAnUnreadableWaitStartDoesNotStartTheWaitOver(t *testing.T) {
 		t.Errorf("an unreadable start: %v, want the box's failure", err)
 	}
 }
+
+// The commit keeps one prove check across its runs: the first wait's
+// check is recorded on the run, the next wait says what it waits for on
+// it, and the verdict concludes it.
+func TestAWaitingCommitKeepsOneProveCheck(t *testing.T) {
+	n := &remoteNotes{}
+	h, _, r := statementBox(t, n, true)
+	first, err := h.engine.Execute(t.Context(), r)
+	if !errors.Is(err, ErrAwaitingStatement) || first.ProveCheck == "" {
+		t.Fatalf("first wait: %v, held %q", err, first.ProveCheck)
+	}
+	if _, err := h.engine.Execute(t.Context(), r); !errors.Is(err, ErrAwaitingStatement) {
+		t.Fatalf("second wait: %v", err)
+	}
+	n.published, n.gates = true, 1
+	if _, err := h.engine.Execute(t.Context(), r); err != nil {
+		t.Fatal(err)
+	}
+	var said []string
+	for _, e := range h.checks.Events {
+		if e.Name == ports.NameProve && !e.Started {
+			said = append(said, e.Held)
+		}
+	}
+	if len(said) != 3 || said[0] != "" || said[1] != first.ProveCheck || said[2] != first.ProveCheck {
+		t.Errorf("said on %q, want a new check, then %q twice", said, first.ProveCheck)
+	}
+}

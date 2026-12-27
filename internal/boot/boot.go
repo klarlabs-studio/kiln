@@ -525,8 +525,6 @@ func buildClient(env envconfig.Env, repo github.Repo, app *github.AppTokens, log
 	if app != nil {
 		app.Repo = repo
 		c.Tokens = app
-		// kiln's own app: a check run of any other is never taken up.
-		c.AppID = app.AppID
 	}
 	return c
 }

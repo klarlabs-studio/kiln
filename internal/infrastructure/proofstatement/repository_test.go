@@ -32,6 +32,7 @@ func TestARepositorysIdentityIsItsHostAndPath(t *testing.T) {
 		"https://[::1]/o/r", "git@github.com:", "@github.com:o/r", "https://github.com/o/r\n",
 		// An absolute or home path in git's scp form names another place
 		// than the relative one: not taken apart, never a match.
+		"https://127.0.0.1/project.git", "git@10.0.0.1:project.git",
 		"git@host:/project.git", "git@host:~/project.git", "git@host:~git/project.git", "ssh://host/~git/project.git",
 	} {
 		if got, ok := RepositoryIdentity(in); ok {

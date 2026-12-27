@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"sync"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
@@ -34,10 +35,6 @@ type GitHub struct {
 	// concluded, because nothing finished.
 	mu   sync.Mutex
 	runs map[string]int64
-	// started marks the ids this process opened with Start for its own
-	// run: those it concludes as they are, with no lookup. An id a wait
-	// opened or took up is looked up again (openRun).
-	started map[string]bool
 	// statuses records that the Checks API refused this token, so the rest of
 	// the process posts commit statuses without asking again.
 	statuses bool
@@ -76,23 +73,10 @@ func NewGitHub(c *github.Client, log ports.Logger) *GitHub {
 	if log == nil {
 		log = obs.Discard()
 	}
-	return &GitHub{Client: c, Log: log, runs: map[string]int64{}, started: map[string]bool{}}
+	return &GitHub{Client: c, Log: log, runs: map[string]int64{}}
 }
 
 func (g *GitHub) Start(ctx context.Context, name, sha string) error {
-	if err := g.open(ctx, name, sha); err != nil {
-		return err
-	}
-	g.mu.Lock()
-	if _, ok := g.runs[key(name, sha)]; ok {
-		g.started[key(name, sha)] = true
-	}
-	g.mu.Unlock()
-	return nil
-}
-
-// open opens a check run of name on sha, in progress, and holds its id.
-func (g *GitHub) open(ctx context.Context, name, sha string) error {
 	if !g.Client.Enabled() {
 		return nil
 	}
@@ -132,21 +116,8 @@ func (g *GitHub) Complete(ctx context.Context, name, sha string, c ports.Conclus
 
 	g.mu.Lock()
 	id, ok := g.runs[key(name, sha)]
-	own := g.started[key(name, sha)]
 	g.mu.Unlock()
-	if !own {
-		// A check a wait opened or took up is asked again: the verdict
-		// goes to the commit's open check, never to one another process
-		// concluded since. When that can't be read, the one held.
-		found, open, err := g.openRun(ctx, name, sha)
-		switch {
-		case err != nil:
-			g.Log.Debug("could not read the commit's check; concluding the one held, or a new one",
-				"check", name, "sha", sha, "err", err)
-		default:
-			id, ok = found, open
-		}
-	}
+
 	if !ok {
 		// Start failed or was never called — a transient API error at the
 		// beginning of the run. Opening a check just to conclude it is better
@@ -165,83 +136,51 @@ func (g *GitHub) Complete(ctx context.Context, name, sha string, c ports.Conclus
 	if err := g.Client.CompleteCheckRun(ctx, id, string(c), title, summary); err != nil {
 		return fmt.Errorf("checks: conclude %q: %w", name, err)
 	}
-	// Concluded: never reopened. The next run of the commit opens its own.
-	g.mu.Lock()
-	delete(g.runs, key(name, sha))
-	delete(g.started, key(name, sha))
-	g.mu.Unlock()
 	g.Log.Debug("check completed", "check", name, "sha", sha, "conclusion", string(c))
 	return nil
 }
 
-// Wait keeps the check in progress and says what it waits for. With
-// commit statuses, the status stays pending with title as its description.
-func (g *GitHub) Wait(ctx context.Context, name, sha, title, summary string) error {
+// WaitOn keeps the held check in progress and says what it waits for, or
+// opens one when none is held, and returns its id. With commit statuses,
+// the status stays pending with title as its description.
+func (g *GitHub) WaitOn(ctx context.Context, name, sha, held, title, summary string) (string, error) {
 	if !g.Client.Enabled() {
-		return nil
+		return "", nil
 	}
 	if g.statusesOnly() {
-		return g.Client.CreateStatus(ctx, sha, "pending", name, title)
+		return "", g.Client.CreateStatus(ctx, sha, "pending", name, title)
 	}
-	// Asked again every time, never the cached id alone: another process
-	// may have concluded the check since, and a wait never reopens one.
-	id, ok, err := g.openRun(ctx, name, sha)
+	if id, err := strconv.ParseInt(held, 10, 64); err == nil && id > 0 {
+		if err := g.Client.WaitCheckRun(ctx, id, title, summary); err != nil {
+			return held, fmt.Errorf("checks: say what %q waits for: %w", name, err)
+		}
+		return held, nil
+	}
+	created, err := g.Client.CreateCheckRun(ctx, name, sha)
+	if errors.Is(err, github.ErrNeedsGitHubApp) {
+		g.useStatuses()
+		return "", g.Client.CreateStatus(ctx, sha, "pending", name, title)
+	}
 	if err != nil {
-		// Not known whether the commit's check is open: nothing opened,
-		// the next tick asks again.
-		return fmt.Errorf("checks: read %q on the commit: %w", name, err)
+		return "", fmt.Errorf("checks: open %q: %w", name, err)
 	}
-	if !ok {
-		if err := g.open(ctx, name, sha); err != nil {
-			return err
-		}
-		if g.statusesOnly() {
-			return g.Client.CreateStatus(ctx, sha, "pending", name, title)
-		}
-		g.mu.Lock()
-		id = g.runs[key(name, sha)]
-		g.mu.Unlock()
+	opened := strconv.FormatInt(created.ID, 10)
+	if err := g.Client.WaitCheckRun(ctx, created.ID, title, summary); err != nil {
+		return opened, fmt.Errorf("checks: say what %q waits for: %w", name, err)
 	}
-	if err := g.Client.WaitCheckRun(ctx, id, title, summary); err != nil {
-		return fmt.Errorf("checks: say what %q waits for: %w", name, err)
-	}
-	return nil
+	return opened, nil
 }
 
-// openRun is the check run of name on sha still in progress: the one this
-// process opened, or else the newest of kiln's own app on the commit while
-// it is not concluded, as an earlier tick of a commit that waits leaves it.
-// A concluded one is never reopened, another app's never taken up, and
-// with no numeric app id of its own kiln takes up none and asks nothing.
-// GitHub is asked even when this process holds an id, which is dropped
-// when its check is no longer open; with nothing to ask, the id stands.
-// err is a lookup that failed: not known, which is not "none".
-func (g *GitHub) openRun(ctx context.Context, name, sha string) (int64, bool, error) {
-	g.mu.Lock()
-	id, ok := g.runs[key(name, sha)]
-	g.mu.Unlock()
-	_, known := g.Client.OwnApp()
-	switch {
-	case ok && !known:
-		return id, true, nil
-	case !known:
-		return 0, false, nil
+// ConcludeOn concludes the held check, or a new one when none is held.
+func (g *GitHub) ConcludeOn(ctx context.Context, name, sha, held string, c ports.Conclusion, title, summary string) error {
+	id, err := strconv.ParseInt(held, 10, 64)
+	if !g.Client.Enabled() || g.statusesOnly() || err != nil || id <= 0 {
+		return g.Complete(ctx, name, sha, c, title, summary)
 	}
-	latest, found, err := g.Client.LatestCheckRun(ctx, name, sha)
-	if err != nil {
-		return 0, false, err
+	if err := g.Client.CompleteCheckRun(ctx, id, string(c), title, summary); err != nil {
+		return fmt.Errorf("checks: conclude %q: %w", name, err)
 	}
-	if !found || latest.Status == "completed" || !g.Client.Own(latest) {
-		g.mu.Lock()
-		delete(g.runs, key(name, sha))
-		delete(g.started, key(name, sha))
-		g.mu.Unlock()
-		return 0, false, nil
-	}
-	g.mu.Lock()
-	g.runs[key(name, sha)] = latest.ID
-	g.mu.Unlock()
-	return latest.ID, true, nil
+	return nil
 }
 
 func key(name, sha string) string { return name + "@" + sha }
@@ -250,6 +189,7 @@ func key(name, sha string) string { return name + "@" + sha }
 type Recording struct {
 	mu     sync.Mutex
 	Events []Event
+	opened int
 }
 
 // Event is one recorded call.
@@ -262,6 +202,9 @@ type Event struct {
 	Conclusion ports.Conclusion
 	Title      string
 	Summary    string
+	// Held is the check a wait or a verdict was said on, by id: "" for a
+	// check that was opened for it.
+	Held string
 }
 
 func (r *Recording) Start(_ context.Context, name, sha string) error {
@@ -281,10 +224,24 @@ func (r *Recording) Complete(_ context.Context, name, sha string, c ports.Conclu
 }
 
 // Wait records a check kept in progress, with what it waits for.
-func (r *Recording) Wait(_ context.Context, name, sha, title, summary string) error {
+// WaitOn records a check kept in progress, with what it waits for, on the
+// held check, or on one it opens: "check-N", by how many it opened.
+func (r *Recording) WaitOn(_ context.Context, name, sha, held, title, summary string) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.Events = append(r.Events, Event{Name: name, SHA: sha, Waiting: true, Title: title, Summary: summary})
+	r.Events = append(r.Events, Event{Name: name, SHA: sha, Waiting: true, Title: title, Summary: summary, Held: held})
+	if held != "" {
+		return held, nil
+	}
+	r.opened++
+	return "check-" + strconv.Itoa(r.opened), nil
+}
+
+// ConcludeOn records a verdict, on the held check or a new one.
+func (r *Recording) ConcludeOn(_ context.Context, name, sha, held string, c ports.Conclusion, title, summary string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.Events = append(r.Events, Event{Name: name, SHA: sha, Conclusion: c, Title: title, Summary: summary, Held: held})
 	return nil
 }
 

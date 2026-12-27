@@ -42,6 +42,8 @@ func TestDoctorAsksForWardenOnlyWhereItIsUsed(t *testing.T) {
 			[]string{"warn  ", "no source summary"}, []string{missingGate}},
 		"from statements, published, summaries signed by SSH key": {statementPublishing, "ssh",
 			[]string{"FAIL  ", "source summar"}, []string{missingGate}},
+		"from statements, a dry run with an SSH signer": {statementPublishing, "ssh-dry",
+			[]string{"no gate runs on this box"}, []string{missingGate, "every publish fails"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			repoWith(t, c.plan)
@@ -49,8 +51,12 @@ func TestDoctorAsksForWardenOnlyWhereItIsUsed(t *testing.T) {
 			t.Setenv("KILN_TRUSTED_KEYS", key)
 			t.Setenv("KILN_STATEMENT_REQUIRE", "lint")
 			t.Setenv("KILN_REMOTE_URL", "https://git.example/project.git")
-			t.Setenv("KILN_WARDEN_SIGNER", c.signer)
-			if c.signer == "ssh" {
+			signer := strings.TrimSuffix(c.signer, "-dry")
+			if signer != c.signer {
+				t.Setenv("KILN_DRY", "1")
+			}
+			t.Setenv("KILN_WARDEN_SIGNER", signer)
+			if signer == "ssh" {
 				t.Setenv("KILN_WARDEN_SSH_KEY", gateKey(t))
 			}
 			out, _, _ := capture(t, "doctor")

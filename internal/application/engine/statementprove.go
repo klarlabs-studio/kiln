@@ -42,6 +42,7 @@ var (
 func (e *Engine) proveFromStatement(
 	ctx context.Context, req Request, r *run.Run, policy isolation.Policy, log ports.Logger,
 ) (ports.ProvenanceResult, error) {
+	held := e.heldProveCheck(req)
 	verdict, err := e.statementVerdict(ctx, req, r, policy)
 	if errors.Is(err, ErrAwaitingStatement) {
 		err = e.boundWait(req, r, err)
@@ -51,11 +52,18 @@ func (e *Engine) proveFromStatement(
 		// required check. In progress until the statement arrives or the
 		// wait ends.
 		log.Info("waiting for a source proof", "why", err.Error(), "since", r.AwaitingSince)
-		if w, ok := e.Checks.(ports.Waiter); ok {
+		if hc, ok := e.Checks.(ports.HeldCheck); ok {
+			// One check across the commit's runs: its id is recorded on
+			// this run, for the next one to say on and conclude.
+			r.ProveCheck = held
 			e.report(ctx, func() error {
-				return w.Wait(ctx, ports.NameProve, req.SHA, "Waiting for a source proof", verdict.Reason+
+				id, err := hc.WaitOn(ctx, ports.NameProve, req.SHA, held, "Waiting for a source proof", verdict.Reason+
 					"\n\nNo gate runs on this box: it builds from the commit's delivered statement, and asks for it "+
 					"again at the next tick, until "+e.waitEnds(r)+".")
+				if id != "" {
+					r.ProveCheck = id
+				}
+				return err
 			}, log, ports.NameProve)
 		}
 		return verdict, err
@@ -66,9 +74,48 @@ func (e *Engine) proveFromStatement(
 	}
 	conclusion, title, summary := ports.ProveSummary(r.Skipped, verdict.Reason, err)
 	e.report(ctx, func() error {
-		return e.complete(ctx, ports.NameProve, req.SHA, conclusion, title, summary)
+		hc, ok := e.Checks.(ports.HeldCheck)
+		if !ok {
+			return e.complete(ctx, ports.NameProve, req.SHA, conclusion, title, summary)
+		}
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), completeTimeout)
+		defer cancel()
+		return hc.ConcludeOn(ctx, ports.NameProve, req.SHA, held, conclusion, title, summary)
 	}, log, ports.NameProve)
 	return verdict, err
+}
+
+// heldProveCheck is the prove check the commit's newest run on the ref
+// kept in progress while it waited for its statement, "" when that run did
+// not wait (or none ran): a run after a verdict opens its own.
+func (e *Engine) heldProveCheck(req Request) string {
+	if e.Store == nil {
+		return ""
+	}
+	runs, err := e.Store.List()
+	if err != nil {
+		return ""
+	}
+	var newest *run.Run
+	for _, r := range runs {
+		if r == nil || r.SHA != req.SHA || r.Ref != req.Ref || !r.Phase.Terminal() {
+			continue
+		}
+		if newest == nil || finishedAt(r).After(finishedAt(newest)) {
+			newest = r
+		}
+	}
+	if newest == nil || newest.Cause != run.CauseAwaitingStatement {
+		return ""
+	}
+	return newest.ProveCheck
+}
+
+func finishedAt(r *run.Run) time.Time {
+	if r.FinishedAt.IsZero() {
+		return r.StartedAt
+	}
+	return r.FinishedAt
 }
 
 // statementVerdict judges the commit's statement: the result, carrying the

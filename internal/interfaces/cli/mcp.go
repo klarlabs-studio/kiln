@@ -79,7 +79,7 @@ func (f *facade) Doctor(ctx context.Context) (mcpsrv.DoctorOutput, error) {
 	case !d.Pipeline.FromStatement():
 		out.Problems = append(out.Problems,
 			d.Env.Warden+" is not installed: kiln cannot pass a commit without the gate")
-	case !d.Pipeline.WantsPublish():
+	case !d.Pipeline.WantsPublish() || d.Dry():
 		// Built from statements: no gate runs, and nothing is published
 		// that would carry warden's source summary.
 	case strings.EqualFold(d.Env.WardenSigner, "ssh"):
