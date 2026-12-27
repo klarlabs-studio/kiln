@@ -205,3 +205,42 @@ func TestASlotlessRunKeepsTheSkipItDecided(t *testing.T) {
 		t.Errorf("skipped = %v, proved = %d: want the decided skip", r.Skipped, h.proved)
 	}
 }
+
+// unreadableNotes cannot read the box's notes.
+type unreadableNotes struct{ changingNotes }
+
+func (*unreadableNotes) LocalNote(context.Context, string, string) (string, error) {
+	return "", errors.New("notes ref unreadable")
+}
+
+// With no note of its own to confirm, the job is given back before warden
+// verifies anything: a pull request waiting for a slot is tried every
+// tick, and must cost no verification then.
+func TestNoOwnNoteGivesTheJobBackBeforeVerifying(t *testing.T) {
+	cases := map[string]func(*harness){
+		"nothing to publish a note to": func(h *harness) { h.engine.Notes = nil },
+		"the box's note is unreadable": func(h *harness) {
+			u := &unreadableNotes{changingNotes{remoteNotes: remoteNotes{published: true}}}
+			h.engine.Notes, h.engine.Republisher = u, u
+		},
+		"the commit has no note": func(h *harness) {
+			h.engine.Notes.(*changingNotes).notes = []string{""}
+		},
+	}
+	for name, set := range cases {
+		t.Run(name, func(t *testing.T) {
+			h, _ := slotlessHarness(t)
+			set(h)
+			verified := 0
+			h.engine.Provenance = verifierFunc(func() ports.ProvenanceResult {
+				verified++
+				return h.verdict
+			})
+			got, err := h.engine.Execute(t.Context(), slotlessReq(t))
+			nothingHappened(t, h, got, err)
+			if verified != 0 {
+				t.Errorf("warden verified %d time(s)", verified)
+			}
+		})
+	}
+}

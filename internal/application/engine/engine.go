@@ -869,6 +869,13 @@ func (e *Engine) ownNoteVerdict(ctx context.Context, req Request, policy isolati
 	if expects {
 		prior = e.readPriorNote(ctx, req)
 	}
+	return e.judgeOwnNote(ctx, req, policy, expects, prior, log)
+}
+
+// judgeOwnNote is ownNoteVerdict once the box's note has been read.
+func (e *Engine) judgeOwnNote(
+	ctx context.Context, req Request, policy isolation.Policy, expects bool, prior priorNote, log ports.Logger,
+) ownNote {
 	verdict := e.Provenance.Verify(ctx, req.Dir, req.SHA, policy)
 	if req.Retry != nil {
 		// The operator asked for the gate again (ADR 0018): no note, tree
@@ -899,7 +906,20 @@ func (e *Engine) slotlessStart(ctx context.Context, req Request, policy isolatio
 	if why := slotlessRefusal(req, policy); why != "" {
 		return nil, needsSlot(why)
 	}
-	own := e.ownNoteVerdict(ctx, req, policy, log)
+	// Without a note of its own, on the box or brought in from the remote,
+	// nothing can be confirmed: given back before warden verifies anything,
+	// so a pull request waiting for a slot costs no verification a tick.
+	if !e.expectsPublishedNote(policy) {
+		return nil, needsSlot("no published note is expected from this box")
+	}
+	prior := e.readPriorNote(ctx, req)
+	switch {
+	case prior.err != nil:
+		return nil, needsSlot("the box's note could not be read: " + run.WithoutOutput(prior.err))
+	case prior.id == "":
+		return nil, needsSlot("the commit has no note of its own")
+	}
+	own := e.judgeOwnNote(ctx, req, policy, true, prior, log)
 	if !own.verdict.Skip() || !own.confirmed {
 		return nil, needsSlot("no note of its own stands in for the gate: " + own.verdict.Reason)
 	}

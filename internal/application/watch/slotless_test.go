@@ -258,3 +258,34 @@ func TestARetryRequestedPullRequestTakesASlotForItsGate(t *testing.T) {
 		t.Error("the requested gate did not run")
 	}
 }
+
+// A pull request waiting for a slot is tried slotless on every tick. With
+// no note of its own on the box (nor on the remote to bring in), it can
+// never be confirmed, so it is given back before warden verifies anything:
+// five such pull requests over two ticks cost no verification.
+func TestPullRequestsWithoutANoteAreGivenBackBeforeAnyVerification(t *testing.T) {
+	f, _, _, _ := slotlessFixture(t)
+	open := []forge.Pull{{Number: 9}}
+	for n := 10; n < 14; n++ {
+		f.pullRef(n, "pr"+strconv.Itoa(n)+".txt")
+		open = append(open, forge.Pull{Number: n})
+	}
+	f.watcher.Forge = &fakeForge{open: open}
+	none := &boxNotes{}
+	f.watcher.Engine.Notes, f.watcher.Engine.Republisher = none, none
+	counter := &countingVerifier{}
+	f.watcher.Engine.Provenance = counter
+
+	for tick := range 2 {
+		res, err := f.watcher.Once(t.Context(), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Executed) != 0 {
+			t.Fatalf("tick %d ran %d job(s) with every slot held", tick+1, len(res.Executed))
+		}
+	}
+	if n := counter.calls.Load(); n != 0 {
+		t.Errorf("warden verified %d time(s) for pull requests with no note", n)
+	}
+}
