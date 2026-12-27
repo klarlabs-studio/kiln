@@ -27,6 +27,7 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/credstore"
 	"go.klarlabs.de/kiln/internal/infrastructure/envconfig"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
+	"go.klarlabs.de/kiln/internal/infrastructure/gitcli"
 	"go.klarlabs.de/kiln/internal/infrastructure/gitcred"
 	"go.klarlabs.de/kiln/internal/infrastructure/gitguard"
 	"go.klarlabs.de/kiln/internal/infrastructure/github"
@@ -324,7 +325,10 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		// object first (#206, #210).
 		NoteVerifier: wardenProvenance,
 		Tasks:        buildTasks(env, runner),
-		Worktrees:    &worktree.Trees{Runner: runner, Filters: deps.Checkout},
+		// What a commit changed since its task's last pass, for a task
+		// with paths (#400).
+		Changes:   gitcli.New(runner),
+		Worktrees: &worktree.Trees{Runner: runner, Filters: deps.Checkout},
 		// A run without secrets is watched for git configuration it plants
 		// in the shared clone or the user's config; a trusted run refuses
 		// to start on any it left (#141). Its records are where the box's
