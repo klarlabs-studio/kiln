@@ -113,10 +113,7 @@ func (g *GitHub) Complete(ctx context.Context, name, sha string, c ports.Conclus
 		return g.Client.CreateStatus(ctx, sha, statusState(c), name, title)
 	}
 
-	g.mu.Lock()
-	id, ok := g.runs[key(name, sha)]
-	g.mu.Unlock()
-
+	id, ok := g.openRun(ctx, name, sha)
 	if !ok {
 		// Start failed or was never called — a transient API error at the
 		// beginning of the run. Opening a check just to conclude it is better
@@ -135,6 +132,10 @@ func (g *GitHub) Complete(ctx context.Context, name, sha string, c ports.Conclus
 	if err := g.Client.CompleteCheckRun(ctx, id, string(c), title, summary); err != nil {
 		return fmt.Errorf("checks: conclude %q: %w", name, err)
 	}
+	// Concluded: never reopened. The next run of the commit opens its own.
+	g.mu.Lock()
+	delete(g.runs, key(name, sha))
+	g.mu.Unlock()
 	g.Log.Debug("check completed", "check", name, "sha", sha, "conclusion", string(c))
 	return nil
 }
@@ -148,9 +149,7 @@ func (g *GitHub) Wait(ctx context.Context, name, sha, title, summary string) err
 	if g.statusesOnly() {
 		return g.Client.CreateStatus(ctx, sha, "pending", name, title)
 	}
-	g.mu.Lock()
-	id, ok := g.runs[key(name, sha)]
-	g.mu.Unlock()
+	id, ok := g.openRun(ctx, name, sha)
 	if !ok {
 		if err := g.Start(ctx, name, sha); err != nil {
 			return err
@@ -166,6 +165,32 @@ func (g *GitHub) Wait(ctx context.Context, name, sha, title, summary string) err
 		return fmt.Errorf("checks: say what %q waits for: %w", name, err)
 	}
 	return nil
+}
+
+// openRun is the check run of name on sha still in progress: the one this
+// process opened, or else the newest on the commit while it is not
+// concluded, as an earlier tick of a commit that waits leaves it. A
+// concluded one is never reopened, and what can't be read is no run: a new
+// one is opened.
+func (g *GitHub) openRun(ctx context.Context, name, sha string) (int64, bool) {
+	g.mu.Lock()
+	id, ok := g.runs[key(name, sha)]
+	g.mu.Unlock()
+	if ok {
+		return id, true
+	}
+	latest, found, err := g.Client.LatestCheckRun(ctx, name, sha)
+	if err != nil {
+		g.Log.Debug("could not read the commit's check; opening one", "check", name, "sha", sha, "err", err)
+		return 0, false
+	}
+	if !found || latest.Status == "completed" {
+		return 0, false
+	}
+	g.mu.Lock()
+	g.runs[key(name, sha)] = latest.ID
+	g.mu.Unlock()
+	return latest.ID, true
 }
 
 func key(name, sha string) string { return name + "@" + sha }

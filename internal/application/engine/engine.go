@@ -746,10 +746,12 @@ func (e *Engine) doProve(
 
 	r.Phase = run.PhaseProving
 	e.persist(r, log)
-	e.report(ctx, func() error { return e.Checks.Start(ctx, ports.NameProve, req.SHA) }, log, ports.NameProve)
 	if req.Pipeline.FromStatement() {
+		// No check of its own: a commit that waits says so on the check it
+		// waits on, every tick, and its verdict concludes that one.
 		return e.proveFromStatement(ctx, req, r, policy, log)
 	}
+	e.report(ctx, func() error { return e.Checks.Start(ctx, ports.NameProve, req.SHA) }, log, ports.NameProve)
 
 	// This gate's own note, besides: none from a gate in a repository of
 	// its own, whose note stays there (#350).

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -155,8 +156,17 @@ func (e *Engine) StatementMoved(ctx context.Context, req Request) (bool, error) 
 	}
 	// A refusal rests on the note and on what judged it. Without a note,
 	// what judges is never asked, so only a note can change the answer.
-	if last.StatementNote != "" && last.StatementBasis != e.StatementBasis(req.Pipeline) {
-		return true, nil
+	// What judged is the plan that governs the run, as Execute takes it:
+	// the commit's own for a release or a trusted push to the watched
+	// branch, never the copy this process loaded at its start.
+	if last.StatementNote != "" {
+		governing, _, err := e.pipelineFor(ctx, req, ports.DiscardLogger())
+		if err != nil {
+			return false, err
+		}
+		if last.StatementBasis != e.StatementBasis(governing) {
+			return true, nil
+		}
 	}
 	note, _, err := e.statementNote(ctx, req)
 	if err != nil {
@@ -208,10 +218,8 @@ func (e *Engine) statementWait() time.Duration {
 func (e *Engine) boundWait(req Request, r *run.Run, awaiting error) error {
 	now := e.now()
 	since := now
-	if prev := e.lastWaiting(req); prev != nil {
-		if t, err := time.Parse(time.RFC3339, prev.AwaitingSince); err == nil {
-			since = t
-		}
+	if t, ok := e.waitStart(req); ok {
+		since = t
 	}
 	r.AwaitingSince = since.UTC().Format(time.RFC3339)
 	wait := e.statementWait()
@@ -222,17 +230,43 @@ func (e *Engine) boundWait(req Request, r *run.Run, awaiting error) error {
 	return awaiting
 }
 
-// lastWaiting is the latest finished run of the commit on the ref, when it
-// waited for its statement.
-func (e *Engine) lastWaiting(req Request) *run.Run {
+// waitStart is when the commit's current wait for its statement began:
+// the newest failed run of it on the ref that waited carries it on, a
+// run that timed out its wait included, so a retry or a later tick never
+// starts the bound over. A run that judged a note ends the wait: one after
+// it starts afresh. A run that never got as far (a note it could not read,
+// the box's own failure) neither carries nor ends it.
+func (e *Engine) waitStart(req Request) (time.Time, bool) {
 	if e.Store == nil {
-		return nil
+		return time.Time{}, false
 	}
-	_, _, latest := failureHistory(e.Store, req.SHA, req.Ref)
-	if latest == nil || latest.Cause != run.CauseAwaitingStatement {
-		return nil
+	runs, err := e.Store.List()
+	if err != nil {
+		return time.Time{}, false
 	}
-	return latest
+	var mine []*run.Run
+	for _, r := range runs {
+		if r != nil && r.SHA == req.SHA && r.Ref == req.Ref && r.Phase == run.PhaseFailed {
+			mine = append(mine, r)
+		}
+	}
+	when := func(r *run.Run) time.Time {
+		if r.FinishedAt.IsZero() {
+			return r.StartedAt
+		}
+		return r.FinishedAt
+	}
+	sort.SliceStable(mine, func(a, b int) bool { return when(mine[a]).After(when(mine[b])) })
+	for _, r := range mine {
+		switch {
+		case r.AwaitingSince != "":
+			t, err := time.Parse(time.RFC3339, r.AwaitingSince)
+			return t, err == nil
+		case r.StatementNote != "":
+			return time.Time{}, false
+		}
+	}
+	return time.Time{}, false
 }
 
 // waitEnds is when the commit's wait for its statement ends.

@@ -29,12 +29,16 @@ func TestDoctorJudgesABoxThatBuildsFromStatements(t *testing.T) {
 	}{
 		"ready": {key, "lint", []string{
 			"ok    builds from delivered statements, no gate on this box: each must show lint, test executed",
+			"naming git.example/project",
 		}},
 		"no minimum": {key, "", []string{
 			"FAIL  the plan builds from statements, but KILN_STATEMENT_REQUIRE is empty: the box builds nothing",
 		}},
 		"no key": {"", "lint", []string{
 			"FAIL  the plan builds from statements, but KILN_TRUSTED_KEYS pins no ed25519 key or fingerprint: the box builds nothing",
+		}},
+		"no remote named": {key, "lint", []string{
+			"FAIL  the plan builds from statements, but the box names no remote URL to pin a statement's repository to",
 		}},
 		"only an SSH fingerprint": {"SHA256:abc", "lint", []string{
 			"warn  KILN_TRUSTED_KEYS entry 1 (SHA256:abc) can't vouch for a statement: statements are signed with ed25519",
@@ -45,6 +49,12 @@ func TestDoctorJudgesABoxThatBuildsFromStatements(t *testing.T) {
 			repoWith(t, statementPipeline)
 			t.Setenv("KILN_TRUSTED_KEYS", c.trusted)
 			t.Setenv("KILN_STATEMENT_REQUIRE", c.require)
+			remote := "https://git.example/project.git"
+			if name == "no remote named" {
+				remote = ""
+			}
+			t.Setenv("KILN_REMOTE_URL", remote)
+			t.Setenv("GITHUB_REPOSITORY", "")
 			out, errOut, _ := capture(t, "doctor", "--config-only")
 			for _, want := range c.want {
 				if !strings.Contains(out, want) {

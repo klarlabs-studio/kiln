@@ -351,13 +351,18 @@ func (r *doctorReport) checkToolchain(ctx context.Context, deps *boot.Deps) {
 	env, _ := r.settings(deps)
 	// Every box builds with the cache, whether it publishes or not (#367).
 	r.checkGoCaches(ctx, env)
-	// warden is required whenever anything proves, which is every sane
-	// pipeline. Its absence is the one toolchain gap that is never a warning.
-	if path, err := r.lookPath(deps, env.Warden); err != nil {
+	// warden is required whenever its gate proves, which is every plan but
+	// one built from statements (ADR 0022): there it only makes the source
+	// summary a publish attaches.
+	path, err := r.lookPath(deps, env.Warden)
+	switch {
+	case err == nil:
+		r.ok("%s at %s", env.Warden, path)
+	case !deps.Pipeline.FromStatement():
 		r.fail("%s not found: kiln cannot pass a commit without the gate (install warden or set KILN_WARDEN)",
 			env.Warden)
-	} else {
-		r.ok("%s at %s", env.Warden, path)
+	default:
+		r.wardenForStatements(deps, env.Warden, strings.EqualFold(env.WardenSigner, "ssh"))
 	}
 
 	// nox is needed by two separate switches, and reporting it twice would be
@@ -1213,4 +1218,21 @@ func reproveCost(runs []*run.Run, now time.Time) (int, time.Duration) {
 		total += gate
 	}
 	return n, total
+}
+
+// wardenForStatements judges a missing warden on a box whose plan builds
+// from statements: no gate runs, so only a publish's source summary needs
+// it, and that only fails the publish when the box names an SSH key to
+// sign summaries with.
+func (r *doctorReport) wardenForStatements(deps *boot.Deps, warden string, sshSigner bool) {
+	switch {
+	case !deps.Pipeline.WantsPublish():
+		r.ok("%s not found: not needed, no gate runs on this box (the plan builds from statements)", warden)
+	case sshSigner:
+		r.fail("%s not found: the box signs source summaries with an SSH key (KILN_WARDEN_SIGNER=ssh), "+
+			"which warden makes, so every publish fails (install warden or set KILN_WARDEN)", warden)
+	default:
+		r.warn("%s not found: no gate runs on this box, but no source summary will be attached to what it "+
+			"publishes (install warden or set KILN_WARDEN)", warden)
+	}
 }

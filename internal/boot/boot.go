@@ -328,6 +328,9 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		// kiln itself, no warden program (ADR 0022).
 		Statements: &provenance.Statement{
 			Runner: runner, TrustedKeys: env.TrustedKeys, RetiredKeys: env.RetiredKeys, Minimum: env.StatementRequire,
+			// The box's own remote, as the operator configured it: the
+			// repository every statement must name.
+			Repository: deps.Remote.URL,
 		},
 		StatementWait: env.StatementWait,
 		Tasks:         buildTasks(env, runner),

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 
 	"go.klarlabs.de/kiln/internal/application/engine"
 	"go.klarlabs.de/kiln/internal/application/ports"
@@ -73,9 +74,20 @@ func (f *facade) Doctor(ctx context.Context) (mcpsrv.DoctorOutput, error) {
 	}
 
 	out.Toolchain[d.Env.Warden] = f.installed(d.Env.Warden)
-	if !out.Toolchain[d.Env.Warden] {
+	switch {
+	case out.Toolchain[d.Env.Warden]:
+	case !d.Pipeline.FromStatement():
 		out.Problems = append(out.Problems,
 			d.Env.Warden+" is not installed: kiln cannot pass a commit without the gate")
+	case !d.Pipeline.WantsPublish():
+		// Built from statements: no gate runs, and nothing is published
+		// that would carry warden's source summary.
+	case strings.EqualFold(d.Env.WardenSigner, "ssh"):
+		out.Problems = append(out.Problems, d.Env.Warden+" is not installed: the box signs source summaries "+
+			"with an SSH key, which warden makes, so every publish fails")
+	default:
+		out.Warnings = append(out.Warnings, d.Env.Warden+" is not installed: no gate runs on this box, "+
+			"but no source summary will be attached to what it publishes")
 	}
 	if d.Pipeline.Prove.Nox {
 		out.Toolchain[d.Env.Nox] = f.installed(d.Env.Nox)

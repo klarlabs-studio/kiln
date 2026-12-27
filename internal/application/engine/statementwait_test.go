@@ -1,0 +1,142 @@
+package engine
+
+import (
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"go.klarlabs.de/kiln/internal/application/ports"
+	"go.klarlabs.de/kiln/internal/domain/config"
+	"go.klarlabs.de/kiln/internal/domain/isolation"
+	"go.klarlabs.de/kiln/internal/domain/run"
+)
+
+// A wait that ran out stays run out: a retry with still no statement fails
+// at once, and the check is not pending again.
+func TestARetryAfterTheWaitRanOutDoesNotWaitAgain(t *testing.T) {
+	h, _, r := statementBox(t, &remoteNotes{}, true)
+	start := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	now := start
+	h.engine.Now = func() time.Time { return now }
+	h.engine.StatementWait = 24 * time.Hour
+	if _, err := h.engine.Execute(t.Context(), r); !errors.Is(err, ErrAwaitingStatement) {
+		t.Fatalf("first attempt: %v", err)
+	}
+	now = start.Add(25 * time.Hour)
+	if _, err := h.engine.Execute(t.Context(), r); !errors.Is(err, ErrNoStatementArrived) {
+		t.Fatalf("after the wait: %v", err)
+	}
+	now = start.Add(26 * time.Hour)
+	retry := r
+	retry.Retry = &run.RetryRequest{ID: "r1", Reason: "try again"}
+	got, err := h.engine.Execute(t.Context(), retry)
+	if !errors.Is(err, ErrNoStatementArrived) || got.Cause != run.CauseStatement {
+		t.Fatalf("a retry with no statement: err = %v, cause = %q, want it failed at once", err, got.Cause)
+	}
+	if w := h.checks.WaitingTitle(ports.NameProve); w != "" {
+		t.Errorf("the check waits again: %q", w)
+	}
+	if got.AwaitingSince != start.Format(time.RFC3339) {
+		t.Errorf("waiting since %q, want the first attempt's %s", got.AwaitingSince, start.Format(time.RFC3339))
+	}
+}
+
+// A note that could not be read between two waiting attempts does not
+// start the wait over: the bound counts from the first attempt.
+func TestAFailedReadBetweenWaitsKeepsTheWaitsStart(t *testing.T) {
+	n := &remoteNotes{}
+	h, _, r := statementBox(t, n, true)
+	start := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	now := start
+	h.engine.Now = func() time.Time { return now }
+	h.engine.StatementWait = 24 * time.Hour
+	if _, err := h.engine.Execute(t.Context(), r); !errors.Is(err, ErrAwaitingStatement) {
+		t.Fatalf("first attempt: %v", err)
+	}
+	now = start.Add(23 * time.Hour)
+	n.err = errors.New("ls-remote: could not read from remote repository")
+	if _, err := h.engine.Execute(t.Context(), r); err == nil || errors.Is(err, ErrAwaitingStatement) {
+		t.Fatalf("a failed read: %v, want the read's failure", err)
+	}
+	n.err = nil
+	now = start.Add(25 * time.Hour)
+	if _, err := h.engine.Execute(t.Context(), r); !errors.Is(err, ErrNoStatementArrived) {
+		t.Fatalf("25 hours after the first attempt: %v, want the wait over", err)
+	}
+}
+
+// statementPlan is a statement plan for every event, requiring require.
+func statementPlan(t *testing.T, require string) config.Pipeline {
+	t.Helper()
+	p, err := config.Parse(strings.NewReader(`
+apiVersion: kiln.klarlabs.de/v1
+kind: Pipeline
+on:
+  pull_request: [prove]
+  push: [prove]
+  tag: [prove]
+prove:
+  from: statement
+  require: [` + require + `]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// A run governed by its commit's plan is judged again only when something
+// it rested on changed: the plan compared is the one that governed it, not
+// the box checkout's.
+func TestARefusalUnderTheCommitsPlanIsNotJudgedAgainEveryTick(t *testing.T) {
+	for name, c := range map[string]struct {
+		event isolation.Event
+		ref   string
+	}{
+		"a tag":                        {isolation.EventTag, tagRef},
+		"a push to the watched branch": {isolation.EventPush, "refs/heads/main"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, box, commit, _ := watchedRefHarness(t)
+			withNotes(h, &remoteNotes{published: true, gates: 1})
+			h.engine.Statements = &statementChecks{verdict: ports.ProvenanceResult{
+				Decision: ports.DecisionReprove, Reason: "statement refused: required-step"}}
+			box.pipeline, commit.pipeline = statementPlan(t, "lint, test"), statementPlan(t, "lint")
+			r := req(t, c.event, false, c.ref)
+			r.Pipeline = box.pipeline
+			if _, err := h.engine.Execute(t.Context(), r); !errors.Is(err, ErrStatementRefused) {
+				t.Fatalf("err = %v, want the statement refused", err)
+			}
+			moved, err := h.engine.StatementMoved(t.Context(), r)
+			if err != nil || moved {
+				t.Errorf("nothing changed: moved = %v, err = %v; want it left alone", moved, err)
+			}
+			// The commit's own plan changing is something new.
+			commit.pipeline = statementPlan(t, "test")
+			if moved, _ := h.engine.StatementMoved(t.Context(), r); !moved {
+				t.Error("the governing plan changed and nothing judges it again")
+			}
+		})
+	}
+}
+
+// A plan built from statements opens no prove check of its own: waiting
+// says so on the commit's open check, and the verdict concludes it, so no
+// waiting attempt leaves a check behind (#413 review).
+func TestAStatementRunOpensNoCheckOfItsOwn(t *testing.T) {
+	n := &remoteNotes{}
+	h, _, r := statementBox(t, n, true)
+	if _, err := h.engine.Execute(t.Context(), r); !errors.Is(err, ErrAwaitingStatement) {
+		t.Fatal(err)
+	}
+	n.published, n.gates = true, 1
+	if _, err := h.engine.Execute(t.Context(), r); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range h.checks.Events {
+		if e.Name == ports.NameProve && e.Started {
+			t.Errorf("a prove check was opened: %+v", e)
+		}
+	}
+}

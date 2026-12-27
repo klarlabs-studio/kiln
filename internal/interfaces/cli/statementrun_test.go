@@ -73,6 +73,9 @@ func TestABoxBuildsFromAStatementWithoutWarden(t *testing.T) {
 			t.Setenv("KILN_WARDEN", filepath.Join(t.TempDir(), "no-warden"))
 			t.Setenv("KILN_TRUSTED_KEYS", key)
 			t.Setenv("KILN_STATEMENT_REQUIRE", "lint")
+			// The box's own remote, as the operator names it: the repository
+			// the statement must name (the producer's vector names this one).
+			t.Setenv("KILN_REMOTE_URL", "git@git.example:project.git")
 			if c.note {
 				repo.Git("notes", "--ref=refs/notes/warden", "add", "-m", signedStatement(t, vector, repo, priv), "HEAD")
 			}

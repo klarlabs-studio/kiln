@@ -228,8 +228,30 @@ func (e *APIError) Retryable() bool {
 
 // CheckRun is the subset of a check run Kiln reads back.
 type CheckRun struct {
-	ID   int64  `json:"id"`
-	Name string `json:"name"`
+	ID     int64  `json:"id"`
+	Name   string `json:"name"`
+	Status string `json:"status"`
+}
+
+// LatestCheckRun is the newest check run named name on sha, and whether
+// there is one: what a check shows on the commit.
+func (c *Client) LatestCheckRun(ctx context.Context, name, sha string) (CheckRun, bool, error) {
+	if err := c.need(ctx, "checks", "write", "reading a check run"); err != nil {
+		return CheckRun{}, false, err
+	}
+	var out struct {
+		CheckRuns []CheckRun `json:"check_runs"`
+	}
+	q := url.Values{"check_name": {name}, "filter": {"latest"}}
+	if err := c.do(ctx, http.MethodGet, c.path("commits/"+url.PathEscape(sha)+"/check-runs?"+q.Encode()), nil, &out); err != nil {
+		return CheckRun{}, false, err
+	}
+	for _, r := range out.CheckRuns {
+		if r.Name == name {
+			return r, true, nil
+		}
+	}
+	return CheckRun{}, false, nil
 }
 
 // CreateCheckRun opens an in-progress check run for a commit.

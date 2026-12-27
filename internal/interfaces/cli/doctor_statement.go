@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"go.klarlabs.de/kiln/internal/boot"
+	"go.klarlabs.de/kiln/internal/infrastructure/proofstatement"
 )
 
 // statementFingerprint is a key's fingerprint as a statement names it.
@@ -40,6 +41,13 @@ func (r *doctorReport) checkStatement(deps *boot.Deps) {
 			"it names the steps every statement must show executed", from)
 		failed = true
 	}
+	remote := boot.PinRemote(nil, nil, deps.Dir, deps.Pipeline.Watch.Remote, env, false)
+	repository, ok := proofstatement.RepositoryIdentity(remote.URL)
+	if !ok {
+		r.fail("the plan builds from statements, but the box names no remote URL to pin a statement's repository to, "+
+			"as a host and a path: the box builds nothing (%s); set KILN_REMOTE_URL or GITHUB_REPOSITORY", from)
+		failed = true
+	}
 	if failed {
 		return
 	}
@@ -50,7 +58,7 @@ func (r *doctorReport) checkStatement(deps *boot.Deps) {
 		}
 	}
 	r.ok("builds from delivered statements, no gate on this box: each must show %s executed, "+
-		"signed by one of %d pinned key(s)", strings.Join(required, ", "), usable)
+		"signed by one of %d pinned key(s), naming %s", strings.Join(required, ", "), usable, repository)
 }
 
 func isEd25519Key(k string) bool {
