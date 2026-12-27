@@ -3,12 +3,13 @@ package watch
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"regexp"
 	"time"
-
-	"go.klarlabs.de/kiln/internal/application/statefile"
 )
 
 // WaitingRerunsFile lists the red pull request heads a box holds until no
@@ -16,10 +17,14 @@ import (
 // rerun is seen, never silently dropped. Nothing is decided from it.
 const WaitingRerunsFile = ".kiln/waiting-reruns.json"
 
-// maxHeldList is the held list's own limit, on reading and writing: it holds
-// a few pull request refs, so a foreign file never becomes millions of
-// entries. The other state files keep statefile.MaxSize.
+// maxHeldList is the held list's limit, on reading and writing: it holds a
+// few pull request refs, so a foreign file never becomes millions of
+// entries.
 const maxHeldList = 64 << 10
+
+// errNotHeldList is a held list that is not a regular file of at most
+// maxHeldList bytes.
+var errNotHeldList = errors.New("not a plain held list")
 
 // WaitingRerun is one held rerun: the pull request ref and its head.
 type WaitingRerun struct {
@@ -43,8 +48,12 @@ func (w *Watcher) sayWaitingReruns(res Result) {
 		}
 	}
 	raw, err := json.Marshal(found)
-	if err == nil {
-		err = statefile.WriteLimit(filepath.Join(w.Dir, WaitingRerunsFile), raw, 0o600, maxHeldList)
+	switch {
+	case err != nil:
+	case len(raw) > maxHeldList:
+		err = fmt.Errorf("%d bytes: %w", len(raw), errNotHeldList)
+	default:
+		err = writeStateFile(filepath.Join(w.Dir, WaitingRerunsFile), raw)
 	}
 	if err != nil {
 		w.logger().Debug("could not record the held reruns", "err", err)
@@ -52,10 +61,9 @@ func (w *Watcher) sayWaitingReruns(res Result) {
 }
 
 // forgetWaitingReruns removes the list, as a box with the setting off holds
-// nothing. A list already gone is not an error. From .kiln down no link
-// is followed: a linked .kiln removes nothing elsewhere.
+// nothing. A list already gone is not an error.
 func (w *Watcher) forgetWaitingReruns() {
-	err := statefile.Remove(filepath.Join(w.Dir, WaitingRerunsFile))
+	err := os.Remove(filepath.Join(w.Dir, WaitingRerunsFile))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		w.logger().Debug("could not remove the held reruns' list", "err", err)
 	}
@@ -65,7 +73,7 @@ func (w *Watcher) forgetWaitingReruns() {
 // and a full commit id are read back: a run without secrets can write the
 // box's state on macOS, and kiln status must print nothing else.
 func ReadWaitingReruns(dir string) (WaitingReruns, bool) {
-	raw, err := statefile.ReadLimit(filepath.Join(dir, WaitingRerunsFile), maxHeldList)
+	raw, err := readHeldList(filepath.Join(dir, WaitingRerunsFile))
 	if err != nil {
 		return WaitingReruns{}, false
 	}
@@ -84,3 +92,28 @@ func ReadWaitingReruns(dir string) (WaitingReruns, bool) {
 }
 
 var pullRefPattern = regexp.MustCompile(`^refs/pull/[0-9]{1,9}/head$`)
+
+// readHeldList reads the held list as a plain file: no link followed, no
+// waiting on a pipe, a regular file of at most maxHeldList bytes.
+func readHeldList(path string) ([]byte, error) {
+	f, err := openPlain(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxHeldList {
+		return nil, errNotHeldList
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxHeldList+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > maxHeldList {
+		return nil, errNotHeldList
+	}
+	return raw, nil
+}

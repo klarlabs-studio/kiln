@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -79,7 +80,7 @@ func (b *Baseline) Covers(j Job, authoritative bool) bool {
 // LoadBaseline reads a box's baseline. A missing file is not an error: it
 // means this box has never ticked, and the caller records one.
 func LoadBaseline(dir string) (*Baseline, error) {
-	raw, err := readStateFile(filepath.Join(dir, BaselineFile))
+	raw, err := os.ReadFile(filepath.Join(dir, BaselineFile))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}

@@ -14,11 +14,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
+	"os"
+	"path/filepath"
 	"sort"
 	"sync"
 
-	"go.klarlabs.de/kiln/internal/application/statefile"
 	"go.klarlabs.de/kiln/internal/domain/run"
 )
 
@@ -166,9 +166,9 @@ func (f *File) snapshot() ([]*run.Run, error) {
 // read loads the ledger. A missing file is an empty ledger, not an error: the
 // first run on a fresh checkout must not have to initialise anything.
 func (f *File) read() ([]*run.Run, error) {
-	data, err := statefile.Read(f.path)
+	data, err := os.ReadFile(f.path) //nolint:gosec // operator-configured ledger path
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
+		if os.IsNotExist(err) {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("read ledger %s: %w", f.path, err)
@@ -186,16 +186,45 @@ func (f *File) read() ([]*run.Run, error) {
 }
 
 func (f *File) write(runs []*run.Run) error {
+	dir := filepath.Dir(f.path)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return fmt.Errorf("create ledger dir %s: %w", dir, err)
+	}
+
 	data, err := json.MarshalIndent(runs, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode ledger: %w", err)
 	}
 	data = append(data, '\n')
-	// A fresh temporary file beside the ledger, synced (a rename orders, it
-	// does not make durable), mode 0600, renamed into place; from .kiln down
-	// no link is followed (statefile).
-	if err := statefile.Write(f.path, data, 0o600); err != nil {
-		return fmt.Errorf("write ledger: %w", err)
+
+	tmp, err := os.CreateTemp(dir, ".state-*.json")
+	if err != nil {
+		return fmt.Errorf("create temp ledger: %w", err)
+	}
+	tmpName := tmp.Name()
+	// Best-effort cleanup: after a successful rename the path is gone and the
+	// Remove is a no-op, but on any early return it removes the debris.
+	defer func() { _ = os.Remove(tmpName) }()
+
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("write temp ledger: %w", err)
+	}
+	// fsync before rename: a rename is atomic with respect to *ordering*, not
+	// to durability. Without this a crash can leave the new name pointing at
+	// an empty inode.
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("sync temp ledger: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close temp ledger: %w", err)
+	}
+	if err := os.Chmod(tmpName, 0o600); err != nil {
+		return fmt.Errorf("chmod temp ledger: %w", err)
+	}
+	if err := os.Rename(tmpName, f.path); err != nil {
+		return fmt.Errorf("replace ledger %s: %w", f.path, err)
 	}
 	return nil
 }

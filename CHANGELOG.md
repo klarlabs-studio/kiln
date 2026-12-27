@@ -15,7 +15,8 @@ All notable changes to kiln are documented here. The format follows
   reasons is not held: its rerun is its way back to green. A new head,
   `kiln retry`, or a head whose own trusted note stands in for its gate
   (which needs no slot) runs at once. A held rerun is logged every tick and
-  listed by `kiln status`. Unset, nothing changes.
+  listed by `kiln status`; the list is read as a plain file (no link
+  followed, no waiting on a pipe, 64 KiB at most). Unset, nothing changes.
 
 - **A pull request whose own trusted note stands in for its gate no longer
   waits for a build slot (#398).** The box, and `kiln run`, check the note
@@ -59,15 +60,6 @@ All notable changes to kiln are documented here. The format follows
   setting into the unit.
 
 ### Changed
-
-- **The box's state files are read and written as plain files only.** The
-  run ledger and the lists a tick leaves for `kiln status` are opened,
-  replaced and removed with no link followed from `.kiln` down, and a read
-  never waits on anything but a regular file. Reading and writing share
-  one limit of 64 MiB: a write above it is refused with an error, so
-  nothing is written that could not be read back. An entry that is not a
-  plain file or folder is reported, not used. A ledger placed outside
-  `.kiln` (`KILN_DB`) still has its folder made when missing.
 
 - **CI installs warden v0.56.0** for the clean-machine verify and the
   real-warden tests (was v0.52.0), verified against its signed checksums as

@@ -84,7 +84,7 @@ func (w *Watcher) sayWaitingTags(remote ports.RemoteRefs, dryRun bool) {
 // ReadWaitingTags reads what the box's last tick found, for kiln status.
 // A missing or unreadable file is no waiting tags.
 func ReadWaitingTags(dir string) (WaitingTags, bool) {
-	raw, err := readStateFile(filepath.Join(dir, WaitingTagsFile))
+	raw, err := os.ReadFile(filepath.Join(dir, WaitingTagsFile)) //nolint:gosec // the box's own state file
 	if err != nil {
 		return WaitingTags{}, false
 	}
