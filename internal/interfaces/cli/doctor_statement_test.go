@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"bytes"
+	"encoding/base64"
 	"strings"
 	"testing"
 )
@@ -18,7 +20,9 @@ prove:
 // statement can be signed by and a minimum of steps; doctor says which it
 // lacks, and what the box requires.
 func TestDoctorJudgesABoxThatBuildsFromStatements(t *testing.T) {
-	const key = "ba7SBz+TEYgnk4fXRGxa0gyepG4YHLHMjGfj57YYYeE="
+	// A well-formed ed25519 public key, built rather than written out: 32
+	// bytes, base64, as KILN_TRUSTED_KEYS takes it.
+	key := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
 	for name, c := range map[string]struct {
 		trusted, require string
 		want             []string
