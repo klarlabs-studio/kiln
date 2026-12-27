@@ -140,10 +140,10 @@ func check(note []byte, q Question, original bool) Verdict {
 	if reason != "" {
 		return refuse(reason)
 	}
-	held, reason, undecided := signedBy(env, payload, q)
+	held, reason, unknown := signedBy(env, payload, q)
 	if reason != "" {
 		v := refuse(reason)
-		v.Undecided = undecided
+		v.Undecided = len(unknown) > 0
 		return v
 	}
 	st, reason := readStatement(payload)
@@ -151,7 +151,11 @@ func check(note []byte, q Question, original bool) Verdict {
 		return refuse(reason)
 	}
 	if !namesAHeldKey(st.Predicate.Signer.PublicKey, held) {
-		return refuse(ReasonSigner)
+		v := refuse(ReasonSigner)
+		// It names a retired signer whose history could not be told: not
+		// decided, whatever other key's signature holds beside it.
+		v.Undecided = namesAHeldKey(st.Predicate.Signer.PublicKey, unknown)
+		return v
 	}
 	if st.Predicate.Kind == "reattested" && !original {
 		return reattested(st, q)
@@ -260,9 +264,10 @@ func holds(key string, env envelope, payload []byte) bool {
 // may vouch for the commit: pinned keys, and retired keys git's history
 // lets vouch for it.
 //
-// undecided is a refusal for a retired signer whose own history could not
-// be told (RetiredKey.Unknown): another retired key's never counts.
-func signedBy(env envelope, payload []byte, q Question) (keys []string, reason string, undecided bool) {
+// unknown are the retired keys whose signature holds and whose own history
+// could not be told (RetiredKey.Unknown): only such a signer leaves a
+// refusal undecided, another retired key's never does.
+func signedBy(env envelope, payload []byte, q Question) (keys []string, reason string, unknown []string) {
 	var held []string
 	for _, k := range q.Keys {
 		if holds(k, env, payload) {
@@ -289,17 +294,17 @@ func signedBy(env envelope, payload []byte, q Question) (keys []string, reason s
 			case rk.Covers:
 				held = append(held, rk.Key)
 			case rk.Unknown:
-				undecided = true
+				unknown = append(unknown, rk.Key)
 			}
 		}
 	}
 	switch {
 	case len(held) > 0:
-		return held, "", false
+		return held, "", unknown
 	case retiredSigned:
-		return nil, ReasonRetiredSigner, undecided
+		return nil, ReasonRetiredSigner, unknown
 	}
-	return nil, ReasonSigner, false
+	return nil, ReasonSigner, nil
 }
 
 // namedKeyPinnedBy reads the one field a fingerprint pin needs before the

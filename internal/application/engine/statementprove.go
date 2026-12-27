@@ -231,11 +231,12 @@ func (e *Engine) boundWait(req Request, r *run.Run, awaiting error) error {
 }
 
 // waitStart is when the commit's current wait for its statement began:
-// the newest failed run of it on the ref that waited carries it on, a
-// run that timed out its wait included, so a retry or a later tick never
-// starts the bound over. A run that judged a note ends the wait: one after
-// it starts afresh. A run that never got as far (a note it could not read,
-// the box's own failure) neither carries nor ends it.
+// the newest finished run of it on the ref decides. One that waited
+// carries it on, a run that timed out its wait included, so a retry or a
+// later tick never starts the bound over. One that judged a note, refused
+// or passed, ends the wait: one after it starts afresh. A run that never
+// got as far (a note it could not read, the box's own failure) neither
+// carries nor ends it.
 func (e *Engine) waitStart(req Request) (time.Time, bool) {
 	if e.Store == nil {
 		return time.Time{}, false
@@ -246,7 +247,7 @@ func (e *Engine) waitStart(req Request) (time.Time, bool) {
 	}
 	var mine []*run.Run
 	for _, r := range runs {
-		if r != nil && r.SHA == req.SHA && r.Ref == req.Ref && r.Phase == run.PhaseFailed {
+		if r != nil && r.SHA == req.SHA && r.Ref == req.Ref && r.Phase.Terminal() {
 			mine = append(mine, r)
 		}
 	}
@@ -262,7 +263,7 @@ func (e *Engine) waitStart(req Request) (time.Time, bool) {
 		case r.AwaitingSince != "":
 			t, err := time.Parse(time.RFC3339, r.AwaitingSince)
 			return t, err == nil
-		case r.StatementNote != "":
+		case r.StatementNote != "", r.Phase == run.PhaseSucceeded:
 			return time.Time{}, false
 		}
 	}

@@ -16,6 +16,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -90,6 +91,9 @@ func DiscoverRepo(ctx context.Context, r execx.Runner, dir, remote, envRepo stri
 // pull in more surface than the whole rest of this package.
 type Client struct {
 	Token string
+	// AppID is kiln's own GitHub App, when it runs as one
+	// (KILN_GITHUB_APP_ID): a check run of another app is never kiln's.
+	AppID string
 	// Tokens, when set, supplies the token for each request instead of
 	// Token: a GitHub App installation token expires within the hour.
 	Tokens  TokenSource
@@ -231,6 +235,15 @@ type CheckRun struct {
 	ID     int64  `json:"id"`
 	Name   string `json:"name"`
 	Status string `json:"status"`
+	App    struct {
+		ID int64 `json:"id"`
+	} `json:"app"`
+}
+
+// Own reports whether r is a check run of kiln's own app: never when kiln
+// knows no app of its own.
+func (c *Client) Own(r CheckRun) bool {
+	return c.AppID != "" && strconv.FormatInt(r.App.ID, 10) == c.AppID
 }
 
 // LatestCheckRun is the newest check run named name on sha, and whether
@@ -243,6 +256,9 @@ func (c *Client) LatestCheckRun(ctx context.Context, name, sha string) (CheckRun
 		CheckRuns []CheckRun `json:"check_runs"`
 	}
 	q := url.Values{"check_name": {name}, "filter": {"latest"}}
+	if c.AppID != "" {
+		q.Set("app_id", c.AppID)
+	}
 	if err := c.do(ctx, http.MethodGet, c.path("commits/"+url.PathEscape(sha)+"/check-runs?"+q.Encode()), nil, &out); err != nil {
 		return CheckRun{}, false, err
 	}

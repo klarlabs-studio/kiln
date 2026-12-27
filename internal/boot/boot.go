@@ -330,7 +330,7 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 			Runner: runner, TrustedKeys: env.TrustedKeys, RetiredKeys: env.RetiredKeys, Minimum: env.StatementRequire,
 			// The box's own remote, as the operator configured it: the
 			// repository every statement must name.
-			Repository: deps.Remote.URL,
+			Repository: deps.Remote.URL, RepositoryFrom: deps.Remote.From,
 		},
 		StatementWait: env.StatementWait,
 		Tasks:         buildTasks(env, runner),
@@ -525,6 +525,8 @@ func buildClient(env envconfig.Env, repo github.Repo, app *github.AppTokens, log
 	if app != nil {
 		app.Repo = repo
 		c.Tokens = app
+		// kiln's own app: a check run of any other is never taken up.
+		c.AppID = app.AppID
 	}
 	return c
 }

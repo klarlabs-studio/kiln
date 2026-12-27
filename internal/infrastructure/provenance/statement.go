@@ -46,6 +46,9 @@ type Statement struct {
 	// it (never read from the clone): a statement must name the same
 	// repository, by host and path (proofstatement.RepositoryIdentity).
 	Repository string
+	// RepositoryFrom names the setting Repository came from: a reason names
+	// it, never the URL, which may carry a password.
+	RepositoryFrom string
 }
 
 // StatementFor is For, as the engine asks for it.
@@ -123,9 +126,17 @@ func (s *Statement) VerifyNote(ctx context.Context, repoDir, sha, note string, p
 		return unjudged("%v", err)
 	}
 	repository, ok := proofstatement.RepositoryIdentity(s.Repository)
-	if !ok {
-		return unjudged("the box's remote URL %q can't be taken apart as a host and a path: "+
-			"a statement's repository is pinned to it", s.Repository)
+	switch {
+	case !ok && s.Repository == "":
+		return unjudged("the box names no remote URL to pin a statement's repository to: " +
+			"set KILN_REMOTE_URL or GITHUB_REPOSITORY")
+	case !ok:
+		from := s.RepositoryFrom
+		if from == "" {
+			from = "the box's settings"
+		}
+		return unjudged("the box's remote URL (%s) can't be taken apart as a host and a path: "+
+			"a statement's repository is pinned to it", from)
 	}
 	// Commits are read only from their own bytes, checked against their
 	// ids (gitobj): the tree here, the history a retired key covers below.

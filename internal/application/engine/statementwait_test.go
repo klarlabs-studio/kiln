@@ -140,3 +140,32 @@ func TestAStatementRunOpensNoCheckOfItsOwn(t *testing.T) {
 		}
 	}
 }
+
+// A run that passed on a note ends a wait as a refusal does: a commit that
+// waits again after it counts from its new first attempt. The newest run
+// decides.
+func TestARunThatPassedEndsTheWait(t *testing.T) {
+	n := &remoteNotes{}
+	h, _, r := statementBox(t, n, true)
+	start := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	now := start
+	h.engine.Now = func() time.Time { return now }
+	h.engine.StatementWait = 24 * time.Hour
+	if _, err := h.engine.Execute(t.Context(), r); !errors.Is(err, ErrAwaitingStatement) {
+		t.Fatalf("first attempt: %v", err)
+	}
+	now = start.Add(time.Hour)
+	n.published, n.gates = true, 1
+	if _, err := h.engine.Execute(t.Context(), r); err != nil {
+		t.Fatalf("with its statement: %v", err)
+	}
+	// The note is gone again; a retry two days on waits anew.
+	n.published, n.gates = false, 0
+	now = start.Add(48 * time.Hour)
+	retry := r
+	retry.Retry = &run.RetryRequest{ID: "r2", Reason: "again"}
+	got, err := h.engine.Execute(t.Context(), retry)
+	if !errors.Is(err, ErrAwaitingStatement) || got.AwaitingSince != now.Format(time.RFC3339) {
+		t.Errorf("err = %v, waiting since %q; want a new wait from %s", err, got.AwaitingSince, now.Format(time.RFC3339))
+	}
+}

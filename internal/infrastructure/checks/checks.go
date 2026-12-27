@@ -113,7 +113,12 @@ func (g *GitHub) Complete(ctx context.Context, name, sha string, c ports.Conclus
 		return g.Client.CreateStatus(ctx, sha, statusState(c), name, title)
 	}
 
-	id, ok := g.openRun(ctx, name, sha)
+	id, ok, err := g.openRun(ctx, name, sha)
+	if err != nil {
+		// The verdict matters more than one check too many: concluded on
+		// a new one.
+		g.Log.Debug("could not read the commit's check; concluding on a new one", "check", name, "sha", sha, "err", err)
+	}
 	if !ok {
 		// Start failed or was never called — a transient API error at the
 		// beginning of the run. Opening a check just to conclude it is better
@@ -149,7 +154,12 @@ func (g *GitHub) Wait(ctx context.Context, name, sha, title, summary string) err
 	if g.statusesOnly() {
 		return g.Client.CreateStatus(ctx, sha, "pending", name, title)
 	}
-	id, ok := g.openRun(ctx, name, sha)
+	id, ok, err := g.openRun(ctx, name, sha)
+	if err != nil {
+		// Not known whether the commit's check is open: nothing opened,
+		// the next tick asks again.
+		return fmt.Errorf("checks: read %q on the commit: %w", name, err)
+	}
 	if !ok {
 		if err := g.Start(ctx, name, sha); err != nil {
 			return err
@@ -168,29 +178,32 @@ func (g *GitHub) Wait(ctx context.Context, name, sha, title, summary string) err
 }
 
 // openRun is the check run of name on sha still in progress: the one this
-// process opened, or else the newest on the commit while it is not
-// concluded, as an earlier tick of a commit that waits leaves it. A
-// concluded one is never reopened, and what can't be read is no run: a new
-// one is opened.
-func (g *GitHub) openRun(ctx context.Context, name, sha string) (int64, bool) {
+// process opened, or else the newest of kiln's own app on the commit while
+// it is not concluded, as an earlier tick of a commit that waits leaves it.
+// A concluded one is never reopened, another app's never taken up, and
+// with no app id of its own kiln takes up none. err is a lookup that
+// failed: not known, which is not "none".
+func (g *GitHub) openRun(ctx context.Context, name, sha string) (int64, bool, error) {
 	g.mu.Lock()
 	id, ok := g.runs[key(name, sha)]
 	g.mu.Unlock()
 	if ok {
-		return id, true
+		return id, true, nil
+	}
+	if g.Client.AppID == "" {
+		return 0, false, nil
 	}
 	latest, found, err := g.Client.LatestCheckRun(ctx, name, sha)
 	if err != nil {
-		g.Log.Debug("could not read the commit's check; opening one", "check", name, "sha", sha, "err", err)
-		return 0, false
+		return 0, false, err
 	}
-	if !found || latest.Status == "completed" {
-		return 0, false
+	if !found || latest.Status == "completed" || !g.Client.Own(latest) {
+		return 0, false, nil
 	}
 	g.mu.Lock()
 	g.runs[key(name, sha)] = latest.ID
 	g.mu.Unlock()
-	return latest.ID, true
+	return latest.ID, true, nil
 }
 
 func key(name, sha string) string { return name + "@" + sha }

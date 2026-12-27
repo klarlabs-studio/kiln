@@ -136,3 +136,23 @@ func TestAStatementMustNameTheBoxsRepository(t *testing.T) {
 		})
 	}
 }
+
+// A box remote URL that can't be taken apart is named by the setting that
+// holds it, never by its value: it may carry a password.
+func TestAnUnusableRemoteURLIsNamedByItsSettingOnly(t *testing.T) {
+	key, priv := statementKey(7)
+	repo, _, head, tree := statementRepo(t)
+	note := attach(t, repo, head, statementFor(t, head, tree, priv, nil))
+	s := (&Statement{Runner: execx.NewSystem(), TrustedKeys: []string{key}, Minimum: []string{"test"}, Now: vectorNow,
+		Repository: "https://kiln:made-up-s3cret@git.example/project.git?x=1", RepositoryFrom: "KILN_REMOTE_URL"}).For(nil)
+	got := s.VerifyNote(t.Context(), repo.Dir, head, note, trustingPolicy)
+	if got.Decision != ports.DecisionUnjudged {
+		t.Fatalf("got %+v, want unjudged", got)
+	}
+	if strings.Contains(got.Reason, "made-up-s3cret") || strings.Contains(got.Reason, "kiln:") {
+		t.Errorf("the reason carries the URL: %q", got.Reason)
+	}
+	if !strings.Contains(got.Reason, "KILN_REMOTE_URL") {
+		t.Errorf("the reason %q does not name the setting", got.Reason)
+	}
+}

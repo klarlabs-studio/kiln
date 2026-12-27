@@ -16,6 +16,18 @@ import (
 type checkRunsAPI struct {
 	mu   sync.Mutex
 	runs []map[string]any
+	// broken fails every lookup.
+	broken bool
+}
+
+// kilnApp is the app id kiln's own check runs carry.
+const kilnApp = 42
+
+// kilnReporter is a reporter for kiln's own app, over api.
+func kilnReporter(t *testing.T, api *checkRunsAPI) *GitHub {
+	g := testReporter(t, api.serve)
+	g.Client.AppID = "42"
+	return g
 }
 
 func (a *checkRunsAPI) serve(w http.ResponseWriter, req *http.Request) {
@@ -25,7 +37,8 @@ func (a *checkRunsAPI) serve(w http.ResponseWriter, req *http.Request) {
 	case req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/check-runs"):
 		var body map[string]any
 		_ = json.NewDecoder(req.Body).Decode(&body)
-		run := map[string]any{"id": len(a.runs) + 1, "name": body["name"], "status": body["status"]}
+		run := map[string]any{"id": len(a.runs) + 1, "name": body["name"], "status": body["status"],
+			"app": map[string]any{"id": kilnApp}}
 		a.runs = append(a.runs, run)
 		_ = json.NewEncoder(w).Encode(run)
 	case req.Method == http.MethodPatch:
@@ -35,6 +48,10 @@ func (a *checkRunsAPI) serve(w http.ResponseWriter, req *http.Request) {
 		a.runs[id-1]["status"] = body["status"]
 		w.WriteHeader(http.StatusOK)
 	case req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/check-runs"):
+		if a.broken {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		var latest []map[string]any
 		for i := len(a.runs) - 1; i >= 0; i-- {
 			if a.runs[i]["name"] == req.URL.Query().Get("check_name") {
@@ -53,7 +70,7 @@ func (a *checkRunsAPI) serve(w http.ResponseWriter, req *http.Request) {
 // concludes it. None is left in progress (#413 review).
 func TestAWaitAcrossTicksKeepsOneCheck(t *testing.T) {
 	api := &checkRunsAPI{}
-	tick := func() *GitHub { return testReporter(t, api.serve) }
+	tick := func() *GitHub { return kilnReporter(t, api) }
 	if err := tick().Wait(t.Context(), ports.NameProve, "abc", "Waiting for a source proof", "first tick"); err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +89,7 @@ func TestAWaitAcrossTicksKeepsOneCheck(t *testing.T) {
 // one, as before.
 func TestAConcludedCheckIsNotReused(t *testing.T) {
 	api := &checkRunsAPI{}
-	tick := func() *GitHub { return testReporter(t, api.serve) }
+	tick := func() *GitHub { return kilnReporter(t, api) }
 	if err := tick().Complete(t.Context(), ports.NameProve, "abc", ports.ConclusionFailure, "refused", "x"); err != nil {
 		t.Fatal(err)
 	}
@@ -81,5 +98,50 @@ func TestAConcludedCheckIsNotReused(t *testing.T) {
 	}
 	if len(api.runs) != 2 || api.runs[0]["status"] != "completed" || api.runs[1]["status"] != "in_progress" {
 		t.Errorf("check runs: %v, want the concluded one left and a new one waiting", api.runs)
+	}
+}
+
+// Only kiln's own check is taken up: one another app runs under the same
+// name, in progress, is left alone and kiln opens its own. With no app id
+// of its own, kiln takes up none.
+func TestOnlyKilnsOwnCheckIsTakenUp(t *testing.T) {
+	for name, c := range map[string]struct {
+		theirs int
+		ours   string
+	}{
+		"another app's run":        {theirs: 7, ours: "42"},
+		"kiln knows no app of its": {theirs: 42, ours: ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api := &checkRunsAPI{runs: []map[string]any{{"id": 1, "name": ports.NameProve, "status": "in_progress",
+				"app": map[string]any{"id": c.theirs}}}}
+			g := testReporter(t, api.serve)
+			g.Client.AppID = c.ours
+			if err := g.Wait(t.Context(), ports.NameProve, "abc", "Waiting for a source proof", "x"); err != nil {
+				t.Fatal(err)
+			}
+			if len(api.runs) != 2 || api.runs[0]["status"] != "in_progress" {
+				t.Errorf("check runs: %v, want the other left alone and kiln's own opened", api.runs)
+			}
+		})
+	}
+}
+
+// A lookup that fails is no answer: a wait opens nothing and says so, the
+// next tick asks again; a verdict is concluded on a new check, since it
+// matters more than one check too many.
+func TestAFailedLookupIsNoAnswer(t *testing.T) {
+	api := &checkRunsAPI{broken: true}
+	if err := kilnReporter(t, api).Wait(t.Context(), ports.NameProve, "abc", "Waiting for a source proof", "x"); err == nil {
+		t.Error("a wait after a failed lookup said nothing went wrong")
+	}
+	if len(api.runs) != 0 {
+		t.Errorf("a wait after a failed lookup opened %v", api.runs)
+	}
+	if err := kilnReporter(t, api).Complete(t.Context(), ports.NameProve, "abc", ports.ConclusionSuccess, "built", "y"); err != nil {
+		t.Fatal(err)
+	}
+	if len(api.runs) != 1 || api.runs[0]["status"] != "completed" {
+		t.Errorf("check runs: %v, want one, concluded", api.runs)
 	}
 }
