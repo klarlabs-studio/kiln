@@ -171,7 +171,8 @@ func write(t *testing.T, path string, data []byte) {
 }
 
 // A baseline counts every pull ref, closed ones too: one over a megabyte
-// is read back as written (#412 review).
+// is read back as written (#412 review). The baseline keeps the state file
+// limit, 64 MiB; only the held reruns' list has a small one of its own.
 func TestABaselineOverAMegabyteIsReadBack(t *testing.T) {
 	dir := t.TempDir()
 	b := &Baseline{Recorded: time.Now().UTC(), Tags: map[string]string{}, Pulls: map[string]string{}}
@@ -187,5 +188,27 @@ func TestABaselineOverAMegabyteIsReadBack(t *testing.T) {
 	got, err := LoadBaseline(dir)
 	if err != nil || got == nil || len(got.Pulls) != 20000 {
 		t.Fatalf("read back: %v, err %v", got != nil, err)
+	}
+}
+
+// The held reruns' list holds a few refs: it has a small limit of its own,
+// on reading and on writing, so a foreign file never becomes millions of
+// entries, and an oversized list is not written.
+func TestTheHeldListHasASmallLimit(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, WaitingRerunsFile), append([]byte(heldList[:len(heldList)-1]),
+		append(bytes.Repeat([]byte(" "), maxHeldList), '}')...))
+	if _, ok := ReadWaitingReruns(dir); ok {
+		t.Error("read a held list over its own limit")
+	}
+	write(t, filepath.Join(dir, WaitingRerunsFile), []byte(heldList))
+	var many Result
+	for i := range 3000 {
+		many.Waiting = append(many.Waiting, Wait{Idle: true,
+			Job: Job{Ref: fmt.Sprintf("refs/pull/%d/head", i), SHA: fmt.Sprintf("%040x", i)}})
+	}
+	(&Watcher{Dir: dir}).sayWaitingReruns(many)
+	if got, ok := ReadWaitingReruns(dir); !ok || len(got.Reruns) != 1 {
+		t.Errorf("an oversized list replaced the last one: %d entries, read %v", len(got.Reruns), ok)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
@@ -206,5 +207,22 @@ func TestABranchOnlyPollLeavesTheHeldList(t *testing.T) {
 		if got, ok := ReadWaitingReruns(f.watcher.Dir); !ok || len(got.Reruns) != 1 {
 			t.Errorf("setting on=%v: a branch-only poll changed the held list: %+v (file there: %v)", on, got, ok)
 		}
+	}
+}
+
+// A tick that ends with an error keeps the last held list: a partial one
+// would drop reruns the tick never got to.
+func TestATickThatFailsKeepsTheHeldList(t *testing.T) {
+	f, _ := redPull(t)
+	f.watcher.RerunRedWhenIdle, f.watcher.Line = true, line{others: 2}
+	other := Job{Ref: "refs/pull/8/head", SHA: strings.Repeat("8", 40)}
+	f.watcher.sayWaitingReruns(Result{Waiting: []Wait{{Job: other, Idle: true}}})
+	f.watcher.Admission.Slots = &fakeSlots{free: 1, failWith: errors.New("slot directory: permission denied")}
+	if _, err := f.watcher.Once(t.Context(), false); err == nil {
+		t.Fatal("the tick did not fail")
+	}
+	got, ok := ReadWaitingReruns(f.watcher.Dir)
+	if !ok || len(got.Reruns) != 1 || got.Reruns[0].Ref != other.Ref {
+		t.Errorf("after a failed tick: %+v (read %v), want the last list kept", got, ok)
 	}
 }

@@ -286,9 +286,10 @@ func (w *Watcher) Once(ctx context.Context, dryRun bool) (Result, error) {
 
 	result, err := w.runJobs(ctx, jobs, dryRun)
 	switch {
-	case dryRun, w.BranchesOnly:
-		// A poll of the branch alone discovered no pull request: the last
-		// list stays as the last tick that looked left it.
+	case dryRun, w.BranchesOnly, err != nil:
+		// A poll of the branch alone discovered no pull request, and a tick
+		// that failed did not get to every one: the last list stays as the
+		// last tick that looked at them all left it.
 	case w.RerunRedWhenIdle && w.Pipeline.WatchPullRequests():
 		w.sayWaitingReruns(result)
 	default:

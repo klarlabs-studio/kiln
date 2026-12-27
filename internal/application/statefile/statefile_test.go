@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -162,5 +163,60 @@ func TestALinkInsideTheBoxIsStillRefused(t *testing.T) {
 	}
 	if _, err := Read(filepath.Join(state, "b.json")); !errors.Is(err, ErrNotStateFile) {
 		t.Errorf("read a state file through a link to another: %v", err)
+	}
+}
+
+// The temporary name has a fixed length: a state file whose own name is
+// near the system's limit is still written.
+func TestALongNameIsStillWritten(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".kiln", strings.Repeat("n", 250)+".json")
+	if err := Write(path, []byte("x"), 0o600); err != nil {
+		t.Fatalf("a 255-byte name: %v", err)
+	}
+}
+
+// Another writer may replace the file between the open and the check, as
+// every write here does: the read opens again and gets the new file. A
+// file replaced on every try is refused; a link is refused at once.
+func TestAFileReplacedWhileReadIsReadAgain(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".kiln", "state.json")
+	if err := Write(path, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	replace := func(content string) func(string) {
+		return func(string) {
+			if err := Write(path, []byte(content), 0o600); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	once := 0
+	afterOpen = func(name string) {
+		if once == 0 {
+			replace("new")(name)
+		}
+		once++
+	}
+	t.Cleanup(func() { afterOpen = nil })
+	if got, err := Read(path); err != nil || string(got) != "new" {
+		t.Errorf("replaced once: %q %v, want the new file", got, err)
+	}
+	afterOpen = replace("again")
+	if _, err := Read(path); !errors.Is(err, ErrNotStateFile) {
+		t.Errorf("replaced on every try: %v, want refused", err)
+	}
+}
+
+// A file's own limit holds on reading and writing alike.
+func TestAFilesOwnLimit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".kiln", "small.json")
+	if err := WriteLimit(path, []byte("12345"), 0o600, 4); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("a write over its limit: %v", err)
+	}
+	if err := Write(path, []byte("12345"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadLimit(path, 4); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("a read over its limit: %v", err)
 	}
 }

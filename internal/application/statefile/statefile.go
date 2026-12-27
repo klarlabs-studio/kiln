@@ -44,10 +44,14 @@ var (
 	ErrTooLarge = fmt.Errorf("larger than a state file may be (%d MiB)", MaxSize>>20)
 )
 
-// Read returns the content of the state file at path. A missing file is
-// fs.ErrNotExist.
-func Read(path string) ([]byte, error) {
-	data, err := read(path)
+// Read returns the content of the state file at path, at most MaxSize
+// bytes. A missing file is fs.ErrNotExist.
+func Read(path string) ([]byte, error) { return ReadLimit(path, MaxSize) }
+
+// ReadLimit is Read for a file with a smaller limit of its own (never more
+// than MaxSize): what Write refuses above it, Read does not take.
+func ReadLimit(path string, limit int64) ([]byte, error) {
+	data, err := read(path, min(limit, MaxSize))
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
@@ -58,6 +62,15 @@ func Read(path string) ([]byte, error) {
 // beside it, synced, given perm, then renamed into place. A missing folder
 // is made, the operator's as before and the ones from .kiln down.
 func Write(path string, data []byte, perm fs.FileMode) error {
+	return WriteLimit(path, data, perm, MaxSize)
+}
+
+// WriteLimit is Write for a file with a smaller limit of its own (never
+// more than MaxSize).
+func WriteLimit(path string, data []byte, perm fs.FileMode, limit int64) error {
+	if int64(len(data)) > min(limit, MaxSize) {
+		return fmt.Errorf("replace %s: %w", path, ErrTooLarge)
+	}
 	if err := write(path, data, perm); err != nil {
 		return fmt.Errorf("replace %s: %w", path, err)
 	}
@@ -72,44 +85,70 @@ func Remove(path string) error {
 	return nil
 }
 
-func read(path string) ([]byte, error) {
+// openTries is how often a read opens the file again when another writer
+// replaced it between the open and the check, as every write here does.
+const openTries = 3
+
+// afterOpen, when a test sets it, runs between a read's open and its check.
+var afterOpen func(name string)
+
+func read(path string, limit int64) ([]byte, error) {
 	dir, name, err := openFolder(path, false)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = dir.Close() }()
+	for try := 1; ; try++ {
+		data, err := readOnce(dir, name, limit)
+		if !errors.Is(err, errReplaced) {
+			return data, err
+		}
+		if try == openTries {
+			return nil, fmt.Errorf("%s: replaced on every one of %d reads: %w", name, openTries, ErrNotStateFile)
+		}
+	}
+}
+
+// errReplaced is a file that is no link but not the one opened: another
+// writer renamed a new one into place. The read opens again.
+var errReplaced = errors.New("replaced while read")
+
+func readOnce(dir *os.Root, name string, limit int64) ([]byte, error) {
 	f, err := dir.OpenFile(name, os.O_RDONLY|nonBlock, 0)
 	if err != nil {
 		return nil, linkOr(dir, name, err)
 	}
 	defer func() { _ = f.Close() }()
+	if afterOpen != nil {
+		afterOpen(name)
+	}
 	info, err := f.Stat()
 	if err != nil {
 		return nil, err
 	}
-	if err := same(dir, name, info); err != nil {
+	switch err := same(dir, name, info); {
+	case errors.Is(err, errNotSame):
+		return nil, errReplaced
+	case err != nil:
 		return nil, err
 	}
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s: %w", name, ErrNotStateFile)
 	}
-	if info.Size() > MaxSize {
+	if info.Size() > limit {
 		return nil, fmt.Errorf("%s: %w", name, ErrTooLarge)
 	}
-	data, err := io.ReadAll(io.LimitReader(f, MaxSize+1))
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil {
 		return nil, err
 	}
-	if int64(len(data)) > MaxSize {
+	if int64(len(data)) > limit {
 		return nil, fmt.Errorf("%s: %w", name, ErrTooLarge)
 	}
 	return data, nil
 }
 
 func write(path string, data []byte, perm fs.FileMode) error {
-	if int64(len(data)) > MaxSize {
-		return ErrTooLarge
-	}
 	dir, name, err := openFolder(path, true)
 	if err != nil {
 		return err
@@ -119,7 +158,9 @@ func write(path string, data []byte, perm fs.FileMode) error {
 	if _, err := rand.Read(salt[:]); err != nil {
 		return err
 	}
-	tmp := "." + name + "-" + hex.EncodeToString(salt[:])
+	// A fixed length, whatever the file's own name: a name near the
+	// system's limit is still written.
+	tmp := ".kiln-state-" + hex.EncodeToString(salt[:])
 	f, err := dir.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm.Perm())
 	if err != nil {
 		return err
@@ -207,6 +248,9 @@ func openSub(root *os.Root, d string, create bool) (*os.Root, error) {
 	if err == nil {
 		err = same(root, d, info)
 	}
+	if errors.Is(err, errNotSame) {
+		err = fmt.Errorf("%s: %w", d, ErrNotStateFile)
+	}
 	if err != nil {
 		_ = sub.Close()
 		return nil, err
@@ -214,19 +258,26 @@ func openSub(root *os.Root, d string, create bool) (*os.Root, error) {
 	return sub, nil
 }
 
-// same checks that the entry at name in dir is no link and is opened, the
-// file or folder that was opened: whatever was opened through a link, or
-// swapped in after, is refused.
+// same checks that the entry at name in dir is no link, and is the file
+// or folder that was opened. A link is ErrNotStateFile; another entry
+// that is no link is errNotSame: what was opened went through a link, or
+// was replaced after the open.
 func same(dir *os.Root, name string, opened fs.FileInfo) error {
 	entry, err := dir.Lstat(name)
 	if err != nil {
 		return err
 	}
-	if entry.Mode()&fs.ModeSymlink != 0 || !os.SameFile(entry, opened) {
+	switch {
+	case entry.Mode()&fs.ModeSymlink != 0:
 		return fmt.Errorf("%s: %w", name, ErrNotStateFile)
+	case !os.SameFile(entry, opened):
+		return errNotSame
 	}
 	return nil
 }
+
+// errNotSame is an entry that is no link and not the one opened.
+var errNotSame = errors.New("not the entry opened")
 
 // linkOr names a failed open of a link as ErrNotStateFile (os.Root
 // refuses one that leaves the folder), and keeps any other error.

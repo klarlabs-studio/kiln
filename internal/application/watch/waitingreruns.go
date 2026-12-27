@@ -16,6 +16,11 @@ import (
 // rerun is seen, never silently dropped. Nothing is decided from it.
 const WaitingRerunsFile = ".kiln/waiting-reruns.json"
 
+// maxHeldList is the held list's own limit, on reading and writing: it holds
+// a few pull request refs, so a foreign file never becomes millions of
+// entries. The other state files keep statefile.MaxSize.
+const maxHeldList = 64 << 10
+
 // WaitingRerun is one held rerun: the pull request ref and its head.
 type WaitingRerun struct {
 	Ref string `json:"ref"`
@@ -39,7 +44,7 @@ func (w *Watcher) sayWaitingReruns(res Result) {
 	}
 	raw, err := json.Marshal(found)
 	if err == nil {
-		err = writeStateFile(filepath.Join(w.Dir, WaitingRerunsFile), raw)
+		err = statefile.WriteLimit(filepath.Join(w.Dir, WaitingRerunsFile), raw, 0o600, maxHeldList)
 	}
 	if err != nil {
 		w.logger().Debug("could not record the held reruns", "err", err)
@@ -60,7 +65,7 @@ func (w *Watcher) forgetWaitingReruns() {
 // and a full commit id are read back: a run without secrets can write the
 // box's state on macOS, and kiln status must print nothing else.
 func ReadWaitingReruns(dir string) (WaitingReruns, bool) {
-	raw, err := readStateFile(filepath.Join(dir, WaitingRerunsFile))
+	raw, err := statefile.ReadLimit(filepath.Join(dir, WaitingRerunsFile), maxHeldList)
 	if err != nil {
 		return WaitingReruns{}, false
 	}
