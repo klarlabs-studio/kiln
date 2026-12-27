@@ -30,6 +30,9 @@ func TestARepositorysIdentityIsItsHostAndPath(t *testing.T) {
 		"https://github.com/o/../r", "https://github.com/o//r", "https://github.com/o/./r",
 		"https://github.com:abc/o/r", "https://gith ub.com/o/r", "https://github.com/o%2Fr",
 		"https://[::1]/o/r", "git@github.com:", "@github.com:o/r", "https://github.com/o/r\n",
+		// An absolute or home path in git's scp form names another place
+		// than the relative one: not taken apart, never a match.
+		"git@host:/project.git", "git@host:~/project.git", "git@host:~git/project.git", "ssh://host/~git/project.git",
 	} {
 		if got, ok := RepositoryIdentity(in); ok {
 			t.Errorf("%q taken apart as %q, want refused", in, got)

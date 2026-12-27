@@ -181,3 +181,27 @@ func TestAWaitDoesNotReopenACheckAnotherProcessConcluded(t *testing.T) {
 		t.Errorf("check runs: %v, want the concluded one left and a new one waiting", api.runs)
 	}
 }
+
+// A verdict goes to the commit's open check: when another process
+// concluded the one this process cached and opened a new one, the verdict
+// concludes the new one, and the old stays as it was.
+func TestAVerdictGoesToTheOpenCheck(t *testing.T) {
+	api := &checkRunsAPI{}
+	g := kilnReporter(t, api)
+	if err := g.Wait(t.Context(), ports.NameProve, "abc", "Waiting for a source proof", "first"); err != nil {
+		t.Fatal(err)
+	}
+	other := kilnReporter(t, api)
+	if err := other.Complete(t.Context(), ports.NameProve, "abc", ports.ConclusionFailure, "refused", "x"); err != nil {
+		t.Fatal(err)
+	}
+	if err := kilnReporter(t, api).Wait(t.Context(), ports.NameProve, "abc", "Waiting for a source proof", "new"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Complete(t.Context(), ports.NameProve, "abc", ports.ConclusionSuccess, "built", "y"); err != nil {
+		t.Fatal(err)
+	}
+	if len(api.runs) != 2 || api.runs[0]["status"] != "completed" || api.runs[1]["status"] != "completed" {
+		t.Errorf("check runs: %v, want both concluded, the verdict on the second", api.runs)
+	}
+}

@@ -169,3 +169,39 @@ func TestARunThatPassedEndsTheWait(t *testing.T) {
 		t.Errorf("err = %v, waiting since %q; want a new wait from %s", err, got.AwaitingSince, now.Format(time.RFC3339))
 	}
 }
+
+// flakyLedger is a ledger whose runs can't be listed while fail is set.
+type flakyLedger struct {
+	ports.Ledger
+	fail *bool
+}
+
+func (l flakyLedger) List() ([]*run.Run, error) {
+	if *l.fail {
+		return nil, errors.New("state.json: unexpected end of JSON input")
+	}
+	return l.Ledger.List()
+}
+
+// A ledger that can't be read tells nothing about a wait: the run fails as
+// the box's, and the wait's start is kept for the next one.
+func TestAnUnreadableLedgerDoesNotStartTheWaitOver(t *testing.T) {
+	h, _, r := statementBox(t, &remoteNotes{}, true)
+	fail := false
+	h.engine.Store = flakyLedger{Ledger: h.engine.Store, fail: &fail}
+	start := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	now := start
+	h.engine.Now = func() time.Time { return now }
+	h.engine.StatementWait = 24 * time.Hour
+	if _, err := h.engine.Execute(t.Context(), r); !errors.Is(err, ErrAwaitingStatement) {
+		t.Fatalf("first attempt: %v", err)
+	}
+	now, fail = start.Add(25*time.Hour), true
+	if _, err := h.engine.Execute(t.Context(), r); err == nil || errors.Is(err, ErrAwaitingStatement) {
+		t.Fatalf("with the ledger unreadable: %v, want the box's failure", err)
+	}
+	now, fail = start.Add(26*time.Hour), false
+	if _, err := h.engine.Execute(t.Context(), r); !errors.Is(err, ErrNoStatementArrived) {
+		t.Fatalf("after: %v, want the wait over, counted from the first attempt", err)
+	}
+}

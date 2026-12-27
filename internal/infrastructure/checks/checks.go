@@ -113,7 +113,9 @@ func (g *GitHub) Complete(ctx context.Context, name, sha string, c ports.Conclus
 		return g.Client.CreateStatus(ctx, sha, statusState(c), name, title)
 	}
 
-	id, ok, err := g.openRun(ctx, name, sha, false)
+	// Asked again too: the verdict goes to the commit's open check, never
+	// to one another process concluded since this one cached it.
+	id, ok, err := g.openRun(ctx, name, sha)
 	if err != nil {
 		// The verdict matters more than one check too many: concluded on
 		// a new one.
@@ -156,7 +158,7 @@ func (g *GitHub) Wait(ctx context.Context, name, sha, title, summary string) err
 	}
 	// Asked again every time, never the cached id alone: another process
 	// may have concluded the check since, and a wait never reopens one.
-	id, ok, err := g.openRun(ctx, name, sha, true)
+	id, ok, err := g.openRun(ctx, name, sha)
 	if err != nil {
 		// Not known whether the commit's check is open: nothing opened,
 		// the next tick asks again.
@@ -184,16 +186,16 @@ func (g *GitHub) Wait(ctx context.Context, name, sha, title, summary string) err
 // it is not concluded, as an earlier tick of a commit that waits leaves it.
 // A concluded one is never reopened, another app's never taken up, and
 // with no numeric app id of its own kiln takes up none and asks nothing.
-// fresh asks GitHub even when this process holds an id, and drops the id
-// when that check is no longer open; with nothing to ask, the id stands. err is a lookup that
+// GitHub is asked even when this process holds an id, which is dropped
+// when its check is no longer open; with nothing to ask, the id stands. err is a lookup that
 // failed: not known, which is not "none".
-func (g *GitHub) openRun(ctx context.Context, name, sha string, fresh bool) (int64, bool, error) {
+func (g *GitHub) openRun(ctx context.Context, name, sha string) (int64, bool, error) {
 	g.mu.Lock()
 	id, ok := g.runs[key(name, sha)]
 	g.mu.Unlock()
 	_, known := g.Client.OwnApp()
 	switch {
-	case ok && (!fresh || !known):
+	case ok && !known:
 		return id, true, nil
 	case !known:
 		return 0, false, nil

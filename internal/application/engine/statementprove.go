@@ -218,7 +218,13 @@ func (e *Engine) statementWait() time.Duration {
 func (e *Engine) boundWait(req Request, r *run.Run, awaiting error) error {
 	now := e.now()
 	since := now
-	if t, ok := e.waitStart(req); ok {
+	t, ok, err := e.waitStart(req)
+	if err != nil {
+		// What the commit waited for so far can't be told: the box's
+		// failure, never a wait started over.
+		return fmt.Errorf("read the commit's wait from the run ledger: %w", err)
+	}
+	if ok {
 		since = t
 	}
 	r.AwaitingSince = since.UTC().Format(time.RFC3339)
@@ -237,13 +243,13 @@ func (e *Engine) boundWait(req Request, r *run.Run, awaiting error) error {
 // or passed, ends the wait: one after it starts afresh. A run that never
 // got as far (a note it could not read, the box's own failure) neither
 // carries nor ends it.
-func (e *Engine) waitStart(req Request) (time.Time, bool) {
+func (e *Engine) waitStart(req Request) (time.Time, bool, error) {
 	if e.Store == nil {
-		return time.Time{}, false
+		return time.Time{}, false, nil
 	}
 	runs, err := e.Store.List()
 	if err != nil {
-		return time.Time{}, false
+		return time.Time{}, false, err
 	}
 	var mine []*run.Run
 	for _, r := range runs {
@@ -262,12 +268,12 @@ func (e *Engine) waitStart(req Request) (time.Time, bool) {
 		switch {
 		case r.AwaitingSince != "":
 			t, err := time.Parse(time.RFC3339, r.AwaitingSince)
-			return t, err == nil
+			return t, err == nil, nil
 		case r.StatementNote != "", r.Phase == run.PhaseSucceeded:
-			return time.Time{}, false
+			return time.Time{}, false, nil
 		}
 	}
-	return time.Time{}, false
+	return time.Time{}, false, nil
 }
 
 // waitEnds is when the commit's wait for its statement ends.
