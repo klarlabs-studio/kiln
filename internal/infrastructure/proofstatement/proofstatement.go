@@ -55,8 +55,10 @@ type Question struct {
 // RetiredKey is a retired signer, and whether git's history lets it vouch
 // for the commit asked about.
 type RetiredKey struct {
-	Key    string
-	Covers bool
+	// Key is the retired signer, or Fingerprint pins it by fingerprint
+	// (KILN_RETIRED_KEYS), as Question.KeyFingerprints does.
+	Key, Fingerprint string
+	Covers           bool
 }
 
 // Verdict is the answer: accepted, or the reason it was refused.
@@ -66,6 +68,9 @@ type Verdict struct {
 	// Detail says more about a refusal where the reason alone doesn't
 	// tell the operator what to do.
 	Detail string
+	// CountsFrom is, for a refusal for the future, the first moment the
+	// statement can count: its run's end less the clock skew allowed.
+	CountsFrom time.Time
 }
 
 // The reasons, the format's closed list.
@@ -255,6 +260,13 @@ func signedBy(env envelope, payload []byte, q Question) ([]string, string) {
 	}
 	retiredSigned := false
 	for _, rk := range q.RetiredKeys {
+		if rk.Key == "" && rk.Fingerprint != "" {
+			named, ok := namedKeyPinnedBy(payload, []string{rk.Fingerprint})
+			if !ok {
+				continue
+			}
+			rk.Key = named
+		}
 		if holds(rk.Key, env, payload) {
 			retiredSigned = true
 			if rk.Covers {
@@ -441,7 +453,9 @@ func judge(st statement, q Question) Verdict {
 	case errStart != nil || errEnd != nil || end.Before(start):
 		return refuse(ReasonSchema)
 	case end.After(q.Now.Add(clockSkew)):
-		return refuse(ReasonFuture)
+		v := refuse(ReasonFuture)
+		v.CountsFrom = end.Add(-clockSkew)
+		return v
 	case q.MaxAge > 0 && q.Now.Sub(end) > q.MaxAge:
 		return refuse(ReasonTooOld)
 	}

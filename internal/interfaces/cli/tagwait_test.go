@@ -3,6 +3,8 @@ package cli
 import (
 	"bytes"
 	"context"
+	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -100,10 +102,14 @@ func TestATagRunStoppedWhileWaitingSaysNothingWasBuilt(t *testing.T) {
 	repoWith(t, "")
 	heldMachine(t)
 	shortWaits(t, time.Minute)
-	// As Ctrl-C does: main's signal context is cancelled.
+	// As Ctrl-C does: main's signal context is cancelled, once the run
+	// waits for the slot: when its place is in the machine's queue, which
+	// it takes right before it waits. Not after a fixed time: on a loaded
+	// machine that lands in an earlier phase (TestARunStoppedBeforeItsBuild
+	// NeverExitsZero covers those).
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	time.AfterFunc(300*time.Millisecond, cancel)
+	go cancelWhenWaiting(ctx, t, cancel)
 
 	var out, errb bytes.Buffer
 	code := Main(ctx, []string{"run", "--sha", "HEAD", "--event", "tag", "--ref", "refs/tags/v1.0.0", "--quiet"},
@@ -133,4 +139,23 @@ func TestOnlyATagRunGetsTheLongWaitAndReminders(t *testing.T) {
 			t.Errorf("%s gate: slot wait %s, remind %s, ceiling %q", ev, g.SlotWait, g.Remind, g.ceiling)
 		}
 	}
+}
+
+// cancelWhenWaiting cancels once a build waits in the machine's queue of
+// KILN_SLOT_DIR, or after a minute, which fails the test that waits on it.
+func cancelWhenWaiting(ctx context.Context, t *testing.T, cancel context.CancelFunc) {
+	queue := lock.QueueDirFor(os.Getenv("KILN_SLOT_DIR"))
+	deadline := time.Now().Add(time.Minute)
+	for ctx.Err() == nil && time.Now().Before(deadline) {
+		if entries, _ := os.ReadDir(queue); slices.ContainsFunc(entries, func(e os.DirEntry) bool {
+			return !strings.HasPrefix(e.Name(), ".")
+		}) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if time.Now().After(deadline) {
+		t.Error("the run never waited in the machine's queue")
+	}
+	cancel()
 }

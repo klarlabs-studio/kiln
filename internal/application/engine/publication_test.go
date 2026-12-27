@@ -23,6 +23,9 @@ type remoteNotes struct {
 	asked     int
 	remote    string
 	gates     int
+	// remoteNote, when set, is the remote's note for the commit, whatever
+	// the box holds.
+	remoteNote string
 }
 
 func (n *remoteNotes) Published(_ context.Context, _, remote, _ string) (bool, error) {
@@ -47,6 +50,9 @@ func (n *remoteNotes) RemoteNoteMatches(context.Context, string, string, string,
 }
 
 func (n *remoteNotes) RemoteNote(context.Context, string, string, string) (string, error) {
+	if n.remoteNote != "" {
+		return n.remoteNote, nil
+	}
 	if !n.published {
 		return "", n.err
 	}

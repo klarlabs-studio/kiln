@@ -236,7 +236,7 @@ func (s Store) read(ctx context.Context, ids []string, kind string) (map[string]
 			return nil, fmt.Errorf("cat-file gave a malformed object for %s", id)
 		}
 		body := after[:size]
-		if got := hashOf(fields[1], body, len(id)); got != id {
+		if got := ObjectID(fields[1], body, len(id)); got != id {
 			return nil, fmt.Errorf("%w: %s %s hashes to %s", ErrSubstituted, fields[1], id, got)
 		}
 		if fields[1] != kind {
@@ -248,9 +248,9 @@ func (s Store) read(ctx context.Context, ids []string, kind string) (map[string]
 	return out, nil
 }
 
-// hashOf is git's id of an object of kind with body, in the format whose
-// hex ids are idLen long.
-func hashOf(kind string, body []byte, idLen int) string {
+// ObjectID is git's id of an object of kind with body, in the format whose
+// hex ids are idLen long: the one place kiln computes it.
+func ObjectID(kind string, body []byte, idLen int) string {
 	var h hash.Hash
 	if idLen == 64 {
 		h = sha256.New()

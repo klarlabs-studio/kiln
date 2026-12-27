@@ -139,6 +139,35 @@ func (g *GitHub) Complete(ctx context.Context, name, sha string, c ports.Conclus
 	return nil
 }
 
+// Wait keeps the check in progress and says what it waits for. With
+// commit statuses, the status stays pending with title as its description.
+func (g *GitHub) Wait(ctx context.Context, name, sha, title, summary string) error {
+	if !g.Client.Enabled() {
+		return nil
+	}
+	if g.statusesOnly() {
+		return g.Client.CreateStatus(ctx, sha, "pending", name, title)
+	}
+	g.mu.Lock()
+	id, ok := g.runs[key(name, sha)]
+	g.mu.Unlock()
+	if !ok {
+		if err := g.Start(ctx, name, sha); err != nil {
+			return err
+		}
+		if g.statusesOnly() {
+			return g.Client.CreateStatus(ctx, sha, "pending", name, title)
+		}
+		g.mu.Lock()
+		id = g.runs[key(name, sha)]
+		g.mu.Unlock()
+	}
+	if err := g.Client.WaitCheckRun(ctx, id, title, summary); err != nil {
+		return fmt.Errorf("checks: say what %q waits for: %w", name, err)
+	}
+	return nil
+}
+
 func key(name, sha string) string { return name + "@" + sha }
 
 // Recording captures calls in memory, for tests and for `--dry-run`.
@@ -149,9 +178,11 @@ type Recording struct {
 
 // Event is one recorded call.
 type Event struct {
-	Name       string
-	SHA        string
-	Started    bool
+	Name    string
+	SHA     string
+	Started bool
+	// Waiting is a check kept in progress, saying what it waits for.
+	Waiting    bool
 	Conclusion ports.Conclusion
 	Title      string
 	Summary    string
@@ -173,12 +204,38 @@ func (r *Recording) Complete(_ context.Context, name, sha string, c ports.Conclu
 	return nil
 }
 
+// Wait records a check kept in progress, with what it waits for.
+func (r *Recording) Wait(_ context.Context, name, sha, title, summary string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.Events = append(r.Events, Event{Name: name, SHA: sha, Waiting: true, Title: title, Summary: summary})
+	return nil
+}
+
+// WaitingTitle is what the check last said it waits for, while no verdict
+// came after it.
+func (r *Recording) WaitingTitle(name string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := len(r.Events) - 1; i >= 0; i-- {
+		e := r.Events[i]
+		switch {
+		case e.Name != name || e.Started:
+		case e.Waiting:
+			return e.Title
+		default:
+			return ""
+		}
+	}
+	return ""
+}
+
 // Conclusions returns the verdict recorded for a check, and whether one was.
 func (r *Recording) Conclusions(name string) (ports.Conclusion, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for i := len(r.Events) - 1; i >= 0; i-- {
-		if r.Events[i].Name == name && !r.Events[i].Started {
+		if r.Events[i].Name == name && !r.Events[i].Started && !r.Events[i].Waiting {
 			return r.Events[i].Conclusion, true
 		}
 	}
@@ -202,7 +259,7 @@ func (r *Recording) Summary(name string) string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for i := len(r.Events) - 1; i >= 0; i-- {
-		if r.Events[i].Name == name && !r.Events[i].Started {
+		if r.Events[i].Name == name && !r.Events[i].Started && !r.Events[i].Waiting {
 			return r.Events[i].Summary
 		}
 	}

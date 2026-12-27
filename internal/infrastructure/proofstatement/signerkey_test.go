@@ -2,7 +2,9 @@ package proofstatement
 
 import (
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"testing"
 )
@@ -94,4 +96,45 @@ func TestTheNamedSignerIsTheKeyWhoseSignatureHolds(t *testing.T) {
 			t.Errorf("signed by the retired key, naming the current one: %+v", got)
 		}
 	})
+}
+
+// fingerprintOf is the fingerprint a pin names a key by: the first 8 bytes
+// of the SHA-256 of the raw key, in lowercase hex.
+func fingerprintOf(t *testing.T, key string) string {
+	t.Helper()
+	raw, err := base64.StdEncoding.DecodeString(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:8])
+}
+
+// A retired key pinned by its fingerprint, as KILN_RETIRED_KEYS names it,
+// counts like one pinned whole: only where git's history lets it vouch for
+// the commit, and only for the key the statement names.
+func TestARetiredKeyPinnedByFingerprint(t *testing.T) {
+	note, q := acceptedCase(t)
+	current, _ := newKey(t, 2)
+	old, privOld := newKey(t, 1)
+	other, _ := newKey(t, 3)
+	q.Keys = []string{current}
+	signed := signedStatement(t, note, old, privOld)
+
+	for name, c := range map[string]struct {
+		retired []RetiredKey
+		want    Verdict
+	}{
+		"it covers the commit":         {[]RetiredKey{{Fingerprint: fingerprintOf(t, old), Covers: true}}, Verdict{Accepted: true}},
+		"it does not cover the commit": {[]RetiredKey{{Fingerprint: fingerprintOf(t, old)}}, Verdict{Reason: ReasonRetiredSigner}},
+		"another key's fingerprint":    {[]RetiredKey{{Fingerprint: fingerprintOf(t, other), Covers: true}}, Verdict{Reason: ReasonSigner}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			q := q
+			q.RetiredKeys = c.retired
+			if got := Check(signed, q); got != c.want {
+				t.Errorf("got %+v, want %+v", got, c.want)
+			}
+		})
+	}
 }

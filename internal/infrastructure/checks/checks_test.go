@@ -306,3 +306,39 @@ func TestPublishSummaryForAFailure(t *testing.T) {
 		t.Errorf("summary = %q", summary)
 	}
 }
+
+// A check waiting for something that is no failure (a statement not yet
+// delivered, ADR 0022) stays in progress and says what it waits for:
+// never a conclusion, which neutral or failed would be.
+func TestAWaitingCheckStaysInProgressAndSaysWhy(t *testing.T) {
+	var body map[string]any
+	var patchedPath string
+	r := testReporter(t, func(w http.ResponseWriter, req *http.Request) {
+		switch req.Method {
+		case http.MethodPost:
+			_ = json.NewEncoder(w).Encode(github.CheckRun{ID: 41})
+		case http.MethodPatch:
+			patchedPath = req.URL.Path
+			_ = json.NewDecoder(req.Body).Decode(&body)
+			w.WriteHeader(http.StatusOK)
+		}
+	})
+	if err := r.Start(t.Context(), ports.NameProve, "abc"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Wait(t.Context(), ports.NameProve, "abc", "Waiting for a source proof", "none on the remote yet"); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := body["output"].(map[string]any)
+	if !strings.HasSuffix(patchedPath, "/41") || body["status"] != "in_progress" || body["conclusion"] != nil ||
+		out["title"] != "Waiting for a source proof" || out["summary"] != "none on the remote yet" {
+		t.Errorf("patched %s with %v", patchedPath, body)
+	}
+
+	rec := &Recording{}
+	_ = rec.Start(t.Context(), ports.NameProve, "abc")
+	_ = rec.Wait(t.Context(), ports.NameProve, "abc", "Waiting for a source proof", "why")
+	if _, done := rec.Conclusions(ports.NameProve); done || rec.WaitingTitle(ports.NameProve) != "Waiting for a source proof" {
+		t.Errorf("recording: done = %v, waiting %q", done, rec.WaitingTitle(ports.NameProve))
+	}
+}
