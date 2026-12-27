@@ -1,0 +1,16 @@
+{
+  "description": "the caller pinned a repository, and the note names none",
+  "question": {
+    "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "tree": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "keys": [
+      "ba7SBz+TEYgnk4fXRGxa0gyepG4YHLHMjGfj57YYYeE="
+    ],
+    "now": "2027-01-01T12:10:00Z",
+    "maxAgeSeconds": 3600,
+    "repository": "https://git.example/project.git"
+  },
+  "note": "{\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJwcmVkaWNhdGUiOnsiZGV0YWlscyI6eyJhbnl0aGluZyI6WyJhIHJlYWRlciBkb2VzIG5vdCBuZWVkIHRoaXMiXX0sImRpZmZCYXNlIjoiZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZCIsImZpbmlzaGVkQXQiOiIyMDI3LTAxLTAxVDEyOjAwOjAwWiIsImtpbmQiOiJnYXRlIiwicG9saWN5Ijp7ImJyYW5jaCI6Im1haW4iLCJkaWdlc3QiOiJzaGEyNTY6MTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSJ9LCJwdXNoQmFzZSI6ImNjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2MiLCJydW5JZCI6InJ1bl8xIiwicnVubmVyIjp7InBsYXRmb3JtIjoibGludXgvYW1kNjQiLCJwcm9ncmFtcyI6W3siZGlnZXN0Ijoic2hhMjU2OjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIiLCJuYW1lIjoiZ28ifSx7Im5hbWUiOiJtYWtlIn1dLCJ0b29sIjp7Im5hbWUiOiJ3YXJkZW4iLCJ2ZXJzaW9uIjoidjAuNTYuMCJ9fSwic2NvcGUiOnsia2luZCI6ImZ1bGwifSwic2lnbmVyIjp7ImFsZ29yaXRobSI6ImVkMjU1MTkiLCJwdWJsaWNLZXkiOiJiYTdTQnorVEVZZ25rNGZYUkd4YTBneWVwRzRZSExITWpHZmo1N1lZWWVFPSJ9LCJzdGFydGVkQXQiOiIyMDI3LTAxLTAxVDExOjU4OjAwWiIsInN0ZXBzIjpbeyJjb21taXRTY29wZWQiOmZhbHNlLCJuYW1lIjoibGludCIsIm91dGNvbWUiOiJleGVjdXRlZCIsInJlc3VsdCI6InBhc3MifSx7ImNvbW1pdFNjb3BlZCI6ZmFsc2UsIm5hbWUiOiJ0ZXN0Iiwib3V0Y29tZSI6ImV4ZWN1dGVkIiwicmVzdWx0IjoicGFzcyJ9LHsiY29tbWl0U2NvcGVkIjp0cnVlLCJuYW1lIjoicmV2aWV3Iiwib3V0Y29tZSI6InNraXBwZWQiLCJyZXN1bHQiOiJwYXNzIn1dLCJ0cmVlIjoiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYiJ9LCJwcmVkaWNhdGVUeXBlIjoiaHR0cHM6Ly93YXJkZW4ua2xhcmxhYnMuZGUvcHJvdmVuYW5jZS92MiIsInN1YmplY3QiOlt7ImRpZ2VzdCI6eyJnaXRDb21taXQiOiJhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhIn0sIm5hbWUiOiJnaXQrY29tbWl0In1dfQ==\",\"payloadType\":\"application/vnd.in-toto+json\",\"signatures\":[{\"keyid\":\"9b448a9281429398\",\"sig\":\"93D7wkk/BzD2kNceKmjpfzZzI9gYqsGTMKuLjmrh2jhZ8V4Z56RBgC968Ez4hoHEux5hh8UHJHJKl4LXiResBQ==\"}]}",
+  "verdict": "refuse",
+  "reason": "repository"
+}

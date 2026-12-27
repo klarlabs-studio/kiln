@@ -42,6 +42,10 @@ policy:
     - name: prove
       match: ["./internal/infrastructure/prove", "./internal/infrastructure/prove/..."]
       min: 80
+    - name: proofstatement
+      # Measured locally on 2026-12-26 at 89.9% (ADR 0022's reader).
+      match: ["./internal/infrastructure/proofstatement", "./internal/infrastructure/proofstatement/..."]
+      min: 86
     - name: task
       match: ["./internal/infrastructure/task", "./internal/infrastructure/task/..."]
       min: 80

@@ -1,0 +1,15 @@
+{
+  "description": "no step at all",
+  "question": {
+    "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "tree": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "keys": [
+      "ba7SBz+TEYgnk4fXRGxa0gyepG4YHLHMjGfj57YYYeE="
+    ],
+    "now": "2027-01-01T12:10:00Z",
+    "maxAgeSeconds": 3600
+  },
+  "note": "{\"payload\":\"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJwcmVkaWNhdGUiOnsiZGV0YWlscyI6eyJhbnl0aGluZyI6WyJhIHJlYWRlciBkb2VzIG5vdCBuZWVkIHRoaXMiXX0sImRpZmZCYXNlIjoiZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZCIsImZpbmlzaGVkQXQiOiIyMDI3LTAxLTAxVDEyOjAwOjAwWiIsImtpbmQiOiJnYXRlIiwicG9saWN5Ijp7ImJyYW5jaCI6Im1haW4iLCJkaWdlc3QiOiJzaGEyNTY6MTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSJ9LCJwdXNoQmFzZSI6ImNjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2MiLCJyZXBvc2l0b3J5IjoiaHR0cHM6Ly9naXQuZXhhbXBsZS9wcm9qZWN0LmdpdCIsInJ1bklkIjoicnVuXzEiLCJydW5uZXIiOnsicGxhdGZvcm0iOiJsaW51eC9hbWQ2NCIsInByb2dyYW1zIjpbeyJkaWdlc3QiOiJzaGEyNTY6MjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsIm5hbWUiOiJnbyJ9LHsibmFtZSI6Im1ha2UifV0sInRvb2wiOnsibmFtZSI6IndhcmRlbiIsInZlcnNpb24iOiJ2MC41Ni4wIn19LCJzY29wZSI6eyJraW5kIjoiZnVsbCJ9LCJzaWduZXIiOnsiYWxnb3JpdGhtIjoiZWQyNTUxOSIsInB1YmxpY0tleSI6ImJhN1NCeitURVlnbms0ZlhSR3hhMGd5ZXBHNFlITEhNakdmajU3WVlZZUU9In0sInN0YXJ0ZWRBdCI6IjIwMjctMDEtMDFUMTE6NTg6MDBaIiwic3RlcHMiOltdLCJ0cmVlIjoiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYiJ9LCJwcmVkaWNhdGVUeXBlIjoiaHR0cHM6Ly93YXJkZW4ua2xhcmxhYnMuZGUvcHJvdmVuYW5jZS92MiIsInN1YmplY3QiOlt7ImRpZ2VzdCI6eyJnaXRDb21taXQiOiJhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhIn0sIm5hbWUiOiJnaXQrY29tbWl0In1dfQ==\",\"payloadType\":\"application/vnd.in-toto+json\",\"signatures\":[{\"keyid\":\"9b448a9281429398\",\"sig\":\"D7S3Dwwaf66IpYKi2J47fb/K4IG3fFrWHINGXgxDVzOKIodnT6FlTOp4azrWTMO4HZkS92owcmDPFG5d+I1LBA==\"}]}",
+  "verdict": "refuse",
+  "reason": "schema"
+}

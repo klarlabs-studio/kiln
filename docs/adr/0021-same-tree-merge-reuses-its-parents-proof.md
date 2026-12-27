@@ -103,3 +103,12 @@ kiln checks a delivered proof; it never writes a gate record of its own (ADR 002
 - **Conditions 5 and 6:** from the note format of warden 0.56 (`provenance/v2`), which carries the policy digest and the runner (platform, warden version, tool digests) inside its signature. Until a box's notes are v2, they come from a tree scope (`--proof-key tree`), or they stay unrecorded and nothing is reused.
 
 The same checker serves ADR 0022: a box that checks v2 notes itself gets the reuse without the warden program on the machine.
+
+## A known difference to warden's own reuse (`runner.operatorConfig`)
+
+warden's note format 2 records, in its runner, `operatorConfig`: a digest of settings outside the tree that can change what a step sees, such as git's line endings, a filter driver, or warden overrides in the environment. warden's own reuse of a proof for another commit requires it to be equal (warden ADR 0013).
+
+kiln's reuse doesn't compare it: the owner's decision for condition 6 leaves the environment out. In that one case kiln is **more lenient than warden**. A same-tree parent whose gate ran under other operator settings can stand in for the merge's gate in kiln, where warden would refuse to lend it.
+
+The format says that reuse for another commit isn't part of it, and that each reader needs its own rules, so this is kiln's rule, not a misreading. Condition B's list of variables a box can name is where an operator closes the gap for settings that matter to their checks.
+

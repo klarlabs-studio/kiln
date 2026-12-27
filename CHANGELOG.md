@@ -17,6 +17,21 @@ All notable changes to kiln are documented here. The format follows
   included, leaves no record and no check and waits for a slot as before;
   the gate never runs without one. Pushes and tags still take a slot.
 
+- **A reader for warden's signed statement, format 2 (ADR 0022, step 1).**
+  kiln can now check a source proof delivered as a DSSE envelope with an
+  in-toto statement (predicate `https://warden.klarlabs.de/provenance/v2`)
+  by itself, with no warden program: the pinned public key itself, never
+  the keyid, or a pinned fingerprint of the key the statement names, whose
+  signature must then hold; retired keys by git's history; the producer's
+  schema; commit, tree, kind, scope, required steps, policy, repository,
+  reference and the clock. It gives all 75 of the producer's shared test
+  vectors, pinned at warden v0.56.0, the producer's verdict and reason. It
+  accepts no re-attested statement (one carried over to a squash merge),
+  but checks the original inside it first: a source commit the clone lacks
+  is refused with the command that fetches it, and an original no pinned
+  key signed is refused for its signer. Nothing uses it yet: builds still
+  take their proof as before.
+
 - **Same-tree merges are counted dry (ADR 0021, step 1).** A trusted push
   to the watched branch that runs its gate now records whether its
   same-tree parent's proof would have stood in for it, or which condition
@@ -26,6 +41,12 @@ All notable changes to kiln are documented here. The format follows
   setting into the unit.
 
 ### Changed
+
+- **CI installs warden v0.56.0** for the clean-machine verify and the
+  real-warden tests (was v0.52.0), verified against its signed checksums as
+  before. warden 0.57 writes the note format 0.56 reads first; older releases
+  refuse it. The release from before merge-result proofs (v0.48.2) stays: it
+  is the warden the too-old test needs.
 
 - **The pre-push gate runs CI's nox gate.** `scripts/nox-gate.sh` runs the
   nox release and sha256 that `ci.yml` now passes to the shared workflow

@@ -1,0 +1,15 @@
+{
+  "description": "a note from before this format",
+  "question": {
+    "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "tree": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "keys": [
+      "ba7SBz+TEYgnk4fXRGxa0gyepG4YHLHMjGfj57YYYeE="
+    ],
+    "now": "2027-01-01T12:10:00Z",
+    "maxAgeSeconds": 3600
+  },
+  "note": "{\"commit_sha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"run_id\":\"run_1\"}",
+  "verdict": "refuse",
+  "reason": "envelope"
+}
