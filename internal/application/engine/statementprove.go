@@ -1,0 +1,220 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"go.klarlabs.de/kiln/internal/application/ports"
+	"go.klarlabs.de/kiln/internal/domain/isolation"
+	"go.klarlabs.de/kiln/internal/domain/run"
+)
+
+// DefaultStatementWait is how long a commit waits for its statement when
+// the box sets no KILN_STATEMENT_WAIT.
+const DefaultStatementWait = 24 * time.Hour
+
+var (
+	// ErrAwaitingStatement is a commit whose statement has not arrived: not
+	// its failure. Its check stays in progress and the next tick asks again.
+	ErrAwaitingStatement = errors.New("waiting for a source proof")
+	// ErrNoStatementArrived is a commit whose statement did not arrive
+	// within the box's wait: it fails, and settles like any failure.
+	ErrNoStatementArrived = errors.New("no source proof arrived")
+	// ErrStatementRefused is a statement that arrived and does not stand:
+	// red at once, and judged again when the remote's note changes.
+	ErrStatementRefused = errors.New("source proof refused")
+	// ErrForkStatement is a fork's pull request on a plan built from
+	// statements: never built, whatever note it has.
+	ErrForkStatement = errors.New("a fork's pull request is never built from a statement")
+)
+
+// proveFromStatement builds a commit from its delivered statement (ADR
+// 0022, step 2): the box's note for it, as that exact object, checked by
+// kiln and held by the remote. No gate runs on the box, ever: a commit with
+// no statement waits for one, and one whose statement does not stand fails.
+func (e *Engine) proveFromStatement(
+	ctx context.Context, req Request, r *run.Run, policy isolation.Policy, log ports.Logger,
+) (ports.ProvenanceResult, error) {
+	verdict, err := e.statementVerdict(ctx, req, r, policy)
+	if errors.Is(err, ErrAwaitingStatement) {
+		err = e.boundWait(req, r, err)
+	}
+	if errors.Is(err, ErrAwaitingStatement) {
+		// Not concluded: neither failed nor neutral, which would satisfy a
+		// required check. In progress until the statement arrives or the
+		// wait ends.
+		log.Info("waiting for a source proof", "why", err.Error(), "since", r.AwaitingSince)
+		if w, ok := e.Checks.(ports.Waiter); ok {
+			e.report(ctx, func() error {
+				return w.Wait(ctx, ports.NameProve, req.SHA, "Waiting for a source proof", verdict.Reason+
+					"\n\nNo gate runs on this box: it builds from the commit's delivered statement, and asks for it "+
+					"again at the next tick, until "+e.waitEnds(r)+".")
+			}, log, ports.NameProve)
+		}
+		return verdict, err
+	}
+	if err == nil {
+		r.Skipped = true
+		r.ProofNote = verdict.ProvenNote
+	}
+	conclusion, title, summary := ports.ProveSummary(r.Skipped, verdict.Reason, err)
+	e.report(ctx, func() error {
+		return e.complete(ctx, ports.NameProve, req.SHA, conclusion, title, summary)
+	}, log, ports.NameProve)
+	return verdict, err
+}
+
+// statementVerdict judges the commit's statement: the result, carrying the
+// note it rests on, or why it doesn't stand.
+func (e *Engine) statementVerdict(ctx context.Context, req Request, r *run.Run, policy isolation.Policy) (ports.ProvenanceResult, error) {
+	refused := func(why string) (ports.ProvenanceResult, error) {
+		return ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: why}, fmt.Errorf("%w: %s", ErrStatementRefused, why)
+	}
+	awaiting := func(why string) (ports.ProvenanceResult, error) {
+		return ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: why}, fmt.Errorf("%w: %s", ErrAwaitingStatement, why)
+	}
+	switch {
+	case !policy.Skip:
+		return ports.ProvenanceResult{Decision: ports.DecisionForbidden, Reason: ErrForkStatement.Error()}, ErrForkStatement
+	case e.Statements == nil:
+		return ports.ProvenanceResult{}, errors.New("this box has no statement checker: it builds nothing from statements")
+	}
+	if why := e.Statements.Refuses(); why != "" {
+		return ports.ProvenanceResult{}, errors.New("this box judges no statement: " + why)
+	}
+	note, where, err := e.statementNote(ctx, req)
+	switch {
+	case err != nil:
+		return ports.ProvenanceResult{}, err
+	case note == "":
+		return awaiting(fmt.Sprintf("no statement for %s in refs/notes/warden on %s", run.ShortSHA(req.SHA), where))
+	}
+	r.StatementNote = note
+	v := e.Statements.StatementFor(req.Pipeline.Prove.Require).VerifyNote(ctx, req.Dir, req.SHA, note, policy)
+	if !v.Skip() {
+		return refused(v.Reason)
+	}
+	v.ProvenNote = note
+	return v, nil
+}
+
+// statementNote is the commit's statement: the object id of the remote's
+// note for it, which a read fetches into the box, and where it was read.
+// The remote is where a statement is delivered, so the box's own copy never
+// stands in for it: a note the box once took in would otherwise stand for
+// the commit after the remote's changed. Without a remote, a local
+// checkout, the box's own note.
+func (e *Engine) statementNote(ctx context.Context, req Request) (string, string, error) {
+	if e.Notes == nil || e.Republisher == nil {
+		return "", "", errors.New("kiln cannot read notes: no note reader is configured")
+	}
+	remote := remoteOf(req)
+	note, err := e.Republisher.RemoteNote(ctx, req.Dir, remote, req.SHA)
+	if err == nil {
+		return note, remote, nil
+	}
+	if _, perr := e.Notes.Published(ctx, req.Dir, remote, req.SHA); !errors.Is(perr, ports.ErrNoRemote) {
+		return "", remote, fmt.Errorf("read the statement on %s: %w", remote, err)
+	}
+	note, err = e.Republisher.LocalNote(ctx, req.Dir, req.SHA)
+	if err != nil {
+		return "", "the box", fmt.Errorf("read the box's statement: %w", err)
+	}
+	return note, "the box", nil
+}
+
+// StatementMoved says whether a commit waiting for its statement, or red
+// for one, has something new to judge: its wait has ended, or the remote's
+// note for it is not the object its last run judged. One read of the
+// remote's note; no signature is checked and nothing is recorded.
+func (e *Engine) StatementMoved(ctx context.Context, req Request) (bool, error) {
+	last := e.lastStatementRun(req)
+	if last == nil {
+		return true, nil
+	}
+	if last.Cause == run.CauseAwaitingStatement && e.waitOver(last) {
+		return true, nil
+	}
+	note, _, err := e.statementNote(ctx, req)
+	if err != nil {
+		return false, err
+	}
+	return note != last.StatementNote, nil
+}
+
+// lastStatementRun is the latest finished failed run of the commit on the
+// ref, when it waited for or was refused its statement.
+func (e *Engine) lastStatementRun(req Request) *run.Run {
+	if e.Store == nil {
+		return nil
+	}
+	_, _, latest := failureHistory(e.Store, req.SHA, req.Ref)
+	if latest == nil || (latest.Cause != run.CauseAwaitingStatement && latest.Cause != run.CauseStatement) {
+		return nil
+	}
+	return latest
+}
+
+// waitOver says whether r's wait for its statement has passed the bound.
+func (e *Engine) waitOver(r *run.Run) bool {
+	since, err := time.Parse(time.RFC3339, r.AwaitingSince)
+	return err != nil || e.now().Sub(since) > e.statementWait()
+}
+
+func (e *Engine) statementWait() time.Duration {
+	if e.StatementWait <= 0 {
+		return DefaultStatementWait
+	}
+	return e.StatementWait
+}
+
+// boundWait records since when the commit waits, carried on from its last
+// waiting run, and ends the wait once the box's bound has passed.
+func (e *Engine) boundWait(req Request, r *run.Run, awaiting error) error {
+	now := e.now()
+	since := now
+	if prev := e.lastWaiting(req); prev != nil {
+		if t, err := time.Parse(time.RFC3339, prev.AwaitingSince); err == nil {
+			since = t
+		}
+	}
+	r.AwaitingSince = since.UTC().Format(time.RFC3339)
+	wait := e.statementWait()
+	if now.Sub(since) > wait {
+		return fmt.Errorf("%w within %s of the first attempt (%s): %s",
+			ErrNoStatementArrived, wait, r.AwaitingSince, strings.TrimPrefix(awaiting.Error(), ErrAwaitingStatement.Error()+": "))
+	}
+	return awaiting
+}
+
+// lastWaiting is the latest finished run of the commit on the ref, when it
+// waited for its statement.
+func (e *Engine) lastWaiting(req Request) *run.Run {
+	if e.Store == nil {
+		return nil
+	}
+	_, _, latest := failureHistory(e.Store, req.SHA, req.Ref)
+	if latest == nil || latest.Cause != run.CauseAwaitingStatement {
+		return nil
+	}
+	return latest
+}
+
+// waitEnds is when the commit's wait for its statement ends.
+func (e *Engine) waitEnds(r *run.Run) string {
+	since, err := time.Parse(time.RFC3339, r.AwaitingSince)
+	if err != nil {
+		return "the box's wait ends"
+	}
+	return since.Add(e.statementWait()).UTC().Format(time.RFC3339)
+}
+
+func (e *Engine) now() time.Time {
+	if e.Now != nil {
+		return e.Now()
+	}
+	return time.Now()
+}

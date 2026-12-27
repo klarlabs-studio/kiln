@@ -1255,6 +1255,23 @@ not optional.
 Gate keys rotate the same way, with `KILN_TRUSTED_KEYS` and a policy's
 `source.keys`, which have always been lists.
 
+### Building from statements: `KILN_STATEMENT_REQUIRE`, `KILN_STATEMENT_WAIT`
+
+A plan with `prove: {from: statement}` builds only from a commit's
+delivered statement, with no gate on the box (ADR 0022). Two settings
+belong to the box, not the plan:
+
+- **`KILN_STATEMENT_REQUIRE`**, comma-separated step names: the steps
+  every statement must show executed, on top of the plan's `require`.
+  Empty, the box builds nothing from statements. The plan is part of the
+  commit it judges, so this is the floor a commit can't lower.
+- **`KILN_STATEMENT_WAIT`**, a duration (default `24h`): how long a commit
+  waits for its statement, from its first attempt, before it fails.
+
+A statement is signed with ed25519: a `KILN_TRUSTED_KEYS` or
+`KILN_RETIRED_KEYS` entry in SSH form can't vouch for one. `kiln doctor`
+says which entries count.
+
 ### Proofs a retired gate key signed: `KILN_RETIRED_KEYS`
 
 A warden signing-key rotation moves the old key to `retired_keys` in

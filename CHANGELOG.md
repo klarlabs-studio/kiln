@@ -8,6 +8,26 @@ All notable changes to kiln are documented here. The format follows
 
 ### Added
 
+- **A box can build from a delivered statement, with no gate of its own
+  (ADR 0022, step 2).** With `prove: {from: statement, require: [...]}`,
+  kiln reads the commit's v2 statement and checks it itself, with no warden
+  program. The checks are the pinned keys, the commit and its tree, a full
+  gate, every required step executed, and the same note on the remote.
+  - **The box's floor.** `KILN_STATEMENT_REQUIRE` names the steps every
+    statement must show on that box, on top of the plan's own list. Empty,
+    the box builds nothing from statements.
+  - **A commit whose statement hasn't arrived waits.** Its check stays in
+    progress, up to `KILN_STATEMENT_WAIT` (default 24h). A statement that
+    doesn't count fails the commit at once.
+  - **A new note is judged at the next tick.** The statement is the
+    remote's note, never the box's copy. While a commit waits or is red
+    for its statement, a tick reads only that note, and judges it again
+    only when it is another object.
+  - **Never for a fork's pull request.**
+  - **Retired keys and fingerprints.** A retired key pinned by fingerprint
+    (`KILN_RETIRED_KEYS`) counts up to its last signed commit.
+  - **`kiln doctor`** checks such a box.
+
 - **A pull request whose own trusted note stands in for its gate no longer
   waits for a build slot (#398).** The box, and `kiln run`, check the note
   as the run would before asking for a slot: when it verifies, the box

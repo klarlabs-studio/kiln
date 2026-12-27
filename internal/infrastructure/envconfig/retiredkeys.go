@@ -36,3 +36,23 @@ func retiredKeyError(entry, why string) error {
 	return fmt.Errorf("KILN_RETIRED_KEYS: %q: %s; each entry is <fingerprint>@<full commit id of its last_signed>, "+
 		"from retired_keys in .warden.yaml on the reviewed default branch", entry, why)
 }
+
+// stepName is warden's grammar for a step name.
+var stepName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]*$`)
+
+// validateStatementRequire refuses a KILN_STATEMENT_REQUIRE step no
+// statement can carry, or one named twice: dropped, the box would require
+// less than its operator wrote.
+func (e Env) validateStatementRequire() error {
+	seen := map[string]bool{}
+	for _, s := range e.StatementRequire {
+		switch {
+		case !stepName.MatchString(s):
+			return fmt.Errorf("KILN_STATEMENT_REQUIRE: %q is not a step name a statement can carry", s)
+		case seen[s]:
+			return fmt.Errorf("KILN_STATEMENT_REQUIRE names %q twice", s)
+		}
+		seen[s] = true
+	}
+	return nil
+}

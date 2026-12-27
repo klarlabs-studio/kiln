@@ -154,6 +154,17 @@ type NoteVerifier interface {
 	VerifyNote(ctx context.Context, repoDir, sha, note string, policy isolation.Policy) ProvenanceResult
 }
 
+// StatementChecks gives the checker of a delivered statement for a plan
+// that builds from one (ADR 0022): the box's minimum steps and the plan's
+// require, each to be shown executed.
+type StatementChecks interface {
+	StatementFor(require []string) NoteVerifier
+	// Refuses says why this box judges no statement at all, or "": no
+	// pinned key, or no minimum steps (KILN_STATEMENT_REQUIRE). The box's
+	// fault, never the commit's.
+	Refuses() string
+}
+
 // NotePublication answers whether a commit's warden note has reached the
 // remote everybody else verifies against.
 //

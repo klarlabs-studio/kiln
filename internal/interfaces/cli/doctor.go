@@ -144,6 +144,7 @@ func (r *doctorReport) collect(ctx context.Context, deps *boot.Deps, sha, ref st
 
 	r.section("pipeline")
 	r.checkGate(deps)
+	r.checkStatement(deps)
 	if deps.Store != nil && deps.Engine != nil {
 		r.checkGateLoad(deps.Store, deps.Engine.Inputs(deps.Pipeline), time.Now())
 	}
@@ -260,6 +261,10 @@ func (r *doctorReport) checkConfinement(deps *boot.Deps) {
 // whole chain exists to prevent, and the first onboarding run produced exactly
 // that.
 func (r *doctorReport) checkGate(deps *boot.Deps) {
+	if deps.Pipeline.FromStatement() {
+		// No gate runs on this box: checkStatement judges it.
+		return
+	}
 	for _, name := range []string{".warden.yaml", ".warden.yml"} {
 		if _, err := os.Stat(filepath.Join(deps.Dir, name)); err == nil {
 			r.ok("%s: the gate kiln runs", name)

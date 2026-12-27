@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -234,6 +235,66 @@ type Prove struct {
 	// lockfile rather than whatever the clone last installed. It is the
 	// commit's code like the gate is, so a fork's runs scrubbed too.
 	Setup string `yaml:"setup,omitempty"`
+	// Require are the steps a delivered statement must show passed and
+	// executed (from: statement, ADR 0022).
+	Require []string `yaml:"require,omitempty"`
+}
+
+// Proof sources a plan may name in prove.from.
+const (
+	// ProveFromWarden runs warden's gate on the box, or takes a warden note
+	// in its place: the default.
+	ProveFromWarden = "warden"
+	// ProveFromStatement builds only from a delivered statement kiln checks
+	// itself (ADR 0022): no gate runs on the box.
+	ProveFromStatement = "statement"
+)
+
+// FromStatement reports a plan that builds from a delivered statement.
+func (p Pipeline) FromStatement() bool { return p.Prove.From == ProveFromStatement }
+
+// stepName is warden's grammar for a step name: an alphanumeric start, then
+// alphanumerics, '-' or '_'. A name a statement can't carry is never asked.
+var stepName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]*$`)
+
+// validateProve refuses a prove section that could not mean what it says:
+// an unknown source, a require list where nothing reads it, a statement plan
+// with no steps to require, and gate settings where no gate runs.
+func (p Pipeline) validateProve() error {
+	switch p.Prove.From {
+	case ProveFromWarden:
+		if p.Prove.Require != nil {
+			return errors.New("prove.require applies to from: statement only; " +
+				"with from: warden the steps are .warden.yaml's")
+		}
+		return nil
+	case ProveFromStatement:
+	default:
+		return fmt.Errorf("prove.from must be %q or %q, got %q", ProveFromWarden, ProveFromStatement, p.Prove.From)
+	}
+	if len(p.Prove.Require) == 0 {
+		return errors.New("prove.require is required with from: statement: " +
+			"the steps a delivered statement must show executed")
+	}
+	seen := map[string]bool{}
+	for _, s := range p.Prove.Require {
+		switch {
+		case !stepName.MatchString(s):
+			return fmt.Errorf("prove.require: %q is not a step name a statement can carry", s)
+		case seen[s]:
+			return fmt.Errorf("prove.require names %q twice", s)
+		}
+		seen[s] = true
+	}
+	switch {
+	case p.Prove.Nox:
+		return errors.New("prove.nox applies to from: warden only: with from: statement no gate runs on the box")
+	case p.Prove.Setup != "":
+		return errors.New("prove.setup applies to from: warden only: with from: statement no gate runs on the box")
+	case len(p.Prove.Materialize) > 0:
+		return errors.New("prove.materialize applies to from: warden only: with from: statement no gate runs on the box")
+	}
+	return nil
 }
 
 // ArtifactKind discriminates the entries in the publish list.
@@ -611,10 +672,8 @@ func (p Pipeline) validate() error {
 		return fmt.Errorf("watch.forks must be %q (the default), %q or %q, got %q",
 			ForksApproved, ForksAll, ForksOff, p.Watch.Forks)
 	}
-	if p.Prove.From != "warden" {
-		return fmt.Errorf(
-			"prove.from must be \"warden\", got %q: .warden.yaml is the only check language kiln speaks",
-			p.Prove.From)
+	if err := p.validateProve(); err != nil {
+		return err
 	}
 	for _, m := range p.Prove.Materialize {
 		// The list comes from the repository, so this is reachable from a

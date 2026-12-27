@@ -57,6 +57,14 @@ const (
 	// moved on: the remote no longer asks for this commit, and nothing is
 	// said about it (#245).
 	CauseSuperseded Cause = "superseded"
+	// CauseAwaitingStatement is a commit built from a delivered statement
+	// (ADR 0022) whose statement has not arrived yet: nothing is said about
+	// the commit, and the next tick asks again, up to the box's wait.
+	CauseAwaitingStatement Cause = "awaiting-statement"
+	// CauseStatement is a commit whose delivered statement did not count,
+	// or never arrived within the box's wait: red, and judged again as soon
+	// as the remote's note for it is another object (StatementNote).
+	CauseStatement Cause = "statement"
 )
 
 // GateStatus is warden's commit status for a commit as the forge showed it
@@ -170,6 +178,14 @@ type Run struct {
 	// Cause says whose failure this was, which decides when it is worth
 	// trying again. Empty on success, and on runs recorded by an older kiln.
 	Cause Cause `json:"cause,omitempty"`
+	// AwaitingSince is when this commit on this ref first waited for its
+	// statement (RFC 3339), carried on by every run that waits again: the
+	// wait is bounded from it.
+	AwaitingSince string `json:"awaiting_since,omitempty"`
+	// StatementNote is the note object a run built from statements judged
+	// for the commit, "" for none: the commit is judged again only once the
+	// remote's note is another.
+	StatementNote string `json:"statement_note,omitempty"`
 
 	// Trigger is why this attempt ran, apart from how it ended (#192): a
 	// commit can fail again on a retry that was meant to fix it. Empty in
