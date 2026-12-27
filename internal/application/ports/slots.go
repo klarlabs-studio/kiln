@@ -100,6 +100,14 @@ type BuildQueue interface {
 	Reserve(ctx context.Context, entry QueueEntry) (int, error)
 }
 
+// QueueLook is a BuildQueue that can say whether builds other than one
+// ref's wait for the machine (#412).
+type QueueLook interface {
+	// Others counts the places in line that are not entry's ref's own:
+	// waited in, reserved by a deferred build, or a run by hand.
+	Others(ctx context.Context, entry QueueEntry) (int, error)
+}
+
 // QueuePriority orders the line before arrival does. Lower goes first.
 type QueuePriority int
 

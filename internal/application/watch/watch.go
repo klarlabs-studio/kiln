@@ -136,6 +136,11 @@ type Watcher struct {
 	// one line. The zero Gate admits every build at once, which is what a
 	// test that is not about admission should get.
 	Admission admission.Gate
+	// RerunRedWhenIdle holds an automatic rerun of a red pull request head
+	// until no other build waits for the machine (#412, KILN_RERUN_RED=idle).
+	RerunRedWhenIdle bool
+	// Line is the machine's queue as RerunRedWhenIdle asks it.
+	Line ports.QueueLook
 	// TickEvery is how often this box ticks, when it knows: the interval of
 	// `kiln watch --every`, or KILN_TICK_EVERY, which `kiln box install`
 	// writes into the schedule. A job deferred to the next tick says when
@@ -210,6 +215,9 @@ type Wait struct {
 	// Exhausted means the commit failed engine.EnvironmentRetryLimit times
 	// in a row for the box's reasons, and the loop retries it daily.
 	Exhausted bool
+	// Idle means a red pull request head waits to be rerun until no other
+	// build waits for the machine (#412).
+	Idle bool
 }
 
 // Outcome pairs a job with what happened to it.

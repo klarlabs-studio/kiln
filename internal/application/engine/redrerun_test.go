@@ -1,0 +1,57 @@
+package engine
+
+import (
+	"testing"
+	"time"
+
+	"go.klarlabs.de/kiln/internal/domain/run"
+	"go.klarlabs.de/kiln/internal/infrastructure/store"
+)
+
+// #412: a red pull request head rebuilt with no new commit, because the
+// box's inputs changed or a backoff ran out, is a rerun that may wait for an
+// idle machine. Nothing else is: a push, a head never built, a head that
+// moved back, a proof that only failed to publish.
+func TestOnlyAnAutomaticRerunOfARedPullRequestIsHeld(t *testing.T) {
+	const pr = "refs/pull/7/head"
+	failedAt := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	for name, c := range map[string]struct {
+		ref   string
+		cause run.Cause
+		none  bool
+		want  bool
+	}{
+		"red on its own merits":          {pr, run.CauseCommit, false, true},
+		"red for the box's reasons":      {pr, run.CauseEnvironment, false, true},
+		"red, from a kiln before causes": {pr, "", false, true},
+		"never built":                    {pr, "", true, false},
+		"a push to main":                 {"refs/heads/main", run.CauseCommit, false, false},
+		"its head moved back":            {pr, run.CauseSuperseded, false, false},
+		"its proof only failed to post":  {pr, run.CauseProvenance, false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := store.NewMemory()
+			if !c.none {
+				saveFailure(t, s, c.ref, c.cause, "inputs-a", failedAt)
+			}
+			if got := RedRerun(s, sha, c.ref); got != c.want {
+				t.Errorf("RedRerun = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+// A head that passed is built, not rerun.
+func TestAGreenHeadIsNoRerun(t *testing.T) {
+	const pr = "refs/pull/7/head"
+	s := store.NewMemory()
+	saveFailure(t, s, pr, run.CauseCommit, "inputs-a", time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC))
+	ok := run.New(sha, pr, "pull_request", false, "o/r")
+	ok.Succeed()
+	if err := s.Save(ok); err != nil {
+		t.Fatal(err)
+	}
+	if RedRerun(s, sha, pr) {
+		t.Error("a head that passed is held as a red rerun")
+	}
+}

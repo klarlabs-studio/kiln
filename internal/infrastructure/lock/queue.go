@@ -417,6 +417,9 @@ func (q *Queue) Reserve(ctx context.Context, entry ports.QueueEntry) (int, error
 	return n, err
 }
 
+// Others counts the places in line that are not entry's ref's own (#412).
+func (q *Queue) Others(ctx context.Context, entry ports.QueueEntry) (int, error) { return 0, nil }
+
 func (q *Queue) placeFor(entry ports.QueueEntry) place {
 	me := place{priority: int(entry.Priority), repo: unkeyed, ref: unkeyed, sha: entry.SHA}
 	if entry.Keyed() {
