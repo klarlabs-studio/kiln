@@ -42,6 +42,12 @@ All notable changes to kiln are documented here. The format follows
 
 ### Changed
 
+- **CI installs warden v0.56.0** for the clean-machine verify and the
+  real-warden tests (was v0.52.0), verified against its signed checksums as
+  before. warden 0.57 writes the note format 0.56 reads first; older releases
+  refuse it. The release from before merge-result proofs (v0.48.2) stays: it
+  is the warden the too-old test needs.
+
 - **The pre-push gate runs CI's nox gate.** `scripts/nox-gate.sh` runs the
   nox release and sha256 that `ci.yml` now passes to the shared workflow
   explicitly (no second pin), checks the archive on every run, and runs
