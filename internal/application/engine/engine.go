@@ -22,6 +22,7 @@ import (
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/domain/config"
 	"go.klarlabs.de/kiln/internal/domain/isolation"
+	"go.klarlabs.de/kiln/internal/domain/pathglob"
 	"go.klarlabs.de/kiln/internal/domain/run"
 )
 
@@ -210,6 +211,9 @@ type Engine struct {
 	// (#193), and one an earlier run left, for Republish (#188). Nil leaves
 	// a publication failure to fail the run, and every retry runs the gate.
 	Republisher ports.NoteRepublisher
+	// Changes answers what a commit changed since an earlier one, for a
+	// task with paths (#400). Nil runs every such task.
+	Changes ports.ChangedPaths
 	// Adopter brings the pinned remote's note in before a trusted skip
 	// reads the box's (#384). Nil reads only the box's.
 	Adopter ports.NoteAdopter
@@ -1829,6 +1833,18 @@ func (e *Engine) runTasks(
 	dir := tree.Dir
 	var failed []string
 	for _, nt := range wanted {
+		paths := e.taskPaths(ctx, req, nt, dir)
+		if paths.skip {
+			title := "Skipped: nothing it is about changed"
+			e.report(ctx, func() error {
+				return e.complete(ctx, ports.TaskName(nt.Name), req.SHA, ports.ConclusionSkipped, title, paths.why)
+			}, log, ports.TaskName(nt.Name))
+			r.Tasks = append(r.Tasks, run.Task{
+				Name: nt.Name, Skipped: true, Definition: paths.definition, Base: paths.base, Why: paths.why,
+			})
+			log.Info("task skipped by its paths", "task", nt.Name, "why", paths.why)
+			continue
+		}
 		policy := policyFor(nt)
 		e.report(ctx, func() error {
 			return e.Checks.Start(ctx, ports.TaskName(nt.Name), req.SHA)
@@ -1900,6 +1916,7 @@ func (e *Engine) runTasks(
 			Name: nt.Name, OK: result.OK(), Tolerated: result.Tolerated,
 			NotApplicable: result.NotApplicable(),
 			Duration:      result.Duration.String(),
+			Definition:    paths.definition, Base: paths.base, Why: paths.why,
 		})
 
 		switch {
@@ -1934,6 +1951,97 @@ func (e *Engine) runTasks(
 		return fmt.Errorf("%w: %s", ports.ErrTaskFailed, strings.Join(failed, ", "))
 	}
 	return nil
+}
+
+// pathsVerdict is whether a task's paths skip it, and why (#400).
+type pathsVerdict struct {
+	skip             bool
+	definition, base string
+	why              string
+}
+
+// taskPaths decides whether a task with paths runs. Its base is the last
+// commit on the ref where this task, as defined now, passed: a failed or
+// skipped run is never a base, so a skip carries the last pass on. It runs
+// unless git says that nothing its paths match changed since that base.
+// Everything it can't tell runs the task: no earlier pass, no ledger, no
+// git to ask, a base git can't compare with. A tag or a schedule runs every
+// task.
+func (e *Engine) taskPaths(ctx context.Context, req Request, nt config.NamedTask, dir string) pathsVerdict {
+	v := pathsVerdict{definition: e.taskDefinition(nt, req.Pipeline)}
+	if len(nt.Task.Paths) == 0 {
+		return v
+	}
+	ran := func(why string) pathsVerdict {
+		v.why = "ran: " + why
+		return v
+	}
+	if req.Event != isolation.EventPush && req.Event != isolation.EventPullRequest {
+		return ran("a " + req.Event.String() + " runs every task")
+	}
+
+	if e.Changes == nil || e.Store == nil {
+		return ran("this box cannot tell what changed")
+	}
+	base, err := lastPass(e.Store, req.Repo, req.Ref, nt.Name, v.definition)
+	switch {
+	case err != nil:
+		return ran("the ledger could not be read: " + err.Error())
+	case base == "":
+		return ran("no earlier pass of this task, as defined now, on " + req.Ref)
+	}
+	v.base = base
+	changed, err := e.Changes.Since(ctx, dir, base, req.SHA)
+	if err != nil {
+		return ran("what changed since " + run.ShortSHA(base) + ", its last pass, can't be told: " + run.WithoutOutput(err))
+	}
+	for _, p := range changed {
+		for _, pattern := range nt.Task.Paths {
+			if pathglob.Match(pattern, p) {
+				return ran(p + " changed since " + run.ShortSHA(base) + ", its last pass")
+			}
+		}
+	}
+	v.skip = true
+	v.why = "skipped: nothing " + strings.Join(nt.Task.Paths, ", ") + " matches changed since " +
+		run.ShortSHA(base) + ", where this task last passed"
+	return v
+}
+
+// taskDefinition is what a pass of the task is remembered by: the task
+// itself and everything else of kiln's that can change what it runs, the
+// run's inputs (kiln's version, its tools and the whole plan, services
+// included). "" when either can't be told; such a task always runs.
+func (e *Engine) taskDefinition(nt config.NamedTask, p config.Pipeline) string {
+	task, inputs := nt.Task.Definition(), e.Inputs(p)
+	if task == "" || inputs == "" {
+		return ""
+	}
+	return task + "-" + inputs
+}
+
+// lastPass is the newest commit on ref where the task named name, with
+// this definition, ran and passed. A skipped task is never OK, and an
+// empty definition, as in a record from before paths, never matches.
+func lastPass(s ports.Ledger, repo, ref, name, definition string) (string, error) {
+	if definition == "" {
+		return "", nil
+	}
+	runs, err := s.List()
+	if err != nil {
+		return "", err
+	}
+	for _, r := range runs {
+		if r.Ref != ref || r.Repo != repo {
+			continue
+		}
+		for _, t := range r.Tasks {
+			if t.Name == name && t.Definition == definition && t.OK {
+				return r.SHA, nil
+			}
+		}
+	}
+	return "", nil
 }
 
 // DefaultKeepRuns is how many runs of retained task output are kept.

@@ -32,6 +32,15 @@ All notable changes to kiln are documented here. The format follows
   key signed is refused for its signer. Nothing uses it yet: builds still
   take their proof as before.
 
+- **A task can name the paths it is about (#400).** `paths: ["db/**", ...]`
+  runs it on a push or pull request only when a matching file changed since
+  the last commit on that ref where the task, as defined now and with the
+  same plan, services, kiln and tools, passed. A moved submodule counts. A
+  failed or skipped run never moves that base, so a failure can't turn green
+  by a later unrelated change. It fails closed: no earlier pass, a rewritten
+  branch, a shallow clone or a missing commit runs the task. Tags run every
+  task. The run and the task's check say why it ran or was skipped.
+
 - **Same-tree merges are counted dry (ADR 0021, step 1).** A trusted push
   to the watched branch that runs its gate now records whether its
   same-tree parent's proof would have stood in for it, or which condition

@@ -22,6 +22,14 @@ type Worktrees interface {
 	Reap(ctx context.Context, repoDir string, olderThan time.Duration) (int, error)
 }
 
+// ChangedPaths answers what a commit changed since an earlier one (#400).
+type ChangedPaths interface {
+	// Since returns the paths that differ between base and head, when base
+	// is an ancestor of head. What it can't tell — base no ancestor, a
+	// shallow history, a missing object — is an error.
+	Since(ctx context.Context, dir, base, head string) ([]string, error)
+}
+
 // Checkout is a commit checked out for a run.
 type Checkout struct {
 	// Dir is the worktree.

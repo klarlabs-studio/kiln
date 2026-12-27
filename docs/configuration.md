@@ -537,6 +537,7 @@ work is not thrown away; it just needs a human to notice it.
 | `run` | the command, executed by `sh -euc` |
 | `workdir` | relative to the worktree root |
 | `allow_failure` | record the failure, do not fail the run |
+| `paths` | globs, relative to the repository's root: run on a push or pull request only when one of them changed (below) |
 
 A `schedule` task fires from a `kiln watch` tick against the head of the
 tracked ref — there is no new commit, nothing is proven and nothing is
@@ -554,6 +555,45 @@ because the tracked branch is the repository's own code.
 
 Each task posts its own GitHub Check, named `Kiln / <task>`, so branch
 protection can require one and a red check names the thing that broke.
+
+### `paths` — a task that matters only when some files change
+
+```yaml
+tasks:
+  db-integration:
+    on: [push, pull_request]
+    run: make db-test
+    paths: ["db/**", "internal/store/**", "go.mod"]
+```
+
+Each glob is slash-separated and relative to the repository's root; a segment
+is matched as by Go's `path.Match` (`*`, `?`, `[...]`), and a segment `**`
+stands for any number of directories, none included. An empty list, an
+absolute path, a `..` and `**` inside a segment are refused when the plan is
+read, and so is `paths` on a task routed only to tags or a schedule.
+
+On a push or a pull request the task runs only when a file matching one of the
+globs changed since its **base**: the last commit on the same ref where this
+task, as it is defined now, ran and passed. A failed or skipped run is never a
+base, so a task that failed on a change to `db/` runs again on the next push
+even when that push changes only docs, and stays red until it passes. A skip
+carries the base on.
+
+A pass counts only for what ran then: the task as it is defined (its command,
+`paths`, `workdir`, `on`, ...) and everything else of kiln's that can change
+what it runs, which is the whole plan (services included), kiln's version and
+the tools kiln records. Change any of them and the earlier passes no longer
+count, so the task runs once more. What kiln does not record is not covered:
+the box's own environment, such as a program on its `PATH` that changed. A
+change there that matters to a task is a reason to leave `paths` out of it, or
+to change the task so that its next run is not skipped. A submodule that moved
+counts as changed, whatever `.gitmodules` says about ignoring it.
+
+It fails closed: the task runs whenever what changed can't be told, with no
+earlier pass, a base that is no ancestor of the commit (a rewritten branch), a
+shallow clone, or a commit git doesn't hold. A tag runs every task. The run
+records, for each such task, whether it ran or was skipped, against which base
+and why, and a skipped task's check is `skipped` with the same reason.
 
 **A commit that predates the task's script is not applicable, not failed.** A
 box builds every open pull request, including ones branched before the pipeline

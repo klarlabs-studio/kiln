@@ -9,6 +9,7 @@ package gitcli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -224,4 +225,45 @@ func (g *Git) Contains(ctx context.Context, dir, sha, tip string) (bool, error) 
 	})
 	// A non-zero exit is the answer "no", not a failure to answer.
 	return err == nil, nil
+}
+
+// Since returns the paths that differ between base and head when base is an
+// ancestor of head (#400): a rename as its old and its new path. Whatever
+// git can't answer for sure is an error: a shallow history, which may hide
+// the ancestry, a base that is no ancestor (a rewritten branch) or that git
+// doesn't hold.
+func (g *Git) Since(ctx context.Context, dir, base, head string) ([]string, error) {
+	shallow, err := g.Runner.Run(ctx, execx.Cmd{Name: "git", Args: []string{"rev-parse", "--is-shallow-repository"}, Dir: dir})
+	switch {
+	case err != nil:
+		return nil, fmt.Errorf("git: cannot tell whether the clone is shallow: %w", err)
+	case strings.TrimSpace(shallow.Stdout) != "false":
+		return nil, errors.New("git: the clone is shallow, so what changed since an earlier commit can't be told")
+	}
+	for _, c := range []string{base, head} {
+		if _, err := g.Runner.Run(ctx, execx.Cmd{Name: "git", Args: []string{"cat-file", "-e", c + "^{commit}"}, Dir: dir}); err != nil {
+			return nil, fmt.Errorf("git: %s is not a commit this clone holds", c)
+		}
+	}
+	if _, err := g.Runner.Run(ctx, execx.Cmd{Name: "git", Args: []string{"merge-base", "--is-ancestor", base, head}, Dir: dir}); err != nil {
+		return nil, fmt.Errorf("git: %s is not an ancestor of %s: the history was rewritten", base, head)
+	}
+	out, err := g.Runner.Run(ctx, execx.Cmd{
+		Name: "git",
+		// --ignore-submodules=none: .gitmodules in the commit itself may
+		// say to ignore a submodule, and a moved submodule must still count.
+		Args: []string{"-c", "core.quotePath=false", "diff", "--name-only", "--no-renames",
+			"--ignore-submodules=none", "-z", base, head, "--"},
+		Dir: dir,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("git: what changed since %s: %w", base, err)
+	}
+	var paths []string
+	for _, p := range strings.Split(out.Stdout, "\x00") {
+		if p != "" {
+			paths = append(paths, p)
+		}
+	}
+	return paths, nil
 }

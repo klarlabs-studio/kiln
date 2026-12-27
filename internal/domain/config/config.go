@@ -12,6 +12,9 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -21,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"go.klarlabs.de/kiln/internal/domain/pathglob"
 	"go.klarlabs.de/kiln/internal/domain/write"
 
 	"gopkg.in/yaml.v3"
@@ -131,6 +135,24 @@ type Task struct {
 	// changed in the worktree. Nil leaves the changes where they are, which
 	// for most tasks is nothing at all.
 	PullRequest *PullRequest `yaml:"pull_request,omitempty"`
+	// Paths limits the task to a push or pull request that changes a file
+	// matching one of these globs, relative to the repository's root
+	// (pathglob), since the last commit on the ref where this task, as
+	// defined now, passed (#400). A tag runs it always, and so does a
+	// change that can't be told.
+	Paths []string `yaml:"paths,omitempty"`
+}
+
+// Definition identifies what the task is, for a pass to be remembered by
+// (#400): a digest of the whole task as configured, so any change to what
+// it runs, where, on which events or for which paths is another task.
+func (t Task) Definition() string {
+	b, err := json.Marshal(t)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:8])
 }
 
 // PullRequest describes the pull request a task's changes should land in.
@@ -628,9 +650,29 @@ func (p Pipeline) validate() error {
 	return p.validateNoDuplicateImages()
 }
 
-// validateNoDuplicateImages catches two entries publishing the same image.
-// They would race each other onto the same moving tag, and which one won would
-// depend on ordering nobody wrote down.
+// validatePaths refuses paths that could never limit the task as meant
+// (#400): an empty list, a glob pathglob cannot read, or paths on a task
+// routed only to tags or a schedule, which always run every task.
+func (t Task) validatePaths(where string) error {
+	if t.Paths == nil {
+		return nil
+	}
+	if len(t.Paths) == 0 {
+		return fmt.Errorf("%s.paths is empty: a task limited to no path would never run; "+
+			"leave paths out to run it on every change", where)
+	}
+	for _, p := range t.Paths {
+		if err := pathglob.Validate(p); err != nil {
+			return fmt.Errorf("%s.paths: %w", where, err)
+		}
+	}
+	if !slices.Contains(t.On, "push") && !slices.Contains(t.On, "pull_request") {
+		return fmt.Errorf("%s.paths applies to push and pull_request only: "+
+			"a tag or a schedule runs every task", where)
+	}
+	return nil
+}
+
 // validateTasks refuses a task that would silently never run.
 //
 // Every rule here exists because the alternative is a task that looks
@@ -714,6 +756,9 @@ func (p Pipeline) validateTasks() error {
 				return fmt.Errorf("%s.keep: %q must stay inside the worktree", where, pattern)
 			}
 		}
+		if err := t.validatePaths(where); err != nil {
+			return err
+		}
 		if filepath.IsAbs(t.Workdir) || strings.Contains(t.Workdir, "..") {
 			// The worktree is the boundary. A task reaching outside it is
 			// reaching into whatever else the box builds.
@@ -763,6 +808,9 @@ func (p Pipeline) validateServices() error {
 	return nil
 }
 
+// validateNoDuplicateImages catches two entries publishing the same image.
+// They would race each other onto the same moving tag, and which one won would
+// depend on ordering nobody wrote down.
 func (p Pipeline) validateNoDuplicateImages() error {
 	seen := make(map[string]int, len(p.Publish))
 	for i, a := range p.Publish {

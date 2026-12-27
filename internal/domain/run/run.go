@@ -367,6 +367,17 @@ type Task struct {
 	// something that never executed.
 	NotApplicable bool   `json:"not_applicable,omitempty"`
 	Duration      string `json:"duration,omitempty"`
+	// Definition is the task's definition when it ran (config.Task
+	// Definition): a pass counts as a task's base only for the same one.
+	Definition string `json:"definition,omitempty"`
+	// Skipped records a task its paths skipped (#400): nothing it is about
+	// changed since Base, the last commit on the ref where it passed. OK is
+	// false alongside it, as for NotApplicable.
+	Skipped bool `json:"skipped,omitempty"`
+	// Base is the commit a task with paths compared this one with.
+	Base string `json:"base,omitempty"`
+	// Why says why a task with paths ran or was skipped.
+	Why string `json:"why,omitempty"`
 }
 
 // Artifact is one thing a run published.
