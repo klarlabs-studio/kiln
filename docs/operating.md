@@ -579,18 +579,33 @@ gate that starts has headroom before its result would stop counting. Admission
 decides when a gate starts; the inconclusive verdict below still covers load
 that arrives after it has.
 
-### A box's gates run at the default QoS (macOS)
+### The QoS a box's gates run at (macOS)
 
 `kiln box install` writes `ProcessType` `Standard` into the box's launchd
-unit, so a gate runs as it does on a developer's machine (#212). With
-`Background`, which boxes installed before #212 still have, launchd confines
-the box and everything its gate starts to the efficiency cores, throttles
-its I/O and coalesces its timers: under ordinary load a plain `git` can stall
-past a test's own time bound, below `KILN_OVERSUBSCRIBED_LOAD`, so the
-failure counts as real. The load gate and build slots, not the QoS, keep a
-box from crowding out the machine. `kiln doctor` names each box still at
-`Background`; `kiln box install` again (with `--user` for a box of its own)
-fixes it.
+unit (#212). That does not give a gate the default QoS: launchd holds the box
+and everything its gate starts at utility, and a child can't raise itself out
+of it (#349, measured on macOS 27). Only `Interactive` gives default, and it
+also lets gates compete with the operator's own programs, so kiln doesn't
+choose it for a box.
+
+| `ProcessType` | QoS of what a gate starts |
+|---|---|
+| `Standard`, or none | utility; a child can't leave it |
+| `Interactive` | default |
+| `Background`, `Adaptive` | a background role |
+
+With `Background`, which boxes installed before #212 still have, launchd
+confines the box and everything its gate starts to the efficiency cores,
+throttles its I/O and coalesces its timers: under ordinary load a plain `git`
+can stall past a test's own time bound, below `KILN_OVERSUBSCRIBED_LOAD`, so
+the failure counts as real. Utility is milder, but a time-bound test can
+still fail on a box where it passes in a terminal. The load gate and build
+slots, not the QoS, keep a box from crowding out the machine.
+
+`kiln doctor` names the QoS each box's gates really get. For a box still at
+`Background`, `kiln box install` again (with `--user` for a box of its own)
+fixes it; a box at `Standard` stays at utility until its unit asks for
+`Interactive`.
 
 ## Timeouts
 

@@ -6,6 +6,16 @@ All notable changes to kiln are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **`kiln doctor` names the QoS a box's gates really get (#349).** Since
+  #212 the docs said that `ProcessType` `Standard`, which `kiln box install`
+  writes, gives a gate the default QoS. It doesn't: launchd holds everything
+  the gate starts at utility, and a child can't leave it; only `Interactive`
+  gives default. doctor now warns about a box at `Standard` and names that
+  level, and names `Adaptive`, like `Background`, as a background role. The
+  units kiln writes are unchanged.
+
 ## [0.17.0] - 2026-12-28
 
 A release that keeps a busy machine for new work: a red pull request can
