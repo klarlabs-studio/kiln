@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
+	"go.klarlabs.de/kiln/internal/gittest"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 )
 
@@ -62,11 +63,34 @@ func (w *wardenNeedingDefaultBranch) Run(ctx context.Context, c execx.Cmd) (exec
 	return execx.Result{}, nil
 }
 
-// reattestFixture is a box whose clone tracks main at mainTip, and a merge
-// commit sha whose note is the given body.
+// heldSource is the commit the fixtures' notes re-attest from, which the
+// box holds as a commit of its own, reachable from no branch, as a squash
+// merge's source is: its bytes are fixed (heldSourceCommit), so its id is.
+const heldSource = "fe44649c145a400fca2306fc0279921ce569e3ba"
+
+// heldSourceCommit is heldSource's bytes: the empty tree, no parent.
+const heldSourceCommit = "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n" +
+	"author kiln <> 0 +0000\ncommitter kiln <> 0 +0000\n\nthe source a note re-attests\n"
+
+// holdSource writes heldSource into the box's clone at dir.
+func holdSource(t *testing.T, b *gittest.Repo) {
+	t.Helper()
+	commit := filepath.Join(t.TempDir(), "commit")
+	if err := os.WriteFile(commit, []byte(heldSourceCommit), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b.Git("hash-object", "-t", "tree", "-w", "/dev/null")
+	if id := b.Git("hash-object", "-t", "commit", "-w", commit); id != heldSource {
+		t.Fatalf("setup: the source commit is %s, want %s", id, heldSource)
+	}
+}
+
+// reattestFixture is a box whose clone tracks main at mainTip and holds
+// heldSource, and a merge commit sha whose note is the given body.
 func reattestFixture(t *testing.T, body string) (box interface{ Git(...string) string }, dir, sha, note, mainTip string) {
 	t.Helper()
 	_, b, first := noteFixture(t)
+	holdSource(t, b)
 	mainTip = first
 	sha = b.Commit("the merge", "merged.txt", "merged\n")
 	b.Git("notes", "--ref=warden", "add", "-m", body, sha)
@@ -80,7 +104,7 @@ var onMain = ports.NoteBase{Remote: "origin", Branch: "main"}
 // branch in the scratch repository, and that ref is the box's tracking ref
 // as its tick fetched it: not the commit under test, not the box's HEAD.
 func TestAReattestedNoteVerifiesAgainstTheWatchedBranchAsTheBoxFetchedIt(t *testing.T) {
-	box, dir, sha, note, mainTip := reattestFixture(t, `{"signature":"s","reattested_from":"`+strings.Repeat("b", 40)+`"}`)
+	box, dir, sha, note, mainTip := reattestFixture(t, `{"signature":"s","reattested_from":"`+heldSource+`"}`)
 	runner := &wardenNeedingDefaultBranch{system: execx.NewSystem()}
 	w := NewWarden(runner, "warden", []string{"trusted-key"})
 
@@ -88,7 +112,7 @@ func TestAReattestedNoteVerifiesAgainstTheWatchedBranchAsTheBoxFetchedIt(t *test
 		t.Errorf("without the watched branch it verified: %+v", v)
 	}
 	v := w.VerifyNoteOn(t.Context(), dir, sha, note, trusting, onMain)
-	if !v.Skip() || !v.Reattested || v.ReattestedFrom != strings.Repeat("b", 40) {
+	if !v.Skip() || !v.Reattested || v.ReattestedFrom != heldSource {
 		t.Fatalf("with the watched branch: %+v", v)
 	}
 	if len(runner.base) != 1 || runner.base[0] != mainTip || runner.base[0] == sha {
@@ -102,7 +126,7 @@ func TestAReattestedNoteVerifiesAgainstTheWatchedBranchAsTheBoxFetchedIt(t *test
 // A branch the box does not track gets no ref: the note stays refused, and
 // no other commit stands in for the branch.
 func TestABranchTheBoxDoesNotTrackGetsNoRef(t *testing.T) {
-	_, dir, sha, note, _ := reattestFixture(t, `{"signature":"s","reattested_from":"`+strings.Repeat("b", 40)+`"}`)
+	_, dir, sha, note, _ := reattestFixture(t, `{"signature":"s","reattested_from":"`+heldSource+`"}`)
 	runner := &wardenNeedingDefaultBranch{system: execx.NewSystem()}
 	w := NewWarden(runner, "warden", []string{"trusted-key"})
 	v := w.VerifyNoteOn(t.Context(), dir, sha, note, trusting, ports.NoteBase{Remote: "origin", Branch: "release"})
@@ -141,10 +165,10 @@ func TestANoteIsClassifiedFromItsSignedPayload(t *testing.T) {
 // A re-attested note warden refuses is still told as one: the box records
 // or refuses it as a re-attestation, never as today's conflict.
 func TestARefusedReattestedNoteIsStillClassified(t *testing.T) {
-	_, dir, sha, note, _ := reattestFixture(t, `{"signature":"s","reattested_from":"`+strings.Repeat("b", 40)+`"}`)
+	_, dir, sha, note, _ := reattestFixture(t, `{"signature":"s","reattested_from":"`+heldSource+`"}`)
 	w := NewWarden(&wardenNeedingDefaultBranch{system: execx.NewSystem()}, "warden", []string{"trusted-key"})
 	v := w.VerifyNote(t.Context(), dir, sha, note, trusting)
-	if v.Skip() || !v.Reattested || v.ReattestedFrom != strings.Repeat("b", 40) {
+	if v.Skip() || !v.Reattested || v.ReattestedFrom != heldSource {
 		t.Errorf("%+v, want refused and told as re-attested", v)
 	}
 }
@@ -153,7 +177,7 @@ func TestARefusedReattestedNoteIsStillClassified(t *testing.T) {
 // judges against: never what the clone's tracking ref says. A tip the box
 // does not hold is refused, warden unasked.
 func TestTheForgesTipIsTheBase(t *testing.T) {
-	_, dir, sha, note, mainTip := reattestFixture(t, `{"signature":"s","reattested_from":"`+strings.Repeat("b", 40)+`"}`)
+	_, dir, sha, note, mainTip := reattestFixture(t, `{"signature":"s","reattested_from":"`+heldSource+`"}`)
 	runner := &wardenNeedingDefaultBranch{system: execx.NewSystem()}
 	w := NewWarden(runner, "warden", []string{"trusted-key"})
 	base := onMain
@@ -174,7 +198,7 @@ func TestTheForgesTipIsTheBase(t *testing.T) {
 // commit the box holds substituted under the tip's id is refused, warden
 // unasked.
 func TestASubstitutedTipIsRefused(t *testing.T) {
-	box, dir, sha, note, mainTip := reattestFixture(t, `{"signature":"s","reattested_from":"`+strings.Repeat("b", 40)+`"}`)
+	box, dir, sha, note, mainTip := reattestFixture(t, `{"signature":"s","reattested_from":"`+heldSource+`"}`)
 	box.(interface{ Substitute(string, string) }).Substitute(mainTip, sha)
 	runner := &wardenNeedingDefaultBranch{system: execx.NewSystem()}
 	w := NewWarden(runner, "warden", []string{"trusted-key"})
@@ -188,7 +212,7 @@ func TestASubstitutedTipIsRefused(t *testing.T) {
 // The tip must be a commit itself: a tag object under the tip's id, which
 // names another commit, is refused, never peeled.
 func TestATipThatIsNoCommitIsRefused(t *testing.T) {
-	box, dir, sha, note, mainTip := reattestFixture(t, `{"signature":"s","reattested_from":"`+strings.Repeat("b", 40)+`"}`)
+	box, dir, sha, note, mainTip := reattestFixture(t, `{"signature":"s","reattested_from":"`+heldSource+`"}`)
 	box.Git("tag", "-a", "-m", "not a commit", "t1", mainTip)
 	runner := &wardenNeedingDefaultBranch{system: execx.NewSystem()}
 	w := NewWarden(runner, "warden", []string{"trusted-key"})
@@ -202,12 +226,12 @@ func TestATipThatIsNoCommitIsRefused(t *testing.T) {
 // A re-attested note is told as one from its own bytes, also when the
 // watched branch can't be placed: the refusal says why.
 func TestANoteIsClassifiedWhenTheBaseCantBePlaced(t *testing.T) {
-	_, dir, sha, note, _ := reattestFixture(t, `{"signature":"s","reattested_from":"`+strings.Repeat("b", 40)+`"}`)
+	_, dir, sha, note, _ := reattestFixture(t, `{"signature":"s","reattested_from":"`+heldSource+`"}`)
 	w := NewWarden(&wardenNeedingDefaultBranch{system: execx.NewSystem()}, "warden", []string{"trusted-key"})
 	base := onMain
 	base.Tip = strings.Repeat("f", 40)
 	v := w.VerifyNoteOn(t.Context(), dir, sha, note, trusting, base)
-	if v.Skip() || !v.Reattested || v.ReattestedFrom != strings.Repeat("b", 40) || !strings.Contains(v.Reason, "does not hold") {
+	if v.Skip() || !v.Reattested || v.ReattestedFrom != heldSource || !strings.Contains(v.Reason, "does not hold") {
 		t.Errorf("%+v, want refused, told as re-attested, with the reason", v)
 	}
 }
@@ -215,14 +239,14 @@ func TestANoteIsClassifiedWhenTheBaseCantBePlaced(t *testing.T) {
 // warden judges the note's staged bytes, the ones kiln reads too: an
 // object the box's store swaps meanwhile changes neither.
 func TestWardenAndKilnReadTheSameNoteBytes(t *testing.T) {
-	box, dir, sha, note, mainTip := reattestFixture(t, `{"signature":"s","reattested_from":"`+strings.Repeat("b", 40)+`"}`)
+	box, dir, sha, note, mainTip := reattestFixture(t, `{"signature":"s","reattested_from":"`+heldSource+`"}`)
 	box.Git("notes", "--ref=warden", "add", "-m", "unsigned", mainTip)
 	unsigned := box.Git("notes", "--ref=warden", "list", mainTip)
 	runner := &wardenNeedingDefaultBranch{system: execx.NewSystem()}
 	runner.before = func() { box.(interface{ Substitute(string, string) }).Substitute(note, unsigned) }
 	w := NewWarden(runner, "warden", []string{"trusted-key"})
 	v := w.VerifyNoteOn(t.Context(), dir, sha, note, trusting, onMain)
-	if !v.Skip() || !v.Reattested || v.ReattestedFrom != strings.Repeat("b", 40) {
+	if !v.Skip() || !v.Reattested || v.ReattestedFrom != heldSource {
 		t.Errorf("%+v, want the staged bytes verified and classified", v)
 	}
 }
@@ -231,7 +255,7 @@ func TestWardenAndKilnReadTheSameNoteBytes(t *testing.T) {
 // from the box: the commit and the branch's tip are its own objects,
 // fetched and checked.
 func TestVerifyingOnABranchBorrowsNothing(t *testing.T) {
-	_, dir, sha, note, mainTip := reattestFixture(t, `{"signature":"s","reattested_from":"`+strings.Repeat("b", 40)+`"}`)
+	_, dir, sha, note, mainTip := reattestFixture(t, `{"signature":"s","reattested_from":"`+heldSource+`"}`)
 	runner := &wardenNeedingDefaultBranch{system: execx.NewSystem()}
 	var checked bool
 	runner.seen = func(scratch string) {
@@ -256,7 +280,7 @@ func TestVerifyingOnABranchBorrowsNothing(t *testing.T) {
 // A box's clone named by a relative path is fetched from as that path, not
 // from the verifying repository itself.
 func TestVerifyingOnABranchTakesARelativeClonePath(t *testing.T) {
-	_, dir, sha, note, mainTip := reattestFixture(t, `{"signature":"s","reattested_from":"`+strings.Repeat("b", 40)+`"}`)
+	_, dir, sha, note, mainTip := reattestFixture(t, `{"signature":"s","reattested_from":"`+heldSource+`"}`)
 	t.Chdir(dir)
 	w := NewWarden(&wardenNeedingDefaultBranch{system: execx.NewSystem()}, "warden", []string{"trusted-key"})
 	base := onMain
@@ -269,7 +293,7 @@ func TestVerifyingOnABranchTakesARelativeClonePath(t *testing.T) {
 // A note is told as a re-attestation by its own bytes, with no trust: an
 // ordinary note is not one; one the box can't read counts as one.
 func TestANoteIsToldByItsOwnBytes(t *testing.T) {
-	_, dir, _, note, _ := reattestFixture(t, `{"signature":"s","reattested_from":"`+strings.Repeat("b", 40)+`"}`)
+	_, dir, _, note, _ := reattestFixture(t, `{"signature":"s","reattested_from":"`+heldSource+`"}`)
 	w := NewWarden(execx.NewSystem(), "warden", nil)
 	if !w.NoteReattested(t.Context(), dir, note) {
 		t.Error("a re-attested note is not told as one")
@@ -298,7 +322,7 @@ func gitOut(t *testing.T, dir string, args ...string) string {
 // A clone named through a link and "..": git's own reading of the path
 // counts, not one cleaned by hand.
 func TestVerifyingOnABranchTakesAPathThroughALink(t *testing.T) {
-	_, dir, sha, note, mainTip := reattestFixture(t, `{"signature":"s","reattested_from":"`+strings.Repeat("b", 40)+`"}`)
+	_, dir, sha, note, mainTip := reattestFixture(t, `{"signature":"s","reattested_from":"`+heldSource+`"}`)
 	sub := filepath.Join(filepath.Dir(dir), "sub")
 	if err := os.Mkdir(sub, 0o700); err != nil {
 		t.Fatal(err)
@@ -330,7 +354,7 @@ func (s stalledFetch) Run(ctx context.Context, c execx.Cmd) (execx.Result, error
 // Bringing the history in is bounded: a fetch that stalls ends the
 // verification, refused, and the full gate runs.
 func TestAStalledFetchEndsTheVerification(t *testing.T) {
-	_, dir, sha, note, mainTip := reattestFixture(t, `{"signature":"s","reattested_from":"`+strings.Repeat("b", 40)+`"}`)
+	_, dir, sha, note, mainTip := reattestFixture(t, `{"signature":"s","reattested_from":"`+heldSource+`"}`)
 	w := NewWarden(&wardenNeedingDefaultBranch{system: stalledFetch{execx.NewSystem()}}, "warden", []string{"trusted-key"})
 	w.FetchTimeout = 50 * time.Millisecond
 	base := onMain
@@ -352,7 +376,7 @@ func TestAStalledFetchEndsTheVerification(t *testing.T) {
 // equivalent key. (The key is escaped, so the stand-in warden doesn't
 // see it; kiln reads it as JSON does.)
 func TestANoteToldAsReattestedNeverSkipsWithoutTheBranch(t *testing.T) {
-	_, dir, sha, note, _ := reattestFixture(t, `{"signature":"s","reattested\u005ffrom":"`+strings.Repeat("b", 40)+`"}`)
+	_, dir, sha, note, _ := reattestFixture(t, `{"signature":"s","reattested\u005ffrom":"`+heldSource+`"}`)
 	w := NewWarden(&wardenNeedingDefaultBranch{system: execx.NewSystem()}, "warden", []string{"trusted-key"})
 	if v := w.VerifyNote(t.Context(), dir, sha, note, trusting); v.Skip() {
 		t.Errorf("%+v, want refused", v)
@@ -384,7 +408,7 @@ func TestAnOversizedNoteIsRefusedUnread(t *testing.T) {
 // The field is read one way only: a case variant JSON accepts says
 // re-attestation too.
 func TestACaseVariantFieldSaysReattestationToo(t *testing.T) {
-	_, dir, sha, note, _ := reattestFixture(t, `{"signature":"s","Reattested_From":"`+strings.Repeat("b", 40)+`"}`)
+	_, dir, sha, note, _ := reattestFixture(t, `{"signature":"s","Reattested_From":"`+heldSource+`"}`)
 	w := NewWarden(&wardenNeedingDefaultBranch{system: execx.NewSystem()}, "warden", []string{"trusted-key"})
 	if v := w.VerifyNote(t.Context(), dir, sha, note, trusting); v.Skip() {
 		t.Errorf("%+v, want refused", v)
@@ -403,7 +427,7 @@ func TestANullReattestedFromSaysReattestationToo(t *testing.T) {
 // Two spellings of the field name no source kiln can trust: it reads as a
 // re-attestation whose source can't be read, every time.
 func TestTwoSpellingsNameNoSource(t *testing.T) {
-	_, dir, _, note, _ := reattestFixture(t, `{"signature":"s","reattested_from":"`+strings.Repeat("b", 40)+`","Reattested_From":"`+strings.Repeat("c", 40)+`"}`)
+	_, dir, _, note, _ := reattestFixture(t, `{"signature":"s","reattested_from":"`+heldSource+`","Reattested_From":"`+strings.Repeat("c", 40)+`"}`)
 	w := NewWarden(execx.NewSystem(), "warden", nil)
 	for range 20 {
 		if says, from := w.reattestedFrom(t.Context(), dir, note); !says || from != "" {
@@ -462,7 +486,7 @@ func TestANoteIsReadBoundedInOneRead(t *testing.T) {
 
 // The same key twice names no source either.
 func TestTheSameKeyTwiceNamesNoSource(t *testing.T) {
-	_, dir, _, note, _ := reattestFixture(t, `{"signature":"s","reattested_from":"`+strings.Repeat("b", 40)+`","reattested_from":"`+strings.Repeat("c", 40)+`"}`)
+	_, dir, _, note, _ := reattestFixture(t, `{"signature":"s","reattested_from":"`+heldSource+`","reattested_from":"`+strings.Repeat("c", 40)+`"}`)
 	w := NewWarden(execx.NewSystem(), "warden", nil)
 	if says, from := w.reattestedFrom(t.Context(), dir, note); !says || from != "" {
 		t.Errorf("says %v, from %q; want a re-attestation with no source", says, from)
@@ -543,5 +567,73 @@ func TestANoteThatCantBeReadBackIsRefused(t *testing.T) {
 	w := NewWarden(&failSecondRead{Runner: &wardenNeedingDefaultBranch{system: execx.NewSystem()}, note: note}, "warden", []string{"trusted-key"})
 	if v := w.VerifyNote(t.Context(), dir, sha, note, trusting); v.Skip() {
 		t.Errorf("%+v, want refused", v)
+	}
+}
+
+// #422: the source note a re-attestation names (source_note) is in the
+// scratch warden verifies in, copied from the box's clone: warden reads it,
+// and a scratch against the watched branch borrows no objects.
+func TestTheSourceNoteIsInTheScratchWardenVerifiesIn(t *testing.T) {
+	_, b, first := noteFixture(t)
+	b.Git("notes", "--ref=warden", "add", "-m", `{"signature":"s","commit_sha":"`+first+`"}`, first)
+	source := b.Git("notes", "--ref=warden", "list", first)
+	sha := b.Commit("the merge", "merged.txt", "merged\n")
+	b.Git("notes", "--ref=warden", "add", "-m", `{"signature":"s","reattested_from":"`+first+`","source_note":"`+source+`"}`, sha)
+	note := b.Git("notes", "--ref=warden", "list", sha)
+
+	held := false
+	runner := &wardenNeedingDefaultBranch{system: execx.NewSystem(), seen: func(dir string) {
+		held = exec.Command("git", "-C", dir, "cat-file", "-e", source).Run() == nil
+	}}
+	v := NewWarden(runner, "warden", []string{"trusted-key"}).VerifyNoteOn(t.Context(), b.Dir, sha, note, trusting, onMain)
+	if !v.Skip() || !held {
+		t.Errorf("verified %+v, source note in the scratch %v: want both", v, held)
+	}
+}
+
+// #422: a source note named once, as one full object id, is all kiln
+// brings in; any other naming is refused before warden is asked.
+func TestASourceNoteNamedAmissIsRefused(t *testing.T) {
+	from, other := heldSource, strings.Repeat("c", 40)
+	for name, field := range map[string]string{
+		"not a full object id": `"source_note":"abc1234"`,
+		"named twice":          `"source_note":"` + other + `","Source_Note":"` + other + `"`,
+		"not a string":         `"source_note":7`,
+		"held by no one":       `"source_note":"` + other + `"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, dir, sha, note, _ := reattestFixture(t, `{"signature":"s","reattested_from":"`+from+`",`+field+`}`)
+			asked := false
+			runner := &wardenNeedingDefaultBranch{system: execx.NewSystem(), before: func() { asked = true }}
+			v := NewWarden(runner, "warden", []string{"trusted-key"}).VerifyNoteOn(t.Context(), dir, sha, note, trusting, onMain)
+			if v.Skip() || !v.Reattested || asked || !strings.Contains(v.Reason, "source note") {
+				t.Errorf("%+v, warden asked %v: want it refused for its source note, warden not asked", v, asked)
+			}
+		})
+	}
+}
+
+// #422: a re-attestation's source commit (reattested_from) is fetched into
+// the scratch from the box's clone, as a squash merge's source is reachable
+// from neither the merge nor the branch; one the box does not hold is
+// refused, and warden is not asked.
+func TestTheSourceCommitIsFetchedFromTheBoxOrRefused(t *testing.T) {
+	_, dir, sha, note, _ := reattestFixture(t, `{"signature":"s","reattested_from":"`+heldSource+`"}`)
+	held := false
+	runner := &wardenNeedingDefaultBranch{system: execx.NewSystem(), seen: func(scratch string) {
+		held = exec.Command("git", "-C", scratch, "cat-file", "-e", heldSource+"^{commit}").Run() == nil
+	}}
+	v := NewWarden(runner, "warden", []string{"trusted-key"}).VerifyNoteOn(t.Context(), dir, sha, note, trusting, onMain)
+	if !v.Skip() || !held {
+		t.Errorf("verified %+v, source commit in the scratch %v: want both", v, held)
+	}
+
+	other := strings.Repeat("d", 40)
+	_, dir, sha, note, _ = reattestFixture(t, `{"signature":"s","reattested_from":"`+other+`"}`)
+	asked := false
+	runner = &wardenNeedingDefaultBranch{system: execx.NewSystem(), before: func() { asked = true }}
+	v = NewWarden(runner, "warden", []string{"trusted-key"}).VerifyNoteOn(t.Context(), dir, sha, note, trusting, onMain)
+	if v.Skip() || !v.Reattested || asked || !strings.Contains(v.Reason, "source commit "+other[:7]) {
+		t.Errorf("%+v, warden asked %v: want it refused for the source commit the box does not hold", v, asked)
 	}
 }
