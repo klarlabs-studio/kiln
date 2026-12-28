@@ -119,6 +119,17 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **A rerun only because kiln's tools changed comes last, one at a time
+  across the boxes (#414).** A tools update made every box rerun its red
+  commits at once. Now such a rerun waits for an idle machine, on any
+  branch and with no setting, and takes a turn shared by the boxes before
+  it builds.
+
+- **Two builds that start seconds apart no longer both pass on the same
+  load reading (#414).** A build that gets its slot less than a minute
+  after another took one gives it back and looks again once that start
+  shows in the load.
+
 - **A `kiln run` stopped before its build starts exits 75 and says that
   nothing was built, whatever the phase** (#399). 0.16.0 covered only a
   stop during the wait for a build slot. A stop that came earlier, while

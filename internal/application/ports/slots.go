@@ -70,6 +70,14 @@ type BuildSlots interface {
 	Probe() error
 }
 
+// RecentStarts tells whether another build took its slot so recently that
+// the machine's load does not show it yet (#414).
+type RecentStarts interface {
+	// StartedWithin reports whether a slot other than own was taken less
+	// than d before now and is still held.
+	StartedWithin(own BuildSlot, d time.Duration, now time.Time) bool
+}
+
 // BuildQueue orders the builds on one machine that are waiting to start,
 // across every repository and every process.
 //

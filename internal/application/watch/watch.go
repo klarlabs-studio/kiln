@@ -139,8 +139,13 @@ type Watcher struct {
 	// RerunRedWhenIdle holds an automatic rerun of a red pull request head
 	// until no other build waits for the machine (#412, KILN_RERUN_RED=idle).
 	RerunRedWhenIdle bool
-	// Line is the machine's queue as RerunRedWhenIdle asks it.
+	// Line is the machine's queue as RerunRedWhenIdle, and a tools rerun,
+	// ask it.
 	Line ports.QueueLook
+	// ToolsTurn is the turn a rerun only because kiln's tools changed takes
+	// before it builds, shared by every box on the machine (#414): one such
+	// rerun at a time. Nil limits nothing across boxes.
+	ToolsTurn ToolsTurn
 	// TickEvery is how often this box ticks, when it knows: the interval of
 	// `kiln watch --every`, or KILN_TICK_EVERY, which `kiln box install`
 	// writes into the schedule. A job deferred to the next tick says when
@@ -373,6 +378,20 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 				continue
 			}
 		}
+		tools := verdict == engine.Build && asked == nil && !dryRun &&
+			engine.ToolsRerun(w.Store, job.SHA, job.Ref, w.Engine.Inputs(w.Pipeline))
+		if tools && !w.machineIdle(ctx, job) {
+			if ctx.Err() != nil {
+				return result, ctx.Err()
+			}
+			// A commit red on its own merits, run again only because the
+			// tools changed, comes last (#414): every box has such commits
+			// after an update.
+			w.logger().Info("a rerun because kiln's tools changed waits for an idle machine",
+				"ref", job.Ref, "sha", run.ShortSHA(job.SHA))
+			result.Waiting = append(result.Waiting, Wait{Job: job, Idle: true})
+			continue
+		}
 		if verdict == engine.Build && asked == nil && !dryRun && w.RerunRedWhenIdle &&
 			engine.RedRerun(w.Store, job.SHA, job.Ref) && !w.machineIdle(ctx, job) {
 			if ctx.Err() != nil {
@@ -456,6 +475,19 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 			continue
 		}
 
+		var turn ports.BuildSlot
+		if tools {
+			// One tools rerun at a time across the boxes: another box's
+			// holds the turn, so this one waits for the next tick.
+			if turn, err = w.toolsTurn(job); err != nil {
+				_ = slot.Release()
+				w.logger().Info("a rerun because kiln's tools changed waits for another box's to end",
+					"ref", job.Ref, "sha", run.ShortSHA(job.SHA), "busy", err)
+				result.Waiting = append(result.Waiting, Wait{Job: job, Idle: true})
+				continue
+			}
+		}
+
 		if asked != nil {
 			// Used once, from the moment its run starts: a run deferred
 			// above keeps the request for the next tick. One that cannot be
@@ -472,6 +504,9 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 		outcome, superseded := w.executeWatched(ctx, job,
 			attempt{queued: time.Since(queued), discovered: discovered, slot: slot, retry: asked})
 		_ = slot.Release()
+		if turn != nil {
+			_ = turn.Release()
+		}
 		if superseded {
 			result.Superseded = append(result.Superseded, job)
 		} else {
@@ -626,6 +661,27 @@ func (w *Watcher) machineIdle(ctx context.Context, job Job) bool {
 	}
 	return true
 }
+
+// ToolsTurn is a turn one holder at a time takes across the boxes.
+type ToolsTurn interface {
+	// TryTake takes the turn, or fails with ports.ErrNoBuildSlot while
+	// someone else holds it.
+	TryTake(holder string) (ports.BuildSlot, error)
+}
+
+// toolsTurn takes the boxes' tools-rerun turn for job; none set, a turn of
+// no one's.
+func (w *Watcher) toolsTurn(job Job) (ports.BuildSlot, error) {
+	if w.ToolsTurn == nil {
+		return noTurn{}, nil
+	}
+	return w.ToolsTurn.TryTake("kiln watch " + w.Dir + " " + job.Label)
+}
+
+// noTurn is the turn handed out when no turn is shared.
+type noTurn struct{}
+
+func (noTurn) Release() error { return nil }
 
 // awaitStatement asks whether a commit waiting for its statement, or red
 // for one, has something new to judge (ADR 0022): Build when it has, else

@@ -44,16 +44,18 @@ func redPull(t *testing.T) (*fixture, Job) {
 
 // #412: with KILN_RERUN_RED=idle, such a rerun waits while other builds
 // wait for the machine, and is listed as waiting for an idle machine,
-// never dropped; it runs once nobody waits. Off, it runs as today.
+// never dropped; it runs once nobody waits. Off, this one waits all the
+// same: it runs again only because kiln's inputs changed (#414).
 func TestARedPullRequestIsRerunOnlyWhenNoOtherBuildWaits(t *testing.T) {
 	for name, c := range map[string]struct {
 		idle   bool
 		others int
 		runs   bool
 	}{
-		"others wait":        {idle: true, others: 2, runs: false},
-		"nobody waits":       {idle: true, others: 0, runs: true},
-		"the setting is off": {idle: false, others: 2, runs: true},
+		"others wait":                           {idle: true, others: 2, runs: false},
+		"nobody waits":                          {idle: true, others: 0, runs: true},
+		"the setting is off, the tools changed": {idle: false, others: 2, runs: false},
+		"the setting is off, nobody waits":      {idle: false, others: 0, runs: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, job := redPull(t)

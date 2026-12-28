@@ -59,3 +59,34 @@ func TestAGreenHeadIsNoRerun(t *testing.T) {
 		t.Error("a head that passed is held as a red rerun")
 	}
 }
+
+// #414: a commit red on its own merits whose inputs changed since is a
+// tools rerun, on any ref. Nothing else is.
+func TestOnlyARedCommitWhoseInputsChangedIsAToolsRerun(t *testing.T) {
+	failedAt := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	for name, c := range map[string]struct {
+		ref    string
+		cause  run.Cause
+		inputs string
+		none   bool
+		want   bool
+	}{
+		"main, red, tools changed":         {"refs/heads/main", run.CauseCommit, "inputs-a", false, true},
+		"a pull request, tools changed":    {"refs/pull/7/head", run.CauseCommit, "inputs-a", false, true},
+		"the same tools":                   {"refs/heads/main", run.CauseCommit, "inputs-now", false, false},
+		"red for the box's reasons":        {"refs/heads/main", run.CauseEnvironment, "inputs-a", false, false},
+		"no inputs recorded":               {"refs/heads/main", run.CauseCommit, "", false, false},
+		"never built":                      {"refs/heads/main", run.CauseCommit, "", true, false},
+		"its proof only failed to publish": {"refs/heads/main", run.CauseProvenance, "inputs-a", false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := store.NewMemory()
+			if !c.none {
+				saveFailure(t, s, c.ref, c.cause, c.inputs, failedAt)
+			}
+			if got := ToolsRerun(s, sha, c.ref, "inputs-now"); got != c.want {
+				t.Errorf("ToolsRerun = %v, want %v", got, c.want)
+			}
+		})
+	}
+}

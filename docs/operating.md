@@ -1274,6 +1274,20 @@ With `KILN_RERUN_RED=idle`, a box holds that rerun until no other build waits fo
 - the tick's summary says `wait … (red, unchanged: runs again once no other build waits for the machine)`;
 - `kiln status` lists it with the command that runs it now.
 
+### Reruns because kiln's tools changed come last, one at a time
+
+A commit red on its own merits is built again, with no new commit, when kiln's inputs change: a new kiln, or a new version of a tool such as warden. An update does that for every such commit on every box at once, on any branch.
+
+With no setting, such a rerun comes last:
+- **An idle machine.** It waits until no other build waits for the machine, as above; what can't be told counts as busy.
+- **One at a time across the boxes.** Before it builds, it takes a turn shared by every box with the same slot directory (`tools-rerun`, beside the build slots); while another box's tools rerun holds it, it waits for the next tick.
+
+A held tools rerun is logged at Info every tick and shown in the tick's summary; `kiln status` lists those of pull requests on a box with `KILN_RERUN_RED=idle`. A new commit, `kiln retry`, and a commit whose own trusted note stands in for its gate are never held.
+
+### Two builds that start together
+
+The load average shows a build's start only after some seconds, so two builds that ask within seconds of each other both see the load from before either. A build that gets its slot while another box's build took one less than a minute before gives it back and looks again once that start shows in the load. This only applies while the load is watched (`KILN_ADMIT_LOAD`) and with more than one slot; the time counts toward the load wait.
+
 Its check stays as the failed run left it.
 
 Unset keeps today's behaviour, a rerun at once. Any other value stops boot. Switched off, the box drops its list of held reruns at its next tick, so `kiln status` no longer names any.

@@ -354,6 +354,21 @@ func (w *waiter) look(ctx context.Context, ticket ports.QueueTicket) (ports.Buil
 
 	if len(ahead) == 0 && !high {
 		slot, err := g.trySlotAndLock(w.holder)
+		if err == nil && g.justStarted(slot) {
+			// Another build took its slot moments ago: the load read above
+			// is from before it. This one gives its slot back and looks
+			// again once that start shows (#414).
+			_ = slot.Release()
+			if w.said != saidSettle {
+				w.said = saidSettle
+				w.log.Info(saidSettle, "settle", StartSettle)
+			}
+			w.why, w.busy = forLoad, nil
+			if w.loadWaited >= g.LoadWait {
+				return nil, true, w.loadedErr()
+			}
+			return nil, false, nil
+		}
 		if err == nil && w.loadWaited > 0 {
 			w.log.Info("machine load dropped; starting", "waited", w.loadWaited.Round(time.Second))
 		}
@@ -384,8 +399,9 @@ func (w *waiter) look(ctx context.Context, ticket ports.QueueTicket) (ports.Buil
 }
 
 const (
-	saidLoad = "waiting for the machine load to drop"
-	saidSlot = "waiting for a build slot"
+	saidSettle = "another build started moments ago; waiting until the machine load shows it"
+	saidLoad   = "waiting for the machine load to drop"
+	saidSlot   = "waiting for a build slot"
 )
 
 // waitFor records why the build waits, says so when the reason changes, and
@@ -475,6 +491,29 @@ func (g Gate) loaded(log ports.Logger) (float64, bool) {
 		return 0, false
 	}
 	return load, load >= g.Below
+}
+
+// StartSettle is how long after another build took its slot a build waits
+// before it starts too, while the load is watched: the load average shows a
+// start only after some seconds, so two builds starting together would both
+// pass on the load from before either (#414).
+const StartSettle = time.Minute
+
+// justStarted reports whether another build took its slot less than
+// StartSettle ago, with slot just taken. Only while the load is watched,
+// and only by slots that can tell.
+func (g Gate) justStarted(slot ports.BuildSlot) bool {
+	if g.Load == nil || g.Below <= 0 {
+		return false
+	}
+	recent, ok := g.Slots.(ports.RecentStarts)
+	if !ok {
+		return false
+	}
+	if w, ok := slot.(*withPublishLock); ok {
+		slot = w.BuildSlot
+	}
+	return recent.StartedWithin(slot, StartSettle, g.clock().Now())
 }
 
 func (g Gate) probeSlot() error {

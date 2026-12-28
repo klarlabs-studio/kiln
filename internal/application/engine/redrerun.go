@@ -32,3 +32,33 @@ func RedRerun(s ports.Ledger, sha, ref string) bool {
 	}
 	return false
 }
+
+// ToolsRerun reports whether building sha on ref now would rerun a commit
+// that is red on its own merits only because kiln's inputs, its tools among
+// them, changed since its last run (#414). A tools update releases every
+// such commit on every box at once, so a box runs one only when nothing
+// else waits for the machine, and one at a time across the boxes.
+//
+// Not a tools rerun: a commit never built or already built, one whose last
+// run ended for any other cause, one whose last run recorded no inputs, and
+// one whose inputs did not change.
+func ToolsRerun(s ports.Ledger, sha, ref, inputs string) bool {
+	if s == nil || inputs == "" || AlreadyBuilt(s, sha, ref) {
+		return false
+	}
+	runs, err := s.List()
+	if err != nil {
+		return false
+	}
+	var last *run.Run
+	for _, r := range runs {
+		if r == nil || r.SHA != sha || r.Ref != ref || !r.Phase.Terminal() {
+			continue
+		}
+		if last == nil || finished(r).After(finished(last)) {
+			last = r
+		}
+	}
+	return last != nil && last.Phase == run.PhaseFailed && last.Cause == run.CauseCommit &&
+		last.Inputs != "" && last.Inputs != inputs
+}

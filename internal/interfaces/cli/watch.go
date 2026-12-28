@@ -298,6 +298,8 @@ func newWatcher(deps *boot.Deps, branchesOnly bool) *watch.Watcher {
 	if look, ok := w.Admission.Queue.(ports.QueueLook); ok {
 		w.Line = look
 	}
+	// One rerun because the tools changed at a time across the boxes (#414).
+	w.ToolsTurn = deps.ToolsRerunTurn()
 	// The operator's retry requests (kiln retry, ADR 0018).
 	retries, err := boxRetries(deps.Env, filepath.Dir(deps.Store.Path()), func(msg string, args ...any) {
 		deps.Log.Info(msg, args...)

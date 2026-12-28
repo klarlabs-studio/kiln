@@ -1,0 +1,104 @@
+package watch
+
+import (
+	"errors"
+	"testing"
+
+	"go.klarlabs.de/kiln/internal/application/ports"
+	"go.klarlabs.de/kiln/internal/domain/isolation"
+	"go.klarlabs.de/kiln/internal/domain/run"
+)
+
+// turn is the boxes' tools-rerun turn: held by another box, or free, and
+// how often it was taken and given back.
+type turn struct {
+	busy            bool
+	taken, released int
+}
+
+func (t *turn) TryTake(string) (ports.BuildSlot, error) {
+	if t.busy {
+		return nil, ports.ErrNoBuildSlot
+	}
+	t.taken++
+	return giveBack{t}, nil
+}
+
+type giveBack struct{ t *turn }
+
+func (g giveBack) Release() error { g.t.released++; return nil }
+
+// redMain is a box whose main is red on its own merits under the tools of
+// an older kiln, so the next tick would build it again with no new commit.
+func redMain(t *testing.T) (*fixture, Job) {
+	t.Helper()
+	f := newFixture(t)
+	job := Job{SHA: head(t, f), Ref: "refs/heads/main", Event: isolation.EventPush, Label: "main"}
+	r := run.New(job.SHA, job.Ref, "push", false, f.watcher.Repo)
+	r.Fail(errors.New("warden gate failed: step test failed"))
+	r.Cause, r.Inputs = run.CauseCommit, "inputs-of-an-older-kiln"
+	if err := f.store.Save(r); err != nil {
+		t.Fatal(err)
+	}
+	return f, job
+}
+
+// #414: a commit red on its own merits, run again only because kiln's
+// tools changed, comes last on any ref, with no setting: while other builds
+// wait it is listed as waiting for an idle machine.
+func TestAToolsRerunWaitsForAnIdleMachine(t *testing.T) {
+	f, job := redMain(t)
+	f.watcher.Line = line{others: 2}
+	f.watcher.ToolsTurn = &turn{}
+	res, err := f.watcher.runJobs(t.Context(), []Job{job}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Executed) != 0 || len(res.Waiting) != 1 || !res.Waiting[0].Idle {
+		t.Errorf("a tools rerun ran on a busy machine: %+v", res)
+	}
+}
+
+// One tools rerun at a time across the boxes: it takes the boxes' turn for
+// its build and gives it back after; while another box holds the turn, it
+// waits for the next tick, listed.
+func TestAToolsRerunTakesTheBoxesTurn(t *testing.T) {
+	t.Run("the turn is free", func(t *testing.T) {
+		f, job := redMain(t)
+		tt := &turn{}
+		f.watcher.Line, f.watcher.ToolsTurn = line{}, tt
+		res, err := f.watcher.runJobs(t.Context(), []Job{job}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Executed) != 1 || tt.taken != 1 || tt.released != 1 {
+			t.Errorf("ran %d, turn taken %d, given back %d; want 1, 1, 1", len(res.Executed), tt.taken, tt.released)
+		}
+	})
+	t.Run("another box holds it", func(t *testing.T) {
+		f, job := redMain(t)
+		f.watcher.Line, f.watcher.ToolsTurn = line{}, &turn{busy: true}
+		res, err := f.watcher.runJobs(t.Context(), []Job{job}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Executed) != 0 || len(res.Waiting) != 1 || !res.Waiting[0].Idle {
+			t.Errorf("ran past another box's tools rerun: %+v", res)
+		}
+	})
+}
+
+// A commit built for the first time takes no turn and waits for nobody.
+func TestAFirstBuildIsNoToolsRerun(t *testing.T) {
+	f := newFixture(t)
+	job := Job{SHA: head(t, f), Ref: "refs/heads/main", Event: isolation.EventPush, Label: "main"}
+	tt := &turn{busy: true}
+	f.watcher.Line, f.watcher.ToolsTurn = line{others: 2}, tt
+	res, err := f.watcher.runJobs(t.Context(), []Job{job}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Executed) != 1 || tt.taken != 0 {
+		t.Errorf("a first build waited or took the turn: %+v, taken %d", res, tt.taken)
+	}
+}
