@@ -331,7 +331,7 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 		}()
 	}
 	claimed := w.claimRequests(jobs, dryRun)
-	for _, i := range w.rerunsLast(jobs) {
+	for _, i := range w.rerunsLast(jobs, claimed) {
 		job := jobs[i]
 		verdict, wait := w.coverage(job)
 		asked := claimed[i]
@@ -680,11 +680,12 @@ func (w *Watcher) machineIdle(ctx context.Context, job Job) bool {
 // that may wait for an idle machine after all the rest, so fresh work found
 // in the same tick goes first (#414). The machine's queue only sees work
 // that asked for a slot, not what this tick has still to ask.
-func (w *Watcher) rerunsLast(jobs []Job) []int {
+func (w *Watcher) rerunsLast(jobs []Job, claimed map[int]*run.RetryRequest) []int {
 	inputs := w.Engine.Inputs(w.Pipeline)
 	first, last := make([]int, 0, len(jobs)), []int{}
 	for i, j := range jobs {
-		if engine.ToolsRerun(w.Store, j.SHA, j.Ref, inputs) || (w.RerunRedWhenIdle && engine.RedRerun(w.Store, j.SHA, j.Ref)) {
+		// A person asked for it: it keeps its place.
+		if claimed[i] == nil && engine.ToolsRerun(w.Store, j.SHA, j.Ref, inputs) || (w.RerunRedWhenIdle && engine.RedRerun(w.Store, j.SHA, j.Ref)) {
 			last = append(last, i)
 			continue
 		}

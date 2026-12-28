@@ -205,3 +205,20 @@ func TestAStopWhileWithdrawingEndsTheTick(t *testing.T) {
 		t.Errorf("err %v, want the stop", err)
 	}
 }
+
+// An operator's retry keeps its place: a person asked, so it is no rerun
+// that comes last.
+func TestARequestedRetryIsNotSentLast(t *testing.T) {
+	f, rerun := redMain(t)
+	fresh := Job{SHA: f.local.Commit("a change", "change.txt", "new\n"), Ref: "refs/pull/9/head",
+		Event: isolation.EventPullRequest, Label: "PR #9"}
+	f.watcher.Line, f.watcher.ToolsTurn = line{}, &turn{}
+	f.watcher.Retries = &requests{pending: []run.RetryRequest{{ID: "r1", Repository: f.watcher.Repo, Commit: rerun.SHA}}}
+	res, err := f.watcher.runJobs(t.Context(), []Job{rerun, fresh}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Executed) != 2 || res.Executed[0].Job.Ref != rerun.Ref {
+		t.Errorf("ran %+v, want the requested retry first", res.Executed)
+	}
+}
