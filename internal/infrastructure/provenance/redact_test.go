@@ -67,3 +67,24 @@ func TestWardensWordsReachTheLogWithoutAURLsUserInformation(t *testing.T) {
 		})
 	}
 }
+
+// warden's words are redacted before they are bounded: a cut through a
+// URL's credential would otherwise leave text that no longer reads as a
+// URL with user information, and its start would reach the box's log.
+func TestWardensWordsAreRedactedBeforeTheyAreCut(t *testing.T) {
+	url := "https://x-access-token:" + fakeToken + "@github.com/acme/app.git/"
+	// The cut falls four bytes into the token.
+	pad := strings.Repeat("a", maxSaid-len(" '")-len("https://x-access-token:")-4)
+	f := execx.NewFake().On("warden verify --commit", execx.Response{
+		Stdout: pad + " '" + url + "': 403\n", ExitCode: 1,
+	})
+	w := NewWarden(f, "warden", []string{"KEY1"})
+	log := &boxLog{}
+	w.Log = log
+
+	_ = w.Verify(t.Context(), "/repo", sha, trusting)
+
+	if said := log.String(); strings.Contains(said, fakeToken[:4]) {
+		t.Errorf("the box's log holds the start of the credential: %q", said[len(said)-120:])
+	}
+}

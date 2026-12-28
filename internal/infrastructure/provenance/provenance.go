@@ -583,7 +583,7 @@ func (w *Warden) verifyIn(ctx context.Context, repoDir, sha string) ports.Proven
 		// Warden's words go to the box's log, not the reason: the reason is
 		// the prove check's summary when the gate then passes (#307).
 		if detail := wardenWords(res); detail != "" && w.Log != nil {
-			w.Log.Warn("warden verify refused the note", "exit", code, "said", gitcred.RedactURLsIn(detail))
+			w.Log.Warn("warden verify refused the note", "exit", code, "said", detail)
 		}
 		return ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: fmt.Sprintf("warden verify exited %d: %s", code, verdictHint(code))}
 	}
@@ -593,10 +593,12 @@ func (w *Warden) verifyIn(ctx context.Context, repoDir, sha string) ports.Proven
 // maxSaid is the most of warden's words one refusal puts in the box's log.
 const maxSaid = 4 << 10
 
-// wardenWords is what warden printed, stdout then stderr, trimmed and
-// bounded to maxSaid bytes.
+// wardenWords is what warden printed, stdout then stderr, trimmed, its
+// URLs' user information redacted, and then bounded to maxSaid bytes:
+// redacted whole first, so a cut through a URL can't leave a credential
+// that no longer reads as one.
 func wardenWords(res execx.Result) string {
-	said := strings.TrimSpace(strings.TrimSpace(res.Stdout) + "\n" + strings.TrimSpace(res.Stderr))
+	said := gitcred.RedactURLsIn(strings.TrimSpace(strings.TrimSpace(res.Stdout) + "\n" + strings.TrimSpace(res.Stderr)))
 	if len(said) > maxSaid {
 		said = strings.ToValidUTF8(said[:maxSaid], "") + " …"
 	}
