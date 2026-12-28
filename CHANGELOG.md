@@ -192,9 +192,10 @@ refuses them.
   not complete, and its gate fails.
 - `.warden.yaml` no longer has the `hooks:` key, which warden 0.54 ignores
   and a later warden refuses.
-- **The pre-push gate's lint and test wait up to 60 minutes** (were 15
-  and 30). The limits are wall clock and guard against a hang; on a loaded
-  machine lint ran out of 15 minutes while it still loaded the packages.
+- **The pre-push gate's lint, test and coverage measurement wait up to 60
+  minutes** (were 15, 30 and 30). The limits are wall clock and guard
+  against a hang; on a loaded machine lint ran out of 15 minutes while it
+  still loaded the packages.
 
 ### Fixed
 

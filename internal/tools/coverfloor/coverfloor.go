@@ -353,9 +353,9 @@ func names(floors []floor) string {
 
 // measureTimeout bounds the measurement's go test. go's default is ten
 // minutes of wall clock, and a gate on a loaded machine ran into it while
-// every test passed. Thirty minutes stops a hang, not a slow machine: the
-// same reasoning as lint's --timeout in .warden.yaml.
-const measureTimeout = "30m"
+// every test passed. Sixty minutes stops a hang, not a slow machine: the
+// same reasoning as lint's and test's limits in .warden.yaml.
+const measureTimeout = "60m"
 
 // testArgs is the measurement's go test: every test that reaches a floor,
 // with -coverpkg over the floors.
