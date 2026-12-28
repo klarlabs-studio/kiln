@@ -114,6 +114,8 @@ type QueueLook interface {
 	// Others counts the places in line that are not entry's ref's own:
 	// waited in, reserved by a deferred build, or a run by hand.
 	Others(ctx context.Context, entry QueueEntry) (int, error)
+	// Withdraw removes entry's ref's places nobody waits in.
+	Withdraw(ctx context.Context, entry QueueEntry) error
 }
 
 // QueuePriority orders the line before arrival does. Lower goes first.

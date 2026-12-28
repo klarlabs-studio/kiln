@@ -389,6 +389,7 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 			// after an update.
 			w.logger().Info("a rerun because kiln's tools changed waits for an idle machine",
 				"ref", job.Ref, "sha", run.ShortSHA(job.SHA))
+			w.withdraw(ctx, job)
 			result.Waiting = append(result.Waiting, Wait{Job: job, Idle: true})
 			continue
 		}
@@ -405,6 +406,7 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 			// machine never holds it back.
 			w.logger().Info("red pull request head waits for an idle machine to run again",
 				"ref", job.Ref, "sha", run.ShortSHA(job.SHA))
+			w.withdraw(ctx, job)
 			result.Waiting = append(result.Waiting, Wait{Job: job, Idle: true})
 			continue
 		}
@@ -665,6 +667,19 @@ func (w *Watcher) machineIdle(ctx context.Context, job Job) bool {
 		return false
 	}
 	return true
+}
+
+// withdraw gives up the place job's ref may keep in the machine's line from
+// an earlier deferral: a rerun held for an idle machine comes last, and a
+// place kept would count against another held rerun's idle check, each
+// holding the other back (#414).
+func (w *Watcher) withdraw(ctx context.Context, job Job) {
+	if w.Line == nil {
+		return
+	}
+	if err := w.Line.Withdraw(ctx, w.queueEntry(ctx, job)); err != nil {
+		w.logger().Debug("could not give up the held rerun's place in line", "ref", job.Ref, "err", err)
+	}
 }
 
 // ToolsTurn is a turn one holder at a time takes across the boxes.

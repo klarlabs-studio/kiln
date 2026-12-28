@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -43,7 +44,9 @@ type WaitingReruns struct {
 func (w *Watcher) sayWaitingReruns(res Result) {
 	found := WaitingReruns{Checked: w.now(), Reruns: []WaitingRerun{}}
 	for _, wait := range res.Waiting {
-		if wait.Idle {
+		// The list is kiln status's for pull requests; a held push or tag
+		// is said in the log and the tick's summary.
+		if wait.Idle && strings.HasPrefix(wait.Job.Ref, "refs/pull/") {
 			found.Reruns = append(found.Reruns, WaitingRerun{Ref: wait.Job.Ref, SHA: wait.Job.SHA})
 		}
 	}

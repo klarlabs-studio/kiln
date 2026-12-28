@@ -92,10 +92,9 @@ func ReadWaitingTags(dir string) (WaitingTags, bool) {
 	if json.Unmarshal(raw, &w) != nil {
 		return WaitingTags{}, false
 	}
-	// The file is the box's state, but on macOS a run without secrets runs
-	// as the same user and can write it: only a tag ref and a full commit id
-	// are read back, so kiln status never prints control characters or a
-	// command for anything but a tag.
+	// The file is trusted for nothing but a tag ref and a full commit id:
+	// only those are read back, so kiln status never prints control
+	// characters or a command for anything but a tag.
 	kept := w.Tags[:0]
 	for _, t := range w.Tags {
 		if wellFormed(t) {

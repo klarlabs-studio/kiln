@@ -47,3 +47,34 @@ func others(t *testing.T, q *Queue, e ports.QueueEntry) int {
 	}
 	return n
 }
+
+// #414: a held rerun gives up its ref's reservation, so it no longer counts
+// against another held rerun's idle check; a place a build waits in, and
+// another ref's, stay.
+func TestWithdrawDropsOnlyTheRefsReservations(t *testing.T) {
+	q := NewQueue(t.TempDir())
+	a, b := pull("a", 7, "aaa"), pull("b", 2, "bbb")
+	if err := join(t, q, a).Keep(); err != nil {
+		t.Fatal(err)
+	}
+	if err := join(t, q, b).Keep(); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Withdraw(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	if n := others(t, q, b); n != 0 {
+		t.Errorf("a's reservation still counts for b: %d others", n)
+	}
+	if n := others(t, q, a); n != 1 {
+		t.Errorf("b's reservation went too: %d others for a, want 1", n)
+	}
+	waiting := join(t, q, a)
+	defer func() { _ = waiting.Leave() }()
+	if err := q.Withdraw(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	if n := others(t, q, b); n != 1 {
+		t.Errorf("a waiting build's place was removed: %d others for b, want 1", n)
+	}
+}

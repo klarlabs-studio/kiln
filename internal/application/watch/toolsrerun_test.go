@@ -3,6 +3,8 @@ package watch
 import (
 	"bytes"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -129,5 +131,38 @@ func TestATurnThatCantBeTakenIsSaid(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), "permission denied") || strings.Contains(logs.String(), "another box's to end") {
 		t.Errorf("the failure is not said as one:\n%s", logs.String())
+	}
+}
+
+// A held rerun gives up the place its ref kept in line, so two held reruns
+// never hold each other back (#414).
+func TestAHeldRerunGivesUpItsPlace(t *testing.T) {
+	f, job := redMain(t)
+	var withdrawn []string
+	f.watcher.Line, f.watcher.ToolsTurn = line{others: 1, withdrawn: &withdrawn}, &turn{}
+	if _, err := f.watcher.runJobs(t.Context(), []Job{job}, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(withdrawn) != 1 || withdrawn[0] != job.Ref {
+		t.Errorf("gave up %v, want %s's place", withdrawn, job.Ref)
+	}
+}
+
+// The held list is kiln status's for pull requests: a held push or tag
+// isn't written into it.
+func TestOnlyPullRequestsGoIntoTheHeldList(t *testing.T) {
+	f := newFixture(t)
+	sha := head(t, f)
+	f.watcher.sayWaitingReruns(Result{Waiting: []Wait{
+		{Job: Job{SHA: sha, Ref: "refs/heads/main"}, Idle: true},
+		{Job: Job{SHA: sha, Ref: "refs/tags/v1.0.0"}, Idle: true},
+		{Job: Job{SHA: sha, Ref: "refs/pull/7/head"}, Idle: true},
+	}})
+	raw, err := os.ReadFile(filepath.Join(f.watcher.Dir, WaitingRerunsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "refs/heads/") || strings.Contains(string(raw), "refs/tags/") || !strings.Contains(string(raw), "refs/pull/7/head") {
+		t.Errorf("held list: %s", raw)
 	}
 }

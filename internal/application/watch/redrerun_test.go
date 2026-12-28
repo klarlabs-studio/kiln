@@ -17,9 +17,18 @@ import (
 type line struct {
 	others int
 	err    error
+	// withdrawn records the refs whose places were given up.
+	withdrawn *[]string
 }
 
 func (l line) Others(context.Context, ports.QueueEntry) (int, error) { return l.others, l.err }
+
+func (l line) Withdraw(_ context.Context, e ports.QueueEntry) error {
+	if l.withdrawn != nil {
+		*l.withdrawn = append(*l.withdrawn, e.Ref)
+	}
+	return nil
+}
 
 // fullSlots is a machine whose build slots are all held.
 type fullSlots struct{ ports.BuildSlots }
@@ -236,6 +245,8 @@ func (l cancellingLine) Others(ctx context.Context, _ ports.QueueEntry) (int, er
 	l.cancel()
 	return 0, ctx.Err()
 }
+
+func (cancellingLine) Withdraw(context.Context, ports.QueueEntry) error { return nil }
 
 // A tick stopped while it asks the queue for a red head ends with that:
 // not "busy", which would end the tick as if it had looked at every job,

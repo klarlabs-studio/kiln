@@ -438,6 +438,27 @@ func (q *Queue) Others(ctx context.Context, entry ports.QueueEntry) (int, error)
 	return n, err
 }
 
+// Withdraw removes entry's ref's places nobody waits in: a rerun held for
+// an idle machine keeps no place, so it never counts against another's
+// idle check (#414). A place a build waits in is held, and stays.
+func (q *Queue) Withdraw(ctx context.Context, entry ports.QueueEntry) error {
+	return q.locked(ctx, func(*slotEntry) error {
+		places, err := q.sweep()
+		if err != nil {
+			return err
+		}
+		me := q.placeFor(entry)
+		for _, p := range places {
+			if me.sameRef(p) {
+				if _, err := q.removeIfFree(p.String(), func(os.FileInfo) bool { return true }); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}
+
 func (q *Queue) placeFor(entry ports.QueueEntry) place {
 	me := place{priority: int(entry.Priority), repo: unkeyed, ref: unkeyed, sha: entry.SHA}
 	if entry.Keyed() {
