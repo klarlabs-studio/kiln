@@ -6,6 +6,24 @@ All notable changes to kiln are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.17.1] - 2026-12-28
+
+A fix release: a re-attested note on a merge can now be verified, so
+`KILN_REATTESTED` does what 0.17.0 described, and `kiln doctor` names the
+QoS a box's gates really run at.
+
+### Behaviour changes
+
+Read these before upgrading a box.
+
+1. **Under `KILN_REATTESTED=accept`, a verified re-attested note now
+   stands in for a merge's gate (#422).** In 0.17.0 none ever verified,
+   so the full gate always ran. Under `compare` the gate still runs, and
+   the record can now say a note would have stood in.
+2. **`kiln doctor` warns about a box whose unit asks for `Standard`
+   (#349)**, the level `kiln box install` writes: its gates run at
+   utility QoS. Nothing else changes.
+
 ### Fixed
 
 - **`kiln doctor` names the QoS a box's gates really get (#349).** Since
@@ -3430,7 +3448,8 @@ Where it loses to the alternatives, and to whom, is written down in
 [`docs/competitive.md`](docs/competitive.md) rather than left for an operator
 to discover.
 
-[Unreleased]: https://github.com/klarlabs-studio/kiln/compare/v0.17.0...HEAD
+[Unreleased]: https://github.com/klarlabs-studio/kiln/compare/v0.17.1...HEAD
+[0.17.1]: https://github.com/klarlabs-studio/kiln/compare/v0.17.0...v0.17.1
 [0.17.0]: https://github.com/klarlabs-studio/kiln/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/klarlabs-studio/kiln/compare/v0.15.1...v0.16.0
 [0.15.1]: https://github.com/klarlabs-studio/kiln/compare/v0.15.0...v0.15.1
