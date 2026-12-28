@@ -650,9 +650,12 @@ what it does with one; the setting is the box's, never the repository's.
     fetched from the box's clone and checked object by object on the way
     in. The source note the re-attestation names (warden's `source_note`),
     which warden reads to verify it, is copied in from the box's clone,
-    its bytes hashed against its id. A note whose source note the box
-    doesn't hold, or names it other than as one full object id, doesn't
-    stand. When warden refuses a note, its own words are in the box's log;
+    its bytes hashed against its id; so is the commit it re-attests from
+    (`reattested_from`), with its history, checked as the commit is: a
+    squash merge reaches it from nowhere, and the box holds it as the
+    pull request's head it built. A note whose source note or source
+    commit the box doesn't hold, or that names its source note other than
+    as one full object id, doesn't stand. When warden refuses a note, its own words are in the box's log;
     the run's reason stays kiln's;
   - the merge itself carries no failed prove check of this box, and at
     most one still running, this run's own (limit: if this run's own

@@ -361,6 +361,9 @@ func (w *Warden) noteScratch(ctx context.Context, repoDir, sha, note string, bas
 		if err := w.bringSourceNote(ctx, from, dir, body); err != nil {
 			return dir, fmt.Errorf("%w: %w", errSource, err)
 		}
+		if err := w.bringSourceCommit(ctx, repoDir, dir, body); err != nil {
+			return dir, fmt.Errorf("%w: %w", errSource, err)
+		}
 		if err := w.placeBase(ctx, repoDir, dir, *base); err != nil {
 			return dir, fmt.Errorf("%w: %w", errBase, err)
 		}
@@ -368,9 +371,29 @@ func (w *Warden) noteScratch(ctx context.Context, repoDir, sha, note string, bas
 	return dir, nil
 }
 
-// errSource is a re-attestation's source note that could not be brought
-// into the scratch repository: the note itself was staged.
-var errSource = errors.New("the note's source note could not be brought in")
+// errSource is a re-attestation's source, its note or its commit, that
+// could not be brought into the scratch repository: the note itself was
+// staged.
+var errSource = errors.New("the note's source could not be brought in")
+
+// bringSourceCommit fetches into the scratch repository at dir the commit a
+// re-attestation's bytes name as its source (warden's reattested_from),
+// with its history, from the box's clone at repoDir, as the commit under
+// test is fetched: checked object by object, bounded, no ref written.
+// warden reads it to compare its tree with the commit's and to find where
+// it meets the watched branch. A merge commit has it as a parent already; a
+// squash merge does not reach it at all. A note that names no readable
+// source commit gets none: warden refuses it.
+func (w *Warden) bringSourceCommit(ctx context.Context, repoDir, dir string, body []byte) error {
+	readable, says, from := parseReattested(body, nil)
+	if !readable || !says || from == "" {
+		return nil
+	}
+	if err := w.fetchChecked(ctx, repoDir, dir, from); err != nil {
+		return fmt.Errorf("the box does not hold the source commit %s: %w", shortSHA(from), err)
+	}
+	return nil
+}
 
 // bringSourceNote copies into the scratch repository at dir the source note
 // a re-attestation's bytes name (warden's source_note), from the box's

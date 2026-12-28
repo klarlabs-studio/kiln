@@ -33,10 +33,18 @@ func TestAReattestedMergeUnderCompareAndAcceptWithARealWarden(t *testing.T) {
 	config := t.TempDir()
 	t.Setenv("WARDEN_CONFIG_DIR", config)
 
-	// box is a box on the merge, under compare, or accept too.
-	box := func(t *testing.T, accept bool) (*harness, gittest.Reattestation, Request) {
+	// box is a box on the merge, a squash merge or not, under compare, or
+	// accept too. Its clone holds the feature, as a box holds a pull
+	// request's head it built.
+	box := func(t *testing.T, squash, accept bool) (*harness, gittest.Reattestation, Request) {
 		t.Helper()
-		r := gittest.Reattested(t, bin, config, config)
+		made := gittest.Reattested
+		if squash {
+			made = func(t *testing.T, bin, config, _ string) gittest.Reattestation {
+				return gittest.ReattestedSquash(t, bin, config)
+			}
+		}
+		r := made(t, bin, config, config)
 		repos := noteRepos{upstream: r.Origin, box: r.Origin.Clone(t), sha: r.Merge}
 		h := withRealNotes(t, repos)
 		notes := provenance.NewNotes(execx.NewSystem())
@@ -58,6 +66,18 @@ func TestAReattestedMergeUnderCompareAndAcceptWithARealWarden(t *testing.T) {
 		return h, r, req
 	}
 
+	for name, squash := range map[string]bool{"a merge commit": false, "a squash merge": true} {
+		t.Run(name, func(t *testing.T) {
+			compareAndAccept(t, func(t *testing.T, accept bool) (*harness, gittest.Reattestation, Request) {
+				return box(t, squash, accept)
+			})
+		})
+	}
+}
+
+// compareAndAccept runs one re-attested merge under compare, then under
+// accept, each on a box of its own.
+func compareAndAccept(t *testing.T, box func(*testing.T, bool) (*harness, gittest.Reattestation, Request)) {
 	t.Run("compare", func(t *testing.T) {
 		h, r, req := box(t, false)
 		got, err := h.engine.Execute(t.Context(), req)

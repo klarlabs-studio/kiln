@@ -41,7 +41,11 @@ Read these before upgrading a box.
   a sound one included: `compare` recorded that the note would not have
   stood in, and under `accept` the full gate always ran. kiln now copies
   that source note in from the box's clone, its bytes hashed against its
-  id; a note whose source note the box doesn't hold, or names it other
+  id. For a squash merge, warden also reads the commit the note
+  re-attests from, which neither the merge nor the branch reaches: kiln
+  now fetches it from the box's clone, checked like the commit, as the
+  box holds the pull request's head it built. A note whose source note or
+  source commit the box doesn't hold, or that names its source note other
   than as one full object id, still doesn't stand. When warden refuses a
   note, its own words now reach the box's log: `warden verify` no longer
   runs with `--quiet`.

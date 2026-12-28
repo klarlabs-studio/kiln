@@ -51,15 +51,25 @@ func TestAReattestedNoteVerifiesOnTheWatchedBranchWithARealWarden(t *testing.T) 
 	t.Setenv("GIT_CONFIG_SYSTEM", "/dev/null")
 	config := t.TempDir()
 	t.Setenv("WARDEN_CONFIG_DIR", config)
-	r := gittest.Reattested(t, bin, config, config)
-	box := boxOf(t, r)
+	for name, made := range map[string]func(*testing.T) gittest.Reattestation{
+		"a merge commit": func(t *testing.T) gittest.Reattestation { return gittest.Reattested(t, bin, config, config) },
+		// The source is reachable from neither the merge nor main: the box
+		// holds it as the pull request's head it built.
+		"a squash merge": func(t *testing.T) gittest.Reattestation { return gittest.ReattestedSquash(t, bin, config) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := made(t)
+			box := boxOf(t, r)
+			box.Git("fetch", "-q", "origin", "feature:refs/kiln/pr/1")
 
-	w := NewWarden(execx.NewSystem(), bin, []string{r.Key})
-	log := &boxLog{}
-	w.Log = log
-	v := w.VerifyNoteOn(t.Context(), box.Dir, r.Merge, r.Note, trusting, mainAt(r))
-	if !v.Skip() || !v.Reattested || v.ReattestedFrom != r.Source {
-		t.Fatalf("the re-attested note: %+v, want it verified as a re-attestation of %.7s\nlog: %s", v, r.Source, log)
+			w := NewWarden(execx.NewSystem(), bin, []string{r.Key})
+			log := &boxLog{}
+			w.Log = log
+			v := w.VerifyNoteOn(t.Context(), box.Dir, r.Merge, r.Note, trusting, mainAt(r))
+			if !v.Skip() || !v.Reattested || v.ReattestedFrom != r.Source {
+				t.Fatalf("the re-attested note: %+v, want it verified as a re-attestation of %.7s\nlog: %s", v, r.Source, log)
+			}
+		})
 	}
 }
 
@@ -117,6 +127,19 @@ func TestAReattestedNotesSourceNoteIsRefusedWithARealWarden(t *testing.T) {
 			VerifyNoteOn(t.Context(), box.Dir, r.Merge, r.Note, trusting, mainAt(r))
 		if v.Skip() || !v.Reattested || !strings.Contains(v.Reason, "source note "+r.SourceNote[:7]) {
 			t.Errorf("with other bytes under its source note's id: %+v, want it refused for that note", v)
+		}
+	})
+
+	t.Run("a squash merge's source commit the box does not hold", func(t *testing.T) {
+		r := gittest.ReattestedSquash(t, bin, config)
+		box := boxOf(t, r) // main and the notes: not the feature
+		if exec.Command("git", "-C", box.Dir, "cat-file", "-e", r.Source+"^{commit}").Run() == nil {
+			t.Fatal("setup: the box holds the source commit")
+		}
+		v := NewWarden(execx.NewSystem(), bin, []string{r.Key}).
+			VerifyNoteOn(t.Context(), box.Dir, r.Merge, r.Note, trusting, mainAt(r))
+		if v.Skip() || !v.Reattested || !strings.Contains(v.Reason, "source commit "+r.Source[:7]) {
+			t.Errorf("without its source commit: %+v, want it refused for that commit", v)
 		}
 	})
 

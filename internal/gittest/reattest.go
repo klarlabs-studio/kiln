@@ -35,8 +35,22 @@ const ReattestRunner = "kiln-runner-v1:sha256:reattest"
 // re-attested under config: the same directory for one signer, two for a
 // source signed by a key the box does not pin. With two, the repository's
 // own .warden.yaml trusts both, as warden reattest needs to carry the
-// source. The caller sets GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM.
+// source. The merge is a merge commit, whose second parent is the source.
+// The caller sets GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM.
 func Reattested(t *testing.T, bin, config, sourceConfig string) Reattestation {
+	t.Helper()
+	return reattested(t, bin, config, sourceConfig, false)
+}
+
+// ReattestedSquash is Reattested with the feature squash-merged: one
+// commit on main with the feature's tree, from which the source is
+// reachable from no branch but the feature's.
+func ReattestedSquash(t *testing.T, bin, config string) Reattestation {
+	t.Helper()
+	return reattested(t, bin, config, config, true)
+}
+
+func reattested(t *testing.T, bin, config, sourceConfig string, squash bool) Reattestation {
 	t.Helper()
 	origin := New(t)
 	origin.Git("config", "receive.denyCurrentBranch", "updateInstead")
@@ -57,7 +71,12 @@ func Reattested(t *testing.T, bin, config, sourceConfig string) Reattestation {
 	source := dev.Commit("the feature", "feature.txt", "feature\n")
 	Warden(t, bin, sourceConfig, dev.Dir, "run", "pre-push", "--attest-only", "--proof-key", "tree", "--runner", ReattestRunner)
 	dev.Git("checkout", "-q", "main")
-	dev.Git("merge", "-q", "--no-ff", "-m", "merge the feature", "feature")
+	if squash {
+		dev.Git("merge", "-q", "--squash", "feature")
+		dev.Git("commit", "-q", "-m", "the feature, squashed")
+	} else {
+		dev.Git("merge", "-q", "--no-ff", "-m", "merge the feature", "feature")
+	}
 	merge := dev.Head()
 	dev.Git("push", "-q", "origin", "main", "feature")
 	Warden(t, bin, config, dev.Dir, "reattest", "--commit", merge, "--runner", ReattestRunner)
