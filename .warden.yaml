@@ -38,5 +38,5 @@ commands:
   nox: "bash scripts/nox-gate.sh"
 steps:
   pre_commit: [lint]
-  pre_push: [vet, test, lint, coverfloor, nox]
+  pre_push: [credentials, vet, test, lint, coverfloor, nox]
 parallel: true
