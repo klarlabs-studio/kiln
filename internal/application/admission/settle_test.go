@@ -3,6 +3,8 @@ package admission
 import (
 	"errors"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -70,7 +72,52 @@ func TestAStartThatNeverSettlesDefersAsLoad(t *testing.T) {
 	defer func() { _ = other.Release() }()
 	g := m.gate(nil)
 	g.Slots, g.LoadWait = &settling{machine: m, fresh: 1 << 30}, 20*time.Millisecond
-	if _, err := g.Admit(t.Context(), entry("box-b")); !errors.Is(err, ports.ErrMachineLoaded) {
-		t.Errorf("err = %v, want the machine load", err)
+	_, err := g.Admit(t.Context(), entry("box-b"))
+	if !errors.Is(err, ports.ErrMachineLoaded) || !strings.Contains(err.Error(), "moments ago") {
+		t.Errorf("err = %v, want the fresh start named", err)
+	}
+}
+
+// stepClock moves on by whatever is waited for, at once.
+type stepClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *stepClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *stepClock) After(d time.Duration) <-chan time.Time {
+	c.mu.Lock()
+	c.now = c.now.Add(d)
+	now := c.now
+	c.mu.Unlock()
+	ch := make(chan time.Time, 1)
+	ch <- now
+	return ch
+}
+
+// On a machine where another build always seems to have just started, a
+// build holds back for StartSettle at most, then starts: never longer,
+// however long its load wait.
+func TestTheHoldForAFreshStartEndsAfterAMinute(t *testing.T) {
+	m := newMachine(0.5)
+	m.free = 2
+	other, _ := m.TryAcquire("kiln watch /boxes/other")
+	defer func() { _ = other.Release() }()
+	clock := &stepClock{now: time.Date(2026, 12, 28, 1, 0, 0, 0, time.UTC)}
+	g := m.gate(nil)
+	g.Slots, g.Clock, g.Poll, g.LoadWait = &settling{machine: m, fresh: 1 << 30}, clock, 10*time.Second, time.Hour
+	start := clock.Now()
+	slot, err := g.Admit(t.Context(), entry("box-b"))
+	if err != nil {
+		t.Fatalf("held past the minute: %v", err)
+	}
+	_ = slot.Release()
+	if held := clock.Now().Sub(start); held < StartSettle || held > StartSettle+g.Poll {
+		t.Errorf("held back %v, want %v, at most one poll more", held, StartSettle)
 	}
 }

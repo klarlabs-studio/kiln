@@ -128,7 +128,7 @@ All notable changes to kiln are documented here. The format follows
 - **Two builds that start seconds apart no longer both pass on the same
   load reading (#414).** A build that gets its slot less than a minute
   after another took one gives it back and looks again once that start
-  shows in the load.
+  shows in the load: for one minute in all at most.
 
 - **A `kiln run` stopped before its build starts exits 75 and says that
   nothing was built, whatever the phase** (#399). 0.16.0 covered only a

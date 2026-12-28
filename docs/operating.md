@@ -1286,7 +1286,7 @@ A held tools rerun is logged at Info every tick and shown in the tick's summary;
 
 ### Two builds that start together
 
-The load average shows a build's start only after some seconds, so two builds that ask within seconds of each other both see the load from before either. A build that gets its slot while another box's build took one less than a minute before gives it back and looks again once that start shows in the load. This only applies while the load is watched (`KILN_ADMIT_LOAD`) and with more than one slot; the time counts toward the load wait.
+The load average shows a build's start only after some seconds, so two builds that ask within seconds of each other both see the load from before either. A build that gets its slot while another box's build took one less than a minute before gives it back and looks again once that start shows in the load. This only applies while the load is watched (`KILN_ADMIT_LOAD`) and with more than one slot; the time counts toward the load wait. **Upper limit:** a build holds back this way for one minute in all, from the first time it gives a slot back; after that it starts as soon as the load and a slot allow, however many builds start around it. A load wait (`KILN_ADMIT_WAIT`) shorter than that minute ends the wait first and defers the build to the next tick, keeping its place, with the reason in the log.
 
 Its check stays as the failed run left it.
 
