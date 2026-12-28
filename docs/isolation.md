@@ -648,7 +648,12 @@ what it does with one; the setting is the box's, never the repository's.
   - it verifies against the watched branch's tip as GitHub gives it, in a
     repository of its own: the commit, the tip and their history are
     fetched from the box's clone and checked object by object on the way
-    in;
+    in. The source note the re-attestation names (warden's `source_note`),
+    which warden reads to verify it, is copied in from the box's clone,
+    its bytes hashed against its id. A note whose source note the box
+    doesn't hold, or names it other than as one full object id, doesn't
+    stand. When warden refuses a note, its own words are in the box's log;
+    the run's reason stays kiln's;
   - the merge itself carries no failed prove check of this box, and at
     most one still running, this run's own (limit: if this run's own
     check couldn't be posted, an earlier unfinished one passes as it);

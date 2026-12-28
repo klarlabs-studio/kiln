@@ -154,9 +154,10 @@ func (w *Warden) verifyNote(ctx context.Context, repoDir, sha, note string, poli
 	if scratch != "" {
 		defer func() { _ = os.RemoveAll(scratch) }()
 	}
-	if errors.Is(err, errBase) {
-		// The note is staged and checked; only the branch could not be
-		// placed. It is still told as what it is, with the reason.
+	if errors.Is(err, errBase) || errors.Is(err, errSource) {
+		// The note is staged and checked; only its source note or the
+		// branch could not be placed. It is still told as what it is, with
+		// the reason.
 		refused := ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: "could not verify note " + note + ": " + run.WithoutOutput(err)}
 		refused.Reattested, refused.ReattestedFrom = w.reattestedFrom(ctx, scratch, note)
 		return refused
@@ -242,6 +243,13 @@ func (c *cappedBuffer) Write(p []byte) (int, error) {
 // reattested_from in the top-level object body, duplicates each counted;
 // ok is false when body is not one JSON object.
 func reattestedFields(body []byte) ([]json.RawMessage, bool) {
+	return topLevelFields(body, "reattested_from")
+}
+
+// topLevelFields is every value of a key JSON would take for name (its
+// own case-insensitive matching) in the top-level object body, duplicates
+// each counted; ok is false when body is not one JSON object.
+func topLevelFields(body []byte, name string) ([]json.RawMessage, bool) {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
 		return nil, false
@@ -257,7 +265,7 @@ func reattestedFields(body []byte) ([]json.RawMessage, bool) {
 		if dec.Decode(&v) != nil {
 			return nil, false
 		}
-		if strings.EqualFold(key, "reattested_from") {
+		if strings.EqualFold(key, name) {
 			values = append(values, v)
 		}
 	}
@@ -350,11 +358,63 @@ func (w *Warden) noteScratch(ctx context.Context, repoDir, sha, note string, bas
 		return dir, fmt.Errorf("the bytes the box holds under %s hash to %s: the object was substituted", note, got)
 	}
 	if base != nil {
+		if err := w.bringSourceNote(ctx, from, dir, body); err != nil {
+			return dir, fmt.Errorf("%w: %w", errSource, err)
+		}
 		if err := w.placeBase(ctx, repoDir, dir, *base); err != nil {
 			return dir, fmt.Errorf("%w: %w", errBase, err)
 		}
 	}
 	return dir, nil
+}
+
+// errSource is a re-attestation's source note that could not be brought
+// into the scratch repository: the note itself was staged.
+var errSource = errors.New("the note's source note could not be brought in")
+
+// bringSourceNote copies into the scratch repository at dir the source note
+// a re-attestation's bytes name (warden's source_note), from the box's
+// clone at from (#422). warden reads that object to verify the
+// re-attestation, and a scratch verified against the watched branch
+// borrows no objects. It is copied as the note itself is: read bounded and
+// re-hashed against its id, then written to the scratch's own store. warden
+// still judges it: that it holds the original the note carries, signed by a
+// pinned key. A note that names no source note needs none; one that names
+// it more than once, or not as one full object id, is refused.
+func (w *Warden) bringSourceNote(ctx context.Context, from, dir string, body []byte) error {
+	id, err := sourceNoteOf(body)
+	if err != nil || id == "" {
+		return err
+	}
+	src, err := w.readNote(ctx, from, id)
+	if err != nil {
+		return fmt.Errorf("source note %s: %w", shortSHA(id), err)
+	}
+	if err := w.ownBlob(ctx, dir, id, src); err != nil {
+		return fmt.Errorf("source note %s: %w", shortSHA(id), err)
+	}
+	return nil
+}
+
+// sourceNoteOf is the source note a note's bytes name (warden's
+// source_note), "" when they name none.
+func sourceNoteOf(body []byte) (string, error) {
+	values, ok := topLevelFields(body, "source_note")
+	if !ok {
+		return "", errors.New("the note can't be read as a warden run record")
+	}
+	switch len(values) {
+	case 0:
+		return "", nil
+	case 1:
+	default:
+		return "", errors.New("the note names its source note more than once")
+	}
+	var id string
+	if json.Unmarshal(values[0], &id) != nil || !isFullSHA(id) {
+		return "", errors.New("the note's source note is not a full object id")
+	}
+	return id, nil
 }
 
 // errBase is a watched branch that could not be placed in the scratch
@@ -477,7 +537,9 @@ func (w *Warden) verifyIn(ctx context.Context, repoDir, sha string) ports.Proven
 			// warden that decouples them.
 			"--require-signed",
 			"--key", strings.Join(w.TrustedKeys, ","),
-			"--quiet",
+			// Not --quiet: warden then says why it refuses a note, on
+			// stdout, and that reaches the box's log (#422). The verdict is
+			// the exit code either way.
 		}, w.retiredArgs(ctx, "verify", "the commit key's provenance skip", verifyTakesRetiredForCommit)...),
 		Dir: repoDir,
 		// The verifier reads notes; it never runs repo-authored commands, so
@@ -497,7 +559,7 @@ func (w *Warden) verifyIn(ctx context.Context, repoDir, sha string) ports.Proven
 	if code, ok := execx.ExitCode(err); ok {
 		// Warden's words go to the box's log, not the reason: the reason is
 		// the prove check's summary when the gate then passes (#307).
-		if detail := strings.TrimSpace(res.Stderr); detail != "" && w.Log != nil {
+		if detail := wardenWords(res); detail != "" && w.Log != nil {
 			w.Log.Warn("warden verify refused the note", "exit", code, "said", gitcred.RedactURLsIn(detail))
 		}
 		return ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: fmt.Sprintf("warden verify exited %d: %s", code, verdictHint(code))}
@@ -505,9 +567,22 @@ func (w *Warden) verifyIn(ctx context.Context, repoDir, sha string) ports.Proven
 	return ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: fmt.Sprintf("warden verify could not run: %s", run.WithoutOutput(err))}
 }
 
-// verdictHint turns warden's --quiet exit code into something an operator can
-// act on. --quiet prints nothing by design, so without this the Check summary
-// would read "exited 1" and leave the reader to guess.
+// maxSaid is the most of warden's words one refusal puts in the box's log.
+const maxSaid = 4 << 10
+
+// wardenWords is what warden printed, stdout then stderr, trimmed and
+// bounded to maxSaid bytes.
+func wardenWords(res execx.Result) string {
+	said := strings.TrimSpace(strings.TrimSpace(res.Stdout) + "\n" + strings.TrimSpace(res.Stderr))
+	if len(said) > maxSaid {
+		said = strings.ToValidUTF8(said[:maxSaid], "") + " …"
+	}
+	return said
+}
+
+// verdictHint turns warden's exit code into something an operator can act
+// on. warden's own words go to the box's log only (#307), so without this
+// the Check summary would read "exited 1" and leave the reader to guess.
 func verdictHint(code int) string {
 	switch code {
 	case 1:

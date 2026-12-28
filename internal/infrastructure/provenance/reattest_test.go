@@ -545,3 +545,46 @@ func TestANoteThatCantBeReadBackIsRefused(t *testing.T) {
 		t.Errorf("%+v, want refused", v)
 	}
 }
+
+// #422: the source note a re-attestation names (source_note) is in the
+// scratch warden verifies in, copied from the box's clone: warden reads it,
+// and a scratch against the watched branch borrows no objects.
+func TestTheSourceNoteIsInTheScratchWardenVerifiesIn(t *testing.T) {
+	_, b, first := noteFixture(t)
+	b.Git("notes", "--ref=warden", "add", "-m", `{"signature":"s","commit_sha":"`+first+`"}`, first)
+	source := b.Git("notes", "--ref=warden", "list", first)
+	sha := b.Commit("the merge", "merged.txt", "merged\n")
+	b.Git("notes", "--ref=warden", "add", "-m", `{"signature":"s","reattested_from":"`+first+`","source_note":"`+source+`"}`, sha)
+	note := b.Git("notes", "--ref=warden", "list", sha)
+
+	held := false
+	runner := &wardenNeedingDefaultBranch{system: execx.NewSystem(), seen: func(dir string) {
+		held = exec.Command("git", "-C", dir, "cat-file", "-e", source).Run() == nil
+	}}
+	v := NewWarden(runner, "warden", []string{"trusted-key"}).VerifyNoteOn(t.Context(), b.Dir, sha, note, trusting, onMain)
+	if !v.Skip() || !held {
+		t.Errorf("verified %+v, source note in the scratch %v: want both", v, held)
+	}
+}
+
+// #422: a source note named once, as one full object id, is all kiln
+// brings in; any other naming is refused before warden is asked.
+func TestASourceNoteNamedAmissIsRefused(t *testing.T) {
+	from, other := strings.Repeat("b", 40), strings.Repeat("c", 40)
+	for name, field := range map[string]string{
+		"not a full object id": `"source_note":"abc1234"`,
+		"named twice":          `"source_note":"` + other + `","Source_Note":"` + other + `"`,
+		"not a string":         `"source_note":7`,
+		"held by no one":       `"source_note":"` + other + `"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, dir, sha, note, _ := reattestFixture(t, `{"signature":"s","reattested_from":"`+from+`",`+field+`}`)
+			asked := false
+			runner := &wardenNeedingDefaultBranch{system: execx.NewSystem(), before: func() { asked = true }}
+			v := NewWarden(runner, "warden", []string{"trusted-key"}).VerifyNoteOn(t.Context(), dir, sha, note, trusting, onMain)
+			if v.Skip() || !v.Reattested || asked || !strings.Contains(v.Reason, "source note") {
+				t.Errorf("%+v, warden asked %v: want it refused for its source note, warden not asked", v, asked)
+			}
+		})
+	}
+}

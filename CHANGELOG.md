@@ -16,6 +16,18 @@ All notable changes to kiln are documented here. The format follows
   level, and names `Adaptive`, like `Background`, as a background role. The
   units kiln writes are unchanged.
 
+- **A re-attested note verifies against the watched branch (#422).** With
+  `KILN_REATTESTED` at `compare` or `accept`, kiln verified a re-attested
+  note in a repository that starts empty, without the source note warden
+  reads to verify it (`source_note`). warden refused every re-attestation,
+  a sound one included: `compare` recorded that the note would not have
+  stood in, and under `accept` the full gate always ran. kiln now copies
+  that source note in from the box's clone, its bytes hashed against its
+  id; a note whose source note the box doesn't hold, or names it other
+  than as one full object id, still doesn't stand. When warden refuses a
+  note, its own words now reach the box's log: `warden verify` no longer
+  runs with `--quiet`.
+
 ## [0.17.0] - 2026-12-28
 
 A release that keeps a busy machine for new work: a red pull request can
