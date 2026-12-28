@@ -1,12 +1,15 @@
 package watch
 
 import (
+	"bytes"
 	"errors"
+	"strings"
 	"testing"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/domain/isolation"
 	"go.klarlabs.de/kiln/internal/domain/run"
+	"go.klarlabs.de/kiln/internal/infrastructure/obs"
 )
 
 // turn is the boxes' tools-rerun turn: held by another box, or free, and
@@ -100,5 +103,31 @@ func TestAFirstBuildIsNoToolsRerun(t *testing.T) {
 	}
 	if len(res.Executed) != 1 || tt.taken != 0 {
 		t.Errorf("a first build waited or took the turn: %+v, taken %d", res, tt.taken)
+	}
+}
+
+// brokenTurn is a turn whose lock can't be opened at all.
+type brokenTurn struct{}
+
+func (brokenTurn) TryTake(string) (ports.BuildSlot, error) {
+	return nil, errors.New("tools-rerun turn: open: permission denied")
+}
+
+// A turn that can't be taken for any other reason than another box holding
+// it is said as the machine's failure; the rerun still waits, listed.
+func TestATurnThatCantBeTakenIsSaid(t *testing.T) {
+	f, job := redMain(t)
+	var logs bytes.Buffer
+	f.watcher.Log = obs.NewTo(&logs, "info")
+	f.watcher.Line, f.watcher.ToolsTurn = line{}, brokenTurn{}
+	res, err := f.watcher.runJobs(t.Context(), []Job{job}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Executed) != 0 || len(res.Waiting) != 1 {
+		t.Errorf("%+v, want the rerun waiting", res)
+	}
+	if !strings.Contains(logs.String(), "permission denied") || strings.Contains(logs.String(), "another box's to end") {
+		t.Errorf("the failure is not said as one:\n%s", logs.String())
 	}
 }

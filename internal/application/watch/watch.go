@@ -481,8 +481,13 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 			// holds the turn, so this one waits for the next tick.
 			if turn, err = w.toolsTurn(job); err != nil {
 				_ = slot.Release()
-				w.logger().Info("a rerun because kiln's tools changed waits for another box's to end",
-					"ref", job.Ref, "sha", run.ShortSHA(job.SHA), "busy", err)
+				if errors.Is(err, ports.ErrNoBuildSlot) {
+					w.logger().Info("a rerun because kiln's tools changed waits for another box's to end",
+						"ref", job.Ref, "sha", run.ShortSHA(job.SHA), "busy", err)
+				} else {
+					w.logger().Warn("could not take the boxes' tools-rerun turn; the rerun waits for the next tick",
+						"ref", job.Ref, "sha", run.ShortSHA(job.SHA), "err", err)
+				}
 				result.Waiting = append(result.Waiting, Wait{Job: job, Idle: true})
 				continue
 			}

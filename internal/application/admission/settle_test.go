@@ -121,3 +121,19 @@ func TestTheHoldForAFreshStartEndsAfterAMinute(t *testing.T) {
 		t.Errorf("held back %v, want %v, at most one poll more", held, StartSettle)
 	}
 }
+
+// A load wait shorter than the minute ends a hold that lasts, and defers
+// the build, as the docs say; it doesn't start once the minute is up.
+func TestAShortLoadWaitDefersAHold(t *testing.T) {
+	m := newMachine(0.5)
+	m.free = 2
+	other, _ := m.TryAcquire("kiln watch /boxes/other")
+	defer func() { _ = other.Release() }()
+	clock := &stepClock{now: time.Date(2026, 12, 28, 1, 0, 0, 0, time.UTC)}
+	g := m.gate(nil)
+	g.Slots, g.Clock, g.Poll, g.LoadWait = &settling{machine: m, fresh: 1 << 30}, clock, 10*time.Second, 59*time.Second
+	_, err := g.Admit(t.Context(), entry("box-b"))
+	if !errors.Is(err, ports.ErrMachineLoaded) || !strings.Contains(err.Error(), "moments ago") {
+		t.Errorf("err = %v, want deferred for the fresh start", err)
+	}
+}

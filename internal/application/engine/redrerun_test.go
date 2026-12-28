@@ -1,9 +1,11 @@
 package engine
 
 import (
+	"errors"
 	"testing"
 	"time"
 
+	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/domain/run"
 	"go.klarlabs.de/kiln/internal/infrastructure/store"
 )
@@ -88,5 +90,18 @@ func TestOnlyARedCommitWhoseInputsChangedIsAToolsRerun(t *testing.T) {
 				t.Errorf("ToolsRerun = %v, want %v", got, c.want)
 			}
 		})
+	}
+}
+
+// unreadable is a ledger that can't be listed.
+type unreadable struct{ ports.Ledger }
+
+func (unreadable) List() ([]*run.Run, error) { return nil, errors.New("ledger: permission denied") }
+
+// A ledger that can't be read counts as a tools rerun: it comes last
+// rather than run past the idle check and the boxes' turn.
+func TestAnUnreadableLedgerIsAToolsRerun(t *testing.T) {
+	if !ToolsRerun(unreadable{store.NewMemory()}, sha, "refs/heads/main", "inputs-now") {
+		t.Error("an unreadable ledger let a rerun through")
 	}
 }

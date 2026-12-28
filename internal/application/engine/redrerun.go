@@ -41,14 +41,15 @@ func RedRerun(s ports.Ledger, sha, ref string) bool {
 //
 // Not a tools rerun: a commit never built or already built, one whose last
 // run ended for any other cause, one whose last run recorded no inputs, and
-// one whose inputs did not change.
+// one whose inputs did not change. A ledger that can't be read counts as
+// one: the commit comes last rather than past the boxes' turn.
 func ToolsRerun(s ports.Ledger, sha, ref, inputs string) bool {
 	if s == nil || inputs == "" || AlreadyBuilt(s, sha, ref) {
 		return false
 	}
 	runs, err := s.List()
 	if err != nil {
-		return false
+		return true
 	}
 	var last *run.Run
 	for _, r := range runs {
