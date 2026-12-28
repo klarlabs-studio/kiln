@@ -319,10 +319,20 @@ type waiter struct {
 	// for Gate.Remind.
 	said   string
 	saidAt time.Duration
+	// heldBackSince is when the build first gave a slot back for another's
+	// fresh start (#414); zero while it never has.
+	heldBackSince time.Time
 	// What the last look saw, for the error a wait that runs out ends with.
 	load  float64
 	busy  error
 	ahead []string
+}
+
+// mayHoldBack reports whether the build may still give a slot back for
+// another build's fresh start: for StartSettle in all, from the first time
+// it did, so a machine where builds keep starting never holds it longer.
+func (w *waiter) mayHoldBack() bool {
+	return w.heldBackSince.IsZero() || w.gate.clock().Now().Sub(w.heldBackSince) < StartSettle
 }
 
 // spent charges d to whatever the build was waiting for.
@@ -354,6 +364,27 @@ func (w *waiter) look(ctx context.Context, ticket ports.QueueTicket) (ports.Buil
 
 	if len(ahead) == 0 && !high {
 		slot, err := g.trySlotAndLock(w.holder)
+		if err == nil && w.mayHoldBack() && g.justStarted(slot) {
+			// Another build took its slot moments ago: the load read above
+			// is from before it. This one gives its slot back and looks
+			// again once that start shows (#414). Only the minute ends a
+			// hold; a load wait that has run out by a look within it
+			// defers the build.
+			_ = slot.Release()
+			if w.heldBackSince.IsZero() {
+				w.heldBackSince = g.clock().Now()
+			}
+			if w.said != saidSettle {
+				w.said = saidSettle
+				w.log.Info(saidSettle, "settle", StartSettle)
+			}
+			w.why, w.busy = forLoad, nil
+			if w.loadWaited >= g.LoadWait {
+				return nil, true, fmt.Errorf("%w: another build took its slot moments ago and the load does not show it yet",
+					ports.ErrMachineLoaded)
+			}
+			return nil, false, nil
+		}
 		if err == nil && w.loadWaited > 0 {
 			w.log.Info("machine load dropped; starting", "waited", w.loadWaited.Round(time.Second))
 		}
@@ -384,8 +415,9 @@ func (w *waiter) look(ctx context.Context, ticket ports.QueueTicket) (ports.Buil
 }
 
 const (
-	saidLoad = "waiting for the machine load to drop"
-	saidSlot = "waiting for a build slot"
+	saidSettle = "another build started moments ago; waiting until the machine load shows it"
+	saidLoad   = "waiting for the machine load to drop"
+	saidSlot   = "waiting for a build slot"
 )
 
 // waitFor records why the build waits, says so when the reason changes, and
@@ -475,6 +507,29 @@ func (g Gate) loaded(log ports.Logger) (float64, bool) {
 		return 0, false
 	}
 	return load, load >= g.Below
+}
+
+// StartSettle is how long after another build took its slot a build waits
+// before it starts too, while the load is watched: the load average shows a
+// start only after some seconds, so two builds starting together would both
+// pass on the load from before either (#414).
+const StartSettle = time.Minute
+
+// justStarted reports whether another build took its slot less than
+// StartSettle ago, with slot just taken. Only while the load is watched,
+// and only by slots that can tell.
+func (g Gate) justStarted(slot ports.BuildSlot) bool {
+	if g.Load == nil || g.Below <= 0 {
+		return false
+	}
+	recent, ok := g.Slots.(ports.RecentStarts)
+	if !ok {
+		return false
+	}
+	if w, ok := slot.(*withPublishLock); ok {
+		slot = w.BuildSlot
+	}
+	return recent.StartedWithin(slot, StartSettle, g.clock().Now())
 }
 
 func (g Gate) probeSlot() error {

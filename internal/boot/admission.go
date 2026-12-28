@@ -28,6 +28,12 @@ func (d *Deps) Admission(load ports.MachineLoad, slotWait time.Duration) admissi
 	}
 }
 
+// ToolsRerunTurn is the turn the boxes sharing this machine's slots take,
+// one at a time, to rerun a commit only because kiln's tools changed (#414).
+func (d *Deps) ToolsRerunTurn() *lock.Turn {
+	return lock.NewToolsRerunTurn(slotDir(d.Env))
+}
+
 // slotDir is where the machine's build slots live, and the publish lock
 // beside them: KILN_SLOT_DIR, or the user's own.
 func slotDir(env envconfig.Env) string {

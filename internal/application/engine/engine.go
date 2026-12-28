@@ -747,8 +747,8 @@ func (e *Engine) doProve(
 	r.Phase = run.PhaseProving
 	e.persist(r, log)
 	if req.Pipeline.FromStatement() {
-		// No check of its own: a commit that waits says so on the check it
-		// waits on, every tick, and its verdict concludes that one.
+		// No check is started: a commit that waits posts none, and its
+		// verdict concludes a check of its own.
 		return e.proveFromStatement(ctx, req, r, policy, log)
 	}
 	e.report(ctx, func() error { return e.Checks.Start(ctx, ports.NameProve, req.SHA) }, log, ports.NameProve)

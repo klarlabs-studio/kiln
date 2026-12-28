@@ -176,7 +176,6 @@ func (r *Recording) Complete(_ context.Context, name, sha string, c ports.Conclu
 	return nil
 }
 
-// Wait records a check kept in progress, with what it waits for.
 // Conclusions returns the verdict recorded for a check, and whether one was.
 func (r *Recording) Conclusions(name string) (ports.Conclusion, bool) {
 	r.mu.Lock()

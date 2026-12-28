@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
 )
@@ -127,4 +128,53 @@ func TestDefaultSlotDirIsMachineWide(t *testing.T) {
 	if !strings.Contains(dir, "kiln") {
 		t.Errorf("DefaultSlotDir = %q, want it under a kiln directory", dir)
 	}
+}
+
+// #414: another slot taken moments ago, and still held, is a fresh start;
+// the own slot, a released one, or one taken long ago is not.
+func TestStartedWithinSeesOnlyAnotherFreshHeldSlot(t *testing.T) {
+	s := NewSlots(t.TempDir(), 2)
+	first, err := s.TryAcquire("kiln watch /boxes/a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.TryAcquire("kiln watch /boxes/b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if !s.StartedWithin(second, time.Minute, now) {
+		t.Error("another slot taken moments ago is no fresh start")
+	}
+	if s.StartedWithin(second, time.Minute, now.Add(2*time.Minute)) {
+		t.Error("a slot taken two minutes ago counts as fresh")
+	}
+	if err := first.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if s.StartedWithin(second, time.Minute, now) {
+		t.Error("a released slot counts as a fresh start")
+	}
+	_ = second.Release()
+}
+
+// The tools-rerun turn is one holder's at a time, across the boxes that
+// share the slot directory.
+func TestTheToolsRerunTurnIsOneAtATime(t *testing.T) {
+	dir := t.TempDir()
+	held, err := NewToolsRerunTurn(dir).TryTake("kiln watch /boxes/a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewToolsRerunTurn(dir).TryTake("kiln watch /boxes/b"); !errors.Is(err, ports.ErrNoBuildSlot) {
+		t.Errorf("err = %v, want the turn held", err)
+	}
+	if err := held.Release(); err != nil {
+		t.Fatal(err)
+	}
+	again, err := NewToolsRerunTurn(dir).TryTake("kiln watch /boxes/b")
+	if err != nil {
+		t.Fatalf("the turn given back can't be taken: %v", err)
+	}
+	_ = again.Release()
 }

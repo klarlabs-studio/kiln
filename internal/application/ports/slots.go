@@ -70,6 +70,14 @@ type BuildSlots interface {
 	Probe() error
 }
 
+// RecentStarts tells whether another build took its slot so recently that
+// the machine's load does not show it yet (#414).
+type RecentStarts interface {
+	// StartedWithin reports whether a slot other than own was taken less
+	// than d before now and is still held.
+	StartedWithin(own BuildSlot, d time.Duration, now time.Time) bool
+}
+
 // BuildQueue orders the builds on one machine that are waiting to start,
 // across every repository and every process.
 //
@@ -98,6 +106,16 @@ type BuildQueue interface {
 	// A reservation never takes the place of a build waiting for its ref:
 	// that build is the one that starts.
 	Reserve(ctx context.Context, entry QueueEntry) (int, error)
+}
+
+// QueueLook is a BuildQueue that can say whether builds other than one
+// ref's wait for the machine (#412).
+type QueueLook interface {
+	// Others counts the places in line that are not entry's ref's own:
+	// waited in, reserved by a deferred build, or a run by hand.
+	Others(ctx context.Context, entry QueueEntry) (int, error)
+	// Withdraw removes entry's ref's places nobody waits in.
+	Withdraw(ctx context.Context, entry QueueEntry) error
 }
 
 // QueuePriority orders the line before arrival does. Lower goes first.

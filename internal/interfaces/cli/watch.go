@@ -292,6 +292,14 @@ func newWatcher(deps *boot.Deps, branchesOnly bool) *watch.Watcher {
 		MinFree:    deps.Env.MinFree,
 		PlanImages: deps.Dry(),
 	}
+	// Red pull request heads rerun only when no other build waits (#412):
+	// the machine's queue, the same one admission waits in.
+	w.RerunRedWhenIdle = deps.Env.RerunRedWhenIdle()
+	if look, ok := w.Admission.Queue.(ports.QueueLook); ok {
+		w.Line = look
+	}
+	// One rerun because the tools changed at a time across the boxes (#414).
+	w.ToolsTurn = deps.ToolsRerunTurn()
 	// The operator's retry requests (kiln retry, ADR 0018).
 	retries, err := boxRetries(deps.Env, filepath.Dir(deps.Store.Path()), func(msg string, args ...any) {
 		deps.Log.Info(msg, args...)
@@ -360,6 +368,11 @@ func printTick(io IO, res watch.Result, dryRun bool) {
 				"cap its parallelism and push, or kiln run --ref %s; %s)\n",
 				wait.Job.Label, run.ShortSHA(wait.Job.SHA), engine.SelfOversubscribedLimit, wait.Job.Ref,
 				engine.DescribeBackoff(wait.Retry))
+			continue
+		}
+		if wait.Idle {
+			io.printf("wait    %-24s %s (red, unchanged: runs again once no other build waits for the machine)\n",
+				wait.Job.Label, run.ShortSHA(wait.Job.SHA))
 			continue
 		}
 		why := "failed recently"

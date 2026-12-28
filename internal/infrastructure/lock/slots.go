@@ -88,6 +88,32 @@ func (s *Slots) Probe() error {
 		ports.ErrNoBuildSlot, s.n, s.n, s.holders())
 }
 
+// StartedWithin reports whether a slot other than own is held and was taken
+// less than d before now, by its holder record: a build so fresh that the
+// load average does not show it yet (#414). The record only ever makes a
+// build wait longer: a slot free, or a time that can't be read or lies
+// ahead, counts as no fresh start.
+func (s *Slots) StartedWithin(own ports.BuildSlot, d time.Duration, now time.Time) bool {
+	ownPath := ""
+	if l, ok := own.(*Lock); ok {
+		ownPath = l.path
+	}
+	for i := range s.n {
+		p := s.path(i)
+		if p == ownPath {
+			continue
+		}
+		if free, err := probe(p); err != nil || free {
+			continue
+		}
+		since := ReadHolder(p).Since
+		if age := now.Sub(since); !since.IsZero() && age >= 0 && age < d {
+			return true
+		}
+	}
+	return false
+}
+
 // probe reports whether the lock at path is free. A slot never taken has no
 // file yet, and is free.
 func probe(path string) (bool, error) {

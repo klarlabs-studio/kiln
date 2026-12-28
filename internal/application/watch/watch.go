@@ -136,6 +136,16 @@ type Watcher struct {
 	// one line. The zero Gate admits every build at once, which is what a
 	// test that is not about admission should get.
 	Admission admission.Gate
+	// RerunRedWhenIdle holds an automatic rerun of a red pull request head
+	// until no other build waits for the machine (#412, KILN_RERUN_RED=idle).
+	RerunRedWhenIdle bool
+	// Line is the machine's queue as RerunRedWhenIdle, and a tools rerun,
+	// ask it.
+	Line ports.QueueLook
+	// ToolsTurn is the turn a rerun only because kiln's tools changed takes
+	// before it builds, shared by every box on the machine (#414): one such
+	// rerun at a time. Nil limits nothing across boxes.
+	ToolsTurn ToolsTurn
 	// TickEvery is how often this box ticks, when it knows: the interval of
 	// `kiln watch --every`, or KILN_TICK_EVERY, which `kiln box install`
 	// writes into the schedule. A job deferred to the next tick says when
@@ -210,6 +220,9 @@ type Wait struct {
 	// Exhausted means the commit failed engine.EnvironmentRetryLimit times
 	// in a row for the box's reasons, and the loop retries it daily.
 	Exhausted bool
+	// Idle means a red pull request head waits to be rerun until no other
+	// build waits for the machine (#412).
+	Idle bool
 }
 
 // Outcome pairs a job with what happened to it.
@@ -277,6 +290,19 @@ func (w *Watcher) Once(ctx context.Context, dryRun bool) (Result, error) {
 	jobs = w.dropSuperseded(jobs, all, base)
 
 	result, err := w.runJobs(ctx, jobs, dryRun)
+	switch {
+	case dryRun, w.BranchesOnly, err != nil:
+		// A poll of the branch alone discovered no pull request, and a tick
+		// that failed did not get to every one: the last list stays as the
+		// last tick that looked at them all left it.
+	case w.RerunRedWhenIdle && w.Pipeline.WatchPullRequests():
+		w.sayWaitingReruns(result)
+	default:
+		// Switched off, or a plan that watches no pull request: nothing is
+		// held, and the last list must not go on telling kiln status that
+		// a rerun waits.
+		w.forgetWaitingReruns()
+	}
 	// After the jobs, against the head this tick fetched: discovery and the
 	// tick's builds never wait behind a scheduled task, which waits in the
 	// machine's line like them (#196).
@@ -305,7 +331,8 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 		}()
 	}
 	claimed := w.claimRequests(jobs, dryRun)
-	for i, job := range jobs {
+	for _, i := range w.rerunsLast(jobs, claimed) {
+		job := jobs[i]
 		verdict, wait := w.coverage(job)
 		asked := claimed[i]
 		if asked != nil {
@@ -351,6 +378,44 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 				}
 				continue
 			}
+		}
+		tools := verdict == engine.Build && asked == nil && !dryRun &&
+			engine.ToolsRerun(w.Store, job.SHA, job.Ref, w.Engine.Inputs(w.Pipeline))
+		if tools && !w.machineIdle(ctx, job) {
+			if ctx.Err() != nil {
+				return result, ctx.Err()
+			}
+			// A commit red on its own merits, run again only because the
+			// tools changed, comes last (#414): every box has such commits
+			// after an update.
+			w.logger().Info("a rerun because kiln's tools changed waits for an idle machine",
+				"ref", job.Ref, "sha", run.ShortSHA(job.SHA))
+			w.withdraw(ctx, job)
+			if ctx.Err() != nil {
+				return result, ctx.Err()
+			}
+			result.Waiting = append(result.Waiting, Wait{Job: job, Idle: true})
+			continue
+		}
+		if verdict == engine.Build && asked == nil && !dryRun && w.RerunRedWhenIdle &&
+			engine.RedRerun(w.Store, job.SHA, job.Ref) && !w.machineIdle(ctx, job) {
+			if ctx.Err() != nil {
+				// Stopped while the queue was asked: not "busy", the end
+				// of the tick.
+				return result, ctx.Err()
+			}
+			// A red head, unchanged, waits for an idle machine (#412). Said
+			// every tick, never dropped: it runs once nobody waits. After
+			// the slotless try: a trusted note needs no slot, so a busy
+			// machine never holds it back.
+			w.logger().Info("red pull request head waits for an idle machine to run again",
+				"ref", job.Ref, "sha", run.ShortSHA(job.SHA))
+			w.withdraw(ctx, job)
+			if ctx.Err() != nil {
+				return result, ctx.Err()
+			}
+			result.Waiting = append(result.Waiting, Wait{Job: job, Idle: true})
+			continue
 		}
 		switch {
 		case verdict == engine.Built:
@@ -419,6 +484,24 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 			continue
 		}
 
+		var turn ports.BuildSlot
+		if tools {
+			// One tools rerun at a time across the boxes: another box's
+			// holds the turn, so this one waits for the next tick.
+			if turn, err = w.toolsTurn(job); err != nil {
+				_ = slot.Release()
+				if errors.Is(err, ports.ErrNoBuildSlot) {
+					w.logger().Info("a rerun because kiln's tools changed waits for another box's to end",
+						"ref", job.Ref, "sha", run.ShortSHA(job.SHA), "busy", err)
+				} else {
+					w.logger().Warn("could not take the boxes' tools-rerun turn; the rerun waits for the next tick",
+						"ref", job.Ref, "sha", run.ShortSHA(job.SHA), "err", err)
+				}
+				result.Waiting = append(result.Waiting, Wait{Job: job, Idle: true})
+				continue
+			}
+		}
+
 		if asked != nil {
 			// Used once, from the moment its run starts: a run deferred
 			// above keeps the request for the next tick. One that cannot be
@@ -435,6 +518,9 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 		outcome, superseded := w.executeWatched(ctx, job,
 			attempt{queued: time.Since(queued), discovered: discovered, slot: slot, retry: asked})
 		_ = slot.Release()
+		if turn != nil {
+			_ = turn.Release()
+		}
 		if superseded {
 			result.Superseded = append(result.Superseded, job)
 		} else {
@@ -573,6 +659,75 @@ func (w *Watcher) coverage(job Job) (engine.Verdict, time.Duration) {
 	}
 	return verdict, wait
 }
+
+// machineIdle reports whether no build but job's own waits for the machine
+// and a build slot is free (#412). What can't be told counts as busy: the
+// rerun waits for the next tick, it is never lost.
+func (w *Watcher) machineIdle(ctx context.Context, job Job) bool {
+	if w.Line != nil {
+		n, err := w.Line.Others(ctx, w.queueEntry(ctx, job))
+		if err != nil || n > 0 {
+			return false
+		}
+	}
+	if w.Admission.Slots != nil && w.Admission.Slots.Probe() != nil {
+		return false
+	}
+	return true
+}
+
+// rerunsLast is the order a tick runs its jobs in: as found, but a rerun
+// that may wait for an idle machine after all the rest, so fresh work found
+// in the same tick goes first (#414). The machine's queue only sees work
+// that asked for a slot, not what this tick has still to ask.
+func (w *Watcher) rerunsLast(jobs []Job, claimed map[int]*run.RetryRequest) []int {
+	inputs := w.Engine.Inputs(w.Pipeline)
+	first, last := make([]int, 0, len(jobs)), []int{}
+	for i, j := range jobs {
+		// A person asked for it: it keeps its place.
+		comesLast := engine.ToolsRerun(w.Store, j.SHA, j.Ref, inputs) || (w.RerunRedWhenIdle && engine.RedRerun(w.Store, j.SHA, j.Ref))
+		if claimed[i] == nil && comesLast {
+			last = append(last, i)
+			continue
+		}
+		first = append(first, i)
+	}
+	return append(first, last...)
+}
+
+// withdraw gives up the place job's ref may keep in the machine's line from
+// an earlier deferral: a rerun held for an idle machine comes last, and a
+// place kept would count against another held rerun's idle check, each
+// holding the other back (#414).
+func (w *Watcher) withdraw(ctx context.Context, job Job) {
+	if w.Line == nil {
+		return
+	}
+	if err := w.Line.Withdraw(ctx, w.queueEntry(ctx, job)); err != nil {
+		w.logger().Debug("could not give up the held rerun's place in line", "ref", job.Ref, "err", err)
+	}
+}
+
+// ToolsTurn is a turn one holder at a time takes across the boxes.
+type ToolsTurn interface {
+	// TryTake takes the turn, or fails with ports.ErrNoBuildSlot while
+	// someone else holds it.
+	TryTake(holder string) (ports.BuildSlot, error)
+}
+
+// toolsTurn takes the boxes' tools-rerun turn for job; none set, a turn of
+// no one's.
+func (w *Watcher) toolsTurn(job Job) (ports.BuildSlot, error) {
+	if w.ToolsTurn == nil {
+		return noTurn{}, nil
+	}
+	return w.ToolsTurn.TryTake("kiln watch " + w.Dir + " " + job.Label)
+}
+
+// noTurn is the turn handed out when no turn is shared.
+type noTurn struct{}
+
+func (noTurn) Release() error { return nil }
 
 // awaitStatement asks whether a commit waiting for its statement, or red
 // for one, has something new to judge (ADR 0022): Build when it has, else

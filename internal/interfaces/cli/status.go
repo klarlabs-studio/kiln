@@ -49,6 +49,7 @@ func runStatus(ctx context.Context, args []string, io IO) error {
 	}
 	if !*asJSON {
 		printWaitingTags(io, repoDir)
+		printWaitingReruns(io, repoDir)
 	}
 
 	if *list > 0 {
@@ -105,6 +106,19 @@ func printWaitingTags(io IO, dir string) {
 	for _, t := range w.Tags {
 		io.printf("tag     %s is not built: this box does not build tags (watch.tags: false); "+
 			"build it with: %s\n", strings.TrimPrefix(t.Name, "refs/tags/"), t.Command())
+	}
+}
+
+// printWaitingReruns says which red pull request heads the box holds until
+// no other build waits for the machine (#412), as its last tick found them.
+func printWaitingReruns(io IO, dir string) {
+	w, ok := watch.ReadWaitingReruns(dir)
+	if !ok {
+		return
+	}
+	for _, r := range w.Reruns {
+		io.printf("waits   %s %s: red, unchanged; runs again once no other build waits for the machine "+
+			"(kiln retry %s runs it now)\n", r.Ref, run.ShortSHA(r.SHA), run.ShortSHA(r.SHA))
 	}
 }
 

@@ -417,6 +417,50 @@ func (q *Queue) Reserve(ctx context.Context, entry ports.QueueEntry) (int, error
 	return n, err
 }
 
+// Others counts the places in line that are not entry's ref's own (#412):
+// waited in, reserved by a deferred build, or a run by hand, which has no
+// ref and so is never entry's own.
+func (q *Queue) Others(ctx context.Context, entry ports.QueueEntry) (int, error) {
+	n := 0
+	err := q.locked(ctx, func(*slotEntry) error {
+		places, err := q.sweep()
+		if err != nil {
+			return err
+		}
+		me := q.placeFor(entry)
+		for _, p := range places {
+			if !me.sameRef(p) {
+				n++
+			}
+		}
+		return nil
+	})
+	return n, err
+}
+
+// Withdraw removes entry's revision's places nobody waits in: a rerun held for
+// an idle machine keeps no place, so it never counts against another's
+// idle check (#414). A place a build waits in is held, and stays.
+func (q *Queue) Withdraw(ctx context.Context, entry ports.QueueEntry) error {
+	return q.locked(ctx, func(*slotEntry) error {
+		places, err := q.sweep()
+		if err != nil {
+			return err
+		}
+		me := q.placeFor(entry)
+		for _, p := range places {
+			// The held revision's own place only: a newer one of the ref,
+			// another box's, keeps its place.
+			if me.sameRef(p) && p.sha == entry.SHA {
+				if _, err := q.removeIfFree(p.String(), func(os.FileInfo) bool { return true }); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}
+
 func (q *Queue) placeFor(entry ports.QueueEntry) place {
 	me := place{priority: int(entry.Priority), repo: unkeyed, ref: unkeyed, sha: entry.SHA}
 	if entry.Keyed() {

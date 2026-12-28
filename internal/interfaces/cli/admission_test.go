@@ -64,3 +64,21 @@ func TestARunOnALoadedMachineIsBusyNotFailed(t *testing.T) {
 type fixedLoad float64
 
 func (l fixedLoad) PerCore() (float64, error) { return float64(l), nil }
+
+// #412: a box with KILN_RERUN_RED=idle holds red reruns, asking the same
+// queue admission waits in; unset, it doesn't.
+func TestTheWatcherHoldsRedRerunsByTheBoxsSetting(t *testing.T) {
+	for value, idle := range map[string]bool{"": false, "idle": true} {
+		repo := t.TempDir()
+		deps := &boot.Deps{
+			Dir:   repo,
+			Store: store.NewFile(filepath.Join(repo, ".kiln", "runs.json")),
+			Log:   obs.Discard(),
+			Env:   envconfig.Env{RerunRed: value},
+		}
+		w := newWatcher(deps, false)
+		if w.RerunRedWhenIdle != idle || w.Line == nil {
+			t.Errorf("%q: holds = %v, line = %v", value, w.RerunRedWhenIdle, w.Line)
+		}
+	}
+}

@@ -8,6 +8,18 @@ All notable changes to kiln are documented here. The format follows
 
 ### Added
 
+- **A red pull request can wait for an idle machine before it is rerun
+  (#412).** With `KILN_RERUN_RED=idle`, a box holds the rerun of a failed
+  pull request head that failed on its own merits, with no new commit,
+  until no other build waits for the machine. A head red for the box's
+  reasons is not held: its rerun is its way back to green. A new head,
+  `kiln retry`, or a head whose own trusted note stands in for its gate
+  (which needs no slot) runs at once. A held rerun is logged every tick and
+  listed by `kiln status`; the list is read as a plain file (no link
+  followed, no waiting on a pipe, 64 KiB at most). Unset, such a head
+  reruns at once, unless it reruns only because kiln's tools changed: that
+  rerun comes last with or without the setting (below).
+
 - **A box can build from a delivered statement, with no gate of its own
   (ADR 0022, step 2).** With `prove: {from: statement, require: [...]}`,
   kiln reads the commit's v2 statement and checks it itself, with no warden
@@ -108,6 +120,17 @@ All notable changes to kiln are documented here. The format follows
   and a later warden refuses.
 
 ### Fixed
+
+- **A rerun only because kiln's tools changed comes last, one at a time
+  across the boxes (#414).** A tools update made every box rerun its red
+  commits at once. Now such a rerun waits for an idle machine, on any
+  branch and with no setting, and takes a turn shared by the boxes before
+  it builds.
+
+- **Two builds that start seconds apart no longer both pass on the same
+  load reading (#414).** A build that gets its slot less than a minute
+  after another took one gives it back and looks again once that start
+  shows in the load: for one minute in all at most.
 
 - **A `kiln run` stopped before its build starts exits 75 and says that
   nothing was built, whatever the phase** (#399). 0.16.0 covered only a

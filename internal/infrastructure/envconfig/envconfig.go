@@ -235,6 +235,10 @@ type Env struct {
 	// says when the box is back, so the box that just built waits for it
 	// until then (#217). Zero: not known.
 	TickEvery time.Duration
+	// RerunRed is KILN_RERUN_RED: "" (today's behaviour) or "idle", which
+	// holds an automatic rerun of a red pull request head until no other
+	// build waits for the machine (#412).
+	RerunRed string
 	// SlotDir is where the build slots live (KILN_SLOT_DIR). Empty selects the
 	// user's cache directory. Every process meant to share a limit must see
 	// the same directory, so this is for the operator who needs to move it —
@@ -345,6 +349,7 @@ func LoadFrom(get func(string) string) Env {
 		AdmitLoad:            ratio(get("KILN_ADMIT_LOAD"), DefaultAdmitLoad),
 		AdmitWait:            duration(get("KILN_ADMIT_WAIT"), DefaultAdmitWait),
 		TickEvery:            duration(get("KILN_TICK_EVERY"), 0),
+		RerunRed:             strings.TrimSpace(get("KILN_RERUN_RED")),
 		SlotDir:              strings.TrimSpace(get("KILN_SLOT_DIR")),
 		SharedUser:           strings.TrimSpace(get("KILN_SHARED_USER")) == "1",
 		SweepUnrecorded:      get("KILN_SWEEP_UNRECORDED"),

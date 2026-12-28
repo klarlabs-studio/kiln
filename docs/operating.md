@@ -1255,6 +1255,45 @@ not optional.
 Gate keys rotate the same way, with `KILN_TRUSTED_KEYS` and a policy's
 `source.keys`, which have always been lists.
 
+### Red pull requests rerun only when the machine is idle: `KILN_RERUN_RED`
+
+A pull request whose head failed on its own merits is built again with no new commit when the box's inputs change (a new kiln, a tool's version) or its daily recheck comes. Such a rerun mostly comes back red again, and it takes a build slot other work waits for.
+
+With `KILN_RERUN_RED=idle`, a box holds that rerun until no other build waits for the machine: no other place in the machine's queue, waited in or reserved, and a build slot free. What can't be told counts as busy. Once the rerun is let through it waits for the load like any build, and may take the slot ahead of a build that joined the line during that wait.
+
+**What is never held:**
+- a new commit on the pull request, which is a new head;
+- a person asking (`kiln retry`);
+- a push or a tag;
+- a proof that only failed to publish;
+- a head that failed for the box's reasons: its rerun is its way back to green, already under the environment backoff.
+- a head whose own trusted note stands in for its gate: that needs no build slot, so it runs on a busy machine too.
+
+**A held rerun is never dropped silently:**
+- every tick logs it at Info;
+- the tick's summary says `wait … (red, unchanged: runs again once no other build waits for the machine)`;
+- `kiln status` lists it with the command that runs it now.
+
+Its check stays as the failed run left it.
+
+**Idle** means kiln's own line and build slots: no other kiln build waits in the machine's queue and a slot is free. Other work on the machine doesn't count here; the load is waited for afterwards, as for any build (`KILN_ADMIT_LOAD`).
+
+Unset, a red pull request head whose daily recheck comes runs again at once; a rerun because kiln's tools changed comes last with or without the setting (below). Any other value stops boot. Switched off, the box drops its list of held reruns at its next tick, so `kiln status` no longer names any.
+
+### Reruns because kiln's tools changed come last, one at a time
+
+A commit red on its own merits is built again, with no new commit, when kiln's inputs change: a new kiln, or a new version of a tool such as warden. An update does that for every such commit on every box at once, on any branch.
+
+With no setting, such a rerun comes last:
+- **An idle machine.** It waits until no other kiln build waits in the machine's queue and a build slot is free, as above; what can't be told counts as busy. The load is waited for afterwards, as for any build.
+- **One at a time across the boxes.** Before it builds, it takes a turn shared by every box with the same slot directory (`tools-rerun`, beside the build slots); while another box's tools rerun holds it, it waits for the next tick.
+
+A held tools rerun is logged at Info every tick and shown in the tick's summary; `kiln status` lists those of pull requests on a box with `KILN_RERUN_RED=idle`. A new commit, `kiln retry`, and a commit whose own trusted note stands in for its gate are never held.
+
+### Two builds that start together
+
+The load average shows a build's start only after some seconds, so two builds that ask within seconds of each other both see the load from before either. A build that gets its slot while another box's build took one less than a minute before gives it back and looks again once that start shows in the load. This only applies while the load is watched (`KILN_ADMIT_LOAD`) and with more than one slot; the time counts toward the load wait. **Upper limit:** a build holds back this way for one minute in all, from the first time it gives a slot back; after that it starts as soon as the load and a slot allow, however many builds start around it. Only that minute ends a hold. If the load wait (`KILN_ADMIT_WAIT`) has run out by a look within the minute, the build is deferred to the next tick, keeping its place, with the reason in the log.
+
 ### Building from statements: `KILN_STATEMENT_REQUIRE`, `KILN_STATEMENT_WAIT`
 
 A plan with `prove: {from: statement}` builds only from a commit's

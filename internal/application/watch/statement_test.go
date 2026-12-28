@@ -5,7 +5,9 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
+	"go.klarlabs.de/kiln/internal/domain/isolation"
 	"go.klarlabs.de/kiln/internal/domain/run"
 )
 
@@ -73,5 +75,59 @@ func TestACommitRedForItsStatementWaitsForANewNote(t *testing.T) {
 	}
 	if len(res.Executed) != 1 {
 		t.Errorf("a new note was not judged: %+v", res)
+	}
+}
+
+// #412 and ADR 0022 fit in both orders: a pull request head waiting for its
+// statement, or red for one, is never held for an idle machine, and a new
+// note for it is judged at the next tick, on a busy machine too.
+func TestAStatementWaitIsNeverHeldAsARedRerun(t *testing.T) {
+	for name, cause := range map[string]run.Cause{
+		"waiting for its statement": run.CauseAwaitingStatement,
+		"red for its statement":     run.CauseStatement,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			notes := &statementNotes{}
+			eng := *f.watcher.Engine
+			eng.Notes, eng.Republisher = notes, notes
+			f.watcher.Engine = &eng
+			f.watcher.RerunRedWhenIdle, f.watcher.Line = true, line{others: 2}
+
+			job := Job{SHA: head(t, f), Ref: "refs/pull/7/head", Event: isolation.EventPullRequest, Label: "PR #7"}
+			last := run.New(job.SHA, job.Ref, "pull_request", false, f.watcher.Repo)
+			last.Fail(errors.New("no verdict on the source proof"))
+			last.Cause, last.StatementBasis = cause, eng.StatementBasis(f.watcher.Pipeline)
+			if cause == run.CauseAwaitingStatement {
+				last.AwaitingSince = time.Now().UTC().Format(time.RFC3339)
+			} else {
+				notes.note, last.StatementNote = "note-refused", "note-refused"
+			}
+			if err := f.store.Save(last); err != nil {
+				t.Fatal(err)
+			}
+
+			res, err := f.watcher.runJobs(t.Context(), []Job{job}, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, w := range res.Waiting {
+				if w.Idle {
+					t.Errorf("held for an idle machine: %+v", w)
+				}
+			}
+			if len(res.Executed) != 0 {
+				t.Fatalf("the same note: executed %d", len(res.Executed))
+			}
+
+			notes.note = "note-new"
+			res, err = f.watcher.runJobs(t.Context(), []Job{job}, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(res.Executed) != 1 {
+				t.Errorf("a new note on a busy machine was not judged: %+v", res)
+			}
+		})
 	}
 }

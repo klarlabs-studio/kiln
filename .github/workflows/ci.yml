@@ -28,7 +28,7 @@ jobs:
     # means for this repository, so leaving it floating means anyone who can
     # push to another repository can change this one's gate. Dependabot bumps
     # it, which makes each change a reviewable diff instead of a silent one.
-    uses: klarlabs-studio/.github/.github/workflows/go-ci.yml@ed76651885d634ded9549c525436dafff7fbd43b # klarlabs-studio/.github main, 2026-12-25: merge of #109 (nox 1.72.0; #108 stopped running the retired taint-analysis plugin)
+    uses: klarlabs-studio/.github/.github/workflows/go-ci.yml@24a4ab1952d3de7fb9103df102fa225a1b2f9059 # klarlabs-studio/.github main, 2026-12-27: merge of #110 (the fleet nox pin at 1.75.2)
     permissions:
       contents: read
       security-events: write
@@ -43,8 +43,8 @@ jobs:
       # checksum and both gates give the same answer. These are the shared
       # workflow's defaults at the pinned commit: CI does not change.
       # internal/arch/noxgate_test.go keeps the two in step.
-      nox-version: "1.72.0"
-      nox-sha256: "e31e8408a50ca49e90dbada2557455a264c87d96d0e98abb6afde36b03f7dcf3"
+      nox-version: "1.75.2"
+      nox-sha256: "b36355d94e7d898280844f66b6987a5c1317b9f4d8c3db5fc806aaf0653955cf"
       # The shared default (v2.12.2) is built with go1.26 and refuses a module
       # whose toolchain is go1.27 ("the Go language version used to build
       # golangci-lint is lower than the targeted Go version"). Raise it with
