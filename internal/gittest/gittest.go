@@ -33,8 +33,7 @@ func New(t *testing.T) *Repo {
 	dir := t.TempDir()
 	r := &Repo{Dir: dir, t: t}
 	r.Git("init", "-q", "-b", "main")
-	r.Git("config", "user.email", "kiln@test.local")
-	r.Git("config", "user.name", "Kiln Test")
+	r.identify()
 	r.Git("config", "commit.gpgsign", "false")
 	r.Git("config", "tag.gpgsign", "false")
 	r.quiet()
@@ -120,10 +119,17 @@ func (r *Repo) Clone(t *testing.T) *Repo {
 		t.Fatalf("git clone: %v\n%s", err, out)
 	}
 	c := &Repo{Dir: dir, t: t}
-	c.Git("config", "user.email", "kiln@test.local")
-	c.Git("config", "user.name", "Kiln Test")
+	c.identify()
 	c.quiet()
 	return c
+}
+
+// identify gives the repository the one fixed committer identity every
+// test repository commits as: no person's.
+func (r *Repo) identify() {
+	r.t.Helper()
+	r.Git("config", "user.email", "kiln@test.local")
+	r.Git("config", "user.name", "Kiln Test")
 }
 
 // Substitute overwrites the loose object file of id with the loose file of
