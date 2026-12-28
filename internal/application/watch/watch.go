@@ -685,7 +685,8 @@ func (w *Watcher) rerunsLast(jobs []Job, claimed map[int]*run.RetryRequest) []in
 	first, last := make([]int, 0, len(jobs)), []int{}
 	for i, j := range jobs {
 		// A person asked for it: it keeps its place.
-		if claimed[i] == nil && engine.ToolsRerun(w.Store, j.SHA, j.Ref, inputs) || (w.RerunRedWhenIdle && engine.RedRerun(w.Store, j.SHA, j.Ref)) {
+		comesLast := engine.ToolsRerun(w.Store, j.SHA, j.Ref, inputs) || (w.RerunRedWhenIdle && engine.RedRerun(w.Store, j.SHA, j.Ref))
+		if claimed[i] == nil && comesLast {
 			last = append(last, i)
 			continue
 		}

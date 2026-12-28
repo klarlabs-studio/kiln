@@ -222,3 +222,20 @@ func TestARequestedRetryIsNotSentLast(t *testing.T) {
 		t.Errorf("ran %+v, want the requested retry first", res.Executed)
 	}
 }
+
+// With KILN_RERUN_RED=idle too, a red pull request a person asked to
+// retry keeps its place.
+func TestARequestedRedPullRequestIsNotSentLast(t *testing.T) {
+	f, rerun := redPull(t)
+	fresh := Job{SHA: f.local.Commit("a change", "change.txt", "new\n"), Ref: "refs/pull/9/head",
+		Event: isolation.EventPullRequest, Label: "PR #9"}
+	f.watcher.RerunRedWhenIdle, f.watcher.Line, f.watcher.ToolsTurn = true, line{}, &turn{}
+	f.watcher.Retries = &requests{pending: []run.RetryRequest{{ID: "r1", Repository: f.watcher.Repo, Commit: rerun.SHA}}}
+	res, err := f.watcher.runJobs(t.Context(), []Job{rerun, fresh}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Executed) != 2 || res.Executed[0].Job.Ref != rerun.Ref {
+		t.Errorf("ran %+v, want the requested retry first", res.Executed)
+	}
+}
