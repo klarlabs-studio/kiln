@@ -2,6 +2,7 @@ package watch
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -164,5 +165,43 @@ func TestOnlyPullRequestsGoIntoTheHeldList(t *testing.T) {
 	}
 	if strings.Contains(string(raw), "refs/heads/") || strings.Contains(string(raw), "refs/tags/") || !strings.Contains(string(raw), "refs/pull/7/head") {
 		t.Errorf("held list: %s", raw)
+	}
+}
+
+// Fresh work found in the same tick goes before a rerun that comes last:
+// the rerun runs after it, whatever the order the tick found them in.
+func TestARerunGoesAfterTheTicksFreshWork(t *testing.T) {
+	f, rerun := redMain(t)
+	fresh := Job{SHA: f.local.Commit("a change", "change.txt", "new\n"), Ref: "refs/pull/9/head",
+		Event: isolation.EventPullRequest, Label: "PR #9"}
+	f.watcher.Line, f.watcher.ToolsTurn = line{}, &turn{}
+	res, err := f.watcher.runJobs(t.Context(), []Job{rerun, fresh}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Executed) != 2 || res.Executed[0].Job.Ref != fresh.Ref {
+		t.Errorf("ran %+v, want the fresh pull request first", res.Executed)
+	}
+}
+
+// stoppingLine stops the tick while a held rerun gives up its place.
+type stoppingLine struct {
+	line
+	cancel context.CancelFunc
+}
+
+func (l stoppingLine) Withdraw(context.Context, ports.QueueEntry) error {
+	l.cancel()
+	return context.Canceled
+}
+
+// A tick stopped while a held rerun gives up its place ends with that.
+func TestAStopWhileWithdrawingEndsTheTick(t *testing.T) {
+	f, job := redMain(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	f.watcher.Line, f.watcher.ToolsTurn = stoppingLine{line: line{others: 1}, cancel: cancel}, &turn{}
+	if _, err := f.watcher.runJobs(ctx, []Job{job}, false); !errors.Is(err, context.Canceled) {
+		t.Errorf("err %v, want the stop", err)
 	}
 }

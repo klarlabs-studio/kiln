@@ -331,7 +331,8 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 		}()
 	}
 	claimed := w.claimRequests(jobs, dryRun)
-	for i, job := range jobs {
+	for _, i := range w.rerunsLast(jobs) {
+		job := jobs[i]
 		verdict, wait := w.coverage(job)
 		asked := claimed[i]
 		if asked != nil {
@@ -390,6 +391,9 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 			w.logger().Info("a rerun because kiln's tools changed waits for an idle machine",
 				"ref", job.Ref, "sha", run.ShortSHA(job.SHA))
 			w.withdraw(ctx, job)
+			if ctx.Err() != nil {
+				return result, ctx.Err()
+			}
 			result.Waiting = append(result.Waiting, Wait{Job: job, Idle: true})
 			continue
 		}
@@ -407,6 +411,9 @@ func (w *Watcher) runJobs(ctx context.Context, jobs []Job, dryRun bool) (Result,
 			w.logger().Info("red pull request head waits for an idle machine to run again",
 				"ref", job.Ref, "sha", run.ShortSHA(job.SHA))
 			w.withdraw(ctx, job)
+			if ctx.Err() != nil {
+				return result, ctx.Err()
+			}
 			result.Waiting = append(result.Waiting, Wait{Job: job, Idle: true})
 			continue
 		}
@@ -667,6 +674,23 @@ func (w *Watcher) machineIdle(ctx context.Context, job Job) bool {
 		return false
 	}
 	return true
+}
+
+// rerunsLast is the order a tick runs its jobs in: as found, but a rerun
+// that may wait for an idle machine after all the rest, so fresh work found
+// in the same tick goes first (#414). The machine's queue only sees work
+// that asked for a slot, not what this tick has still to ask.
+func (w *Watcher) rerunsLast(jobs []Job) []int {
+	inputs := w.Engine.Inputs(w.Pipeline)
+	first, last := make([]int, 0, len(jobs)), []int{}
+	for i, j := range jobs {
+		if engine.ToolsRerun(w.Store, j.SHA, j.Ref, inputs) || (w.RerunRedWhenIdle && engine.RedRerun(w.Store, j.SHA, j.Ref)) {
+			last = append(last, i)
+			continue
+		}
+		first = append(first, i)
+	}
+	return append(first, last...)
 }
 
 // withdraw gives up the place job's ref may keep in the machine's line from
