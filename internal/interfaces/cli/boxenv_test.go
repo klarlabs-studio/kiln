@@ -1,9 +1,12 @@
 package cli
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"go.klarlabs.de/kiln/internal/infrastructure/envconfig"
 )
 
 // A box installed from the README used to get PATH and nothing else, so it
@@ -151,5 +154,59 @@ func TestBoxCarriesTheSweepModeIntoTheUnit(t *testing.T) {
 	t.Setenv("KILN_SWEEP_UNRECORDED", "end")
 	if got := carriedEnv()["KILN_SWEEP_UNRECORDED"]; got != "end" {
 		t.Errorf("KILN_SWEEP_UNRECORDED = %q, want end carried into the unit", got)
+	}
+}
+
+// leftOut are the settings envconfig reads that `kiln box install` does not
+// carry, each on purpose and with its reason. A new setting is carried or
+// named here, so none is forgotten.
+var leftOut = map[string]string{
+	"KILN_DRY":            "a rehearsal flag: a schedule that plans forever and publishes nothing",
+	"GITHUB_TOKEN":        "a secret: the unit is a plain-text file; kiln login holds it",
+	"GH_TOKEN":            "a secret: the unit is a plain-text file; kiln login holds it",
+	"HOME":                "the unit's account sets it; the shell's is the operator's home",
+	"XDG_CACHE_HOME":      "the unit's account sets it; the shell's is the operator's (read on Linux)",
+	"GOCACHE":             "the box's own cache is KILN_GOCACHE, carried; the shell's is the operator's",
+	"KILN_TOKEN":          "kilnd's secret: the unit is a plain-text file",
+	"KILN_WEBHOOK_SECRET": "kilnd's secret: the unit is a plain-text file",
+	"KILN_ADDR":           "kilnd's address, not a box's",
+	"KILN_DIR":            "kilnd's repository; a box's is the unit's working directory",
+	"KILN_DB":             "each box keeps its ledger in its own clone",
+	"KILN_MCP_ALLOW_RUN":  "the MCP surface's, not a box's",
+	"KILN_REMOTE_URLS":    "a fleet's (kiln watch --repos); a box watches one repository",
+	"GITHUB_REPOSITORY":   "install records KILN_REMOTE_URL from the clone; the shell's may name another repository",
+	"KILN_TICK_EVERY":     "install writes it from --every",
+	"KILN_SHARED_USER":    "install writes it for a box that shares its user",
+	"KILN_RETRY_DIR":      "install writes it for a box on its own user",
+	"KILN_RETRY_UID":      "install writes it for a box on its own user",
+}
+
+// Every setting envconfig reads is carried by `kiln box install` or left
+// out on purpose: a box installed with a setting in the shell never loses
+// it silently (KILN_RERUN_RED was).
+func TestEverySettingIsCarriedOrLeftOutOnPurpose(t *testing.T) {
+	read := map[string]bool{}
+	// Read once unset and once set, so a key read only when another is set
+	// is seen too.
+	for _, value := range []string{"", "1"} {
+		envconfig.LoadFrom(func(k string) string { read[k] = true; return value })
+	}
+	if !read["KILN_RERUN_RED"] || !read["KILN_REATTESTED"] {
+		t.Fatalf("the recorder saw %d keys, not KILN_RERUN_RED and KILN_REATTESTED", len(read))
+	}
+	for k := range read {
+		_, out := leftOut[k]
+		switch in := slices.Contains(carried, k); {
+		case in && out:
+			t.Errorf("%s is both carried and left out", k)
+		case !in && !out:
+			t.Errorf("%s is read by envconfig but neither carried by kiln box install nor left out on purpose", k)
+		}
+	}
+	for k := range leftOut {
+		// XDG_CACHE_HOME is read on Linux only.
+		if !read[k] && k != "XDG_CACHE_HOME" {
+			t.Errorf("%s is listed as left out, but envconfig no longer reads it", k)
+		}
 	}
 }

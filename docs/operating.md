@@ -636,8 +636,12 @@ Three things the installer handles that are easy to get wrong on your own:
 - **kiln's settings.** A unit starts with almost no environment, so the
   installer copies kiln's own settings from the installing shell —
   `KILN_COSIGN_KEY`, `KILN_COSIGN_SIGNING_CONFIG`/`_TRUSTED_ROOT`,
-  `KILN_TRUSTED_KEYS`, the GitHub App id and key file, the limits, and
-  `DOCKER_HOST` — and prints their names. Without them the box
+  `KILN_TRUSTED_KEYS`, the GitHub App id and key file, the limits, how the
+  box shares the machine (`KILN_RERUN_RED`, `KILN_ADMIT_LOAD`/`_WAIT`,
+  `KILN_OVERSUBSCRIBED_LOAD`), the statement floor
+  (`KILN_STATEMENT_REQUIRE`/`_WAIT`), `KILN_BUILDKIT_IMAGE`, and
+  `DOCKER_HOST` — and prints their names. A test keeps every setting kiln
+  reads either copied or left out on purpose, with its reason. Without them the box
   signs keyless, which on a machine with no OIDC identity is a browser prompt
   nobody answers. Tokens and a non-empty `COSIGN_PASSWORD` are never copied:
   the unit is plain text. The docker engine is resolved once, here

@@ -13,15 +13,19 @@
 package provenance
 
 import (
+	"bytes"
+	"compress/zlib"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/domain/run"
@@ -29,6 +33,7 @@ import (
 	"go.klarlabs.de/kiln/internal/domain/isolation"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
 	"go.klarlabs.de/kiln/internal/infrastructure/gitcred"
+	"go.klarlabs.de/kiln/internal/infrastructure/gitobj"
 	"go.klarlabs.de/kiln/internal/infrastructure/sshkey"
 )
 
@@ -47,6 +52,12 @@ type Warden struct {
 	// TrustedKeys are operator-pinned signer keys. Empty disables skipping
 	// entirely — see Verify.
 	TrustedKeys []string
+	// VerifyTimeout bounds one verification of a note, and one reading of
+	// a note's bytes, from start to end. Zero is DefaultVerifyTimeout.
+	VerifyTimeout time.Duration
+	// FetchTimeout bounds bringing a commit's history into the verifying
+	// repository. Zero is DefaultFetchTimeout.
+	FetchTimeout time.Duration
 	// RemoteURL is the operator's pinned remote (#220), which a source
 	// summary names the commit's repository by. Empty names none.
 	RemoteURL string
@@ -120,6 +131,12 @@ func (w *Warden) Verify(ctx context.Context, repoDir, sha string, policy isolati
 // holds that note and nothing else. What warden verifies is then exactly
 // that object, and the box's own refs are never written.
 func (w *Warden) VerifyNote(ctx context.Context, repoDir, sha, note string, policy isolation.Policy) ports.ProvenanceResult {
+	return w.verifyNote(ctx, repoDir, sha, note, policy, nil)
+}
+
+func (w *Warden) verifyNote(ctx context.Context, repoDir, sha, note string, policy isolation.Policy, base *ports.NoteBase) ports.ProvenanceResult {
+	ctx, cancel := w.bounded(ctx)
+	defer cancel()
 	if !policy.Skip {
 		return ports.ProvenanceResult{Decision: ports.DecisionForbidden, Reason: "isolation policy forbids trusting a note for this event"}
 	}
@@ -133,9 +150,16 @@ func (w *Warden) VerifyNote(ctx context.Context, repoDir, sha, note string, poli
 	if !isFullSHA(note) {
 		return ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: fmt.Sprintf("%q is not a full note object id", note)}
 	}
-	scratch, err := w.noteScratch(ctx, repoDir, sha, note)
+	scratch, err := w.noteScratch(ctx, repoDir, sha, note, base)
 	if scratch != "" {
 		defer func() { _ = os.RemoveAll(scratch) }()
+	}
+	if errors.Is(err, errBase) {
+		// The note is staged and checked; only the branch could not be
+		// placed. It is still told as what it is, with the reason.
+		refused := ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: "could not verify note " + note + ": " + run.WithoutOutput(err)}
+		refused.Reattested, refused.ReattestedFrom = w.reattestedFrom(ctx, scratch, note)
+		return refused
 	}
 	if err != nil {
 		return ports.ProvenanceResult{Decision: ports.DecisionReprove, Reason: "could not stage note " + note + " to verify: " + run.WithoutOutput(err)}
@@ -144,12 +168,123 @@ func (w *Warden) VerifyNote(ctx context.Context, repoDir, sha, note string, poli
 	if verdict.Skip() {
 		verdict.Reason = fmt.Sprintf("warden note %s on %s is signed by a trusted key", shortSHA(note), shortSHA(sha))
 	}
+	// Told from the staged note's own bytes, read once, whatever warden
+	// said: a re-attestation warden refuses is still one, and one kiln
+	// can't read is told as one with no source.
+	body, readErr := w.readNote(ctx, scratch, note)
+	readable, says, from := parseReattested(body, readErr)
+	verdict.Reattested, verdict.ReattestedFrom = !readable || says, from
+	// One rule: a note skips, or is lent, only when kiln reads it as an
+	// ordinary warden note (warden writes its run record as JSON), or,
+	// against the watched branch, as a re-attestation, which accept and
+	// compare judge further. Limit: a note that isn't JSON never skips.
+	switch {
+	case verdict.Skip() && !readable:
+		verdict.Decision = ports.DecisionReprove
+		verdict.Reason = fmt.Sprintf("warden note %s on %s can't be read as a warden run record", shortSHA(note), shortSHA(sha))
+	case verdict.Skip() && says && base == nil:
+		verdict.Decision = ports.DecisionReprove
+		verdict.Reason = fmt.Sprintf("warden note %s on %s is a re-attestation: "+
+			"it is judged only against the watched branch", shortSHA(note), shortSHA(sha))
+	}
 	return verdict
+}
+
+// maxNoteBytes is the largest note kiln reads: far over any warden note,
+// so a note's bytes are never read whole before they are bounded.
+const maxNoteBytes = 1 << 20
+
+// readNote reads note's bytes from dir in one read, bounded while it
+// reads: never peeled (a tag prints as a tag), never more than
+// maxNoteBytes held, and only bytes that hash to note as a blob.
+func (w *Warden) readNote(ctx context.Context, dir, note string) ([]byte, error) {
+	// Its own type and size first, never peeled, so git is never asked to
+	// expand a large object; the read stays bounded besides.
+	head, err := w.Runner.Run(ctx, execx.Cmd{Name: "git", Args: []string{"cat-file", "--batch-check"}, Dir: dir,
+		Stdin: strings.NewReader(note + "\n")})
+	fields := strings.Fields(head.Output())
+	if err != nil || len(fields) != 3 || fields[0] != note || fields[1] != "blob" {
+		return nil, fmt.Errorf("%s is not a note object this box holds", shortSHA(note))
+	}
+	if n, err := strconv.ParseInt(fields[2], 10, 64); err != nil || n < 0 || n > maxNoteBytes {
+		return nil, fmt.Errorf("note %s is larger than %d bytes", shortSHA(note), maxNoteBytes)
+	}
+	out := &cappedBuffer{max: maxNoteBytes}
+	if _, err := w.Runner.Run(ctx, execx.Cmd{Name: "git", Args: []string{"cat-file", "-p", note}, Dir: dir,
+		Stdout: out, SensitiveStdout: true}); err != nil || out.over {
+		return nil, fmt.Errorf("note %s can't be read, or is larger than %d bytes", shortSHA(note), maxNoteBytes)
+	}
+	id, err := w.Runner.Run(ctx, execx.Cmd{Name: "git", Args: []string{"hash-object", "-t", "blob", "--stdin"},
+		Dir: dir, Stdin: bytes.NewReader(out.buf.Bytes())})
+	if err != nil || id.Output() != note {
+		return nil, fmt.Errorf("the bytes the box holds under %s are not that note", shortSHA(note))
+	}
+	return out.buf.Bytes(), nil
+}
+
+// cappedBuffer keeps at most max bytes; past that it refuses, and the
+// command writing to it ends.
+type cappedBuffer struct {
+	buf  bytes.Buffer
+	max  int
+	over bool
+}
+
+func (c *cappedBuffer) Write(p []byte) (int, error) {
+	if c.buf.Len()+len(p) > c.max {
+		c.over = true
+		return 0, errors.New("more than the bound")
+	}
+	return c.buf.Write(p)
+}
+
+// reattestedFields is every value of a key JSON would take for
+// reattested_from in the top-level object body, duplicates each counted;
+// ok is false when body is not one JSON object.
+func reattestedFields(body []byte) ([]json.RawMessage, bool) {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return nil, false
+	}
+	var values []json.RawMessage
+	for dec.More() {
+		t, err := dec.Token()
+		key, isKey := t.(string)
+		if err != nil || !isKey {
+			return nil, false
+		}
+		var v json.RawMessage
+		if dec.Decode(&v) != nil {
+			return nil, false
+		}
+		if strings.EqualFold(key, "reattested_from") {
+			values = append(values, v)
+		}
+	}
+	if t, err := dec.Token(); err != nil || t != json.Delim('}') {
+		return nil, false
+	}
+	// One object, nothing after it.
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, false
+	}
+	return values, true
+}
+
+// VerifyNoteOn is VerifyNote with the watched branch in place: the scratch
+// repository gets origin's default branch, refs/remotes/origin/<branch>
+// and origin/HEAD naming it, which warden needs to judge a re-attested note
+// against. Its commit is the box's clone's refs/remotes/<remote>/<branch>,
+// as the box's tick fetched it: never the commit under test, the note or
+// the scratch's own. A branch the box does not track gets no ref, and the
+// note is refused.
+func (w *Warden) VerifyNoteOn(ctx context.Context, repoDir, sha, note string, policy isolation.Policy, base ports.NoteBase) ports.ProvenanceResult {
+	return w.verifyNote(ctx, repoDir, sha, note, policy, &base)
 }
 
 // noteScratch builds the repository VerifyNote runs warden in. The caller
 // removes the returned directory, which is set even when err is.
-func (w *Warden) noteScratch(ctx context.Context, repoDir, sha, note string) (string, error) {
+func (w *Warden) noteScratch(ctx context.Context, repoDir, sha, note string, base *ports.NoteBase) (string, error) {
 	git := func(dir string, args ...string) (execx.Result, error) {
 		return w.Runner.Run(ctx, execx.Cmd{Name: "git", Args: args, Dir: dir})
 	}
@@ -167,12 +302,32 @@ func (w *Warden) noteScratch(ctx context.Context, repoDir, sha, note string) (st
 	if err := w.writeConfig(dir); err != nil {
 		return dir, fmt.Errorf("name warden's configuration: %w", err)
 	}
-	alternates := filepath.Join(dir, ".git", "objects", "info", "alternates")
-	if err := os.WriteFile(alternates, []byte(filepath.Join(common.Output(), "objects")+"\n"), 0o600); err != nil {
+	// Against a watched branch the scratch borrows nothing: every object
+	// warden reads is fetched and hashed on the way in.
+	from := dir
+	if base == nil {
+		alternates := filepath.Join(dir, ".git", "objects", "info", "alternates")
+		if err := os.WriteFile(alternates, []byte(filepath.Join(common.Output(), "objects")+"\n"), 0o600); err != nil {
+			return dir, err
+		}
+	} else {
+		from = repoDir
+		if err := w.fetchChecked(ctx, repoDir, dir, sha); err != nil {
+			return dir, fmt.Errorf("the box does not hold commit %s: %w", shortSHA(sha), err)
+		}
+	}
+	if kind, err := git(from, "cat-file", "-t", note); err != nil || kind.Output() != "blob" {
+		return dir, fmt.Errorf("%s is not a note object this box holds", note)
+	}
+	// The note's bytes into the scratch's own store, checked against its
+	// id: warden and kiln then read this copy, whatever the box's shared
+	// store holds later. Read once, bounded while read.
+	body, err := w.readNote(ctx, from, note)
+	if err != nil {
 		return dir, err
 	}
-	if kind, err := git(dir, "cat-file", "-t", note); err != nil || kind.Output() != "blob" {
-		return dir, fmt.Errorf("%s is not a note object this box holds", note)
+	if err := w.ownBlob(ctx, dir, note, body); err != nil {
+		return dir, err
 	}
 	// Detached: a branch of the scratch's own pointing at the commit would
 	// be named as one of its source refs by warden attest (#242).
@@ -194,7 +349,120 @@ func (w *Warden) noteScratch(ctx context.Context, repoDir, sha, note string) (st
 	if got := staged.Output(); got != note {
 		return dir, fmt.Errorf("the bytes the box holds under %s hash to %s: the object was substituted", note, got)
 	}
+	if base != nil {
+		if err := w.placeBase(ctx, repoDir, dir, *base); err != nil {
+			return dir, fmt.Errorf("%w: %w", errBase, err)
+		}
+	}
 	return dir, nil
+}
+
+// errBase is a watched branch that could not be placed in the scratch
+// repository: the note itself was staged.
+var errBase = errors.New("the watched branch could not be placed")
+
+// placeBase sets origin's default branch in the scratch repository at dir
+// to the commit the box's clone at repoDir tracks for base.
+func (w *Warden) placeBase(ctx context.Context, repoDir, dir string, base ports.NoteBase) error {
+	git := func(in string, args ...string) (execx.Result, error) {
+		return w.Runner.Run(ctx, execx.Cmd{Name: "git", Args: args, Dir: in})
+	}
+	if base.Remote == "" || base.Branch == "" {
+		return errors.New("no watched branch to verify the note against")
+	}
+	tracking := "refs/remotes/" + base.Remote + "/" + base.Branch
+	scratchRef := "refs/remotes/origin/" + base.Branch
+	for _, ref := range []string{tracking, scratchRef} {
+		if _, err := git(dir, "check-ref-format", ref); err != nil {
+			return fmt.Errorf("%q is not a branch kiln can name", ref)
+		}
+	}
+	tipID := base.Tip
+	if tipID == "" {
+		tip, err := git(repoDir, "rev-parse", "--verify", "-q", tracking+"^{commit}")
+		if err != nil || !isFullSHA(tip.Output()) {
+			return fmt.Errorf("the box does not track %s/%s", base.Remote, base.Branch)
+		}
+		tipID = tip.Output()
+	}
+	// The forge's word for the branch, never peeled: it must be a commit
+	// itself, read from its own bytes, checked against its id.
+	if !isFullSHA(tipID) {
+		return fmt.Errorf("%q is not a full commit id", tipID)
+	}
+	if _, _, err := (gitobj.Store{Runner: w.Runner, Dir: repoDir}).Commit(ctx, tipID); err != nil {
+		return fmt.Errorf("the box does not hold %s/%s at %s as a commit: %w", base.Remote, base.Branch, shortSHA(tipID), err)
+	}
+	if err := w.fetchChecked(ctx, repoDir, dir, tipID); err != nil {
+		return fmt.Errorf("bring in %s/%s at %s: %w", base.Remote, base.Branch, shortSHA(tipID), err)
+	}
+	if _, err := git(dir, "update-ref", scratchRef, tipID); err != nil {
+		return fmt.Errorf("place %s: %w", scratchRef, err)
+	}
+	if _, err := git(dir, "symbolic-ref", "refs/remotes/origin/HEAD", scratchRef); err != nil {
+		return fmt.Errorf("name origin's default branch: %w", err)
+	}
+	return nil
+}
+
+// reattestedFrom reads the verified note object in the scratch repository at
+// dir: whether its signed payload is a re-attestation (warden's
+// reattested_from), and of which commit. The bytes are hashed again, as git
+// does not when it reads them; a note kiln cannot read, or whose bytes are
+// not note's, counts as re-attested of an unknown commit.
+func (w *Warden) reattestedFrom(ctx context.Context, dir, note string) (bool, string) {
+	readable, says, from := w.readReattested(ctx, dir, note)
+	if !readable {
+		return true, ""
+	}
+	return says, from
+}
+
+// readReattested is the one reading of a note's reattested_from: readable
+// when the bounded bytes hash to note and parse; says when they name the
+// field (JSON's own matching, case variants included); from its value
+// when that is a full commit id.
+func (w *Warden) readReattested(ctx context.Context, dir, note string) (readable, says bool, from string) {
+	body, err := w.readNote(ctx, dir, note)
+	return parseReattested(body, err)
+}
+
+// parseReattested is readReattested on bytes already read (readErr their
+// read's error).
+func parseReattested(body []byte, readErr error) (readable, says bool, from string) {
+	if readErr != nil {
+		return false, false, ""
+	}
+	// Every key JSON would take for reattested_from, any value, null too,
+	// each one seen: a duplicate key counts twice.
+	values, ok := reattestedFields(body)
+	if !ok {
+		return false, false, ""
+	}
+	switch len(values) {
+	case 0:
+		return true, false, ""
+	case 1:
+	default:
+		// Several spellings: no one source to trust.
+		return true, true, ""
+	}
+	value := values[0]
+	var named string
+	if json.Unmarshal(value, &named) != nil || !isFullSHA(named) {
+		return true, true, ""
+	}
+	return true, true, named
+}
+
+// NoteReattested tells whether note's own bytes in the box's clone at
+// repoDir say it is a re-attestation (ports.BasedNoteVerifier). Nothing is
+// trusted by it: it only says whether there is anything to compare.
+func (w *Warden) NoteReattested(ctx context.Context, repoDir, note string) bool {
+	ctx, cancel := w.bounded(ctx)
+	defer cancel()
+	reattested, _ := w.reattestedFrom(ctx, repoDir, note)
+	return reattested
 }
 
 // verifyIn runs warden verify for sha in dir.
@@ -293,7 +561,7 @@ func (w *Warden) SourceAttestation(ctx context.Context, repoDir, sha, ref, note 
 	if strings.TrimSpace(sha) == "" || !isFullSHA(note) {
 		return ports.SourceSummary{}, fmt.Errorf("provenance: %q is not a full note object id for %s", note, shortSHA(sha))
 	}
-	scratch, err := w.noteScratch(ctx, repoDir, sha, note)
+	scratch, err := w.noteScratch(ctx, repoDir, sha, note, nil)
 	if scratch != "" {
 		defer func() { _ = os.RemoveAll(scratch) }()
 	}
@@ -509,4 +777,77 @@ func TakesRetiredForCommitKey(ctx context.Context, r execx.Runner, binary string
 	}
 	res, _ := r.Run(ctx, execx.Cmd{Name: binary, Args: []string{"verify", "-h"}, Dir: os.TempDir()})
 	return verifyTakesRetiredForCommit(res.Stdout + res.Stderr)
+}
+
+// ownBlob writes body as the loose blob id into the scratch repository's
+// own object store at dir, after checking it hashes to id. git reads its
+// own store before the box's shared one, so the object read later is this
+// one. git's hash-object would write nothing for an object the shared
+// store already has.
+func (w *Warden) ownBlob(ctx context.Context, dir, id string, body []byte) error {
+	// git names the bytes, without writing them anywhere.
+	named, err := w.Runner.Run(ctx, execx.Cmd{Name: "git", Args: []string{"hash-object", "-t", "blob", "--stdin"},
+		Dir: dir, Stdin: bytes.NewReader(body)})
+	if err != nil || named.Output() != id {
+		return fmt.Errorf("the bytes the box holds under %s do not hash to it: the object was substituted", id)
+	}
+	header := fmt.Sprintf("blob %d\x00", len(body))
+	var packed bytes.Buffer
+	zw := zlib.NewWriter(&packed)
+	if _, err := zw.Write(append([]byte(header), body...)); err != nil {
+		return err
+	}
+	if err := zw.Close(); err != nil {
+		return err
+	}
+	objects := filepath.Join(dir, ".git", "objects", id[:2])
+	if err := os.MkdirAll(objects, 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(objects, id[2:]), packed.Bytes(), 0o400)
+}
+
+// DefaultVerifyTimeout bounds one note's verification, every git and
+// warden call in it: a call that never answers ends it, refused.
+const DefaultVerifyTimeout = 5 * time.Minute
+
+// bounded is ctx with the verification's deadline.
+func (w *Warden) bounded(ctx context.Context) (context.Context, context.CancelFunc) {
+	bound := w.VerifyTimeout
+	if bound <= 0 {
+		bound = DefaultVerifyTimeout
+	}
+	return context.WithTimeout(ctx, bound)
+}
+
+// DefaultFetchTimeout bounds a fetch into the verifying repository: a full
+// history takes seconds on a box's repositories (kiln 4.5 s); a fetch that
+// takes this long is refused, and the full gate runs.
+const DefaultFetchTimeout = 2 * time.Minute
+
+// fetchChecked fetches commit id and all it reaches from the box's clone at
+// repoDir into the scratch repository at dir. git hashes every object it
+// receives and, with fsckObjects, checks it too: what the scratch holds is
+// what the ids name, whatever the box's store holds later. No ref is
+// written, so warden names none of these as a source.
+func (w *Warden) fetchChecked(ctx context.Context, repoDir, dir, id string) error {
+	bound := w.FetchTimeout
+	if bound <= 0 {
+		bound = DefaultFetchTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, bound)
+	defer cancel()
+	// The clone as git itself names it from the path the box gave, never
+	// that path read against the scratch, nor cleaned by hand.
+	common, err := w.Runner.Run(ctx, execx.Cmd{Name: "git", Dir: repoDir,
+		Args: []string{"rev-parse", "--path-format=absolute", "--git-common-dir"}})
+	if err != nil {
+		return fmt.Errorf("find the box's clone: %w", err)
+	}
+	from := common.Output()
+	_, err = w.Runner.Run(ctx, execx.Cmd{Name: "git", Dir: dir, Args: []string{
+		"-c", "transfer.fsckObjects=true", "-c", "fetch.fsckObjects=true",
+		"fetch", "-q", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", from, id,
+	}})
+	return err
 }

@@ -44,3 +44,18 @@ func (NoopReporter) Start(context.Context, string, string) error { return nil }
 func (NoopReporter) Complete(context.Context, string, string, Conclusion, string, string) error {
 	return nil
 }
+
+// ForgeGate is what the forge says about the watched branch, for a
+// re-attested note to stand in (KILN_REATTESTED=accept): whether a merge's
+// first parent carries this box's own green prove check, and where the
+// branch stands. Any doubt is an answer of no.
+type ForgeGate interface {
+	// GateGreen reports whether sha's first parent carries only green
+	// prove checks of this box, and sha itself no failed one; why says why
+	// not.
+	GateGreen(ctx context.Context, repoDir, sha string) (green bool, why string)
+	// BranchTip is the commit branch points at on the forge.
+	BranchTip(ctx context.Context, branch string) (string, error)
+	// FirstParent is sha's first parent, read from the commit's own bytes.
+	FirstParent(ctx context.Context, repoDir, sha string) (string, error)
+}

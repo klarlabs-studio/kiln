@@ -600,6 +600,78 @@ It is built in steps, and the first one **skips nothing**:
   that can't be asked) is recorded as the condition it stopped at, never as
   an error of the run.
 
+### Re-attested notes on a merge (`KILN_REATTESTED`)
+
+warden can carry a pull request's gate over to its merge commit as a
+re-attested note (`reattested_from` in the signed payload). A box decides
+what it does with one; the setting is the box's, never the repository's.
+
+- **`off`, the default:** a re-attested note does not stand in for the
+  gate, which runs in full; the log says "re-attested notes are off on this
+  box".
+- **What kiln reads a note as:** a note skips a gate, or lends its proof,
+  only when kiln reads it as warden's run record (warden writes it as
+  JSON) and it names no re-attestation; a re-attestation is judged only
+  against the watched branch, as below. A note kiln can't read that way,
+  or can't read back after warden judged it, never skips. Its bytes are
+  read once, at most 1 MiB, within one deadline for the whole
+  verification.
+- **`compare`:** a trusted push to the watched branch runs its full gate
+  as always, and the gate decides the run. If the remote then holds a
+  re-attested note for the commit, kiln judges it with the watched branch
+  in place, as the box's clone tracks it, and records in the run
+  (`reattested`) whether it would have stood in, and why. Only the note
+  the remote held before the gate is judged: one that arrived or changed
+  during the gate is recorded as such, not judged. Who may replace
+  what: kiln itself pushes nothing over the remote's note; warden's own
+  push may replace a re-attested note with the gate's full note, the
+  stronger proof. The record then still judges the note the remote held
+  before the gate: only when the gate passed and its own note is the
+  run's confirmed proof (taken from the box's clone, as kiln takes it to
+  publish it). A failed gate, or another publisher's note, never counts as
+  that replacement: the record says the note changed, not judged. When
+  the remote held a re-attested note before the gate, the run always
+  records it: judged, or with the reason it wasn't (it changed, is gone,
+  or couldn't be read). `compare`
+  does not loosen what must pass, but it doesn't fail a run whose own
+  gate passed because a verified re-attested note is already on the
+  remote, on a trusted push to the watched branch; every other conflict
+  fails as under `off`. `kiln status`
+  and `kiln run` show the line, and the run record carries it; the log
+  says it too.
+- **Not while the branch is red:** the merge's first parent must carry
+  this box's own green prove check on GitHub (below). A red full run leaves
+  a red parent, so the next merge gates in full.
+- **`accept`:** a trusted push to the watched branch whose remote holds a
+  re-attested note needs no gate when that note, read once before the
+  gate and judged exactly as `compare` judges it, stands:
+  - it verifies against the watched branch's tip as GitHub gives it, in a
+    repository of its own: the commit, the tip and their history are
+    fetched from the box's clone and checked object by object on the way
+    in;
+  - the merge itself carries no failed prove check of this box, and at
+    most one still running, this run's own (limit: if this run's own
+    check couldn't be posted, an earlier unfinished one passes as it);
+  - the merge's first parent carries this box's own `Kiln / Prove` checks,
+    every one of them green, posted by its GitHub App (`KILN_GITHUB_APP_ID`, a number) and
+    read in one bounded call. A red full run leaves a red parent, so the
+    next merge gates in full; a note that stood in posts a green check of
+    its own.
+
+  The note is the run's proof, and `kiln status` says it stood in. Any doubt,
+  and the run goes on as without a re-attested note, its full gate (or a
+  proof key the box allows): no note, no answer from GitHub in time, a read that
+  failed, the box holding another note for the commit, a retry, a note
+  that doesn't verify or whose source can't be read, a run the commit's own plan doesn't provably govern, a plan
+  that publishes from the branch or names it in full (`refs/heads/main`), a commit that
+  failed on this branch before, or whose parent's last run here failed, or a commit warden posts its own status
+  for. Pull requests, forks, tags and other
+  branches are never skipped this way. The note must be on the remote
+  before the box's tick: the box doesn't wait for one. `compare` records
+  what these same rules decide, for a failed gate too.
+- Any other value stops the box from starting.
+- `kiln box install` carries the setting into the unit.
+
 ## Worktrees
 
 Prove and publish each check the commit out into a fresh temp directory with

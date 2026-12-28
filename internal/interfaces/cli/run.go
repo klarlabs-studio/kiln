@@ -319,6 +319,7 @@ func printRun(io IO, r *run.Run) {
 	case r.Skipped:
 		io.print("prove   satisfied by a trusted warden note\n")
 	}
+	printReattested(io, r)
 	if r.Digest != "" {
 		io.printf("digest  %s\n", r.Digest)
 		for _, tag := range r.Tags {

@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 
 	"go.klarlabs.de/kiln/internal/application/ports"
@@ -409,6 +410,19 @@ func Build(ctx context.Context, opts Options) (*Deps, error) {
 		// turns the count off; nothing turns the reuse on yet.
 		deps.Engine.SameTree = provenance.NewSameTree(runner, env.Warden, env.TrustedKeys)
 	}
+	switch env.ReattestedMode() {
+	case envconfig.ReattestedCompare:
+		// A trusted push's full gate runs as always; a re-attested note on
+		// the remote is judged beside it and recorded, never decisive.
+		deps.Engine.ReattestedCompare = true
+		log.Info("KILN_REATTESTED=compare: a re-attested note is judged beside each full gate of the watched branch, never instead of it")
+	case envconfig.ReattestedAccept:
+		deps.Engine.ReattestedCompare, deps.Engine.ReattestedAccept = true, true
+		log.Info("KILN_REATTESTED=accept: a verified re-attested note stands in for the gate of the watched branch while it is green; any doubt runs the gate")
+	}
+	// compare asks the forge as accept does, so its record says what accept
+	// would do.
+	deps.Engine.Forge = reattestForge(env.ReattestedMode(), env.GitHubAppID, deps.GitHub, runner)
 	wirePipelineSource(deps.Engine, env, runner, deps.Remote, opts.PipelinePath, log, deps.Dir)
 
 	// The engine does not know about Options.Output; surfaces attach it per
@@ -920,4 +934,25 @@ func watchedOutsideTheClone(git *gitguard.Guard, tools *toolguard.Guard) []strin
 		paths = append(paths, filepath.Join(base, "kiln"))
 	}
 	return paths
+}
+
+// forgeAppID is the box's GitHub App id as a number, 0 when it is none: a
+// client id names no App the forge's check runs can be filtered by.
+func forgeAppID(id string) int64 {
+	n, err := strconv.ParseInt(strings.TrimSpace(id), 10, 64)
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return n
+}
+
+// reattestForge is the forge a re-attested note is judged by, as this box's
+// own App: one read of the merge's parent and the branch's head. Nil when
+// re-attested notes are off, or no App with a numeric id is configured.
+func reattestForge(mode envconfig.ReattestedMode, appID string, gh *github.Client, runner execx.Runner) ports.ForgeGate {
+	id := forgeAppID(appID)
+	if mode == envconfig.ReattestedOff || id == 0 || gh == nil || !gh.Enabled() {
+		return nil
+	}
+	return &checks.ParentGate{Client: gh, AppID: id, Runner: runner}
 }

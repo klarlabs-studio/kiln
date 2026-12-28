@@ -25,8 +25,8 @@ import (
 // An allowlist rather than "everything KILN_": each entry is a setting or a
 // reference to a credential, never the credential itself, because the unit is
 // a plain-text file. Tokens come from `kiln login` or a GitHub App key file.
-// KILN_DRY is left out on purpose: a rehearsal flag in the installing shell
-// would make a schedule that plans forever and publishes nothing.
+// What is left out on purpose, and why, is listed in boxenv_test.go
+// (leftOut): every setting envconfig reads is in one of the two.
 var carried = []string{
 	"KILN_COSIGN_KEY",
 	// A keychain account name, not the identity (ADR 0012).
@@ -50,6 +50,18 @@ var carried = []string{
 	"KILN_PIPELINE_FROM",
 	"KILN_PROOF_KEY",
 	"KILN_SAME_TREE",
+	"KILN_REATTESTED",
+	// How the box shares the machine (#412, #414): red reruns, admission
+	// by load, and when a failed gate was the machine's.
+	"KILN_RERUN_RED",
+	"KILN_ADMIT_LOAD",
+	"KILN_ADMIT_WAIT",
+	"KILN_OVERSUBSCRIBED_LOAD",
+	// The BuildKit image, named with its digest.
+	"KILN_BUILDKIT_IMAGE",
+	// The box's floor for delivered statements, and their wait (ADR 0022).
+	"KILN_STATEMENT_REQUIRE",
+	"KILN_STATEMENT_WAIT",
 	// The signer of the source summary, as the repository's gate signs (#242).
 	"KILN_WARDEN_SIGNER",
 	"KILN_WARDEN_SSH_KEY",

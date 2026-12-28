@@ -71,7 +71,7 @@ func (e *Engine) Republish(ctx context.Context, req Request) (*run.Run, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrNotRepublishable, err)
 	}
-	req.Pipeline = pipeline
+	req.Pipeline, req.ownPlan = pipeline, ownPlan(source, req.SHA)
 	policy := isolation.For(req.Event, req.Fork)
 	failed, err := e.republishCandidate(req, policy)
 	if err != nil {

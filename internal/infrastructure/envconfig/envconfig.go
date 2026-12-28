@@ -166,6 +166,11 @@ type Env struct {
 	// SameTree is KILN_SAME_TREE: "" or "dry" (count ADR 0021's reuse
 	// without skipping), or "off".
 	SameTree string
+	// Reattested is KILN_REATTESTED: "" or "off" (a re-attested note is
+	// refused), "compare" (judged after the full gate, both recorded), or
+	// "accept" (it stands in for the gate when every condition in
+	// docs/isolation.md holds; otherwise the full gate runs).
+	Reattested string
 	// Repository is GITHUB_REPOSITORY, owner/name: the box's GitHub
 	// repository when no github.com URL is pinned, and the remote's URL when
 	// none is set (#220, #236). Never in a fleet.
@@ -330,6 +335,7 @@ func LoadFrom(get func(string) string) Env {
 		PipelineFrom: loadPipelineFrom(get(VarPipelineFrom)),
 		ProofKey:     loadProofKey(get(VarProofKey)),
 		SameTree:     loadSameTree(get(VarSameTree)),
+		Reattested:   loadReattested(get(VarReattested)),
 
 		MCPAllowRun:   truthy(get("KILN_MCP_ALLOW_RUN")),
 		Addr:          firstNonEmpty(get("KILN_ADDR"), DefaultAddr),
