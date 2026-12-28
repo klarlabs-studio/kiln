@@ -6,6 +6,64 @@ All notable changes to kiln are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-28
+
+A release that keeps a busy machine for new work: a red pull request can
+wait for an idle machine before it is rerun, and a rerun only because
+kiln's tools changed comes last on every box, one at a time. A box can
+build from a statement warden delivered, with no gate of its own, and
+can record what a re-attested note on a merge would have done. A task can
+name the paths it is about. `kiln box install` now carries every box
+setting.
+
+### Breaking and behaviour changes
+
+Read these before upgrading a box.
+
+1. **A rerun only because kiln's tools changed comes last, with no
+   setting (#414).** After a kiln or tool update, red commits turn green
+   later and one box at a time, not all at once.
+2. **A build may wait up to one more minute for its slot (#414)** when
+   another build took one less than a minute before.
+3. **`kiln run` stopped before its build starts exits 75 in every
+   phase (#399).** It exited 3 or 0 when stopped while it read its
+   configuration or resolved the commit.
+4. **A plan that uses `paths:` or `prove: {from: statement}` is refused
+   by kiln 0.16.0 and earlier.**
+
+Nothing else changes until you set it: `KILN_RERUN_RED`,
+`KILN_REATTESTED` (default `off`), `KILN_STATEMENT_REQUIRE` and
+`KILN_STATEMENT_WAIT` are off or empty by default. The same-tree count
+(`KILN_SAME_TREE`) is on and only records; nothing is skipped.
+
+### Upgrade notes
+
+- **Check the units of boxes installed before 0.17.0.** A box installed
+  from a shell that set `KILN_ADMIT_LOAD`, `KILN_ADMIT_WAIT`,
+  `KILN_OVERSUBSCRIBED_LOAD` or `KILN_BUILDKIT_IMAGE` did not get them,
+  unless they were written into its unit by hand. Run `kiln box install`
+  again for the box from a shell that has them. The install prints every
+  name it carries, and for a reinstall it says which unit values a shell
+  value replaces and which it keeps.
+- **To try the new settings,** set them in that shell and reinstall the
+  box: `KILN_RERUN_RED=idle` holds the rerun of a red pull request for an
+  idle machine; `KILN_REATTESTED=compare` records what a re-attested note
+  would have done, and changes nothing else. Leave `accept` off until you
+  have compared on your own merges.
+- **CI's nox gate runs nox 1.75.2.** A fork with its own nox pin raises it
+  the same way.
+
+### The way back
+
+Install 0.16.0 again (the Homebrew tap keeps one version: keep the 0.16.0
+binaries before upgrading) and reinstall each box from its unit. 0.16.0
+reads a ledger 0.17.0 wrote: it ignores the new fields of a run record
+(`same_tree`, `reattested`, the statement fields) and drops them when it
+next writes the ledger. It doesn't read `.kiln/waiting-reruns.json` or
+the `tools-rerun` turn, and it doesn't read the new settings in a unit.
+Take `paths:` and `prove: {from: statement}` out of a plan first: 0.16.0
+refuses them.
+
 ### Added
 
 - **A red pull request can wait for an idle machine before it is rerun
@@ -127,21 +185,25 @@ All notable changes to kiln are documented here. The format follows
   explicitly (no second pin), checks the archive on every run, and runs
   `nox scan` and `nox ci-gate` over the committed tree, as CI's "Security
   (nox)" job does. Off linux/amd64 it runs the same binary in docker.
-- **CI's shared workflow is pinned at `ed76651`** (nox 1.72.0). It no
-  longer installs the retired taint-analysis plugin, whose rules nox has
+- **CI's shared workflow is pinned at `24a4ab19`,** and CI's nox gate
+  runs nox 1.75.2 (was 1.72.0). It no longer installs the retired taint-analysis plugin, whose rules nox has
   had built in since 1.33.0. The inline waiver for that plugin's one finding
   goes with it: nox counts a waiver that matches nothing as a scan that did
   not complete, and its gate fails.
 - `.warden.yaml` no longer has the `hooks:` key, which warden 0.54 ignores
   and a later warden refuses.
+- **The pre-push gate's lint and test wait up to 60 minutes** (were 15
+  and 30). The limits are wall clock and guard against a hang; on a loaded
+  machine lint ran out of 15 minutes while it still loaded the packages.
 
 ### Fixed
 
 - **`kiln box install` carries every box setting.** `KILN_ADMIT_LOAD`,
-  `KILN_ADMIT_WAIT`, `KILN_OVERSUBSCRIBED_LOAD`, `KILN_BUILDKIT_IMAGE`,
-  `KILN_STATEMENT_REQUIRE` and `KILN_STATEMENT_WAIT`, set in the installing
-  shell, were not copied into the unit, so a newly installed box ran without
-  them; `KILN_RERUN_RED` is copied too. A setting kiln reads is now either
+  `KILN_ADMIT_WAIT`, `KILN_OVERSUBSCRIBED_LOAD` and `KILN_BUILDKIT_IMAGE`,
+  set in the installing shell, were not copied into the unit, so a newly
+  installed box ran without them. This release's new settings
+  (`KILN_RERUN_RED`, `KILN_REATTESTED`, `KILN_STATEMENT_REQUIRE`,
+  `KILN_STATEMENT_WAIT`) are copied too. A setting kiln reads is now either
   copied or left out on purpose (secrets, the rehearsal flag, values install
   writes itself), and a test keeps it so.
 
@@ -3345,7 +3407,8 @@ Where it loses to the alternatives, and to whom, is written down in
 [`docs/competitive.md`](docs/competitive.md) rather than left for an operator
 to discover.
 
-[Unreleased]: https://github.com/klarlabs-studio/kiln/compare/v0.16.0...HEAD
+[Unreleased]: https://github.com/klarlabs-studio/kiln/compare/v0.17.0...HEAD
+[0.17.0]: https://github.com/klarlabs-studio/kiln/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/klarlabs-studio/kiln/compare/v0.15.1...v0.16.0
 [0.15.1]: https://github.com/klarlabs-studio/kiln/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/klarlabs-studio/kiln/compare/v0.14.3...v0.15.0
