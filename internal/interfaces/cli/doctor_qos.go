@@ -56,7 +56,7 @@ func plistTopString(raw []byte, key string) (string, bool) {
 //   - Interactive: default.
 //   - Background, Adaptive: a background role, on efficiency cores with
 //     throttled I/O and coalesced timers. A wall-clock-bounded test in a gate
-//     (netrun's 5 s git bound) then fails below the oversubscription mark,
+//     (a test with a 5 s bound on git) then fails below the oversubscription mark,
 //     where kiln counts it as a real failure. A box installed before #212
 //     keeps Background until it is installed again.
 func (r *doctorReport) checkBoxQoS(h boxHost) {
