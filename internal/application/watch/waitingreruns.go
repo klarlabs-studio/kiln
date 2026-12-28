@@ -70,8 +70,8 @@ func (w *Watcher) forgetWaitingReruns() {
 }
 
 // ReadWaitingReruns reads what the last tick held. Only a pull request ref
-// and a full commit id are read back: a run without secrets can write the
-// box's state on macOS, and kiln status must print nothing else.
+// and a full commit id are read back: the file is trusted for nothing else,
+// and kiln status prints nothing else.
 func ReadWaitingReruns(dir string) (WaitingReruns, bool) {
 	raw, err := readHeldList(filepath.Join(dir, WaitingRerunsFile))
 	if err != nil {

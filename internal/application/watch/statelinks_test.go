@@ -12,8 +12,7 @@ import (
 	"time"
 )
 
-// A run without secrets can write in the box's directory. The held
-// reruns' list is read as a plain file: no link followed, no waiting on a
+// The held reruns' list is read as a plain file: no link followed, no waiting on a
 // pipe, at most a small size (#412 review).
 
 const heldList = `{"checked":"2026-12-27T10:00:00Z","reruns":[{"ref":"refs/pull/7/head","sha":"0123456789012345678901234567890123456789"}]}`

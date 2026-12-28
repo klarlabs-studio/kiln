@@ -16,7 +16,9 @@ All notable changes to kiln are documented here. The format follows
   `kiln retry`, or a head whose own trusted note stands in for its gate
   (which needs no slot) runs at once. A held rerun is logged every tick and
   listed by `kiln status`; the list is read as a plain file (no link
-  followed, no waiting on a pipe, 64 KiB at most). Unset, nothing changes.
+  followed, no waiting on a pipe, 64 KiB at most). Unset, such a head
+  reruns at once, unless it reruns only because kiln's tools changed: that
+  rerun comes last with or without the setting (below).
 
 - **A box can build from a delivered statement, with no gate of its own
   (ADR 0022, step 2).** With `prove: {from: statement, require: [...]}`,

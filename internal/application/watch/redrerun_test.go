@@ -120,8 +120,8 @@ func TestANewHeadOrARequestRunsAtOnce(t *testing.T) {
 }
 
 // A held rerun is written where kiln status reads it, and the list is
-// rewritten every tick, so a rerun that ran is no longer listed. What a run
-// without secrets could plant there is not read back.
+// rewritten every tick, so a rerun that ran is no longer listed. Only a
+// pull request ref and a full commit id are read back.
 func TestAHeldRerunIsListedForKilnStatus(t *testing.T) {
 	f, job := redPull(t)
 	f.watcher.RerunRedWhenIdle, f.watcher.Line = true, line{others: 1}
