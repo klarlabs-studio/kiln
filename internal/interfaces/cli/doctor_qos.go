@@ -47,13 +47,18 @@ func plistTopString(raw []byte, key string) (string, bool) {
 	}
 }
 
-// checkBoxQoS names each macOS box whose unit runs its gates at Background
-// QoS (#212). launchd confines a Background job, and everything it starts,
-// to efficiency cores, throttles its I/O and coalesces its timers; a
-// wall-clock-bounded test in a gate (netrun's 5 s git bound) then fails
-// below the oversubscription mark, where kiln counts it as a real failure.
-// kiln writes Standard since #212; a box installed before keeps Background
-// until it is installed again.
+// checkBoxQoS names the QoS each macOS box's gates really get, which is not
+// the name of the unit's ProcessType (#349, measured on macOS 27):
+//   - Standard, or none: launchd holds everything the job starts at utility,
+//     and a child can't leave it. kiln writes Standard (#212), so a reinstall
+//     doesn't change it; only Interactive gives default, which also lets
+//     gates compete with the operator's own programs: the operator's choice.
+//   - Interactive: default.
+//   - Background, Adaptive: a background role, on efficiency cores with
+//     throttled I/O and coalesced timers. A wall-clock-bounded test in a gate
+//     (a test with a 5 s bound on git) then fails below the oversubscription mark,
+//     where kiln counts it as a real failure. A box installed before #212
+//     keeps Background until it is installed again.
 func (r *doctorReport) checkBoxQoS(h boxHost) {
 	if h.goos != "darwin" {
 		return
@@ -74,12 +79,16 @@ func (r *doctorReport) checkBoxQoS(h boxHost) {
 		if v, ok := plistTopString(raw, "ProcessType"); ok {
 			kind = v
 		}
-		if kind == "Background" {
-			r.warn("box %s: its unit runs gates at Background QoS, on efficiency cores with throttled I/O, so "+
-				"time-bounded tests fail on a busy Mac (#212) — install it again: %s", name, qosFix(raw))
-			continue
+		switch kind {
+		case "Interactive":
+			r.ok("box %s: gates run at default QoS (ProcessType Interactive)", name)
+		case "Background", "Adaptive":
+			r.warn("box %s: its unit runs gates in a background role (ProcessType %s), on efficiency cores with throttled I/O, so "+
+				"time-bounded tests fail on a busy Mac (#212) — install it again: %s", name, kind, qosFix(raw))
+		default:
+			r.warn("box %s: gates run at utility QoS: launchd holds everything a gate starts there with ProcessType %s, "+
+				"and only Interactive gives default (#349)", name, kind)
 		}
-		r.ok("box %s: gates run at %s QoS", name, kind)
 	}
 }
 

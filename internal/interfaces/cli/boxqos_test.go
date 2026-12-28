@@ -8,17 +8,19 @@ import (
 	"time"
 )
 
-// A box's gate runs at the default QoS (#212): with ProcessType Background,
-// everything the gate starts is confined to efficiency cores, I/O-throttled
-// and timer-coalesced, and wall-clock-bounded tests (netrun's 5 s git bound)
-// fail below the oversubscription mark. Both units kiln writes on macOS,
-// the operator's agent and the box user's daemon, ask for Standard.
-func TestABoxUnitRunsItsGatesAtTheDefaultQoS(t *testing.T) {
+// Both units kiln writes on macOS, the operator's agent and the box user's
+// daemon, ask for Standard, not Background (#212). Standard does not give a
+// gate the default QoS, as #212 assumed: launchd holds everything the job
+// starts at utility, and a child can't leave it; only Interactive gives
+// default (#349, measured on macOS 27). Which one a box asks for is the
+// operator's choice; until it changes, the units keep Standard and doctor
+// says what it costs.
+func TestEachBoxUnitAsksForStandard(t *testing.T) {
 	home := operatorHome(t)
 	agent := installedAgent(t, "darwin", home, filepath.Join(home, "boxes", "app"), baseEnv(home), false, 5*time.Minute)
 	for name, unit := range map[string]string{"agent": agent.plist(), "daemon": testPlan(t, "darwin", home).unit()} {
 		if !strings.Contains(unit, "<key>ProcessType</key><string>Standard</string>") {
-			t.Errorf("%s: the unit does not ask for the default QoS:\n%s", name, unit)
+			t.Errorf("%s: the unit does not ask for Standard:\n%s", name, unit)
 		}
 		if strings.Contains(unit, "Background") {
 			t.Errorf("%s: the unit still runs the box at Background QoS", name)
@@ -44,8 +46,8 @@ func TestDoctorNamesABoxThatRunsItsGatesAtBackgroundQoS(t *testing.T) {
 	if line := lineOf(out, "box old:"); strings.Contains(line, "--user") {
 		t.Errorf("an operator's box reinstalls as the operator's, got %q", line)
 	}
-	if strings.Contains(out, "box new:") && !reportHas(out, "ok", "box new:") {
-		t.Errorf("box new, at Standard, is warned about:\n%s", out)
+	if line := lineOf(out, "box new:"); strings.Contains(line, "#212") {
+		t.Errorf("box new, at Standard, is named as Background:\n%s", out)
 	}
 }
 
@@ -75,10 +77,10 @@ func TestDoctorReadsTheUnitsOwnProcessTypeNotAnEnvironmentVariable(t *testing.T)
 	if !reportHas(out, "warn", "box slow:") {
 		t.Errorf("box slow runs at Background, its env var says Standard: not warned\n%s", out)
 	}
-	if !reportHas(out, "ok", "box fine:") {
-		t.Errorf("box fine runs at Standard, its env var says Background: warned\n%s", out)
+	if line := lineOf(out, "box fine:"); !strings.Contains(line, "utility") || strings.Contains(line, "#212") {
+		t.Errorf("box fine runs at Standard, its env var says Background: read as Background\n%s", out)
 	}
-	if line := lineOf(out, "box odd:"); !strings.Contains(line, "at Standard QoS") {
+	if line := lineOf(out, "box odd:"); !strings.Contains(line, "ProcessType Standard") {
 		t.Errorf("box odd's ProcessType is no string, so the default: %q\n%s", line, out)
 	}
 }
@@ -121,5 +123,48 @@ func TestDoctorReportsTheBoxQoS(t *testing.T) {
 
 	if !strings.Contains(out, "box QoS") || !reportHas(out, "warn", "box old:") {
 		t.Errorf("doctor's output has no QoS check for box old:\n%s", out)
+	}
+}
+
+// doctor names the QoS a box's gates really get, not the ProcessType's name
+// (#349): Standard, or none, holds them at utility, where a child can't
+// leave it; Interactive gives default; Background and Adaptive put them in
+// a background role. Reinstalling doesn't change Standard, so doctor names
+// no install for it: asking for Interactive is the operator's decision.
+func TestDoctorNamesTheQoSAGateReallyGets(t *testing.T) {
+	h := boxHost{home: operatorHome(t), user: "op", goos: "darwin", systemDirs: []string{t.TempDir()}, usersDir: t.TempDir(),
+		lookupUID: fakeUIDs(map[string]int{"op": 501})}
+	dir := filepath.Join(h.home, "Library", "LaunchAgents")
+	unit := func(kind string) string {
+		u := daemonPlist("/srv/x", "", "/usr/bin")
+		if kind == "" {
+			return u
+		}
+		return strings.Replace(u, "</dict></plist>", "<key>ProcessType</key><string>"+kind+"</string></dict></plist>", 1)
+	}
+	for name, kind := range map[string]string{"std": "Standard", "none": "", "inter": "Interactive", "bg": "Background", "adapt": "Adaptive"} {
+		writeUnit(t, filepath.Join(dir, boxLabelPrefix+name+".plist"), unit(kind))
+	}
+
+	var r doctorReport
+	r.checkBoxQoS(h)
+	out := r.String()
+
+	for _, name := range []string{"std", "none"} {
+		line := lineOf(out, "box "+name+":")
+		if !reportHas(out, "warn", "box "+name+":") || !strings.Contains(line, "utility") || !strings.Contains(line, "#349") {
+			t.Errorf("box %s gets utility QoS, doctor should warn and say so: %q", name, line)
+		}
+		if strings.Contains(line, "kiln box install") {
+			t.Errorf("box %s: reinstalling keeps Standard, so it is no fix: %q", name, line)
+		}
+	}
+	if line := lineOf(out, "box inter:"); !reportHas(out, "ok", "box inter:") || !strings.Contains(line, "default QoS") {
+		t.Errorf("box inter gets default QoS: %q", line)
+	}
+	for _, name := range []string{"bg", "adapt"} {
+		if !reportHas(out, "warn", "box "+name+":") || !strings.Contains(lineOf(out, "box "+name+":"), "background") {
+			t.Errorf("box %s runs in a background role, not named: %q", name, lineOf(out, "box "+name+":"))
+		}
 	}
 }

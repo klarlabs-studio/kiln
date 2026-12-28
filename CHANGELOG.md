@@ -6,6 +6,16 @@ All notable changes to kiln are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **`kiln doctor` names the QoS a box's gates really get (#349).** Since
+  #212 the docs said that `ProcessType` `Standard`, which `kiln box install`
+  writes, gives a gate the default QoS. It doesn't: launchd holds everything
+  the gate starts at utility, and a child can't leave it; only `Interactive`
+  gives default. doctor now warns about a box at `Standard` and names that
+  level, and names `Adaptive`, like `Background`, as a background role. The
+  units kiln writes are unchanged.
+
 ## [0.17.0] - 2026-12-28
 
 A release that keeps a busy machine for new work: a red pull request can
@@ -1283,7 +1293,7 @@ From the threat model ([`docs/threat-model.md`](docs/threat-model.md)):
 - **Box gates run at the default QoS on macOS (#212).** The launchd units
   `kiln box install` writes asked for `ProcessType` `Background`, which
   confines the box and its gates to efficiency cores with throttled I/O and
-  coalesced timers; time-bounded tests in a gate (netrun's 5 s git bound)
+  coalesced timers; time-bounded tests in a gate (a test with a 5 s bound on git)
   failed below the oversubscription mark and counted as real failures. Units
   now ask for `Standard`. **Boxes installed before keep `Background` until
   installed again**; `kiln doctor` names them.
@@ -1537,7 +1547,7 @@ From the threat model ([`docs/threat-model.md`](docs/threat-model.md)):
 
 - **A proof that could not be published is published, not re-gated (#188).**
   When a gate passed and only the push of its signed note failed, the next
-  attempt ran the whole gate again; on netrun that was about 20 minutes per
+  attempt ran the whole gate again; on one repository that was about 20 minutes per
   retry. The next tick now publishes the note the box holds, without a build
   slot. It does so only for a trusted, prove-only run under unchanged inputs
   whose recorded note (by object id) the box still holds and `warden verify`
