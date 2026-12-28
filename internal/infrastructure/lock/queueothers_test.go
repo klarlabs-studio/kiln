@@ -78,3 +78,18 @@ func TestWithdrawDropsOnlyTheRefsReservations(t *testing.T) {
 		t.Errorf("a waiting build's place was removed: %d others for b, want 1", n)
 	}
 }
+
+// Only the held revision's own place goes: a newer revision of the same
+// ref, reserved by another box, keeps its place.
+func TestWithdrawKeepsANewerRevisionsPlace(t *testing.T) {
+	q := NewQueue(t.TempDir())
+	if err := join(t, q, pull("a", 7, "ccc")).Keep(); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Withdraw(t.Context(), pull("a", 7, "aaa")); err != nil {
+		t.Fatal(err)
+	}
+	if n := others(t, q, pull("b", 2, "bbb")); n != 1 {
+		t.Errorf("the newer revision's place went: %d others, want 1", n)
+	}
+}
