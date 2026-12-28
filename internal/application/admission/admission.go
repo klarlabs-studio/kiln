@@ -364,11 +364,12 @@ func (w *waiter) look(ctx context.Context, ticket ports.QueueTicket) (ports.Buil
 
 	if len(ahead) == 0 && !high {
 		slot, err := g.trySlotAndLock(w.holder)
-		if err == nil && (w.mayHoldBack() || w.loadWaited >= g.LoadWait) && g.justStarted(slot) {
+		if err == nil && w.mayHoldBack() && g.justStarted(slot) {
 			// Another build took its slot moments ago: the load read above
 			// is from before it. This one gives its slot back and looks
-			// again once that start shows (#414), until the minute or the
-			// load wait ends, whichever is first.
+			// again once that start shows (#414). Only the minute ends a
+			// hold; a load wait that has run out by a look within it
+			// defers the build.
 			_ = slot.Release()
 			if w.heldBackSince.IsZero() {
 				w.heldBackSince = g.clock().Now()

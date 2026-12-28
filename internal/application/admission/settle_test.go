@@ -122,8 +122,8 @@ func TestTheHoldForAFreshStartEndsAfterAMinute(t *testing.T) {
 	}
 }
 
-// A load wait shorter than the minute ends a hold that lasts, and defers
-// the build, as the docs say; it doesn't start once the minute is up.
+// A load wait that has run out by a look within the minute defers the
+// build.
 func TestAShortLoadWaitDefersAHold(t *testing.T) {
 	m := newMachine(0.5)
 	m.free = 2
@@ -131,9 +131,26 @@ func TestAShortLoadWaitDefersAHold(t *testing.T) {
 	defer func() { _ = other.Release() }()
 	clock := &stepClock{now: time.Date(2026, 12, 28, 1, 0, 0, 0, time.UTC)}
 	g := m.gate(nil)
-	g.Slots, g.Clock, g.Poll, g.LoadWait = &settling{machine: m, fresh: 1 << 30}, clock, 10*time.Second, 59*time.Second
+	g.Slots, g.Clock, g.Poll, g.LoadWait = &settling{machine: m, fresh: 1 << 30}, clock, 10*time.Second, 45*time.Second
 	_, err := g.Admit(t.Context(), entry("box-b"))
 	if !errors.Is(err, ports.ErrMachineLoaded) || !strings.Contains(err.Error(), "moments ago") {
 		t.Errorf("err = %v, want deferred for the fresh start", err)
 	}
+}
+
+// The minute that ends first decides: with a load wait just over it, a poll
+// past both ends starts the build, the hold having ended first.
+func TestTheHoldThatEndsFirstDecides(t *testing.T) {
+	m := newMachine(0.5)
+	m.free = 2
+	other, _ := m.TryAcquire("kiln watch /boxes/other")
+	defer func() { _ = other.Release() }()
+	clock := &stepClock{now: time.Date(2026, 12, 28, 1, 0, 0, 0, time.UTC)}
+	g := m.gate(nil)
+	g.Slots, g.Clock, g.Poll, g.LoadWait = &settling{machine: m, fresh: 1 << 30}, clock, 7*time.Second, 63*time.Second
+	slot, err := g.Admit(t.Context(), entry("box-b"))
+	if err != nil {
+		t.Fatalf("deferred though the hold ended first: %v", err)
+	}
+	_ = slot.Release()
 }
