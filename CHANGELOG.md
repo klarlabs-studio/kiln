@@ -137,6 +137,14 @@ All notable changes to kiln are documented here. The format follows
 
 ### Fixed
 
+- **`kiln box install` carries every box setting.** `KILN_ADMIT_LOAD`,
+  `KILN_ADMIT_WAIT`, `KILN_OVERSUBSCRIBED_LOAD`, `KILN_BUILDKIT_IMAGE`,
+  `KILN_STATEMENT_REQUIRE` and `KILN_STATEMENT_WAIT`, set in the installing
+  shell, were not copied into the unit, so a newly installed box ran without
+  them; `KILN_RERUN_RED` is copied too. A setting kiln reads is now either
+  copied or left out on purpose (secrets, the rehearsal flag, values install
+  writes itself), and a test keeps it so.
+
 - **A rerun only because kiln's tools changed comes last, one at a time
   across the boxes (#414).** A tools update made every box rerun its red
   commits at once. Now such a rerun waits for an idle machine, on any
