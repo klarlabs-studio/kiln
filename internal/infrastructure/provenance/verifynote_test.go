@@ -34,7 +34,7 @@ func (w *wardenReadingNotes) Run(ctx context.Context, c execx.Cmd) (execx.Result
 		return shown, err
 	}
 	w.seen = append(w.seen, shown.Output())
-	if !strings.HasPrefix(shown.Output(), "signed:") {
+	if !strings.Contains(shown.Output(), `"signed":true`) {
 		return execx.Result{}, &execx.ExitError{Code: 1}
 	}
 	return execx.Result{}, nil
@@ -45,9 +45,9 @@ func (w *wardenReadingNotes) Run(ctx context.Context, c execx.Cmd) (execx.Result
 // the box can see.
 func TestVerifyNoteVerifiesThatExactObject(t *testing.T) {
 	_, box, sha := noteFixture(t)
-	box.Git("notes", "--ref=warden", "add", "-m", "signed: the verified note", sha)
+	box.Git("notes", "--ref=warden", "add", "-m", `{"signed":true,"text":"the verified note"}`, sha)
 	signed := box.Git("notes", "--ref=warden", "list", sha)
-	box.Git("notes", "--ref=warden", "add", "-f", "-m", "unsigned, written since", sha)
+	box.Git("notes", "--ref=warden", "add", "-f", "-m", `{"signed":false,"text":"written since"}`, sha)
 	unsigned := box.Git("notes", "--ref=warden", "list", sha)
 	refsBefore := box.Git("for-each-ref")
 
@@ -60,7 +60,7 @@ func TestVerifyNoteVerifiesThatExactObject(t *testing.T) {
 	if v := w.VerifyNote(t.Context(), box.Dir, sha, unsigned, trusting); v.Skip() {
 		t.Errorf("the unsigned note verified: %+v", v)
 	}
-	if len(runner.seen) != 2 || runner.seen[0] != "signed: the verified note" || runner.seen[1] != "unsigned, written since" {
+	if len(runner.seen) != 2 || runner.seen[0] != `{"signed":true,"text":"the verified note"}` || runner.seen[1] != `{"signed":false,"text":"written since"}` {
 		t.Errorf("warden read %q", runner.seen)
 	}
 	if after := box.Git("for-each-ref"); after != refsBefore {
@@ -81,7 +81,7 @@ func TestVerifyNoteRefusesWhatItCannotPin(t *testing.T) {
 	if v := NewWarden(runner, "warden", []string{"k"}).VerifyNote(t.Context(), box.Dir, sha, missing, trusting); v.Skip() {
 		t.Errorf("a note the box does not hold verified: %+v", v)
 	}
-	box.Git("notes", "--ref=warden", "add", "-m", "signed: a note", sha)
+	box.Git("notes", "--ref=warden", "add", "-m", `{"signed":true,"text":"a note"}`, sha)
 	note := box.Git("notes", "--ref=warden", "list", sha)
 	if v := NewWarden(runner, "warden", nil).VerifyNote(t.Context(), box.Dir, sha, note, trusting); v.Skip() {
 		t.Errorf("verified with no pinned key: %+v", v)
@@ -102,7 +102,7 @@ func TestRemoteNoteIsVerifiableByID(t *testing.T) {
 	if note, err := n.RemoteNote(t.Context(), box.Dir, "origin", sha); err != nil || note != "" {
 		t.Fatalf("no notes: %q, %v", note, err)
 	}
-	upstream.Git("notes", "--ref=warden", "add", "-m", "signed: run A", sha)
+	upstream.Git("notes", "--ref=warden", "add", "-m", `{"signed":true,"text":"run A"}`, sha)
 	want := upstream.Git("notes", "--ref=warden", "list", sha)
 
 	note, err := n.RemoteNote(t.Context(), box.Dir, "origin", sha)

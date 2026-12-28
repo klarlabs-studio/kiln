@@ -126,6 +126,11 @@ type Run struct {
 	// only: it never changed what the run did. Nil for every other run.
 	SameTree *SameTreeCount `json:"same_tree,omitempty"`
 
+	// Reattested is what a box under KILN_REATTESTED=compare made of the
+	// remote's re-attested note for a trusted push to the watched branch,
+	// beside its own full gate. A record only: the gate decided the run.
+	Reattested *ReattestedNote `json:"reattested,omitempty"`
+
 	// Note is the object id of the warden note this run's gate wrote, when
 	// the note did not reach the remote: a republish pushes this note and no
 	// other (#188).
@@ -682,4 +687,19 @@ type SameTreeCount struct {
 	// Unrecorded are the conditions the parent's proof carries no record
 	// for (ADR 0021: 5, the policy fingerprint; 6, platform and tools).
 	Unrecorded []int `json:"unrecorded,omitempty"`
+}
+
+// ReattestedNote is a re-attested note judged beside a full gate.
+type ReattestedNote struct {
+	// Note is the remote's note object.
+	Note string `json:"note"`
+	// From is the commit the note carries the proof of, "" when unread.
+	From string `json:"from,omitempty"`
+	// Verified says the note verified as a signed re-attestation, whatever
+	// else kept it from standing in.
+	Verified bool `json:"verified"`
+	// Accepted says the note would have stood in for the gate.
+	Accepted bool `json:"accepted"`
+	// Reason says why, or why not.
+	Reason string `json:"reason"`
 }

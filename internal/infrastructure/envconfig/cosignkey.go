@@ -83,6 +83,9 @@ func (e Env) Validate() error {
 	if err := e.validateSameTree(); err != nil {
 		return err
 	}
+	if err := e.validateReattested(); err != nil {
+		return err
+	}
 	if err := e.validateWardenSigner(); err != nil {
 		return err
 	}

@@ -22,9 +22,9 @@ func looseObject(dir, id string) string {
 // by `notes add -C`, and its id must be A.
 func TestVerifyNoteRefusesAnotherObjectsBytesUnderItsID(t *testing.T) {
 	_, box, sha := noteFixture(t)
-	box.Git("notes", "--ref=warden", "add", "-m", "signed: an earlier, trusted note", sha)
+	box.Git("notes", "--ref=warden", "add", "-m", `{"signed":true,"text":"an earlier, trusted note"}`, sha)
 	signed := box.Git("notes", "--ref=warden", "list", sha)
-	box.Git("notes", "--ref=warden", "add", "-f", "-m", "unsigned: what the ref and the remote hold", sha)
+	box.Git("notes", "--ref=warden", "add", "-f", "-m", `{"signed":false,"text":"what the ref and the remote hold"}`, sha)
 	unsigned := box.Git("notes", "--ref=warden", "list", sha)
 
 	body, err := os.ReadFile(looseObject(box.Dir, signed))
@@ -39,7 +39,7 @@ func TestVerifyNoteRefusesAnotherObjectsBytesUnderItsID(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The plant took: the box reads B's bytes under A's id.
-	if got := box.Git("cat-file", "-p", unsigned); got != "signed: an earlier, trusted note" {
+	if got := box.Git("cat-file", "-p", unsigned); got != `{"signed":true,"text":"an earlier, trusted note"}` {
 		t.Fatalf("setup: %s reads %q", unsigned, got)
 	}
 
@@ -57,7 +57,7 @@ func TestVerifyNoteRefusesAnotherObjectsBytesUnderItsID(t *testing.T) {
 // expression git would resolve for it.
 func TestVerifyNoteTakesOnlyAFullObjectID(t *testing.T) {
 	_, box, sha := noteFixture(t)
-	box.Git("notes", "--ref=warden", "add", "-m", "signed: a note", sha)
+	box.Git("notes", "--ref=warden", "add", "-m", `{"signed":true,"text":"a note"}`, sha)
 	note := box.Git("notes", "--ref=warden", "list", sha)
 	runner := &wardenReadingNotes{system: execx.NewSystem()}
 	w := NewWarden(runner, "warden", []string{"trusted-key"})

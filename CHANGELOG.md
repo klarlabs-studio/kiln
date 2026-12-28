@@ -20,6 +20,22 @@ All notable changes to kiln are documented here. The format follows
   reruns at once, unless it reruns only because kiln's tools changed: that
   rerun comes last with or without the setting (below).
 
+- **A re-attested note can stand in for a merge's gate
+  (`KILN_REATTESTED`).** warden can carry a pull request's gate over to its
+  merge commit as a re-attested note. A box decides what it does with one:
+  - `off`, the default, changes nothing: the note never stands in, and the
+    log says why.
+  - `compare` runs the full gate of a trusted push to the watched branch
+    as always, then judges the remote's note, as it stood before the
+    gate, with the watched branch in place, and records whether it would
+    have stood in, and why.
+  - `accept` lets that note, judged the same way before the gate, stand
+    in for the gate. Any doubt runs the full gate.
+  - Never while the branch is red: the merge's first parent must carry
+    the box's own green prove check on GitHub, read in one bounded call.
+  - `kiln status` and `kiln run` show it, and `kiln box install` carries
+    the setting.
+
 - **A box can build from a delivered statement, with no gate of its own
   (ADR 0022, step 2).** With `prove: {from: statement, require: [...]}`,
   kiln reads the commit's v2 statement and checks it itself, with no warden

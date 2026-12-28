@@ -16,6 +16,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -228,8 +229,53 @@ func (e *APIError) Retryable() bool {
 
 // CheckRun is the subset of a check run Kiln reads back.
 type CheckRun struct {
-	ID   int64  `json:"id"`
-	Name string `json:"name"`
+	ID         int64  `json:"id"`
+	Name       string `json:"name"`
+	Status     string `json:"status"`
+	Conclusion string `json:"conclusion"`
+	// HeadSHA is the commit the check run is for.
+	HeadSHA string `json:"head_sha"`
+	App     struct {
+		ID int64 `json:"id"`
+	} `json:"app"`
+}
+
+// CheckRunsOf lists every check run named name on sha that the App appID
+// posted, the earlier ones included. Read-only, under the checks
+// permission kiln posts with. A commit with more than one page of them is
+// an error: kiln did not see all.
+func (c *Client) CheckRunsOf(ctx context.Context, sha, name string, appID int64) ([]CheckRun, error) {
+	if err := c.need(ctx, "checks", "read", "reading a check run"); err != nil {
+		return nil, err
+	}
+	var out struct {
+		TotalCount *int        `json:"total_count"`
+		CheckRuns  *[]CheckRun `json:"check_runs"`
+	}
+	q := url.Values{"check_name": {name}, "app_id": {strconv.FormatInt(appID, 10)}, "filter": {"all"}, "per_page": {"100"}}
+	path := fmt.Sprintf("/repos/%s/%s/commits/%s/check-runs?%s", c.Repo.Owner, c.Repo.Name, url.PathEscape(sha), q.Encode())
+	if err := c.do(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, fmt.Errorf("github: read the check runs of %s: %w", sha, err)
+	}
+	// Missing, null or short: a list that doesn't say it is whole is
+	// unreadable, never "none".
+	if out.TotalCount == nil || out.CheckRuns == nil || *out.TotalCount != len(*out.CheckRuns) {
+		return nil, fmt.Errorf("github: the check runs named %q of %s don't say they are all there", name, sha)
+	}
+	// Asked for by name and App: one that is not both makes the answer
+	// one kiln can't read.
+	seen := map[int64]bool{}
+	for _, r := range *out.CheckRuns {
+		// Each one its own: an id, and never the same twice.
+		if r.ID <= 0 || seen[r.ID] {
+			return nil, fmt.Errorf("github: the check runs of %s repeat one, or one has no id", sha)
+		}
+		seen[r.ID] = true
+		if r.Name != name || r.App.ID != appID || r.HeadSHA != sha {
+			return nil, fmt.Errorf("github: a check run of %s is not %q of App %d for that commit, as asked", sha, name, appID)
+		}
+	}
+	return *out.CheckRuns, nil
 }
 
 // CreateCheckRun opens an in-progress check run for a commit.

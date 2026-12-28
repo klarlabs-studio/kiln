@@ -48,6 +48,32 @@ type ProvenanceResult struct {
 	ProvenNote string
 	// RetryAt is when a DecisionNotYet is asked again.
 	RetryAt time.Time
+	// Reattested says the verified note is a re-attestation (warden's
+	// reattested_from in its signed payload), or one kiln could not read
+	// and so counts as one. ReattestedFrom is the commit it carries the
+	// proof of, when it could be read.
+	Reattested     bool
+	ReattestedFrom string
+}
+
+// NoteBase is the branch a note is verified against: the watched branch as
+// the box's clone tracks it, refs/remotes/<Remote>/<Branch>.
+type NoteBase struct {
+	Remote, Branch string
+	// Tip is the branch's commit as the forge gave it, "" for none: then
+	// the clone's tracking ref is the base. A tip the box does not hold
+	// refuses the note.
+	Tip string
+}
+
+// BasedNoteVerifier is a NoteVerifier that can verify a note with the
+// watched branch in place, which a re-attested note needs.
+type BasedNoteVerifier interface {
+	VerifyNoteOn(ctx context.Context, repoDir, sha, note string, policy isolation.Policy, base NoteBase) ProvenanceResult
+	// NoteReattested tells whether note's own bytes say it is a
+	// re-attestation, trusting nothing: whether there is anything to
+	// record. A note that can't be read counts as one.
+	NoteReattested(ctx context.Context, repoDir, note string) bool
 }
 
 // SourceSummary is warden's signed verification summary (VSA) of one note

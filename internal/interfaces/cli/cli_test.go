@@ -713,7 +713,7 @@ func TestWatchOnceFailsAPassingGateWhoseNoteStayedOnTheBox(t *testing.T) {
 	}
 	t.Setenv("KILN_LOG_LEVEL", "fatal")
 	t.Setenv("KILN_WARDEN", fakeBin(t, "warden-nopush", `if [ "$1" = run ]; then
-  git -c user.name=warden -c user.email=warden@test.local notes --ref=warden add -f -m 'gate passed' HEAD >/dev/null 2>&1
+  git -c user.name=warden -c user.email=warden@test.local notes --ref=warden add -f -m '{"signature":"s","note":"gate passed"}' HEAD >/dev/null 2>&1
   echo "provenance note written locally but NOT published: exit status 128" >&2
 fi
 exit 0`))
@@ -755,7 +755,7 @@ func TestWatchPublishesTheNoteWardenCouldNotPush(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "built") {
 		t.Fatalf("code = %d\n%s", code, out)
 	}
-	if got := upstream.Git("notes", "--ref=warden", "show", sha); got != "gate passed" {
+	if got := upstream.Git("notes", "--ref=warden", "show", sha); got != `{"signature":"s","note":"gate passed"}` {
 		t.Errorf("remote note = %q", got)
 	}
 }
@@ -792,7 +792,7 @@ func noPushWarden() string {
 	// Built at run time: an address literal is flagged by the secret scanner.
 	email := strings.Join([]string{"warden", "test.local"}, "@")
 	return `if [ "$1" = run ]; then
-  git -c user.name=warden -c user.email=` + email + ` notes --ref=warden add -f -m 'gate passed' HEAD >/dev/null 2>&1
+  git -c user.name=warden -c user.email=` + email + ` notes --ref=warden add -f -m '{"signature":"s","note":"gate passed"}' HEAD >/dev/null 2>&1
   echo "provenance note written locally but NOT published: exit status 128" >&2
   exit 0
 fi
@@ -876,7 +876,7 @@ func stubTool(t *testing.T, name string) {
 // Without an origin the push fails, as warden's does, and the run still
 // stands: a checkout with no remote has nowhere to publish to.
 const passingWarden = `if [ "$1" = run ]; then
-  git -c user.name=warden -c user.email=warden@test.local notes --ref=warden add -f -m 'gate passed' HEAD >/dev/null 2>&1
+  git -c user.name=warden -c user.email=warden@test.local notes --ref=warden add -f -m '{"signature":"s","note":"gate passed"}' HEAD >/dev/null 2>&1
   git push -q origin refs/notes/warden:refs/notes/warden >/dev/null 2>&1
 fi
 exit 0`

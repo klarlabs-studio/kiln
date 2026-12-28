@@ -28,6 +28,9 @@ import (
 
 // Request is what a surface asks for.
 type Request struct {
+	// ownPlan: the commit's own plan governs this run, as pipelineFor
+	// established. Only then may a re-attested note stand in.
+	ownPlan bool
 	// Slot is the build slot the run was admitted with. One admitted with
 	// the publish lock gives it back when the start checks end
 	// (ports.StartChecks); nil, or a slot without it, has none to give.
@@ -220,6 +223,19 @@ type Engine struct {
 	// NoteVerifier verifies one exact note object. Without it kiln neither
 	// pushes a gate's note itself nor accepts another note on the remote.
 	NoteVerifier ports.NoteVerifier
+	// ReattestedCompare is KILN_REATTESTED=compare: after a trusted push's
+	// full gate, a re-attested note on the remote is judged and recorded
+	// beside it, and never changes the run's result.
+	ReattestedCompare bool
+	// ReattestedAccept is KILN_REATTESTED=accept: before the gate of a
+	// trusted push to the watched branch, the remote's re-attested note,
+	// judged as compare judges it, stands in for the gate. Any doubt is the
+	// full gate. Set with ReattestedCompare.
+	ReattestedAccept bool
+	// Forge is the forge's word on the watched branch for a re-attested
+	// note: its tip, and whether a merge's parent carries this box's green
+	// prove check. Nil, no re-attested note stands in.
+	Forge ports.ForgeGate
 	// Statements checks a commit's delivered statement, for a plan that
 	// builds from one (ADR 0022). Nil, such a plan builds nothing.
 	Statements ports.StatementChecks
@@ -386,7 +402,7 @@ func (e *Engine) Execute(ctx context.Context, req Request) (*run.Run, error) {
 		return e.failed(r, err, log)
 	}
 	r.Pipeline = source
-	req.Pipeline = pipeline
+	req.Pipeline, req.ownPlan = pipeline, ownPlan(source, req.SHA)
 	r.Inputs = e.Inputs(req.Pipeline)
 	if req.Queued > 0 {
 		r.Timing = &run.Timing{Queue: req.Queued.Round(time.Second).String()}
@@ -765,6 +781,7 @@ func (e *Engine) doProve(
 	if confirmed {
 		r.ProofNote = prior.id
 	}
+	r.Reattested = own.reattested
 	// Only when the commit's own note did not stand: the exact proof always
 	// comes first, then the tree key, then the equivalent key (#208); both
 	// only ever lend another commit's.
@@ -850,6 +867,21 @@ func (e *Engine) doProve(
 		}
 	}
 
+	if r.Reattested == nil && !r.Skipped && e.comparesReattested(req, policy) {
+		// After every full gate compare says what it would have done: on
+		// a failed one, where a re-attested note would have mattered most,
+		// and on a passed one whose own note replaced it on the remote.
+		// This gate replaced the remote's note only when it passed and its
+		// own note is the run's confirmed proof: never on a failed gate, and
+		// never when another publisher's note stood.
+		own := ""
+		if err == nil && r.ProofNote != "" {
+			if n, nerr := e.thisRunsNote(ctx, req, prior); nerr == nil && n == r.ProofNote {
+				own = n
+			}
+		}
+		r.Reattested = e.compareReattested(ctx, req, policy, prior, own, log)
+	}
 	conclusion, title, summary := ports.ProveSummary(r.Skipped, verdict.Reason, err)
 	if r.ProvenBy != "" && err == nil {
 		title = ports.ReusedProofTitle(r.ProvenBy)
@@ -874,6 +906,8 @@ type ownNote struct {
 	verdict   ports.ProvenanceResult
 	prior     priorNote
 	confirmed bool
+	// reattested is the re-attested note that stood in, under accept.
+	reattested *run.ReattestedNote
 }
 
 // ownNoteVerdict asks whether the commit's own note stands in for its gate.
@@ -885,8 +919,20 @@ func (e *Engine) ownNoteVerdict(ctx context.Context, req Request, policy isolati
 	var prior priorNote
 	if expects {
 		prior = e.readPriorNote(ctx, req)
+		if e.comparesReattested(req, policy) {
+			prior.remote, prior.remoteErr = e.Republisher.RemoteNote(ctx, req.Dir, remoteOf(req), req.SHA)
+		}
 	}
-	return e.judgeOwnNote(ctx, req, policy, expects, prior, log)
+	own := e.judgeOwnNote(ctx, req, policy, expects, prior, log)
+	if !own.verdict.Skip() && expects {
+		accepted, ok := e.acceptReattested(ctx, req, policy, prior, log)
+		if ok {
+			return accepted
+		}
+		// Accept refused after judging: its refusal is the record.
+		own.reattested = accepted.reattested
+	}
+	return own
 }
 
 // judgeOwnNote is ownNoteVerdict once the box's note has been read.
@@ -974,6 +1020,11 @@ type priorNote struct {
 	// adoptErr is why the remote's note could not be brought in (#384):
 	// the box's own note is read regardless, and a skip without one says it.
 	adoptErr error
+	// remote is the remote's note before the gate, read only under
+	// KILN_REATTESTED=compare: the one a comparison judges. remoteErr is
+	// why it could not be read.
+	remote    string
+	remoteErr error
 }
 
 func (e *Engine) readPriorNote(ctx context.Context, req Request) priorNote {
@@ -1030,7 +1081,7 @@ func (e *Engine) confirmGateNote(
 		r.ProofNote = note
 		return nil
 	case held == noteOther:
-		return e.standOnRemoteNote(ctx, req, r, policy, log)
+		return e.standOnRemoteNote(ctx, req, r, policy, note, prior, log)
 	case noteErr != nil:
 		return noteErr
 	}
@@ -1042,7 +1093,7 @@ func (e *Engine) confirmGateNote(
 		// Another note may have reached the remote meanwhile: a push that
 		// raced this one, refused as a conflict.
 		if again, herr := e.remoteHolds(ctx, req, note); herr == nil && again == noteOther {
-			return e.standOnRemoteNote(ctx, req, r, policy, log)
+			return e.standOnRemoteNote(ctx, req, r, policy, note, prior, log)
 		}
 	}
 	if err == nil {
@@ -1052,15 +1103,49 @@ func (e *Engine) confirmGateNote(
 }
 
 // standOnRemoteNote is acceptRemoteNote, recording the remote's note as the
-// one the run stands on when it is accepted.
+// one the run stands on when it is accepted. Under compare, a re-attested
+// note it does not accept is judged and recorded instead, and the gate's
+// own note, which stays local, is the run's.
 func (e *Engine) standOnRemoteNote(
-	ctx context.Context, req Request, r *run.Run, policy isolation.Policy, log ports.Logger,
+	ctx context.Context, req Request, r *run.Run, policy isolation.Policy, own string, prior priorNote, log ports.Logger,
 ) error {
 	theirs, err := e.acceptRemoteNote(ctx, req, policy, log)
 	if err == nil {
+		// Another note stands as the proof: compared here, with no note of
+		// this gate's, so nothing is ever taken for this gate's replacement.
+		if r.Reattested == nil {
+			r.Reattested = e.compareReattested(ctx, req, policy, prior, "", log)
+		}
 		r.ProofNote = theirs
+		return nil
+	}
+	// Compared once: the record is what decided, never made again; accept's
+	// refusal, when it judged before the gate, is that record.
+	rec := r.Reattested
+	if rec == nil {
+		rec = e.compareReattested(ctx, req, policy, prior, own, log)
+		r.Reattested = rec
+	} else if rec.Verified && !e.remoteStillHolds(ctx, req, rec.Note) {
+		// Judged before the gate: the remote must still hold that note.
+		rec.Verified, rec.Reason = false, "the remote's note changed during this gate, or could not be read after it"
+	}
+	// Verified means compare saw the remote still hold the note right after
+	// checking it: that one look is the only one.
+	if rec != nil && rec.Verified && own != "" {
+		// The gate decided: its own note is the proof, once it verifies.
+		if terr := e.trustOwnNote(ctx, req, policy, own); terr != nil {
+			return terr
+		}
+		r.ProofNote = own
+		return nil
 	}
 	return err
+}
+
+// remoteStillHolds says the remote holds note now, after it was verified.
+func (e *Engine) remoteStillHolds(ctx context.Context, req Request, note string) bool {
+	same, err := e.Republisher.RemoteNoteMatches(ctx, req.Dir, remoteOf(req), req.SHA, note)
+	return err == nil && same
 }
 
 // ErrNeedsSlot is a slotless run given back: it needs a build slot, and
@@ -1096,7 +1181,12 @@ func (e *Engine) acceptRemoteNote(ctx context.Context, req Request, policy isola
 	case theirs == "":
 		return conflict("it is gone again")
 	}
-	if v := e.NoteVerifier.VerifyNote(ctx, req.Dir, req.SHA, theirs, policy); !v.Skip() {
+	// A refusal keeps its own reason; the policy speaks for a note that
+	// verified but is a re-attestation.
+	switch v := e.NoteVerifier.VerifyNote(ctx, req.Dir, req.SHA, theirs, policy); {
+	case reattestedNamed(v):
+		return conflict("it is a re-attested note, and " + e.reattestedRule())
+	case !v.Skip():
 		return conflict("it does not verify: " + v.Reason)
 	}
 	if same, err := e.Republisher.RemoteNoteMatches(ctx, req.Dir, remote, req.SHA, theirs); err != nil || !same {
@@ -1330,7 +1420,10 @@ func (e *Engine) confirmSkip(
 	if e.NoteVerifier == nil {
 		return reprove("no verifier for one exact note is configured: re-proving")
 	}
-	if v := e.NoteVerifier.VerifyNote(ctx, req.Dir, req.SHA, prior.id, policy); !v.Skip() {
+	switch v := e.NoteVerifier.VerifyNote(ctx, req.Dir, req.SHA, prior.id, policy); {
+	case reattestedNamed(v):
+		return reprove("the box's note " + prior.id + " is a re-attested note, and " + e.reattestedRule() + ": re-proving")
+	case !v.Skip():
 		return reprove("the box's note " + prior.id + " does not verify as that object (" + v.Reason + "): re-proving")
 	}
 	held, err := e.remoteHolds(ctx, req, prior.id)
@@ -2109,4 +2202,12 @@ func endStartChecks(slot ports.BuildSlot) {
 	if sc, ok := slot.(ports.StartChecks); ok {
 		sc.EndStartChecks()
 	}
+}
+
+// reattestedNamed reports a note the verifier read as a re-attestation of
+// a named source, or one that verified and is told as one: the
+// re-attestation policy speaks for it. A note the verifier refused for
+// any other reason, one it couldn't read included, keeps its own reason.
+func reattestedNamed(v ports.ProvenanceResult) bool {
+	return v.Reattested && (v.Skip() || v.ReattestedFrom != "")
 }
