@@ -194,8 +194,8 @@ jobs:
         run: |
           # The newest of the real-warden job's pins below: move them in one
           # reviewed diff (#329).
-          scripts/ci-install-warden.sh v0.58.0 \
-            4f7844f7e0cce52e73a6e348f1b08df2bfaeaca58168347d5f1a790f77a85004 "$RUNNER_TEMP/warden"
+          scripts/ci-install-warden.sh v0.59.0 \
+            b41278aca997e659e84fd9b1be60466038230050d2af0f32f6c3c6fad7c58aaa "$RUNNER_TEMP/warden"
           install -m 0755 "$RUNNER_TEMP/warden/warden" /usr/local/bin/warden
       - name: kiln verify from a clean machine
         env:
@@ -220,6 +220,8 @@ jobs:
             sha256: 8208147d6182b5c26080989358e4eb967811974a21ea21ea1ca2360654afe8f3
           - version: v0.58.0
             sha256: 4f7844f7e0cce52e73a6e348f1b08df2bfaeaca58168347d5f1a790f77a85004
+          - version: v0.59.0
+            sha256: b41278aca997e659e84fd9b1be60466038230050d2af0f32f6c3c6fad7c58aaa
     timeout-minutes: 20
     permissions:
       contents: read

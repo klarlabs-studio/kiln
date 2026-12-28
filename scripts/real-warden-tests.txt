@@ -5,8 +5,8 @@
 #
 # needs-510: the test needs warden#510 (--retired-key for the commit key):
 # against a pin without it the test must skip, saying so, and
-# scripts/real-warden-tests.sh fails if it does not. The pins, v0.57.0 and
-# v0.58.0, have warden#510, so no test carries the marker: each must pass
+# scripts/real-warden-tests.sh fails if it does not. The pins, v0.57.0 to
+# v0.59.0, have warden#510, so no test carries the marker: each must pass
 # on each.
 ./internal/application/engine TestASameRepositoryPullRequestWithARealWarden
 ./internal/application/engine TestAPushedNoteSkipsTheGateOnAFreshCloneWithARealWarden
