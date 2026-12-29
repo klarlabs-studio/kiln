@@ -80,9 +80,9 @@ func flagTimeout(step string) time.Duration {
 				value = words[i+1]
 			}
 			// A value that is no duration is another option's, such as
-			// -run's: it leaves the limit as it was.
-			if d := positiveDuration(value); d > 0 {
-				limit = d
+			// -run's: it leaves the limit as it was. 0 is no limit.
+			if d, err := time.ParseDuration(value); err == nil {
+				limit = max(d, 0)
 			}
 		}
 		longest = max(longest, limit)
@@ -94,21 +94,18 @@ func flagTimeout(step string) time.Duration {
 var timeoutFlags = []string{"--timeout", "-timeout", "-test.timeout", "--test.timeout"}
 
 // timeoutTool is where golangci-lint's or go test's flags start in a
-// command's words, or -1. The tool must be the command itself: behind only
-// variables (GOMAXPROCS=2), and wrappers that run their arguments (nice -n
-// 15, timeout 2h) with their options and numbers. Anywhere else, as
-// another program's arguments, the words are its data.
+// command's words, or -1. The tool must be the command itself, behind
+// variables (GOMAXPROCS=2) only: behind a wrapper, which may bound it in
+// turn (timeout 10m), or as another program's arguments, its flags say
+// nothing kiln can rely on.
 func timeoutTool(words []string) int {
 	for i, w := range words {
 		switch base := path.Base(w); {
+		case isAssignment(w):
 		case base == "golangci-lint":
 			return i + 1
-		case base == "go":
-			if i+1 < len(words) && words[i+1] == "test" {
-				return i + 2
-			}
-			return -1
-		case slices.Contains(wrappers, base), strings.HasPrefix(w, "-"), isAssignment(w), isCount(w):
+		case base == "go" && i+1 < len(words) && words[i+1] == "test":
+			return i + 2
 		default:
 			return -1
 		}
@@ -116,18 +113,10 @@ func timeoutTool(words []string) int {
 	return -1
 }
 
-// wrappers are commands that run the command their arguments name.
-var wrappers = []string{"env", "nice", "nohup", "time", "timeout", "command", "exec", "caffeinate", "ionice", "taskset", "stdbuf"}
-
 // isAssignment is a word that sets a variable for the command (NAME=value).
 func isAssignment(w string) bool {
 	name, _, ok := strings.Cut(w, "=")
 	return ok && name != "" && strings.Trim(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_") == ""
-}
-
-// isCount is a wrapper's numeric argument: 15, 3600, 2h.
-func isCount(w string) bool {
-	return w != "" && (strings.Trim(w, "0123456789") == "" || positiveDuration(w) > 0)
 }
 
 // shellCommands splits a step into its simple commands, each the words a

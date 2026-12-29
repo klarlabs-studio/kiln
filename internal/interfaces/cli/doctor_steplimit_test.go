@@ -97,12 +97,18 @@ steps: {pre_push: [test]}`, 45 * time.Minute, []string{"test=1h0m0s"}},
 steps: {pre_push: [fixture]}`, 45 * time.Minute, nil},
 		"another flag's value like a timeout": {`commands: {test: "go test -timeout=60m -run '-timeout=x|TestAPI' ./..."}
 steps: {pre_push: [test]}`, 45 * time.Minute, []string{"test=1h0m0s"}},
-		"behind timeout(1)": {`commands: {test: "timeout 2h go test -timeout=60m ./..."}
-steps: {pre_push: [test]}`, 45 * time.Minute, []string{"test=1h0m0s"}},
+		"behind timeout(1)": {`commands: {test: "timeout 10m go test -timeout=60m ./..."}
+steps: {pre_push: [test]}`, 45 * time.Minute, nil},
 		"go, but no test": {`commands: {vet: "go vet -timeout=60m ./..."}
 steps: {pre_push: [vet]}`, 45 * time.Minute, nil},
-		"behind a wrapper and a variable": {`commands: {test: "GOMAXPROCS=2 nice -n 15 /usr/local/go/bin/go test -timeout=60m ./..."}
+		"behind a variable": {`commands: {test: "GOMAXPROCS=2 /usr/local/go/bin/go test -timeout=60m ./..."}
 steps: {pre_push: [test]}`, 45 * time.Minute, []string{"test=1h0m0s"}},
+		// A wrapper may bound the tool itself (timeout 10m): not judged by the flag.
+		"behind a wrapper": {`commands: {test: "nice -n 15 go test -timeout=60m ./..."}
+steps: {pre_push: [test]}`, 45 * time.Minute, nil},
+		// go test's -timeout=0 is no limit: the last one counts.
+		"a limit taken back": {`commands: {test: "go test -timeout=60m -timeout=0 ./..."}
+steps: {pre_push: [test]}`, 45 * time.Minute, nil},
 		"the test binary's own arguments": {`commands: {test: "go test ./... -args -timeout=60m"}
 steps: {pre_push: [test]}`, 45 * time.Minute, nil},
 		"a here-document": {"commands:\n  fixture: |\n    cat <<'EOF' >fixture\n    go test -timeout=60m ./...\n    EOF\nsteps: {pre_push: [fixture]}",
