@@ -53,6 +53,8 @@ func flagTimeout(command string) time.Duration {
 	if !ok {
 		return 0
 	}
+	// The last one given counts, as go test and golangci-lint read flags.
+	var limit time.Duration
 	for i, w := range words {
 		name, value, hasValue := strings.Cut(w, "=")
 		if name != "--timeout" && name != "-timeout" {
@@ -60,26 +62,26 @@ func flagTimeout(command string) time.Duration {
 		}
 		if !hasValue {
 			if i+1 == len(words) {
-				return 0
+				break
 			}
 			value = words[i+1]
 		}
-		return positiveDuration(value)
+		limit = positiveDuration(value)
 	}
-	return 0
+	return limit
 }
 
 // shellWords splits one simple command into the words a POSIX shell passes
 // on, with its quotes and backslashes taken off; no expansion. ok is false
-// for a quote never closed, and for a command of several (; & | outside
-// quotes, but for a redirection such as 2>&1): a flag of one of them does
+// for a quote never closed, and for a command of several (; & | or a
+// newline outside quotes, but for a redirection such as 2>&1): a flag of one of them does
 // not bound the others.
 func shellWords(s string) (words []string, ok bool) {
 	var w strings.Builder
 	inWord := false
 	for i := 0; i < len(s); i++ {
 		switch c := s[i]; c {
-		case ' ', '\t', '\n':
+		case ' ', '\t':
 			if inWord {
 				words, inWord = append(words, w.String()), false
 				w.Reset()
@@ -95,7 +97,7 @@ func shellWords(s string) (words []string, ok bool) {
 				i++
 				w.WriteByte(s[i])
 			}
-		case ';', '|':
+		case ';', '|', '\n':
 			return nil, false
 		case '&':
 			if i == 0 || (s[i-1] != '>' && s[i-1] != '<') {

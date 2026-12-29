@@ -59,6 +59,11 @@ steps: {pre_push: [test]}`, 45 * time.Minute, []string{"test=1h0m0s"}},
 		"a flag in a compound command": {`commands: {test: "go test -timeout=5m ./... && make e2e"}
 timeouts: {test: 2h}
 steps: {pre_push: [test]}`, 45 * time.Minute, []string{"test=2h0m0s"}},
+		"a flag on one line of several": {"commands: {test: \"go test -timeout=5m ./...\\nmake e2e\"}\ntimeouts: {test: 2h}\nsteps: {pre_push: [test]}",
+			45 * time.Minute, []string{"test=2h0m0s"}},
+		// As go test and golangci-lint read it: the last one counts.
+		"a flag given twice": {`commands: {test: "go test -timeout=5m -timeout 60m ./..."}
+steps: {pre_push: [test]}`, 45 * time.Minute, []string{"test=1h0m0s"}},
 		"a flag before a pipe": {`commands: {test: "go test -timeout=60m ./... | tee out"}
 steps: {pre_push: [test]}`, 45 * time.Minute, nil},
 		"a redirection is no second command": {`commands: {test: "go test -timeout=60m ./... 2>&1 >out"}
