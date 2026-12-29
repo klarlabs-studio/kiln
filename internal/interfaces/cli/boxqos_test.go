@@ -46,6 +46,11 @@ func TestDoctorNamesABoxThatRunsItsGatesAtBackgroundQoS(t *testing.T) {
 	if line := lineOf(out, "box old:"); strings.Contains(line, "--user") {
 		t.Errorf("an operator's box reinstalls as the operator's, got %q", line)
 	}
+	// Its own directory: a plain install rewrites the box of whichever
+	// checkout doctor runs in, not the one it warns about (#425).
+	if line := lineOf(out, "box old:"); !strings.Contains(line, "kiln box install --dir /srv/old") {
+		t.Errorf("the fix names no directory, so it reinstalls another box when run elsewhere: %q", line)
+	}
 	if line := lineOf(out, "box new:"); strings.Contains(line, "#212") {
 		t.Errorf("box new, at Standard, is named as Background:\n%s", out)
 	}
@@ -165,6 +170,21 @@ func TestDoctorNamesTheQoSAGateReallyGets(t *testing.T) {
 	for _, name := range []string{"bg", "adapt"} {
 		if !reportHas(out, "warn", "box "+name+":") || !strings.Contains(lineOf(out, "box "+name+":"), "background") {
 			t.Errorf("box %s runs in a background role, not named: %q", name, lineOf(out, "box "+name+":"))
+		}
+	}
+}
+
+// The reinstall doctor prints names the warned box's directory, so it
+// rewrites that box from wherever it is run (#425).
+func TestQoSFixNamesTheBoxesOwnDirectory(t *testing.T) {
+	for name, c := range map[string]struct{ unit, want string }{
+		"an operator's box": {daemonPlist("/srv/my app", "", "/usr/bin"), "kiln box install --dir '/srv/my app'"},
+		"a box user's box":  {daemonPlist("/srv/own", "_kiln-own", "/usr/bin"), "kiln box install --user _kiln-own --dir /srv/own"},
+		"no directory in the unit": {`<plist version="1.0"><dict><key>Label</key><string>x</string></dict></plist>`,
+			"kiln box install, run in the box's repository"},
+	} {
+		if got := qosFix([]byte(c.unit)); got != c.want {
+			t.Errorf("%s: got %q, want %q", name, got, c.want)
 		}
 	}
 }

@@ -268,11 +268,26 @@ func (r *doctorReport) checkGate(deps *boot.Deps) {
 	for _, name := range []string{".warden.yaml", ".warden.yml"} {
 		if _, err := os.Stat(filepath.Join(deps.Dir, name)); err == nil {
 			r.ok("%s: the gate kiln runs", name)
+			r.checkStepLimits(filepath.Join(deps.Dir, name), deps.Env.PhaseTimeout)
 			return
 		}
 	}
 	r.warn("no .warden.yaml: the gate runs only warden's built-in credential scan, so a green " +
 		"Kiln / Prove means no tests ran — `warden init` writes one for this repository")
+}
+
+// checkStepLimits warns of each gate step that allows itself longer than
+// a gate phase may take (#424): kiln cuts it off before its own limit.
+func (r *doctorReport) checkStepLimits(path string, phase time.Duration) {
+	raw, err := os.ReadFile(path) //nolint:gosec // the repository's own gate file
+	if err != nil {
+		return
+	}
+	for _, s := range stepsOverPhase(raw, phase) {
+		r.warn("step %s of the gate allows itself %s, but a gate phase ends after %s (KILN_PHASE_TIMEOUT): kiln "+
+			"cuts the step off first and the run ends without a verdict; set KILN_PHASE_TIMEOUT above %s in the "+
+			"box's environment, or shorten the step's limit", s.step, s.limit, phase, s.limit)
+	}
 }
 
 // checkGateLoad warns about commits the watch loop stopped retrying because

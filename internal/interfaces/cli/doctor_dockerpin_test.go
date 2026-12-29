@@ -42,6 +42,14 @@ func TestDoctorReportsAMissingOrMismatchedDockerEnginePin(t *testing.T) {
 	if !reportHas(out, "warn", "box older:") || !strings.Contains(lineOf(out, "box older:"), "kiln box install") {
 		t.Errorf("the warning about an unpinned box does not say to reinstall it:\n%s", out)
 	}
+	// Each names its box's directory, or it reinstalls the box of the
+	// checkout it is run in (#425).
+	if line := lineOf(out, "box older:"); !strings.Contains(line, "kiln box install --dir /srv/older") {
+		t.Errorf("the reinstall for box older names no directory: %q", line)
+	}
+	if line := lineOf(out, "box user:"); !strings.Contains(line, "kiln box install --user _kiln --dir /Users/_kiln/boxes/user") {
+		t.Errorf("the reinstall for box user names no directory: %q", line)
+	}
 	if !strings.Contains(lineOf(out, "box user:"), "--user _kiln") {
 		t.Errorf("the warning about a box with its own user does not name the reinstall with --user:\n%s", out)
 	}

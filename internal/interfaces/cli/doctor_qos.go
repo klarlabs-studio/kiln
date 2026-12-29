@@ -93,16 +93,25 @@ func (r *doctorReport) checkBoxQoS(h boxHost) {
 }
 
 // qosFix is the install that rewrites a box's unit: a daemon that runs as
-// its own user (ADR 0017) is installed again as that user, in its
-// directory; an operator's LaunchAgent with a plain kiln box install.
+// its own user (ADR 0017) is installed again as that user; an operator's
+// LaunchAgent as the operator's.
 func qosFix(raw []byte) string {
-	user, ok := plistTopString(raw, "UserName")
-	if !ok || user == "" {
-		return "kiln box install"
+	user, _ := plistTopString(raw, "UserName")
+	dir, _ := plistTopString(raw, "WorkingDirectory")
+	return reinstallBox(user, dir)
+}
+
+// reinstallBox is the install that rewrites one box's unit, named by the
+// box's own directory: without it, kiln box install rewrites the box of
+// whichever checkout it is run in, not the one doctor warned about (#425).
+// user is the box's own user, empty for an operator's box.
+func reinstallBox(user, dir string) string {
+	cmd := "kiln box install"
+	if user != "" {
+		cmd += " --user " + shellWord(user)
 	}
-	cmd := "kiln box install --user " + shellWord(user)
-	if dir, ok := plistTopString(raw, "WorkingDirectory"); ok && dir != "" {
-		cmd += " --dir " + shellWord(dir)
+	if dir == "" {
+		return cmd + ", run in the box's repository"
 	}
-	return cmd
+	return cmd + " --dir " + shellWord(dir)
 }

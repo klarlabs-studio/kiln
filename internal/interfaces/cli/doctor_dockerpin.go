@@ -19,10 +19,8 @@ func (r *doctorReport) checkDockerPins(h boxHost) {
 			r.note("box %s: cannot read its unit %s: %v", name, unit, err)
 			return
 		}
-		reinstall := "kiln box install"
-		if runAs != "" {
-			reinstall += " --user " + runAs
-		}
+		dir, _ := unitWorkdir(unit) // unreadable: unitEnvironment above said so
+		reinstall := reinstallBox(runAs, dir)
 		rec := env[containerguard.RecordVar]
 		if rec == "" {
 			r.warn("box %s: its unit records no docker engine (%s), so it refuses trusted runs (#268) — "+
