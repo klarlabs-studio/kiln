@@ -46,6 +46,11 @@ steps: {pre_push: [lint]}`, 45 * time.Minute, []string{"lint=1h0m0s"}},
 steps: {pre_commit: [lint], pre_push: []}`, 45 * time.Minute, nil},
 		"a quoted duration": {`commands: {test: "go test -timeout '60m' ./...", lint: "golangci-lint run --timeout=\"50m\""}
 steps: {pre_push: [test, lint]}`, 45 * time.Minute, []string{"lint=50m0s", "test=1h0m0s"}},
+		// Inside a quoted argument it is that argument's text, no flag.
+		"a flag's text inside a quoted argument": {`commands: {test: "go test -run 'TestCLI/accepts -timeout=60m flag' ./..."}
+steps: {pre_push: [test]}`, 45 * time.Minute, nil},
+		"a quote never closed": {`commands: {test: "go test -timeout=60m './..."}
+steps: {pre_push: [test]}`, 45 * time.Minute, nil},
 		"a flag that is no duration": {`commands: {lint: "tool --timeout=soon"}
 steps: {pre_push: [lint]}`, 45 * time.Minute, nil},
 		"another flag's name": {`commands: {lint: "tool --read-timeout=60m"}
@@ -144,5 +149,18 @@ func TestDoctorFollowsNoLinkForTheGateFile(t *testing.T) {
 	}
 	if !reportHas(out, "?", "gate step limits") || !strings.Contains(lineOf(out, "gate step limits"), "not a regular file") {
 		t.Errorf("doctor does not say it cannot read the linked gate file:\n%s", out)
+	}
+}
+
+// The gate a run of the commit gets is the commit's: a working tree without
+// the file does not hide it.
+func TestDoctorReadsTheCommitsGateWithoutOneInTheWorkingTree(t *testing.T) {
+	gateBox(t, longLint, nil, "")
+	if err := os.Remove(".warden.yaml"); err != nil {
+		t.Fatal(err)
+	}
+	out, _, _ := capture(t, "doctor")
+	if !reportHas(out, "warn", `step "lint"`) {
+		t.Errorf("doctor did not read the commit's gate file:\n%s", out)
 	}
 }

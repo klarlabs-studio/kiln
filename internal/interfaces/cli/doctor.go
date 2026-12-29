@@ -266,10 +266,12 @@ func (r *doctorReport) checkGate(ctx context.Context, deps *boot.Deps, sha strin
 		// No gate runs on this box: checkStatement judges it.
 		return
 	}
+	// The commit's own gate file is read either way: the working tree may
+	// lack one the commit has.
+	defer r.checkStepLimits(ctx, deps, sha)
 	for _, name := range []string{".warden.yaml", ".warden.yml"} {
 		if _, err := os.Stat(filepath.Join(deps.Dir, name)); err == nil {
 			r.ok("%s: the gate kiln runs", name)
-			r.checkStepLimits(ctx, deps, sha)
 			return
 		}
 	}

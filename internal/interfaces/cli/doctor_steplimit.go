@@ -46,9 +46,13 @@ func stepsOverPhase(raw []byte, phase time.Duration) []stepLimit {
 }
 
 // flagTimeout is the duration a command gives its own --timeout or
-// -timeout flag (golangci-lint's, go test's), zero without one.
+// -timeout flag (golangci-lint's, go test's), zero without one, or when
+// its words cannot be told apart.
 func flagTimeout(command string) time.Duration {
-	words := strings.Fields(command)
+	words, ok := shellWords(command)
+	if !ok {
+		return 0
+	}
 	for i, w := range words {
 		name, value, hasValue := strings.Cut(w, "=")
 		if name != "--timeout" && name != "-timeout" {
@@ -60,10 +64,58 @@ func flagTimeout(command string) time.Duration {
 			}
 			value = words[i+1]
 		}
-		// The shell takes the quotes off a quoted duration: so does this.
-		return positiveDuration(strings.Trim(value, `'"`))
+		return positiveDuration(value)
 	}
 	return 0
+}
+
+// shellWords splits a command into the words a POSIX shell passes on, with
+// its quotes and backslashes taken off. Only that: no expansion, and an
+// operator such as && is a word too. ok is false for a quote never closed.
+func shellWords(s string) (words []string, ok bool) {
+	var w strings.Builder
+	inWord := false
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; c {
+		case ' ', '\t', '\n':
+			if inWord {
+				words, inWord = append(words, w.String()), false
+				w.Reset()
+			}
+			continue
+		case '\\':
+			if i+1 < len(s) {
+				i++
+				w.WriteByte(s[i])
+			}
+		case '\'':
+			end := strings.IndexByte(s[i+1:], '\'')
+			if end < 0 {
+				return nil, false
+			}
+			w.WriteString(s[i+1 : i+1+end])
+			i += 1 + end
+		case '"':
+			i++
+			for ; i < len(s) && s[i] != '"'; i++ {
+				// In double quotes a backslash escapes only these.
+				if s[i] == '\\' && i+1 < len(s) && strings.IndexByte("\\\"$`", s[i+1]) >= 0 {
+					i++
+				}
+				w.WriteByte(s[i])
+			}
+			if i == len(s) {
+				return nil, false
+			}
+		default:
+			w.WriteByte(c)
+		}
+		inWord = true
+	}
+	if inWord {
+		words = append(words, w.String())
+	}
+	return words, true
 }
 
 // positiveDuration parses a Go duration, zero for none, "0" or a bad one.
