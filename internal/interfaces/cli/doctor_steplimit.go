@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -50,10 +51,11 @@ func stepsOverPhase(raw []byte, phase time.Duration) []stepLimit {
 	return over
 }
 
-// flagTimeout is the longest duration a --timeout or -timeout flag
-// (golangci-lint's, go test's) gives a command of the step, zero without
-// one. In each command the last one counts, as those tools read flags, and
-// none after a -- that ends the options.
+// flagTimeout is the longest duration golangci-lint's --timeout or go
+// test's -timeout gives a command of the step, zero without one. Only
+// those two tools' flags: in another program's arguments the same text is
+// data kiln cannot tell from an option. In each command the last one
+// counts, as the tools read flags, and none after a -- or go test's -args.
 func flagTimeout(step string) time.Duration {
 	commands, ok := shellCommands(step)
 	if !ok {
@@ -62,11 +64,12 @@ func flagTimeout(step string) time.Duration {
 	var longest time.Duration
 	for _, words := range commands {
 		var limit time.Duration
-		for i, w := range words {
-			if w == "--" {
+		start := timeoutTool(words)
+		for i := start; start >= 0 && i < len(words); i++ {
+			if words[i] == "--" || words[i] == "-args" || words[i] == "--args" {
 				break
 			}
-			name, value, hasValue := strings.Cut(w, "=")
+			name, value, hasValue := strings.Cut(words[i], "=")
 			if name != "--timeout" && name != "-timeout" {
 				continue
 			}
@@ -83,11 +86,27 @@ func flagTimeout(step string) time.Duration {
 	return longest
 }
 
+// timeoutTool is where golangci-lint's or go test's flags start in a
+// command's words, behind any wrapper (nice, env) or variable, or -1.
+func timeoutTool(words []string) int {
+	for i, w := range words {
+		switch path.Base(w) {
+		case "golangci-lint":
+			return i + 1
+		case "go":
+			if i+1 < len(words) && words[i+1] == "test" {
+				return i + 2
+			}
+		}
+	}
+	return -1
+}
+
 // shellCommands splits a step into its simple commands, each the words a
 // POSIX shell passes on, with quotes and backslashes taken off; no
 // expansion. ; & | and a newline end a command, a comment runs to the end
 // of its line, and a redirection's target (> file, 2>&1) is no word of
-// the command. ok is false for a quote never closed.
+// the command. ok is false for a quote never closed and a here-document.
 func shellCommands(s string) (commands [][]string, ok bool) {
 	var (
 		words    []string
@@ -121,6 +140,11 @@ func shellCommands(s string) (commands [][]string, ok bool) {
 			endCommand()
 			continue
 		case '<', '>':
+			if c == '<' && i+1 < len(s) && s[i+1] == '<' {
+				// A here-document: its lines are data, not commands, and
+				// where they end is past this reading.
+				return nil, false
+			}
 			// A file descriptor before it (2>) is no word either.
 			if inWord && strings.Trim(w.String(), "0123456789") == "" {
 				inWord = false

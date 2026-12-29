@@ -88,6 +88,17 @@ steps: {pre_push: [test]}`, 45 * time.Minute, []string{"test=1h0m0s"}},
 steps: {pre_push: [test]}`, 45 * time.Minute, []string{"test=1h0m0s"}},
 		"an operator quoted": {`commands: {test: "go test -run 'A|B' -timeout=60m ./..."}
 steps: {pre_push: [test]}`, 45 * time.Minute, []string{"test=1h0m0s"}},
+		// Only golangci-lint's and go test's flag: another program's argument is its data.
+		"another program's argument": {`commands: {fixture: "printf '%s\\n' --timeout=60m"}
+steps: {pre_push: [fixture]}`, 45 * time.Minute, nil},
+		"go, but no test": {`commands: {vet: "go vet -timeout=60m ./..."}
+steps: {pre_push: [vet]}`, 45 * time.Minute, nil},
+		"behind a wrapper and a variable": {`commands: {test: "GOMAXPROCS=2 nice -n 15 /usr/local/go/bin/go test -timeout=60m ./..."}
+steps: {pre_push: [test]}`, 45 * time.Minute, []string{"test=1h0m0s"}},
+		"the test binary's own arguments": {`commands: {test: "go test ./... -args -timeout=60m"}
+steps: {pre_push: [test]}`, 45 * time.Minute, nil},
+		"a here-document": {"commands:\n  fixture: |\n    cat <<'EOF' >fixture\n    go test -timeout=60m ./...\n    EOF\nsteps: {pre_push: [fixture]}",
+			45 * time.Minute, nil},
 		"a flag that is no duration": {`commands: {lint: "tool --timeout=soon"}
 steps: {pre_push: [lint]}`, 45 * time.Minute, nil},
 		"another flag's name": {`commands: {lint: "tool --read-timeout=60m"}
