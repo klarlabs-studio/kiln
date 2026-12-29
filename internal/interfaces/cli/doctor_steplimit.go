@@ -97,6 +97,14 @@ func shellWords(s string) (words []string, ok bool) {
 				i++
 				w.WriteByte(s[i])
 			}
+		case '#':
+			if !inWord { // a comment, to the end of the line, which ends the command
+				if strings.IndexByte(s[i:], '\n') >= 0 {
+					return nil, false
+				}
+				return words, true
+			}
+			w.WriteByte(c)
 		case ';', '|', '\n':
 			return nil, false
 		case '&':
