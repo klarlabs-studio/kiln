@@ -51,6 +51,20 @@ steps: {pre_push: [test, lint]}`, 45 * time.Minute, []string{"lint=50m0s", "test
 steps: {pre_push: [test]}`, 45 * time.Minute, nil},
 		"a quote never closed": {`commands: {test: "go test -timeout=60m './..."}
 steps: {pre_push: [test]}`, 45 * time.Minute, nil},
+		"a line continued": {`commands: {test: "go test \\\n-timeout=60m ./..."}
+steps: {pre_push: [test]}`, 45 * time.Minute, []string{"test=1h0m0s"}},
+		"a line continued in double quotes": {`commands: {test: "go test -timeout=\"60\\\nm\" ./..."}
+steps: {pre_push: [test]}`, 45 * time.Minute, []string{"test=1h0m0s"}},
+		// The flag bounds one command of several: warden's limit is the step's.
+		"a flag in a compound command": {`commands: {test: "go test -timeout=5m ./... && make e2e"}
+timeouts: {test: 2h}
+steps: {pre_push: [test]}`, 45 * time.Minute, []string{"test=2h0m0s"}},
+		"a flag before a pipe": {`commands: {test: "go test -timeout=60m ./... | tee out"}
+steps: {pre_push: [test]}`, 45 * time.Minute, nil},
+		"a redirection is no second command": {`commands: {test: "go test -timeout=60m ./... 2>&1 >out"}
+steps: {pre_push: [test]}`, 45 * time.Minute, []string{"test=1h0m0s"}},
+		"an operator quoted": {`commands: {test: "go test -run 'A|B' -timeout=60m ./..."}
+steps: {pre_push: [test]}`, 45 * time.Minute, []string{"test=1h0m0s"}},
 		"a flag that is no duration": {`commands: {lint: "tool --timeout=soon"}
 steps: {pre_push: [lint]}`, 45 * time.Minute, nil},
 		"another flag's name": {`commands: {lint: "tool --read-timeout=60m"}

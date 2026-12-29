@@ -47,7 +47,7 @@ func stepsOverPhase(raw []byte, phase time.Duration) []stepLimit {
 
 // flagTimeout is the duration a command gives its own --timeout or
 // -timeout flag (golangci-lint's, go test's), zero without one, or when
-// its words cannot be told apart.
+// it is not one simple command.
 func flagTimeout(command string) time.Duration {
 	words, ok := shellWords(command)
 	if !ok {
@@ -69,9 +69,11 @@ func flagTimeout(command string) time.Duration {
 	return 0
 }
 
-// shellWords splits a command into the words a POSIX shell passes on, with
-// its quotes and backslashes taken off. Only that: no expansion, and an
-// operator such as && is a word too. ok is false for a quote never closed.
+// shellWords splits one simple command into the words a POSIX shell passes
+// on, with its quotes and backslashes taken off; no expansion. ok is false
+// for a quote never closed, and for a command of several (; & | outside
+// quotes, but for a redirection such as 2>&1): a flag of one of them does
+// not bound the others.
 func shellWords(s string) (words []string, ok bool) {
 	var w strings.Builder
 	inWord := false
@@ -84,10 +86,22 @@ func shellWords(s string) (words []string, ok bool) {
 			}
 			continue
 		case '\\':
-			if i+1 < len(s) {
+			switch {
+			case i+1 == len(s):
+			case s[i+1] == '\n': // a line continued: the shell takes both off
+				i++
+				continue
+			default:
 				i++
 				w.WriteByte(s[i])
 			}
+		case ';', '|':
+			return nil, false
+		case '&':
+			if i == 0 || (s[i-1] != '>' && s[i-1] != '<') {
+				return nil, false
+			}
+			w.WriteByte(c)
 		case '\'':
 			end := strings.IndexByte(s[i+1:], '\'')
 			if end < 0 {
@@ -98,9 +112,13 @@ func shellWords(s string) (words []string, ok bool) {
 		case '"':
 			i++
 			for ; i < len(s) && s[i] != '"'; i++ {
-				// In double quotes a backslash escapes only these.
-				if s[i] == '\\' && i+1 < len(s) && strings.IndexByte("\\\"$`", s[i+1]) >= 0 {
+				// In double quotes a backslash escapes only these, and
+				// takes a line continuation off as well.
+				if s[i] == '\\' && i+1 < len(s) && strings.IndexByte("\\\"$`\n", s[i+1]) >= 0 {
 					i++
+					if s[i] == '\n' {
+						continue
+					}
 				}
 				w.WriteByte(s[i])
 			}
