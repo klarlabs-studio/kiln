@@ -68,6 +68,8 @@ steps: {pre_push: [test]}`, 45 * time.Minute, []string{"test=1h0m0s"}},
 steps: {pre_push: [test]}`, 45 * time.Minute, []string{"test=1h0m0s"}},
 		"a hash inside a word": {`commands: {test: "go test -run=a#b -timeout=60m ./..."}
 steps: {pre_push: [test]}`, 45 * time.Minute, []string{"test=1h0m0s"}},
+		"a block with its last newline": {"commands:\n  test: |\n    go test -timeout=60m ./...\nsteps: {pre_push: [test]}",
+			45 * time.Minute, []string{"test=1h0m0s"}},
 		"a flag before a pipe": {`commands: {test: "go test -timeout=60m ./... | tee out"}
 steps: {pre_push: [test]}`, 45 * time.Minute, nil},
 		"a redirection is no second command": {`commands: {test: "go test -timeout=60m ./... 2>&1 >out"}

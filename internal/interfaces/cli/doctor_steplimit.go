@@ -49,7 +49,8 @@ func stepsOverPhase(raw []byte, phase time.Duration) []stepLimit {
 // -timeout flag (golangci-lint's, go test's), zero without one, or when
 // it is not one simple command.
 func flagTimeout(command string) time.Duration {
-	words, ok := shellWords(command)
+	// A YAML block keeps its last newline: no second command.
+	words, ok := shellWords(strings.TrimSpace(command))
 	if !ok {
 		return 0
 	}
