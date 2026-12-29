@@ -70,7 +70,7 @@ func flagTimeout(step string) time.Duration {
 				break
 			}
 			name, value, hasValue := strings.Cut(words[i], "=")
-			if name != "--timeout" && name != "-timeout" {
+			if !slices.Contains(timeoutFlags, name) {
 				continue
 			}
 			if !hasValue {
@@ -85,6 +85,9 @@ func flagTimeout(step string) time.Duration {
 	}
 	return longest
 }
+
+// timeoutFlags are the names golangci-lint and go test read a timeout by.
+var timeoutFlags = []string{"--timeout", "-timeout", "-test.timeout", "--test.timeout"}
 
 // timeoutTool is where golangci-lint's or go test's flags start in a
 // command's words, behind any wrapper (nice, env) or variable, or -1.
