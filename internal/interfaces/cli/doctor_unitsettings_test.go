@@ -5,27 +5,30 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"go.klarlabs.de/kiln/internal/gittest"
 )
 
 const unitRemote = "https://github.com/example/app"
 
 // unitBox is a checkout with an installed unit carrying env, run by doctor
 // from a shell that sets none of it (#383).
-func unitBox(t *testing.T, env map[string]string) {
+func unitBox(t *testing.T, env map[string]string) *gittest.Repo {
 	t.Helper()
-	repoWith(t, "")
+	repo := repoWith(t, "")
 	operatorHome(t)
 	for _, k := range []string{"KILN_REMOTE_URL", "KILN_REMOTE_URLS", "GITHUB_REPOSITORY", "KILN_TRUSTED_KEYS", "KILN_RETIRED_KEYS", "KILN_CONFINE"} {
 		t.Setenv(k, "")
 	}
 	if env == nil {
-		return
+		return repo
 	}
 	dir, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
 	}
 	installedUnitFor(t, dir, env)
+	return repo
 }
 
 func remoteLine(out string) string {

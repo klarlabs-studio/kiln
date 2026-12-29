@@ -24,6 +24,7 @@ import (
 	"go.klarlabs.de/kiln/internal/domain/run"
 	"go.klarlabs.de/kiln/internal/infrastructure/envconfig"
 	"go.klarlabs.de/kiln/internal/infrastructure/execx"
+	"go.klarlabs.de/kiln/internal/infrastructure/gitobj"
 	"go.klarlabs.de/kiln/internal/infrastructure/policyfile"
 	"go.klarlabs.de/kiln/internal/infrastructure/publish"
 	"go.klarlabs.de/kiln/internal/infrastructure/signingkey"
@@ -143,7 +144,7 @@ func (r *doctorReport) collect(ctx context.Context, deps *boot.Deps, sha, ref st
 	r.ok("run ledger %s", deps.Store.Path())
 
 	r.section("pipeline")
-	r.checkGate(deps)
+	r.checkGate(ctx, deps, sha)
 	r.checkStatement(deps)
 	if deps.Store != nil && deps.Engine != nil {
 		r.checkGateLoad(deps.Store, deps.Engine.Inputs(deps.Pipeline), time.Now())
@@ -260,11 +261,14 @@ func (r *doctorReport) checkConfinement(deps *boot.Deps) {
 // green check on a commit whose tests nothing ran is the false assurance the
 // whole chain exists to prevent, and the first onboarding run produced exactly
 // that.
-func (r *doctorReport) checkGate(deps *boot.Deps) {
+func (r *doctorReport) checkGate(ctx context.Context, deps *boot.Deps, sha string) {
 	if deps.Pipeline.FromStatement() {
 		// No gate runs on this box: checkStatement judges it.
 		return
 	}
+	// The commit's own gate file is read either way: the working tree may
+	// lack one the commit has.
+	defer r.checkStepLimits(ctx, deps, sha)
 	for _, name := range []string{".warden.yaml", ".warden.yml"} {
 		if _, err := os.Stat(filepath.Join(deps.Dir, name)); err == nil {
 			r.ok("%s: the gate kiln runs", name)
@@ -273,6 +277,43 @@ func (r *doctorReport) checkGate(deps *boot.Deps) {
 	}
 	r.warn("no .warden.yaml: the gate runs only warden's built-in credential scan, so a green " +
 		"Kiln / Prove means no tests ran — `warden init` writes one for this repository")
+}
+
+// checkStepLimits warns of each gate step that allows itself longer than
+// a gate phase of the box may take (#424): kiln cuts it off before its own
+// limit. It reads the commit's .warden.yaml, the one a gate of that commit
+// runs, through git's verified objects: a link there is not followed.
+func (r *doctorReport) checkStepLimits(ctx context.Context, deps *boot.Deps, commitish string) {
+	commit, err := resolveCommit(ctx, deps, commitish)
+	if err != nil {
+		r.note("gate step limits: cannot resolve %s: %v", commitish, err)
+		return
+	}
+	raw, found, err := wardenConfigOf(ctx, gitobj.Store{Runner: deps.Runner, Dir: deps.Dir}, commit)
+	if err != nil {
+		r.note("gate step limits: cannot read the gate of %s: %v", run.ShortSHA(commit), err)
+		return
+	}
+	if !found {
+		return
+	}
+	env, from := r.settings(deps)
+	for _, s := range stepsOverPhase(raw, env.PhaseTimeout) {
+		r.warn("step %q of the gate allows itself %s, but a gate phase ends after %s (KILN_PHASE_TIMEOUT, from %s): "+
+			"a step that runs that long is cut off by kiln before its own limit, and the run ends without a verdict; "+
+			"set KILN_PHASE_TIMEOUT above %s in the box's environment, or shorten the step's limit",
+			s.step, s.limit, env.PhaseTimeout, from, s.limit)
+	}
+}
+
+// wardenConfigOf is commit's warden config file, read from store.
+func wardenConfigOf(ctx context.Context, store gitobj.Store, commit string) ([]byte, bool, error) {
+	for _, name := range []string{".warden.yaml", ".warden.yml"} {
+		if body, found, err := store.File(ctx, commit, name); err != nil || found {
+			return body, found, err
+		}
+	}
+	return nil, false, nil
 }
 
 // checkGateLoad warns about commits the watch loop stopped retrying because
