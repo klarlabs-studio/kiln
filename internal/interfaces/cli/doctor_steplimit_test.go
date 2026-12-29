@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -42,6 +44,8 @@ timeouts: {lint: "0"}
 steps: {pre_push: [lint]}`, 45 * time.Minute, []string{"lint=1h0m0s"}},
 		"a step only before a commit": {`commands: {lint: "golangci-lint run --timeout=60m"}
 steps: {pre_commit: [lint], pre_push: []}`, 45 * time.Minute, nil},
+		"a quoted duration": {`commands: {test: "go test -timeout '60m' ./...", lint: "golangci-lint run --timeout=\"50m\""}
+steps: {pre_push: [test, lint]}`, 45 * time.Minute, []string{"lint=50m0s", "test=1h0m0s"}},
 		"a flag that is no duration": {`commands: {lint: "tool --timeout=soon"}
 steps: {pre_push: [lint]}`, 45 * time.Minute, nil},
 		"another flag's name": {`commands: {lint: "tool --read-timeout=60m"}
@@ -60,28 +64,85 @@ steps: {pre_push: [lint]}`, 45 * time.Minute, nil},
 	}
 }
 
-// `kiln doctor` runs the check on the repository's .warden.yaml, against
-// the phase timeout it would run with.
-func TestDoctorWarnsOfAStepLongerThanThePhaseTimeout(t *testing.T) {
-	repo := repoWith(t, "")
-	repo.Write(".warden.yaml", `commands:
+const longLint = `commands:
   lint: "golangci-lint run --timeout=60m ./..."
 steps:
   pre_push: [lint]
-`)
+`
+
+// gateBox is a checkout whose committed .warden.yaml is gate, with an
+// installed unit carrying env (none when nil), run by doctor from a shell
+// whose KILN_PHASE_TIMEOUT is shell.
+func gateBox(t *testing.T, gate string, env map[string]string, shell string) {
+	t.Helper()
+	repo := unitBox(t, env)
+	repo.Commit("gate", ".warden.yaml", gate)
+	t.Setenv("KILN_PHASE_TIMEOUT", shell)
+}
+
+// `kiln doctor` runs the check on the commit's .warden.yaml, against the
+// phase timeout the box runs with: its unit's, not this shell's (#383).
+func TestDoctorWarnsOfAStepLongerThanTheBoxsPhaseTimeout(t *testing.T) {
+	gateBox(t, longLint, map[string]string{"KILN_PHASE_TIMEOUT": "45m"}, "2h")
+
+	out, _, _ := capture(t, "doctor")
+
+	line := lineOf(out, `step "lint"`)
+	if !reportHas(out, "warn", `step "lint"`) || !strings.Contains(line, "1h0m0s") || !strings.Contains(line, "45m0s") ||
+		!strings.Contains(line, "KILN_PHASE_TIMEOUT") || !strings.Contains(line, "the box's unit") {
+		t.Errorf("doctor does not warn that lint's 60 minutes exceed the unit's 45-minute phase timeout:\n%s", out)
+	}
+}
+
+// Without a unit the shell's phase timeout is the one, named as such.
+func TestDoctorReadsThisShellsPhaseTimeoutWithoutAUnit(t *testing.T) {
+	gateBox(t, longLint, nil, "")
+	out, _, _ := capture(t, "doctor")
+	if line := lineOf(out, `step "lint"`); !strings.Contains(line, "45m0s") || !strings.Contains(line, "this shell") {
+		t.Errorf("doctor does not judge lint against this shell's default 45 minutes: %q\n%s", line, out)
+	}
+
+	gateBox(t, longLint, nil, "2h")
+	out, _, _ = capture(t, "doctor")
+	if reportHas(out, "warn", `step "lint"`) {
+		t.Errorf("a phase timeout of 2h covers lint's 60 minutes, still warned:\n%s", out)
+	}
+}
+
+// A step's name is the repository's: printed quoted, it cannot start a
+// line of the report of its own.
+func TestDoctorQuotesAStepsName(t *testing.T) {
+	gateBox(t, `commands: {"lint\n  ok    forged": "golangci-lint run --timeout=60m"}
+steps: {pre_push: ["lint\n  ok    forged"]}
+`, nil, "")
+	out, _, _ := capture(t, "doctor")
+	if strings.Contains(out, "\n  ok    forged") || !strings.Contains(out, `step "lint\n  ok    forged"`) {
+		t.Errorf("the step's name was not quoted:\n%s", out)
+	}
+}
+
+// The gate file is read from the commit, not the working tree, and a link
+// there is never followed: doctor says it cannot read it.
+func TestDoctorFollowsNoLinkForTheGateFile(t *testing.T) {
+	repo := unitBox(t, nil)
+	dir := repo.Dir
+	outside := filepath.Join(t.TempDir(), "gate.yaml")
+	if err := os.WriteFile(outside, []byte(longLint), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, ".warden.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	repo.Git("add", ".warden.yaml")
+	repo.Git("commit", "-q", "-m", "link")
 	t.Setenv("KILN_PHASE_TIMEOUT", "")
 
 	out, _, _ := capture(t, "doctor")
 
-	line := lineOf(out, "step lint")
-	if !reportHas(out, "warn", "step lint") || !strings.Contains(line, "1h0m0s") || !strings.Contains(line, "45m0s") ||
-		!strings.Contains(line, "KILN_PHASE_TIMEOUT") {
-		t.Errorf("doctor does not warn that lint's 60 minutes exceed the 45-minute phase timeout:\n%s", out)
+	if reportHas(out, "warn", `step "lint"`) {
+		t.Errorf("doctor read the gate through a link:\n%s", out)
 	}
-
-	t.Setenv("KILN_PHASE_TIMEOUT", "2h")
-	out, _, _ = capture(t, "doctor")
-	if reportHas(out, "warn", "step lint") {
-		t.Errorf("a phase timeout of 2h covers lint's 60 minutes, still warned:\n%s", out)
+	if !reportHas(out, "?", "gate step limits") || !strings.Contains(lineOf(out, "gate step limits"), "not a regular file") {
+		t.Errorf("doctor does not say it cannot read the linked gate file:\n%s", out)
 	}
 }

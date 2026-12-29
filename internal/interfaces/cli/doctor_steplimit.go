@@ -60,7 +60,8 @@ func flagTimeout(command string) time.Duration {
 			}
 			value = words[i+1]
 		}
-		return positiveDuration(value)
+		// The shell takes the quotes off a quoted duration: so does this.
+		return positiveDuration(strings.Trim(value, `'"`))
 	}
 	return 0
 }
