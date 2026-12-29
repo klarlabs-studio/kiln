@@ -300,8 +300,9 @@ func (r *doctorReport) checkStepLimits(ctx context.Context, deps *boot.Deps, com
 	env, from := r.settings(deps)
 	for _, s := range stepsOverPhase(raw, env.PhaseTimeout) {
 		r.warn("step %q of the gate allows itself %s, but a gate phase ends after %s (KILN_PHASE_TIMEOUT, from %s): "+
-			"kiln cuts the step off first and the run ends without a verdict; set KILN_PHASE_TIMEOUT above %s in "+
-			"the box's environment, or shorten the step's limit", s.step, s.limit, env.PhaseTimeout, from, s.limit)
+			"a step that runs that long is cut off by kiln before its own limit, and the run ends without a verdict; "+
+			"set KILN_PHASE_TIMEOUT above %s in the box's environment, or shorten the step's limit",
+			s.step, s.limit, env.PhaseTimeout, from, s.limit)
 	}
 }
 

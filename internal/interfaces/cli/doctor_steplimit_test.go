@@ -34,7 +34,7 @@ steps: {pre_push: [lint]}`, 45 * time.Minute, []string{"lint=50m0s"}},
 		"warden's own timeout": {`commands: {e2e: "make e2e"}
 timeouts: {e2e: 2h}
 steps: {pre_push: [e2e]}`, 45 * time.Minute, []string{"e2e=2h0m0s"}},
-		// The shorter limit ends the step first.
+		// warden's limit ends the step, whatever its tools allow.
 		"warden's timeout shorter than the flag": {`commands: {lint: "golangci-lint run --timeout=60m"}
 timeouts: {lint: 30m}
 steps: {pre_push: [lint]}`, 45 * time.Minute, nil},
@@ -55,7 +55,10 @@ steps: {pre_push: [test]}`, 45 * time.Minute, nil},
 steps: {pre_push: [test]}`, 45 * time.Minute, []string{"test=1h0m0s"}},
 		"a line continued in double quotes": {`commands: {test: "go test -timeout=\"60\\\nm\" ./..."}
 steps: {pre_push: [test]}`, 45 * time.Minute, []string{"test=1h0m0s"}},
-		// The flag bounds one command of several: warden's limit is the step's.
+		// A flag bounds one tool, go test's each package: warden's limit is the step's.
+		"warden's timeout longer than the flag": {`commands: {test: "go test -p 1 -timeout=30m ./..."}
+timeouts: {test: 2h}
+steps: {pre_push: [test]}`, 45 * time.Minute, []string{"test=2h0m0s"}},
 		"a flag in a compound command": {`commands: {test: "go test -timeout=5m ./... && make e2e"}
 timeouts: {test: 2h}
 steps: {pre_push: [test]}`, 45 * time.Minute, []string{"test=2h0m0s"}},
@@ -70,8 +73,17 @@ steps: {pre_push: [test]}`, 45 * time.Minute, []string{"test=1h0m0s"}},
 steps: {pre_push: [test]}`, 45 * time.Minute, []string{"test=1h0m0s"}},
 		"a block with its last newline": {"commands:\n  test: |\n    go test -timeout=60m ./...\nsteps: {pre_push: [test]}",
 			45 * time.Minute, []string{"test=1h0m0s"}},
+		// Without warden's limit a flag is the least the step allows itself.
 		"a flag before a pipe": {`commands: {test: "go test -timeout=60m ./... | tee out"}
+steps: {pre_push: [test]}`, 45 * time.Minute, []string{"test=1h0m0s"}},
+		"the longest flag of several commands": {`commands: {test: "go vet -timeout=5m ./... && go test -timeout=60m ./..."}
+steps: {pre_push: [test]}`, 45 * time.Minute, []string{"test=1h0m0s"}},
+		"after -- an argument": {`commands: {test: "grep -- --timeout=60m file"}
 steps: {pre_push: [test]}`, 45 * time.Minute, nil},
+		"a redirection right after the flag": {`commands: {test: "go test ./... -timeout=60m>test.log"}
+steps: {pre_push: [test]}`, 45 * time.Minute, []string{"test=1h0m0s"}},
+		"a redirection's target": {`commands: {test: "go test -timeout=60m ./... > -timeout=5m 2>&1"}
+steps: {pre_push: [test]}`, 45 * time.Minute, []string{"test=1h0m0s"}},
 		"a redirection is no second command": {`commands: {test: "go test -timeout=60m ./... 2>&1 >out"}
 steps: {pre_push: [test]}`, 45 * time.Minute, []string{"test=1h0m0s"}},
 		"an operator quoted": {`commands: {test: "go test -run 'A|B' -timeout=60m ./..."}
