@@ -79,7 +79,11 @@ func flagTimeout(step string) time.Duration {
 				}
 				value = words[i+1]
 			}
-			limit = positiveDuration(value)
+			// A value that is no duration is another option's, such as
+			// -run's: it leaves the limit as it was.
+			if d := positiveDuration(value); d > 0 {
+				limit = d
+			}
 		}
 		longest = max(longest, limit)
 	}
@@ -90,19 +94,40 @@ func flagTimeout(step string) time.Duration {
 var timeoutFlags = []string{"--timeout", "-timeout", "-test.timeout", "--test.timeout"}
 
 // timeoutTool is where golangci-lint's or go test's flags start in a
-// command's words, behind any wrapper (nice, env) or variable, or -1.
+// command's words, or -1. The tool must be the command itself: behind only
+// variables (GOMAXPROCS=2), and wrappers that run their arguments (nice -n
+// 15, timeout 2h) with their options and numbers. Anywhere else, as
+// another program's arguments, the words are its data.
 func timeoutTool(words []string) int {
 	for i, w := range words {
-		switch path.Base(w) {
-		case "golangci-lint":
+		switch base := path.Base(w); {
+		case base == "golangci-lint":
 			return i + 1
-		case "go":
+		case base == "go":
 			if i+1 < len(words) && words[i+1] == "test" {
 				return i + 2
 			}
+			return -1
+		case slices.Contains(wrappers, base), strings.HasPrefix(w, "-"), isAssignment(w), isCount(w):
+		default:
+			return -1
 		}
 	}
 	return -1
+}
+
+// wrappers are commands that run the command their arguments name.
+var wrappers = []string{"env", "nice", "nohup", "time", "timeout", "command", "exec", "caffeinate", "ionice", "taskset", "stdbuf"}
+
+// isAssignment is a word that sets a variable for the command (NAME=value).
+func isAssignment(w string) bool {
+	name, _, ok := strings.Cut(w, "=")
+	return ok && name != "" && strings.Trim(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_") == ""
+}
+
+// isCount is a wrapper's numeric argument: 15, 3600, 2h.
+func isCount(w string) bool {
+	return w != "" && (strings.Trim(w, "0123456789") == "" || positiveDuration(w) > 0)
 }
 
 // shellCommands splits a step into its simple commands, each the words a

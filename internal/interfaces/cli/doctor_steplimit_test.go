@@ -93,6 +93,12 @@ steps: {pre_push: [test]}`, 45 * time.Minute, []string{"test=1h0m0s"}},
 steps: {pre_push: [fixture]}`, 45 * time.Minute, nil},
 		"go test's long name of the flag": {`commands: {test: "go test -test.timeout=60m ./..."}
 steps: {pre_push: [test]}`, 45 * time.Minute, []string{"test=1h0m0s"}},
+		"go test as another program's arguments": {`commands: {fixture: "printf '%s\\n' go test -timeout=60m >fixture"}
+steps: {pre_push: [fixture]}`, 45 * time.Minute, nil},
+		"another flag's value like a timeout": {`commands: {test: "go test -timeout=60m -run '-timeout=x|TestAPI' ./..."}
+steps: {pre_push: [test]}`, 45 * time.Minute, []string{"test=1h0m0s"}},
+		"behind timeout(1)": {`commands: {test: "timeout 2h go test -timeout=60m ./..."}
+steps: {pre_push: [test]}`, 45 * time.Minute, []string{"test=1h0m0s"}},
 		"go, but no test": {`commands: {vet: "go vet -timeout=60m ./..."}
 steps: {pre_push: [vet]}`, 45 * time.Minute, nil},
 		"behind a wrapper and a variable": {`commands: {test: "GOMAXPROCS=2 nice -n 15 /usr/local/go/bin/go test -timeout=60m ./..."}
