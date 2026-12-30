@@ -1,0 +1,35 @@
+{
+  "format": 2,
+  "groups": [
+    {"name":"Type","description":"What kind of work it is"}
+  ],
+  "labels": [
+    {"name":"Bug","group":"Type","description":"Something does not work as it should"},
+    {"name":"Feature","group":"Type","description":"Something new"},
+    {"name":"Improvement","group":"Type","description":"Something that exists gets better"},
+    {"name":"Maintenance","group":"Type","description":"Upkeep: dependencies, docs, tooling"},
+    {"name":"Security","group":"Type","description":"Protects the project or its users"}
+  ],
+  "tasks": {
+    "task-gh-174": {"triage":{"status":"triage","since":"2026-12-30T04:46:03.316779Z"}},
+    "task-gh-189": {"triage":{"status":"triage","since":"2026-12-30T04:46:03.316779Z"}},
+    "task-gh-190": {"triage":{"status":"triage","since":"2026-12-30T04:46:03.316779Z"}},
+    "task-gh-195": {"triage":{"status":"triage","since":"2026-12-30T04:46:03.316779Z"}},
+    "task-gh-237": {"labels":["Bug"],"triage":{"status":"accepted","since":"2026-12-30T04:46:03.316779Z","accepted_by":"agent:supervisor","accepted_at":"2026-12-30T04:46:03.316779Z"}},
+    "task-gh-262": {"labels":["Bug"],"triage":{"status":"accepted","since":"2026-12-30T04:46:03.316779Z","accepted_by":"agent:supervisor","accepted_at":"2026-12-30T04:46:03.316779Z"}},
+    "task-gh-272": {"triage":{"status":"triage","since":"2026-12-30T04:46:03.316779Z"}},
+    "task-gh-295": {"triage":{"status":"triage","since":"2026-12-30T04:46:03.316779Z"}},
+    "task-gh-370": {"labels":["Bug"],"triage":{"status":"accepted","since":"2026-12-30T04:46:03.316779Z","accepted_by":"agent:supervisor","accepted_at":"2026-12-30T04:46:03.316779Z"}},
+    "task-gh-386": {"triage":{"status":"triage","since":"2026-12-30T04:46:03.316779Z"}},
+    "task-gh-389": {"triage":{"status":"triage","since":"2026-12-30T04:46:03.316779Z"}},
+    "task-gh-392": {"triage":{"status":"triage","since":"2026-12-30T04:46:03.316779Z","needs":["priority"]}},
+    "task-gh-393": {"triage":{"status":"triage","since":"2026-12-30T04:46:03.316779Z","needs":["priority"]}},
+    "task-gh-394": {"triage":{"status":"triage","since":"2026-12-30T04:46:03.316779Z","needs":["priority"]}},
+    "task-gh-401": {"labels":["Feature"],"triage":{"status":"accepted","since":"2026-12-30T04:46:03.316779Z","accepted_by":"agent:supervisor","accepted_at":"2026-12-30T04:46:03.316779Z"}},
+    "task-gh-402": {"labels":["Feature"],"triage":{"status":"accepted","since":"2026-12-30T04:46:03.316779Z","accepted_by":"agent:supervisor","accepted_at":"2026-12-30T04:46:03.316779Z"}},
+    "task-gh-411": {"triage":{"status":"triage","since":"2026-12-30T04:46:03.316779Z"}},
+    "task-gh-416": {"labels":["Feature"],"triage":{"status":"accepted","since":"2026-12-30T04:46:03.316779Z","accepted_by":"agent:supervisor","accepted_at":"2026-12-30T04:46:03.316779Z"}},
+    "task-gh-417": {"labels":["Feature"],"triage":{"status":"triage","since":"2026-12-30T04:46:03.316779Z","needs":["priority"]}},
+    "task-gh-418": {"triage":{"status":"triage","since":"2026-12-30T04:46:03.316779Z","needs":["priority"]}}
+  }
+}

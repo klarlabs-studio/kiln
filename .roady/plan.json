@@ -78,9 +78,270 @@
       "feature_id": "service-containers-for-the-gate-and-tasks",
       "origin": "heuristic",
       "source": {}
+    },
+    {
+      "id": "task-gh-418",
+      "title": "A plan that publishes could use a re-attested note too",
+      "description": "With `KILN_REATTESTED=accept`, a re-attested note can stand in for the gate of a merge on the watched branch. For now that only happens when the plan publishes nothing from the branch: a plan that publishes gates in full, with the reason.\n\nWhat's missing for a plan that publishes: the source summary a publish attaches is verified in a repository without the watched branch, and warden needs that branch to judge a re-attested note. Passing the same base on (the branch's tip as GitHub gives it), as the stand-in check does, would let such a plan use the note too.\n\nUntil then, merges of a publishing plan run their full gate.",
+      "priority": "",
+      "estimate": "",
+      "depends_on": [],
+      "feature_id": "",
+      "origin": "issue",
+      "source": {
+        "doc": "https://github.com/klarlabs-studio/kiln/issues/418"
+      }
+    },
+    {
+      "id": "task-gh-417",
+      "title": "Full runs on a schedule, with the platforms and checks a repository chooses",
+      "description": "**Today:** a box builds what is pushed. Checks that are too slow for every push, or that belong to another platform, have no time of their own. A repository that wants them at night needs a script beside kiln.\n\n**Wanted:** a repository can say that a trusted branch gets a full run on a schedule, and which checks and platforms belong to it.\n\n- [ ] Off by default. A repository that names no schedule sees no change\n- [ ] The repository chooses the platforms and the checks. kiln assumes no list of systems\n- [ ] The schedule runs the current tip of a watched branch, in full, even if a proof for it exists; nothing is published a second time\n- [ ] It has a check of its own on the commit, so it never looks like the check of a push\n- [ ] Red, stopped or not run is never green; a missed run (the machine was asleep or off) is shown as missed and made up for once\n- [ ] A release can require a green scheduled check on its exact commit\n- [ ] It waits its turn like any other run and never holds up a push\n\nThe forced full run (`kiln run --reprove`) is the first step. Which check runs when is the repository's policy: klarlabs-studio/warden#545. kiln works without it.\n\nhttps://claude.ai/code/session_01G8EVVoE5BLLcZpq93PtTqf",
+      "priority": "",
+      "estimate": "",
+      "depends_on": [],
+      "feature_id": "",
+      "origin": "issue",
+      "source": {
+        "doc": "https://github.com/klarlabs-studio/kiln/issues/417"
+      }
+    },
+    {
+      "id": "task-gh-416",
+      "title": "Say in version and doctor when a newer release is out",
+      "description": "**Today:** nobody learns from kiln itself that a newer release exists. An old version stays in use until somebody happens to look, also when the newer one fixes a security problem.\n\n**Wanted:** `kiln version` and, where there is one, the `doctor` command add one line when a newer release exists, for example \"1.5.0 is out, you have 1.4.2\", and say when a release in between contains a security fix.\n\n- [ ] It only tells. It never downloads or installs anything\n- [ ] One setting and one environment variable switch it off\n- [ ] It asks at most once a day and keeps the answer locally; without a network, or when the answer is slow or unreadable, it says nothing and the command works as before\n- [ ] It asks only the public release source and sends nothing about the user, the machine or the project\n- [ ] It never asks in CI, without a terminal, or while kiln does its actual work (a build or a scheduled check)\n- [ ] The line goes to stderr, so output that other programs read stays the same; JSON output gets a field of its own\n- [ ] \"Up to date\" is said only after a check that worked; otherwise the state is \"not checked\"\n- [ ] A development build and a prerelease are compared correctly, or not at all\n- [ ] The answer from the network is treated as untrusted: only a valid version number is shown\n- [ ] kiln does this on its own and needs no other tool for it\n- [ ] The documentation says what is asked, when, and how to switch it off\n\nNot urgent: known bugs come first.\n\nhttps://claude.ai/code/session_01G8EVVoE5BLLcZpq93PtTqf",
+      "priority": "low",
+      "estimate": "",
+      "depends_on": [],
+      "feature_id": "",
+      "origin": "issue",
+      "source": {
+        "doc": "https://github.com/klarlabs-studio/kiln/issues/416"
+      }
+    },
+    {
+      "id": "task-gh-411",
+      "title": "A merge commit with its proven parent's tree reuses that proof (ADR 0021, step 2)",
+      "description": "ADR 0021, step 2. Step 1, the dry count (`KILN_SAME_TREE=dry`, #406), is merged and in no release yet.\n\n## Problem\nWhen a pull request is merged with a merge commit while main hasn't moved, the merge commit has exactly the tree of the pull request's head. The head was already proven, by a trusted, signed note. The box still runs the whole gate on the merge commit, because no note covers that exact commit.\n\nMeasured over 20 h: 5 gate runs for 3 merges, 143 minutes. Each merge took about 35 minutes of a build slot to prove a tree that was already proven.\n\n## Wanted\nUnder every condition of ADR 0021 (option B, with (i)), a merge commit reuses its same-tree parent's proof. Only its commit-scoped steps and its publish run.\n- Conditions 1 to 4 and 7: read from the parent's note and git, as the dry count does.\n- Conditions 5 and 6 (the policy digest for the watched branch; platform, warden and tool digests): read from the parent's note in the v2 format, checked with kiln's own reader (ADR 0022). Until a parent's note is v2, nothing is reused, and the gate runs as today.\n- Option B's list of variables: a box can name environment variables that must match. An empty list means none.\n- **Additionally:** a box that itself failed, or was inconclusive on, a step for the same tree within a bound does not reuse. The gate runs and says why.\n\n## Safe by default\n- `KILN_SAME_TREE` stays `dry` by default.\n- Reuse only with `KILN_SAME_TREE=on`, a box setting the owner turns on per box after reading that box's dry count.\n- Never for a pull request, a fork, a tag or a retry the operator asked for.\n\n## Tests, red first\n- A same-tree merge of a v2-proven head reuses the proof, with only the commit-scoped steps run.\n- Each condition failing alone runs the gate.\n- A v1 note reuses nothing.\n- A step this box failed for the same tree blocks the reuse.\n- `dry` and unset never skip.",
+      "priority": "high",
+      "estimate": "",
+      "depends_on": [],
+      "feature_id": "",
+      "origin": "issue",
+      "source": {
+        "doc": "https://github.com/klarlabs-studio/kiln/issues/411"
+      }
+    },
+    {
+      "id": "task-gh-402",
+      "title": "kiln builds from a delivered, signed proof it verifies itself, with no warden program required",
+      "description": "## What happens\n\nkiln accepts one kind of proof, and only through one program: a pipeline must say `prove.from: warden`, and kiln checks a commit's proof by running `warden verify`. Without warden installed:\n- `kiln doctor` fails;\n- kilnd's `/ready` fails;\n- no commit can pass.\n\nSo kiln can't build anything on a machine without warden, even when a valid, signed proof for the commit already exists.\n\n## Wanted\n\nkiln accepts a signed proof that is delivered for a commit, checks it itself, and builds from it. **Warden proves; kiln builds and signs.**\n\n- **A documented standard input:** a DSSE envelope with an in-toto `Statement/v1` whose subject is the commit, signed with a key the operator pins (`KILN_TRUSTED_KEYS`). warden is the first producer; any other tool or CI can deliver the same.\n- **kiln verifies it itself,** with no warden program on the machine:\n  - signature against pinned keys;\n  - subject = the full commit id;\n  - a known predicate type and version;\n  - full scope;\n  - freshness, as today.\n\n  Anything it can't read is refused.\n- **No proof:**\n  - **by default,** a clear refusal before anything is built;\n  - **by choice in the plan,** a build without a proof, which says so in the signed provenance and an image annotation, never silently. A verification policy that requires a source proof refuses such an image.\n- **Re-running warden on the box stays an option,** so existing configurations work unchanged.\n- **`kiln doctor` and `/ready`** check what the plan names, not warden.\n- **The same-tree reuse (ADR 0021)** reads the parent's delivered statement.\n- **Shared test vectors** with the producer, so kiln's verifier is never more lenient than warden's.\n\nThe design is an ADR for the owner first; nothing is built before.\n\n## Tests\n\n- A plan with no warden proves nothing itself, finds a delivered statement for the commit, verifies it, and builds, on a machine with no warden on PATH; doctor and `/ready` pass.\n- Each shared vector warden refuses, kiln refuses: bad signature, unpinned key, another commit, partial scope, unknown version, tampered payload, stale timestamp.\n- No statement: refused by default, with what was looked for and where. With the plan's opt-in, the build says \"no source proof\" in its provenance and annotation, and `kiln verify --policy` with a required source refuses it.\n- Every existing `prove.from: warden` test passes unchanged.",
+      "priority": "high",
+      "estimate": "",
+      "depends_on": [],
+      "feature_id": "",
+      "origin": "issue",
+      "source": {
+        "doc": "https://github.com/klarlabs-studio/kiln/issues/402"
+      }
+    },
+    {
+      "id": "task-gh-401",
+      "title": "Look for new commits sooner: a light remote check, a run only when a ref moved",
+      "description": "From #373 (release speed), part 4.\n\nA box looks for new commits every half hour. That's cheap, but a merged fix waits up to 30 minutes before anything starts.\n\n**Wanted:** a light look every one to two minutes, asking the remote once (`git ls-remote`) for the watched refs and tags. The full run starts only when a ref moved. The half-hour run stays as the fallback.\n\n**Tests:**\n- a moved ref starts a run within the light interval;\n- an unmoved one starts nothing and fetches nothing;\n- a remote that can't be asked changes nothing and is said once, not every minute.",
+      "priority": "low",
+      "estimate": "",
+      "depends_on": [],
+      "feature_id": "",
+      "origin": "issue",
+      "source": {
+        "doc": "https://github.com/klarlabs-studio/kiln/issues/401"
+      }
+    },
+    {
+      "id": "task-gh-394",
+      "title": "Next features after core complete",
+      "description": "After \"core complete\".\n\n- [ ] Parallel workers per box (#190)\n- [ ] A second machine (#189)\n- [ ] A test by developers from outside\n- [ ] Upload of findings in SARIF format\n\n\nhttps://claude.ai/code/session_01G8EVVoE5BLLcZpq93PtTqf",
+      "priority": "",
+      "estimate": "",
+      "depends_on": [],
+      "feature_id": "",
+      "origin": "issue",
+      "source": {
+        "doc": "https://github.com/klarlabs-studio/kiln/issues/394"
+      }
+    },
+    {
+      "id": "task-gh-393",
+      "title": "One complete, recorded chain from commit to a real deployment",
+      "description": "Part of \"core complete\" (owner's decision, 2026-12-25: first make the core parts of the factory bug-free and finish what their own promise needs). Known bugs come first.\n\nThe evidence folder ends on 7 December, before a deployment.\n\n- [ ] One change: gate, build, signature, release, rollout, each step linked to the one before\n- [ ] The rollout checks the signature of exactly that build\n- [ ] Anyone can repeat the check from the record\n\n\nhttps://claude.ai/code/session_01G8EVVoE5BLLcZpq93PtTqf",
+      "priority": "",
+      "estimate": "",
+      "depends_on": [],
+      "feature_id": "",
+      "origin": "issue",
+      "source": {
+        "doc": "https://github.com/klarlabs-studio/kiln/issues/393"
+      }
+    },
+    {
+      "id": "task-gh-392",
+      "title": "Seven days on a box without help, and a start from a clean account",
+      "description": "Part of \"core complete\" (owner's decision, 2026-12-25: first make the core parts of the factory bug-free and finish what their own promise needs). Known bugs come first.\n\nNo newer evidence than `strategy.md` was found.\n\n- [ ] Seven days: every run has a clear result, no manual step, disk use stays within its limit\n- [ ] A person with a clean account gets from nothing to a first verified build with the guide alone\n- [ ] Every intervention is written down as a failure of the test\n\n\nhttps://claude.ai/code/session_01G8EVVoE5BLLcZpq93PtTqf",
+      "priority": "",
+      "estimate": "",
+      "depends_on": [],
+      "feature_id": "",
+      "origin": "issue",
+      "source": {
+        "doc": "https://github.com/klarlabs-studio/kiln/issues/392"
+      }
+    },
+    {
+      "id": "task-gh-389",
+      "title": "Nox grade A, kept there",
+      "description": "Goal, set by the owner on 2026-12-25: main branch green, CI passing, and nox grade A, kept there.\n\nNow: main is green, grade C (13 points), nox 1.73.0.\n\n**Why it matters:** A means zero open points. Every finding is either fixed or reviewed and recorded with its reason; nothing is waived only for the grade.\n\n- [ ] `nox badge -explain` on a clean checkout shows score 0.\n- [ ] Dependencies and base images with a known fix are updated.\n- [ ] Each remaining finding is judged one by one; a wrong one becomes a nox issue, not a silent waiver.\n- [ ] CI fails on a new finding, so the grade cannot slip unnoticed.\n\nDon't post details of an unfixed vulnerability here; use the security policy.\n\nhttps://claude.ai/code/session_01G8EVVoE5BLLcZpq93PtTqf",
+      "priority": "medium",
+      "estimate": "",
+      "depends_on": [],
+      "feature_id": "",
+      "origin": "issue",
+      "source": {
+        "doc": "https://github.com/klarlabs-studio/kiln/issues/389"
+      }
+    },
+    {
+      "id": "task-gh-386",
+      "title": "kiln's gate runs the tests twice: take the coverage floors from the one test run",
+      "description": "kiln's own pre-push gate runs the test suite twice. The `test` step runs `go test -race -timeout=30m ./...`. The `coverfloor` step (`go run ./internal/tools/coverfloor`) runs `go test -count=1 -coverpkg=\u003cfloors\u003e` again, over every package whose tests reach a floored package the push changed.\n\nOn one gate (2026-12-25, a loaded machine), the steps ran as one parallel batch:\n\n| step | time |\n|---|---|\n| test | 13 min 52 s |\n| coverfloor | 8 min 19 s |\n| lint | 3 min 45 s |\n| vet | 2 min 47 s |\n\ncoverfloor is the second-largest step. In parallel with `test`, it competes for the same CPU, so it stretches `test` too.\n\n**Wanted**\n\n- The coverage the floors need comes from the one test run: the `test` step writes a `-coverprofile` with `-coverpkg` over the floored packages (or over the packages the push changed), and coverfloor reads that profile instead of running the tests again.\n- The `-race` run and the coverage run are one, or the reason they can't be is written down: `-race` with `-cover` is supported, at some cost in time.\n- coverfloor's result stays the same as CI's measurement: a block counts once across test binaries (the `-coverpkg` merge it does today).\n- Nothing about it changes which tests run, or that a failing or hanging test fails the gate.\n\nNot before the next patch release.",
+      "priority": "medium",
+      "estimate": "",
+      "depends_on": [],
+      "feature_id": "",
+      "origin": "issue",
+      "source": {
+        "doc": "https://github.com/klarlabs-studio/kiln/issues/386"
+      }
+    },
+    {
+      "id": "task-gh-370",
+      "title": "admission: only trusted runs take the publish lock with their slot",
+      "description": "Since the publish lock (the `publish` file beside the build slots), every build takes the lock together with its slot at admission, and gives it back when its start checks end; an untrusted run gives it back at once. Admission does not know whether a run is trusted, so while a publish holds the lock for its builder's lifetime, no other build of the boxes sharing the slots starts, even an untrusted one with a slot free. With `KILN_MAX_PARALLEL=2`, the second slot sits unused for the length of a publish.\n\nProposal: the callers that admit a build (watch's tick and scheduled runs, `kiln run`, runs over MCP, kilnd) say on the queue entry whether the run will be trusted (`isolation.For(event, fork).Secrets`, which each of them can compute before admission). Only such entries take the lock with the slot; the others take the slot alone. The engine keeps ending the start checks as today; a run without the lock removes no leftover builders, as today.\n\nTo do only if the queue shows real waiting behind publishes.",
+      "priority": "low",
+      "estimate": "",
+      "depends_on": [],
+      "feature_id": "",
+      "origin": "issue",
+      "source": {
+        "doc": "https://github.com/klarlabs-studio/kiln/issues/370"
+      }
+    },
+    {
+      "id": "task-gh-295",
+      "title": "Release readiness: security and threat-model status (for the owner's decision)",
+      "description": "Security and threat-model status for the owner's release decision, as of `main` at the merge of #294 (2026-12-20). Nothing is tagged or released, and no box was touched.\n\n**How to read it:**\n- \"Fixed\" means the tracking issue is closed by the merged PR named. I did not re-audit each control for this list.\n- The threat model's table (`docs/threat-model.md` §4) still describes several controls as they were before their fixes; see \"Other blockers\" at the end.\n\n## The release blocker in one line\n\nThe process-sweep and box-isolation fixes (#237, #262, ADR 0015/0017) are in `main`, but **every box still runs as the operator (gui/501)**. On those boxes:\n- the sweep is off (it needs uid \u003c 500);\n- the operator's credentials are reachable (B2-I3);\n- boxes share a uid.\n\nThe code is ready. The fleet migration (`kiln box install --user auto`, one box at a time) is the owner's decision and has not started.\n\n## Ranked risks from the threat model (§5)\n\n| Rank | Issue | Status |\n|---|---|---|\n| 1 | #140: fork PRs run on the box with no approval (B2-E5, B2-I2) | **Fixed** by #149 (a fork's PR runs only once a maintainer approves its head). Residual: on macOS an approved fork run still reads the box's own secrets from disk (B2-I2: there's no Landlock equivalent). It is bounded by the approval, and once boxes migrate, by the box user. |\n| 2 | #141: fork plants git hooks/config that a trusted run executes (B2-E1) | **Fixed** by #165, with #150 (hooks off), #238/#244 (filter drivers) and #228/#234 (replace refs). |\n| 3 | #142: untrusted gates write the Go cache and hard-linked deps that signed builds read (B2-T1, B2-T2) | **Fixed** by #157 (one Go build cache per box; copies, not hard links, for runs without secrets). The exploit was never demonstrated; the model marks it untested. |\n| 4 | #143: MCP `kiln_run` push/tag claims unchecked (B3-E3) | **Fixed** by #147 (one `boot.CheckClaim` for kilnd and MCP). |\n| 5 | #144: push authority reaches any branch, foreign delivery or old ancestor; `:latest` follows (B1-E1, B1-S2, B1-T1, B3-E2) | **Fixed** by #153 (replayed delivery rebuilds nothing) and #158 (`:latest` and version tags move only for the branch tip). |\n| 6 | #145: a verification policy cannot pin source ref or repository (B5-E1) | **Fixed** by #154. |\n| 7 | #146: App installation tokens minted for every repo and permission (B4-E2, B4-E1) | **Fixed** by #155 (tokens scoped to the box's repository and kiln's permissions). |\n| 8 | #167: a fork plants a binary on a user-writable `PATH` ahead of `/usr/bin` (B2-E6) | **Fixed** by #168. Residual on macOS: L/Med until boxes migrate, because operator-writable tool directories stay reachable part-way through a migration (doctor and the script warn). |\n\n## Threat-model findings with a follow-up (§4)\n\n| Finding | Issue | Status |\n|---|---|---|\n| B1-S3: fork-ness misreported via the clone's remote URL | #236 | **Fixed** by #243 |\n| B2-I1: secrets in the environment | #132 | **Fixed** by #132 (split 6a) |\n| B2-I3: operator's credentials reachable from a box (`~/.kube`, `~/.aws`, keychain) | #227 | **Fixed in code** by #229 (ADR 0014/0015, a box as its own user) and #225 (no operator kubeconfig). **Open in practice:** no box has migrated. |\n| B2-T3: replace refs/grafts swap a trusted build's content | #228 | **Fixed** by #234 |\n| B2-T4: trusted decisions read attacker refs or a redirected remote in the shared clone | #220 | **Fixed** by #235 (decisions ask the remote) and #259/#241 (a checkout reads only hash-verified objects) |\n| B2-T5: notes ref swapped while kiln verifies it | #213, #239, #242 | **Fixed** by #240, #264 and #246 |\n| B2-T6: another commit passed off as an attested merge result | #241, #259 | **Fixed** by #259 |\n| B2-T7: tree key lends a proof made under a weaker policy (narrowed push base) | #276, #279 | **Fixed** by #278 (push base pinned to the push's real base) and #281 (`before` taken from the forge, not the ledger in the clone). #282 (pagination beyond 100 activity entries; fallback logged only at Debug) is open and minor. |\n| B2-E1 residual: what an untrusted run leaves outside its process group rewrites the clone after the guard | **#237** | **Open until boxes migrate.** #258 added the sweep, and #284/#290/#294 and ADR 0017 changes 1–3 (#283, #285, #286, #289, #293) made per-box users and shared slots safe. The sweep is off for uid ≥ 500, and every box runs as gui/501. |\n| B2-E2: docker socket from a gate (root on Linux; retag another box's image) | #140, #133, **#262** | **Partly open.** #149 requires approval; #133 hardens service containers; `containerguard` (#262) keeps trusted runs out while a detached container can write what they read. Still open on #262: on Linux a container is outside Landlock, and a kiln that dies mid-run (without a reboot) sweeps sibling boxes on a shared uid once. The exploit is untested. |\n| B2-D1: a gate exhausts the box (fork bomb, disk, hang) | #140 | **Accepted residual** (availability). Phase timeout and load gate; Landlock limits files, not resources. |\n| B3-D1: pinning the box with stacked runs | #135 | **Fixed** by #135 (MCP takes the lock and a slot) |\n| B3-R1: who triggered a run is not recorded | none | **Accepted** for single-operator use; multi-org needs per-caller tokens (a feature, not filed). |\n| B4-I1: key material in logs or the ledger | #136 | **Fixed** by #136 |\n| B4-T3: signed artifact from attacker-influenced inputs | #141, #142 | **Fixed** via B2-E1/B2-T1/B2-T2 above |\n| B5-S3: key rotation or private Rekor breaks admission | RollOps | Open on the RollOps side (ADR 0002 finding 1), not kiln. |\n| B6-S1: App-manifest redirect hijack | #119 | **Fixed** by #119 |\n\nEvery other §4 row has its control in place and a low residual (L/Low) with no follow-up.\n\n## The #66 security splits (§5)\n\n| Split | Where | Status |\n|---|---|---|\n| H2: commit-sourced `.kiln.yaml` (split 4) | #131 | **Fixed** by #131 (opt-in per box, ADR 0005) |\n| H3: authority from evidence (split 5) | #147 | **Fixed** by #147, plus `internal/arch/claims_test.go` |\n| M4: credential-file paths and DSNs scrubbed (split 6a) | #132 | **Fixed** |\n| M6: service containers without privilege gain (split 6b) | #133 | **Fixed** |\n| M5: Landlock for fork prove and tasks (split 7) | #159 | **Fixed on Linux.** macOS has no equivalent: per-box users (ADR 0017) are its containment, pending migration. |\n| M2: `Run.Clone` copies tasks | #134 | **Fixed** |\n| M9: MCP `kiln_run` takes the lock and a slot | #135 | **Fixed** |\n| M8 + L9: secret ids in the predicate; `kiln status` shows kept files | #136, #126 | **Fixed** |\n| L1: SECURITY.md verify identity | #137, #124 | **Fixed** |\n\n## Other open security items\n\n| Issue | Status |\n|---|---|\n| **#272**: signing key age-encrypted to classic X25519 recipients | Code **done** (#277: post-quantum recipients only, `reencrypt`, rotation runbook). **The rotation itself is pending with the owner**; until then the key stays encrypted to the old recipients (harvest-now-decrypt-later). |\n| **#288**: shared slots | #290 salted the place names and made the root script's queue files safe. **Open question:** the salt hides repository names from non-members only. Every `_kiln` member reads it, so one box can confirm a repository name it guesses for another's place. Fixing that needs a per-box secret or names not derived from the repository. |\n| **#204** (bug): repos with warden `status.enabled` push notes with the operator's credentials, not kiln's | Open; box install and doctor don't probe it. Not started. |\n| **#195**: trust-scoped dependency and build caches (PR runs read-only) | Open; design only. #157 already gives each box its own Go build cache. |\n| **#179**: tool-guard evidence and scoped recovery after a failed gate | Open; operability (fail-closed today). |\n| **#282**: tree-key push base pagination and fallback logging | Open; minor. |\n\n## Other blockers for a release\n\n1. **Fleet migration** (above). #237 and #262 close only once boxes run as their own users. The `CHANGELOG` \"Unreleased\" section lists what operators must do:\n   - reinstall each box with `--user auto`;\n   - log in again to join `_kiln`;\n   - export `KILN_SLOT_DIR=/Library/Kiln/slots` for boxes still running as the operator.\n\n   A shared slot directory needs the root script's `.salt`: one made before #290 is refused until the box is reinstalled.\n2. **The threat-model doc is stale.** The §4 control and residual text for B1-E1, B1-S2, B2-E5, B2-T1, B2-T2, B4-E2 and B5-E1 still reads \"None\" (as at the audit), although #144, #140, #142, #146 and #145 are fixed. The ranked list in §5 doesn't mark #140–#146 fixed either. It should be refreshed before a release that cites it.\n3. **Flaky gates** (not security, but they block pushes on a loaded box): #212 (`TestAGateThatOversubscribesTheMachineByItselfStopsBeingRetried`), #223, and a keychain-stub timeout in `TestSigningInitReencryptMovesTheKeyToANewIdentity`. That last one was seen once today and isn't filed. #291 (procsweep) is fixed by #292.",
+      "priority": "medium",
+      "estimate": "",
+      "depends_on": [],
+      "feature_id": "",
+      "origin": "issue",
+      "source": {
+        "doc": "https://github.com/klarlabs-studio/kiln/issues/295"
+      }
+    },
+    {
+      "id": "task-gh-272",
+      "title": "Signing key is age-encrypted to classic X25519 recipients: migrate to post-quantum (age 1.4) before harvest-now-decrypt-later matters",
+      "description": "Found reviewing Dependabot #231 (filippo.io/age 1.3.1 → 1.4.0).\n\nage 1.4.0 deprecates the classic X25519 key functions, and upstream recommends generating post-quantum keys and re-encrypting files, because files encrypted to classic X25519 \"could become retroactively decryptable\".\n\n**kiln's exposure:**\n- `kiln signing init` generates an X25519 identity (`cli/signing.go:90`, `age.GenerateX25519Identity`).\n- The repository's signing key (cosign) is sops/age-encrypted to such recipients (`sopsage/sopsage.go:325`, `age.ParseRecipients`).\n- Anyone who has copied the encrypted file (it's committed) could decrypt the signing key later, once X25519 falls.\n\n**Proposed fix:**\n1. `kiln signing init` generates hybrid post-quantum identities.\n2. Accept both classic and PQ recipients when reading (`ParsePostQuantumRecipients` or a mixed policy), and warn on classic-only.\n3. Add a re-encryption path: a `kiln signing rotate-recipients` command, or a doc for sops updatekeys.\n4. Rotate the signing key itself, since the old ciphertext stays harvestable whatever happens to its recipients. That's an owner decision.\n5. Then take the age 1.4 bump without silencing SA1019.\n\nThis is a security item, so it falls under the \"no kiln release until security findings are fixed\" rule. The owner decides on the key rotation.",
+      "priority": "medium",
+      "estimate": "",
+      "depends_on": [],
+      "feature_id": "",
+      "origin": "issue",
+      "source": {
+        "doc": "https://github.com/klarlabs-studio/kiln/issues/272"
+      }
+    },
+    {
+      "id": "task-gh-262",
+      "title": "Untrusted runs: detached containers on the box's docker engine, and one uid shared by several boxes (#237 follow-up)",
+      "description": "Follow-up from the security review of #258 (#237). Both points were decided and documented there (docs/isolation.md, \"What a run leaves running\"), not closed.\n\n## 1. Detached containers\n- A run without secrets can reach the box user's docker engine: `connect(2)` is not confined, and `DOCKER_HOST` is the box's colima/Lima socket.\n- `docker run -d -v \u003cclone\u003e:/x … sh -c 'sleep 600; …'` runs inside the engine's VM. No process sweep sees it.\n- On Linux the container is also outside the run's Landlock domain, so \"Linux needs no sweep\" does not hold for containers.\n\n**Covered today, by #258:** the git and tool guards keep their hashes after the run and re-check them before every trusted run. A container's write to watched git files or `PATH` stops the next trusted run.\n\n**Not covered:**\n- writes to anything else the box shares across runs, such as dependency caches a trusted build reuses;\n- a container still running during a trusted run.\n\n**Options:**\n- (a) Label every container a run starts through a kiln-provided docker wrapper or a context, then stop the labelled ones after an untrusted run. A run can bypass the wrapper by calling the socket directly.\n- (b) No docker socket for runs without secrets on macOS: a socket path the run cannot reach (Seatbelt deny), the way Landlock confines paths on Linux.\n- (c) Refuse trusted starts while any container created after the last untrusted run started is still running. Cheap, but it fails closed on legitimate long-running containers.\n\n## 2. One uid for several boxes\n- Boxes of the same box user (`_kiln`) share the uid.\n- A sweep after box A's untrusted run stops detached processes that box B's trusted run started meanwhile, such as a build daemon. B's build may then fail.\n- Integrity holds; availability does not.\n- A box user per box (an ADR 0015 amendment) removes this, and also separates the guards' records and the sweep's.",
+      "priority": "high",
+      "estimate": "",
+      "depends_on": [],
+      "feature_id": "",
+      "origin": "issue",
+      "source": {
+        "doc": "https://github.com/klarlabs-studio/kiln/issues/262"
+      }
+    },
+    {
+      "id": "task-gh-237",
+      "title": "A process that leaves its group outlives an untrusted run and can rewrite the clone after the git guard finished",
+      "description": "Found in the re-review of #235 (#220). It is out of scope there.\n\n## What\n\nEvery command kiln starts runs in its own process group (`execx/procgroup_unix.go:23`, `Setpgid: true`). When the command ends, kiln sends SIGTERM and then SIGKILL to `-pgid` (`signalGroup`, `reapGroup`). A process that calls `setsid()`, or `setpgid()` into a new group, leaves that group, so neither signal reaches it. For example, a gate script runs `setsid sh -c 'sleep 30; …' \u0026`, or a `nohup`/daemonising tool does the equivalent. Nothing else sweeps it.\n\n## Why it matters\n\nThe git guard (#141) compares the watched files once, at `Finish`, and then deletes its pending record. A leftover that waits until after `Finish` can:\n- rewrite `.git/config`, a `commondir`, or `~/.gitconfig`;\n- plant a binary on PATH (the tool guard notes this residual for same-repo runs in the threat model's B2-E6 row);\n- move refs.\n\nThe next trusted run starts clean as far as the guard knows. Before #235 this also reached the remote URL that trusted decisions read. #235 pins that URL from operator settings, but filters, credential helpers and `sshCommand` in a rewritten config still reach the next trusted git.\n\n## Fix direction (options)\n\n- **Sweep after an untrusted run.** After `Finish`, kill every process of the box user that started during the run and is not kiln's own. On macOS, `proc_listallpids` plus each process's start time, or `sysctl kern.proc.uid`. On Linux, a cgroup per untrusted run (systemd scope) or `prctl(PR_SET_CHILD_SUBREAPER)` with a final reap of the whole subtree.\n- **Watch past `Finish`.** Keep the git guard's hashes as a baseline after an untrusted run, and verify them again before every trusted run (and at boot), as the tool guard already does for fork records.\n- **Structural fix.** A separate box user per untrusted run (#227 / ADR 0015), or the Lima VM, so a leftover can't write the operator's clone at all.\n\n## Test\n\nAn untrusted gate starts a `setsid` child that rewrites `.git/config` two seconds after the gate exits. The next trusted run either refuses (watch past `Finish`), or the child is gone before it can write (sweep).",
+      "priority": "high",
+      "estimate": "",
+      "depends_on": [],
+      "feature_id": "",
+      "origin": "issue",
+      "source": {
+        "doc": "https://github.com/klarlabs-studio/kiln/issues/237"
+      }
+    },
+    {
+      "id": "task-gh-195",
+      "title": "Trust-scoped dependency and build caches: trusted runs write, PR runs read only",
+      "description": "Phase 2 of the Throughput plan (#190 step 3).\n\n## Problem\nGates that build in containers start cold on every run. netrun's Linux test builds the whole workspace from scratch in an emulated linux/amd64 container on the arm64 Mac. That isolation is deliberate: no shared writable cache a PR could poison for a later trusted run.\n\n## Proposal\nCaches scoped by trust:\n- Only trusted runs (pushes to the default branch, by trusted config) may write a dependency cache (cargo registry/git, Go module cache, npm) and optionally a build cache.\n- PR runs mount the latest trusted cache read-only. Each run writes its own output to a fresh directory.\n- Key the cache by target, toolchain, lockfile hash and trust level. Evict by age and size, within the existing disk admission (KILN_MIN_FREE_GB).\n- A cache hit is never proof. The gate still runs every step. The cache only skips downloads and rebuilds of unchanged dependencies.\n- Per repo, opt-in, declared in the trusted pipeline.\n\n## Acceptance\n- A PR run cannot write to the cache (a test tries and fails).\n- A cache populated by an untrusted run is never mounted.\n- Removing the cache changes only time, not results.\n- Measured before and after on netrun's Linux test (klarlabs-studio/netrun#139).",
+      "priority": "medium",
+      "estimate": "",
+      "depends_on": [],
+      "feature_id": "",
+      "origin": "issue",
+      "source": {
+        "doc": "https://github.com/klarlabs-studio/kiln/issues/195"
+      }
+    },
+    {
+      "id": "task-gh-190",
+      "title": "RFC: parallelize Kiln with resource-aware jobs and one trusted finalizer",
+      "description": "## Problem\nScale both throughput across commits and latency for one gate. Raising the machine slot count does not parallelize a watcher's serial loop or a repository's serial Warden steps.\n\n## Current implementation reviewed\n- [Kiln v0.14.2 watcher](https://github.com/klarlabs-studio/kiln/blob/v0.14.2/internal/application/watch/watch.go#L249-L309) acquires a machine slot before load admission, executes jobs inline, and releases between jobs. Main 31202398 also executes inline. A repo-local lock and ledger are not cross-runner coordination.\n- [Kiln worktrees](https://github.com/klarlabs-studio/kiln/blob/v0.14.2/internal/infrastructure/worktree/worktree.go) already detach at the exact commit and reap abandoned checkouts. Reuse Git objects, not a dirty checkout or mutable output files. A linked worktree is not a security sandbox.\n- [Warden batching](https://github.com/klarlabs-studio/warden/blob/261edc2e264d27b3be443bfe52c23b790e2c227f/internal/application/runner_batch.go) already runs eligible checks concurrently and keeps mutating steps ordered. Host read-only checks can share a checkout, container checks can require their own. [Netrun](https://github.com/klarlabs-studio/netrun/blob/aa6bde8d3e870da9c3d17ab4a9ef2e6b56449e85/.warden.yaml) opts out today, and its Linux verifications start separate clean container runs.\n- [Current publish loop](https://github.com/klarlabs-studio/kiln/blob/v0.14.2/internal/application/engine/engine.go#L574-L630) intentionally publishes in order. Separate parallel artifact preparation from promotion; do not parallelize public side effects.\n\n## Sequence\n1. **Instrument before tuning.** Per job: discovery, eligible queue age, slot and load wait, fetch/checkout, each Warden command, container setup, compile, tests, proof publication and cleanup. Break out p50/p90 queue-to-trusted-result, verified results/hour, runner-minutes/result, retries, peak memory/disk. Compare pinned commits, identical required steps, cold/warm runs, serial baseline. Target at least 25% better p90 or meaningfully higher verified throughput without increased inconclusive outcomes; this is a target, not a forecast.\n2. **Discovery enqueues, bounded workers execute.** Build on #180/#182. One durable queue starts local; short atomic claims, no resource wait while holding a slot. Deduplicate repo/ref/event/exact SHA/effective policy, supersede only stale unstarted PR heads, reserve fair progress for main/release and across repos. Track actual runner CPU/RAM/temp disk plus heavyweight Docker work, not just process count. Scheduled heavy background jobs should be admitted too; discovery should not wait for them. Reuse exact already-valid proof on publication retries (#188).\n3. **Keep one Warden invocation for the first single-gate pilot.** Time checks first (klarlabs-studio/netrun#139), then overlap only measured independent lanes. Candidate: one heavy test with read-only lightweight checks, not multiple competing Cargo builds. Verify isolated writable targets, temp paths, and namespaces; keep test-thread semantics and every required check. If overlapping Cargo contends anyway, compare compiler job caps and reduce duplicate setup before adding more concurrency. Scope dependency/build caches by target, toolchain, inputs and trust; never allow untrusted writes to feed trusted runs. Cache hits do not become proof by themselves.\n4. **Static runner routing before distributed sharding.** #189 compares native Linux amd64 capacity with Mac and avoids duplicate live publishers. Only if it wins, split one gate by capabilities. A single coordinator dispatches exact-input jobs and accepts attempt-scoped results; use leases, heartbeat, fencing of late attempts, and cancellation/retry of the failed shard. Remote receipts must bind repository, SHA, effective policy, expected check ID, target, toolchain and authorized runner identity. Only the coordinator can finalize, after it has verified all required receipts. Until Warden can verify that composition, keep split results shadow-only. Release preparation can fan out, with one finalizer verifying the complete signed manifest before promotion.\n5. **Explicit non-goals:** no blanket parallel flag, general-purpose CI DSL, hosted CI dependency, skipped gate, shared production signing key, paid capacity, or live config changes for the experiment.\n\n## Acceptance fixtures\nQueue order survives restart/timeouts; stale PR head wins no slot; distinct jobs cannot share writable output paths; cancel/crash only clears Kiln-owned expired worktrees; a late receipt or missing required platform cannot go green; duplicate finalization cannot promote twice. Record baseline and comparison before choosing a larger pilot.\n\nDesign references: [Buildkite queue routing](https://buildkite.com/docs/agent/queues), [Git linked worktrees](https://git-scm.com/docs/git-worktree), [Bazel cache write policy](https://bazel.build/remote/caching), [Temporal idempotent activities](https://docs.temporal.io/activity-definition). These are patterns to borrow, not dependencies.\n\n## Netrun execution plan\n\nUse one durable task and one feature worktree per row below; use a new attempt on the same task only after the previous writer has exited or been reconciled. The current state is **planned, not dispatched**. The plan is not authorization to provision infrastructure, install a release, change live configuration or weaken a gate.\n\n| Order | Session | Owns | Exit gate |\n| --- | --- | --- | --- |\n| 0 | Integration owner | #190; map open branches/PRs to the issues before dispatch; name the receiving reviewer for each session | One writer per branch, fresh remote main and exact base recorded, existing work adopted rather than duplicated |\n| 1A | Baseline and profiling | klarlabs-studio/netrun#139; collect existing ledger baseline and pin matched revisions/checks, platform, toolchain, and cold/warm conditions | Report queue vs execution vs publication and individual check timings, including container setup/compile/tests; use read-only instrumentation or isolated opt-in instrumentation; do not skip checks |\n| 1B | Admission and queue | #182 then #180, one owner for overlapping scheduler files. First remove waiting-under-slot, then retain eligible queue position through deferral/restart; keep CLI and watcher on the same admission path | A fake one-slot fixture proves no leapfrogging, no idle slot held by an ineligible job, fair progress across boxes, and stale unstarted PR work superseded. No new runner configuration |\n| 1C | Recover proof publication | #188, separate owner for proof publication and recovery | Retry only with exact valid, trusted, full-scope proof under unchanged inputs; cover a crash after the remote proof lands and before status posts. Wrong, stale or partial proof cannot succeed |\n| 2 | Runner pilot | #189; after 1A establishes the baseline and the integration owner confirms existing native amd64 capacity is suitable | Shadow Linux lane, macOS unchanged, matched measurements. Keep a single status/publish owner. No paid provisioning, signing-key transfer, release or production change |\n| 3 | Local gate parallelism pilot | klarlabs-studio/netrun#139; same durable task or an explicit follow-on linked to the profiling result | If measurements support it, overlap one heavy check with independent lighter checks in an isolated candidate. Full signed Warden, same check coverage, no regression in flaky/overload outcomes |\n| 4 | Cross-runner design decision | #190 after pilots | Recommend keep static routing or advance a separate Warden/Kiln proposal for composing scoped receipts. Until composition has been verified, combined results remain shadow-only |\n\n### Dispatch and integration rules\n- First dispatch: 1A, 1B and 1C only, if no existing owner is doing that work. Three streams maximum for this initiative, no more than ten live Netrun sessions across all work. One heavy build per machine, using the existing disk and load admission limits. Agents may read, design and run light fixtures in parallel. Do not start a heavy run while capacity is reserved elsewhere.\n- Handoff contains issue, exact base and head, PR, commands and results, remaining risks, and a named receiving reviewer. Treat a session report as a claim until the reviewer verifies the current revision. On worker loss, reconcile branch and process ownership before retrying. Do not loop on a failed gate.\n- Merge 1B and 1C through one integration owner, serially: refresh each candidate against current main, run the full trusted signed gate for the exact candidate, verify main and full proof after each merge, then close the Netrun session. Remove only Kiln/Netrun-owned worktrees with no unique work. The baseline report is evidence, not a merge gate by itself.\n- Promote a pilot only if the matched comparison improves p90 queue-to-trusted-result by at least 25% **or** clearly improves verified throughput, with no increase in failed/inconclusive results or weaker coverage. Insufficient comparable samples means no conclusion. Missing bounded capacity keeps the runner pilot blocked; it need not block the code work.\n\n\n### Compatibility checks before integration\n- Timing from klarlabs-studio/warden#432 can unblock klarlabs-studio/netrun#139 via structured output or a separate run-ID / exact-commit-linked record. Recheck a timing-enabled run's ordinary signed note with a pinned older signature-checking verifier. Keep timings out of the signed payload until there is an explicit compatibility plan: [Warden ADR-0003](https://github.com/klarlabs-studio/warden/blob/261edc2e264d27b3be443bfe52c23b790e2c227f/docs/adr/0003-external-run-attestation.md#L95-L117) documents why an older verifier re-encodes different bytes. Record elapsed time separately for each executed step and for the whole parallel batch; label skipped and cached steps explicitly.\n- Keep #193's credential preflight distinct from #188's trusted proof and publication recovery. A headless `git push --dry-run` does not verify acceptance of a real ref write or that credentials can write only notes. Do not change any live box credentials or branch protections for the pilot.\n\n\n### Combined publication recovery test\nExercise #198 and #202 on the same candidate tree before calling the gate-to-status path fixed. With a fake expired installation credential and a retained trusted full proof, confirm that the publication path obtains a fresh credential, verifies the exact remote note, and never invokes the heavy gate twice. Separately return a transient error from the Kiln-owned required check after the note is already remote. Preserve a state equivalent to \"proof remote, required status pending\"; a later tick reconciles status without rebuilding or pushing the note anew. Do not count it as a verified result in #192 until the expected status is acknowledged. This is separate from #200's Warden-owned status. Use test doubles and a disposable test setup, not live credential changes.",
+      "priority": "low",
+      "estimate": "",
+      "depends_on": [],
+      "feature_id": "",
+      "origin": "issue",
+      "source": {
+        "doc": "https://github.com/klarlabs-studio/kiln/issues/190"
+      }
+    },
+    {
+      "id": "task-gh-189",
+      "title": "Dogfood parallel capacity on separately assigned macOS and Linux runners",
+      "description": "## Goal\nReduce time from queue entry to a trusted result without allowing two boxes to own the same job. This is separate from same-runner fairness (#180) and load admission (#182).\n\n## Pilot\n- Start with one heavy job per machine and static assignment. A native Linux amd64 runner takes a Linux-only repository or a read-only shadow of the Linux checks in klarlabs-studio/netrun#139. The Mac retains native macOS verification and the existing publishing authority. Do not have both machines publish status for the same job or move signing credentials for the benchmark.\n- Compare matched revisions and checks under serial versus parallel execution. Record total queue-to-result time, per-check runtime and degraded runs (memory pressure, timeouts, disk pressure). Require all existing checks to pass; a shadow result never satisfies a protected check.\n- Do not provision paid capacity or change production gates for the pilot.\n\n## Follow-on, if the pilot pays off\nFor one pipeline split across platforms, use a single coordinator and explicitly scoped per-platform results bound to the exact commit and gate configuration. Require every expected result, reject stale or duplicate completions, and leave the publisher as the only actor that can mark the full gate successful. Test a runner disappearing and resuming without duplicate publication.",
+      "priority": "low",
+      "estimate": "",
+      "depends_on": [],
+      "feature_id": "",
+      "origin": "issue",
+      "source": {
+        "doc": "https://github.com/klarlabs-studio/kiln/issues/189"
+      }
+    },
+    {
+      "id": "task-gh-174",
+      "title": "Enrich incidents with signed Kiln evidence for the deployed artifact",
+      "description": "## Problem\nDuring an incident, responders should not have to reconstruct what was actually running from a mutable tag, CI logs, and dashboards. They need a verified answer for the affected deployment and a useful comparison with the last known healthy one.\n\n## Proposal\nMake the immutable **deployed artifact digest** the link between RollOps, Kiln, and an incident-management tool:\n- RollOps records a deployment receipt with the service, environment, actual running digest, deployment time, and previous known-healthy deployment where available. During mixed rollouts, keep the digests distinct.\n- Kiln supplies verifiable, digest-bound evidence: the source revision, build provenance, SBOM and resolved dependency inventory, AI BOM where applicable, and vulnerability findings with scan time and coverage. Confirm which evidence Kiln already emits and define contracts for any gaps. Keep build-time findings separate from any current advisory lookup.\n- An incident tool verifies the signature and artifact binding, enriches the incident with evidence links and a diff against the previous healthy digest, and can suggest routing using the service's configured owner. Use a read-only, scoped interface with no secrets or raw build logs.\n\nThis establishes **what was running** and **what changed**. It does not establish root cause: correlate the evidence with the incident's traces, metrics, and logs.\n\n## Pilot and acceptance\n1. For one RollOps service, enrich a test incident using its observed deployed digest. Resolve the matching Kiln proof and show the signed inventory, scan coverage and exact source revision.\n2. Compare with the last independently verified healthy deployment. Show relevant dependency or AI component changes and where the ownership came from. Do not silently substitute the last deployed artifact for the last healthy one.\n3. Exercise missing proof, invalid signature, digest mismatch, missing prior baseline, and mixed rollouts. Show unknown or unverified explicitly; do not attach misleading evidence.\n4. Record whether responders can answer “what ran and what changed?” without manually searching Git or CI.\n\nBacklog proposal only. No incident vendor selection, production setup, or implementation is part of filing this issue.",
+      "priority": "low",
+      "estimate": "",
+      "depends_on": [],
+      "feature_id": "",
+      "origin": "issue",
+      "source": {
+        "doc": "https://github.com/klarlabs-studio/kiln/issues/174"
+      }
     }
   ],
   "approval_status": "approved",
   "created_at": "2026-08-18T22:02:50.080416+02:00",
-  "updated_at": "2026-08-18T22:59:35.992985+02:00"
+  "updated_at": "2026-12-30T05:46:03.326463+01:00",
+  "version": 1
 }
