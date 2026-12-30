@@ -1,11 +1,16 @@
 {
   "project_id": "kiln",
-  "version": 14,
+  "version": 30,
   "task_states": {
     "task-core-foundation": {
-      "status": "pending",
+      "status": "blocked",
       "path": "",
-      "elapsed_minutes": 0
+      "elapsed_minutes": 0,
+      "block": {
+        "detail": "canceled in triage (set by roady)",
+        "by": "roady",
+        "at": "2026-12-30T05:49:30.114297+01:00"
+      }
     },
     "task-fire-scheduled-tasks-from-the-watch-loop": {
       "status": "done",
@@ -14,6 +19,76 @@
       "started_at": "2026-08-18T22:11:09.307396+02:00",
       "completed_at": "2026-08-18T22:13:28.609089+02:00",
       "elapsed_minutes": 2
+    },
+    "task-gh-174": {
+      "status": "pending",
+      "path": "",
+      "elapsed_minutes": 0
+    },
+    "task-gh-189": {
+      "status": "pending",
+      "path": "",
+      "elapsed_minutes": 0
+    },
+    "task-gh-190": {
+      "status": "pending",
+      "path": "",
+      "elapsed_minutes": 0
+    },
+    "task-gh-195": {
+      "status": "pending",
+      "path": "",
+      "elapsed_minutes": 0
+    },
+    "task-gh-272": {
+      "status": "pending",
+      "path": "",
+      "elapsed_minutes": 0
+    },
+    "task-gh-295": {
+      "status": "pending",
+      "path": "",
+      "elapsed_minutes": 0
+    },
+    "task-gh-386": {
+      "status": "pending",
+      "path": "",
+      "elapsed_minutes": 0
+    },
+    "task-gh-389": {
+      "status": "pending",
+      "path": "",
+      "elapsed_minutes": 0
+    },
+    "task-gh-392": {
+      "status": "pending",
+      "path": "",
+      "elapsed_minutes": 0
+    },
+    "task-gh-393": {
+      "status": "pending",
+      "path": "",
+      "elapsed_minutes": 0
+    },
+    "task-gh-394": {
+      "status": "pending",
+      "path": "",
+      "elapsed_minutes": 0
+    },
+    "task-gh-411": {
+      "status": "pending",
+      "path": "",
+      "elapsed_minutes": 0
+    },
+    "task-gh-417": {
+      "status": "pending",
+      "path": "",
+      "elapsed_minutes": 0
+    },
+    "task-gh-418": {
+      "status": "pending",
+      "path": "",
+      "elapsed_minutes": 0
     },
     "task-migrate-one-private-repository-off-actions-end-to-end": {
       "status": "done",
@@ -59,5 +134,5 @@
       "elapsed_minutes": 0
     }
   },
-  "updated_at": "2026-08-18T22:59:35.982582+02:00"
+  "updated_at": "2026-12-30T05:49:30.114297+01:00"
 }
