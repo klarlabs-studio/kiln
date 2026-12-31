@@ -25,22 +25,25 @@ those a box is missing.
 | lint | `make lint` | golangci-lint |
 | tests | `make test` / `make race` | unit tests, with `-race` |
 | coverage | `make cover` | per-package coverage |
-| coverage floors | the `coverfloor` step of `warden run pre-push` | the `.coverctl.yaml` floors CI enforces, for the floored packages the push touches |
+| coverage floors | the `test` step of `warden run pre-push` | the `.coverctl.yaml` floors CI enforces, for the floored packages the push touches |
 | examples | `make examples-check` | the shipped example configs still parse and plan |
 | release config | `make dist-check` | `goreleaser check` |
 
 `make release-check` runs the lot. CI runs the same gate.
 
-The pre-push gate (`.warden.yaml`) runs vet, the tests with `-race`, lint
-and `coverfloor`. `coverfloor` measures the floored packages a push changes
-as CI does (with `-coverpkg`, over the tests of every package that imports
-one), so a push that lowers the floor of a package it changes fails at the
-gate, not in CI (#316). Two cases still fail only in CI: a change outside a
-floored package that lowers it (deleting the test elsewhere that covers it),
-and a figure that differs on Linux because of build-tagged files. A push
-that touches no floored package costs a few seconds; one that touches a
-floored package reruns the tests that reach it (4 to 6 minutes here),
-alongside the test step. When its tests fail, it shows their output.
+The pre-push gate (`.warden.yaml`) runs vet, the tests, lint and nox. The
+tests run once (#386), with `-race`, as `go run ./internal/tools/coverfloor
+-all-tests`: it adds `-coverpkg` over the floored packages a push changes and
+measures them from that same run, as CI does (over the tests of every
+package that imports one; with a floor touched, no result comes from go's
+test cache), so a push that lowers the floor of a package it
+changes fails at the gate, not in CI (#316). Two cases still fail only in
+CI: a change outside a floored package that lowers it (deleting the test
+elsewhere that covers it), and a figure that differs on Linux because of
+build-tagged files. With `-race` the profile counts hits atomically; a
+statement still counts as covered when any test ran it, and no file in this
+repository is built or skipped only under the race detector, so the floors
+read the same with it on or off.
 
 ## What tests are for here
 

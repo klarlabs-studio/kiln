@@ -218,6 +218,13 @@ refuses them.
 
 ### Changed
 
+- **The pre-push gate runs the tests once (#386).** The `test` step now
+  takes the coverage floors from its own `-race` run (`coverfloor
+  -all-tests`), so the separate `coverfloor` step, which ran the tests that
+  reach a changed floor a second time, is gone. Which tests run, the hang
+  guard, and that a failing test fails the gate are unchanged. When a push
+  touches a floored package, every test runs afresh (`-count=1`).
+
 - **CI installs warden v0.56.0** for the clean-machine verify and the
   real-warden tests (was v0.52.0), verified against its signed checksums as
   before. warden 0.57 writes the note format 0.56 reads first; older releases

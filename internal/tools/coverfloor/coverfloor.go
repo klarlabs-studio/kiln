@@ -24,6 +24,12 @@
 // CI still enforces the floors. A push that touches no floored package exits
 // at once.
 //
+// With -all-tests it is the gate's test step too (#386): it runs every
+// package's tests with -race, as that step did, adding -coverpkg over the
+// floors the push touches, and measures them from that one run, so the
+// suite runs once instead of twice. A test that fails or hangs fails it, as
+// before; nothing changes which tests run.
+//
 // It is in this repository, not coverctl, so a box's gate needs no new tool
 // on PATH (the tool guard watches every binary a gate runs). It reads
 // WARDEN_CHANGED_FILES, so it is commit-scoped for warden (ADR 0010 §5: and
@@ -34,6 +40,7 @@ import (
 	"bufio"
 	"bytes"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -67,10 +74,22 @@ func (f figure) percent() float64 {
 var everything = []string{".coverctl.yaml", "go.mod", "go.sum"}
 
 func main() {
-	os.Exit(run(os.Stdout, os.Stderr))
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
-func run(out, errOut io.Writer) int {
+func run(args []string, out, errOut io.Writer) int {
+	fs := flag.NewFlagSet("coverfloor", flag.ContinueOnError)
+	fs.SetOutput(errOut)
+	allTests := fs.Bool("all-tests", false,
+		"run every package's tests with -race, as the gate's test step, and take the floors from that one run (#386)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	// "all-tests" without its dash would otherwise measure floors only, and
+	// an untouched push would pass with no test run.
+	if fs.NArg() > 0 {
+		return say(errOut, 2, "unexpected argument %q", fs.Arg(0))
+	}
 	floors, err := loadFloors(".coverctl.yaml")
 	if err != nil {
 		return say(errOut, 2, "%v", err)
@@ -78,6 +97,9 @@ func run(out, errOut io.Writer) int {
 	changed, set := os.LookupEnv("WARDEN_CHANGED_FILES")
 	if !set {
 		return say(errOut, 2, "WARDEN_CHANGED_FILES is not set: run it from the warden gate")
+	}
+	if *allTests {
+		return suite(touched(floors, strings.Split(changed, "\n")), out, errOut)
 	}
 	if strings.TrimSpace(changed) == "" {
 		// The gate of a commit already on its branch: warden measures from
@@ -120,7 +142,45 @@ func run(out, errOut io.Writer) int {
 		_, _ = errOut.Write(tail(testOut.Bytes(), maxTestOutput))
 		return say(errOut, 1, "the tests that measure %s failed (%v); their output is above", names(check), err)
 	}
-	raw, err := os.ReadFile(profile.Name())
+	return judge(check, module, profile.Name(), out, errOut)
+}
+
+// suite runs every package's tests once, as the gate's test step: with
+// -race, and with -coverpkg over the floors in check when there are any,
+// whose figures it then compares with their minimums. The tests' output
+// goes to out and errOut as it comes, as the test step's did.
+func suite(check []floor, out, errOut io.Writer) int {
+	profile := ""
+	if len(check) > 0 {
+		f, err := os.CreateTemp("", "coverfloor-*.out")
+		if err != nil {
+			return say(errOut, 2, "%v", err)
+		}
+		if err := f.Close(); err != nil {
+			return say(errOut, 2, "%v", err)
+		}
+		defer func() { _ = os.Remove(f.Name()) }()
+		profile = f.Name()
+	}
+	cmd := exec.Command("go", suiteArgs(check, profile)...)
+	cmd.Stdout, cmd.Stderr = out, errOut
+	if err := cmd.Run(); err != nil {
+		return say(errOut, 1, "the tests failed (%v); their output is above", err)
+	}
+	if len(check) == 0 {
+		return say(out, 0, "the push touches no floored package: tests only, no floor measured")
+	}
+	module, err := goOutput("list", "-m")
+	if err != nil {
+		return say(errOut, 2, "%v", err)
+	}
+	return judge(check, strings.TrimSpace(module), profile, out, errOut)
+}
+
+// judge measures the floors in check from the profile and prints a line for
+// each. A profile it cannot read or parse fails: nothing was measured.
+func judge(check []floor, module, profile string, out, errOut io.Writer) int {
+	raw, err := os.ReadFile(profile)
 	if err != nil {
 		return say(errOut, 2, "%v", err)
 	}
@@ -136,6 +196,24 @@ func run(out, errOut io.Writer) int {
 		return say(errOut, 1, "below the floor CI enforces (.coverctl.yaml); add tests, don't lower the floor")
 	}
 	return 0
+}
+
+// suiteArgs is the gate's one test run: every package, -race, the same
+// hang guard as the measurement, and -coverpkg over the floors in check
+// when there are any. -race makes the cover mode atomic: a block still
+// counts as covered when any test ran it, which is all a floor reads.
+// With floors in check nothing is taken from go's test cache (-count=1), as
+// the floors' own run took nothing: a rerun of a commit runs the tests again.
+func suiteArgs(check []floor, profile string) []string {
+	args := []string{"test", "-race", "-timeout=" + measureTimeout}
+	if len(check) > 0 {
+		var coverpkg []string
+		for _, f := range check {
+			coverpkg = append(coverpkg, "./"+f.Dir+"/...")
+		}
+		args = append(args, "-count=1", "-coverpkg="+strings.Join(coverpkg, ","), "-coverprofile="+profile)
+	}
+	return append(args, "./...")
 }
 
 // maxTestOutput bounds the test output a failed measurement shows: without
