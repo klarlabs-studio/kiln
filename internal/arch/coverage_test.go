@@ -101,7 +101,8 @@ func TestCIEnforcesTheCoverageFloors(t *testing.T) {
 }
 
 // The pre-push gate checks the same floors, for the packages a push touches
-// (#316): a push the gate passes must not fail CI on coverage.
+// (#316): a push the gate passes must not fail CI on coverage. It takes them
+// from its one test run, and no other step runs the tests again (#386).
 func TestThePrePushGateChecksTheCoverageFloors(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", ".warden.yaml"))
 	if err != nil {
@@ -116,10 +117,18 @@ func TestThePrePushGateChecksTheCoverageFloors(t *testing.T) {
 	if err := yaml.Unmarshal(raw, &cfg); err != nil {
 		t.Fatal(err)
 	}
+	runs := 0
 	for _, step := range cfg.Steps.PrePush {
-		if cfg.Commands[step] == "go run ./internal/tools/coverfloor" {
-			return
+		c := cfg.Commands[step]
+		if strings.Contains(c, "go test") || strings.Contains(c, "internal/tools/coverfloor") {
+			runs++
+			if c != "go run ./internal/tools/coverfloor -all-tests" {
+				t.Errorf(".warden.yaml: pre_push step %s runs the tests as %q, not as the one run "+
+					"that also measures the floors (go run ./internal/tools/coverfloor -all-tests)", step, c)
+			}
 		}
 	}
-	t.Errorf(".warden.yaml: no pre_push step runs ./internal/tools/coverfloor (steps %q)", cfg.Steps.PrePush)
+	if runs != 1 {
+		t.Errorf(".warden.yaml: %d pre_push steps run the tests, want exactly one (steps %q)", runs, cfg.Steps.PrePush)
+	}
 }

@@ -151,7 +151,7 @@ func TestRunNeedsTheGatesChangeSet(t *testing.T) {
 	var out, errOut strings.Builder
 
 	t.Setenv("WARDEN_CHANGED_FILES", "README.md\ndocs/operating.md")
-	if code := run(&out, &errOut); code != 0 || out.String() != "coverfloor: the push touches no floored package\n" {
+	if code := run(nil, &out, &errOut); code != 0 || out.String() != "coverfloor: the push touches no floored package\n" {
 		t.Errorf("docs only: exit %d, out %q, err %q", code, out.String(), errOut.String())
 	}
 
@@ -160,7 +160,7 @@ func TestRunNeedsTheGatesChangeSet(t *testing.T) {
 	if err := os.Unsetenv("WARDEN_CHANGED_FILES"); err != nil {
 		t.Fatal(err)
 	}
-	if code := run(&out, &errOut); code != 2 ||
+	if code := run(nil, &out, &errOut); code != 2 ||
 		errOut.String() != "coverfloor: WARDEN_CHANGED_FILES is not set: run it from the warden gate\n" {
 		t.Errorf("unset: exit %d, err %q", code, errOut.String())
 	}
@@ -170,7 +170,7 @@ func TestRunWithoutTheFloorsFails(t *testing.T) {
 	t.Chdir(t.TempDir())
 	t.Setenv("WARDEN_CHANGED_FILES", "internal/interfaces/mcpsrv/a.go")
 	var out, errOut strings.Builder
-	if code := run(&out, &errOut); code != 2 || !strings.Contains(errOut.String(), ".coverctl.yaml") {
+	if code := run(nil, &out, &errOut); code != 2 || !strings.Contains(errOut.String(), ".coverctl.yaml") {
 		t.Errorf("exit %d, err %q", code, errOut.String())
 	}
 }
@@ -206,7 +206,7 @@ func TestAFailedMeasurementShowsTheTestOutput(t *testing.T) {
 	module(t, "\tif Double(2) != 5 {\n\t\tt.Errorf(\"the measured test failed: Double(2) = %d\", Double(2))\n\t}\n")
 	t.Setenv("WARDEN_CHANGED_FILES", "a/a.go")
 	var out, errOut strings.Builder
-	code := run(&out, &errOut)
+	code := run(nil, &out, &errOut)
 	if code != 1 {
 		t.Fatalf("exit %d, want 1\n%s", code, errOut.String())
 	}
@@ -227,7 +227,7 @@ func TestAMeasuredFloorHolds(t *testing.T) {
 	module(t, "\tif Double(2) != 4 {\n\t\tt.Error(\"wrong\")\n\t}\n")
 	t.Setenv("WARDEN_CHANGED_FILES", "a/a.go")
 	var out, errOut strings.Builder
-	if code := run(&out, &errOut); code != 0 || out.String() != "a  100.0% ≥ 50% ok\n" {
+	if code := run(nil, &out, &errOut); code != 0 || out.String() != "a  100.0% ≥ 50% ok\n" {
 		t.Errorf("exit %d, out %q, err %q", code, out.String(), errOut.String())
 	}
 }
@@ -239,7 +239,7 @@ func TestAnEmptyChangeSetMeasuresNothingAndSaysSo(t *testing.T) {
 	t.Chdir(filepath.Join("..", "..", ".."))
 	t.Setenv("WARDEN_CHANGED_FILES", "")
 	var out, errOut strings.Builder
-	if code := run(&out, &errOut); code != 0 ||
+	if code := run(nil, &out, &errOut); code != 0 ||
 		out.String() != "coverfloor: the change set is empty: nothing measured (CI enforces the floors)\n" {
 		t.Errorf("exit %d, out %q, err %q", code, out.String(), errOut.String())
 	}
@@ -268,5 +268,172 @@ func TestTheMeasurementHasAHangGuard(t *testing.T) {
 	}
 	if args[0] != "test" || !slices.Contains(args, "-coverpkg=./internal/boot/...") || args[len(args)-1] != "./internal/boot" {
 		t.Errorf("go %v: the measurement changed", args)
+	}
+}
+
+// #386: the gate's one test run is the test step it replaces, every package
+// with -race and the hang guard, plus -coverpkg over the floors the push
+// touches, and nothing more when it touches none.
+func TestTheSuiteIsTheTestStepWithTheFloorsAdded(t *testing.T) {
+	floors := []floor{
+		{Name: "engine", Dir: "internal/application/engine"},
+		{Name: "mcpsrv", Dir: "internal/interfaces/mcpsrv"},
+	}
+	got := suiteArgs(floors, "/tmp/p.out")
+	want := []string{"test", "-race", "-timeout=60m", "-count=1",
+		"-coverpkg=./internal/application/engine/...,./internal/interfaces/mcpsrv/...",
+		"-coverprofile=/tmp/p.out", "./..."}
+	if !slices.Equal(got, want) {
+		t.Errorf("suiteArgs = %q\nwant        %q", got, want)
+	}
+	if got := suiteArgs(nil, ""); !slices.Equal(got, []string{"test", "-race", "-timeout=60m", "./..."}) {
+		t.Errorf("no floor touched: suiteArgs = %q, want the plain test step", got)
+	}
+}
+
+// With -race the profile's mode is atomic, and its counts are hits, not
+// 0 or 1: a block is covered when any count is above zero, as in set mode.
+func TestAnAtomicProfileMeasuresAsASetOne(t *testing.T) {
+	profile := `mode: atomic
+go.klarlabs.de/kiln/internal/a/a.go:1.1,2.2 3 17
+go.klarlabs.de/kiln/internal/a/a.go:3.1,4.2 1 0
+go.klarlabs.de/kiln/internal/a/a.go:1.1,2.2 3 0
+`
+	got, err := measure(strings.NewReader(profile), "go.klarlabs.de/kiln", []floor{{Name: "a", Dir: "internal/a"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["a"] != (figure{Covered: 3, Statements: 4}) {
+		t.Errorf("a = %+v, want 3 of 4", got["a"])
+	}
+}
+
+// suiteRun runs the gate's one test run over the working directory with the
+// change set given.
+func suiteRun(t *testing.T, changed string) (code int, out, errOut string) {
+	t.Helper()
+	t.Setenv("WARDEN_CHANGED_FILES", changed)
+	var o, e strings.Builder
+	code = run([]string{"-all-tests"}, &o, &e)
+	return code, o.String(), e.String()
+}
+
+const (
+	passing = "\tif Double(2) != 4 {\n\t\tt.Error(\"wrong\")\n\t}\n"
+	// failing covers all of package a before it fails, so the profile it
+	// leaves holds the floor.
+	failing = "\tif Double(2) != 5 {\n\t\tt.Error(\"broken on purpose\")\n\t}\n"
+)
+
+// write adds a file to the throwaway module.
+func write(t *testing.T, name, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTheSuiteMeasuresTheTouchedFloor(t *testing.T) {
+	module(t, passing)
+	code, out, errOut := suiteRun(t, "a/a.go")
+	if code != 0 || !strings.Contains(out, "a  100.0% ≥ 50% ok\n") {
+		t.Errorf("exit %d, out %q, err %q", code, out, errOut)
+	}
+}
+
+// A failing test fails the step whatever its profile says, and no floor is
+// reported as holding.
+func TestTheSuiteFailsOnAFailingTestThatLeftAProfile(t *testing.T) {
+	module(t, failing)
+	code, out, errOut := suiteRun(t, "a/a.go")
+	if code != 1 || !strings.Contains(out, "broken on purpose") ||
+		!strings.Contains(errOut, "coverfloor: the tests failed") || strings.Contains(out, "% ≥") {
+		t.Errorf("exit %d, out %q, err %q", code, out, errOut)
+	}
+}
+
+// The suite runs every test: one outside every floor fails it, whether or
+// not the push touches a floor, and with an empty change set.
+func TestTheSuiteRunsEveryTest(t *testing.T) {
+	for _, changed := range []string{"a/a.go", "README.md", ""} {
+		t.Run(changed, func(t *testing.T) {
+			module(t, passing)
+			write(t, "b/b_test.go", "package b\n\nimport \"testing\"\n\nfunc TestB(t *testing.T) { t.Error(\"b is broken\") }\n")
+			code, out, errOut := suiteRun(t, changed)
+			if code != 1 || !strings.Contains(out, "b is broken") {
+				t.Errorf("exit %d, out %q, err %q", code, out, errOut)
+			}
+		})
+	}
+}
+
+func TestTheSuiteWithoutATouchedFloorMeasuresNothing(t *testing.T) {
+	module(t, passing)
+	for _, changed := range []string{"README.md", ""} {
+		code, out, errOut := suiteRun(t, changed)
+		if code != 0 || !strings.Contains(out, "tests only, no floor measured") || strings.Contains(out, "% ") {
+			t.Errorf("%q: exit %d, out %q, err %q", changed, code, out, errOut)
+		}
+	}
+}
+
+func TestTheSuiteFailsBelowAFloor(t *testing.T) {
+	module(t, passing)
+	write(t, "a/untested.go", "package a\n\nfunc Untested(n int) int {\n\tn++\n\tn++\n\treturn n\n}\n")
+	code, out, errOut := suiteRun(t, "a/untested.go")
+	if code != 1 || !strings.Contains(out, "a  25.0% < 50% FAIL") {
+		t.Errorf("exit %d, out %q, err %q", code, out, errOut)
+	}
+}
+
+// A floored package without tests is not a floor that holds.
+func TestTheSuiteFailsAFloorWithoutTests(t *testing.T) {
+	module(t, passing)
+	if err := os.Remove("a/a_test.go"); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := suiteRun(t, "a/a.go")
+	if code != 1 || !strings.Contains(out, "FAIL") {
+		t.Errorf("exit %d, out %q, err %q", code, out, errOut)
+	}
+}
+
+// A floor whose package the profile doesn't hold (removed by the push, say)
+// fails.
+func TestTheSuiteFailsAFloorThatIsNotInTheProfile(t *testing.T) {
+	module(t, passing)
+	write(t, ".coverctl.yaml", "version: 1\npolicy:\n  domains:\n    - name: gone\n      match: [\"./gone\", \"./gone/...\"]\n      min: 50\n")
+	code, out, errOut := suiteRun(t, "gone/gone.go")
+	if code != 1 || !strings.Contains(out, "gone  no statements measured FAIL") {
+		t.Errorf("exit %d, out %q, err %q", code, out, errOut)
+	}
+}
+
+// An empty, missing or unreadable profile is never a floor that holds.
+func TestAProfileThatCannotBeReadFails(t *testing.T) {
+	floors := []floor{{Name: "a", Dir: "a", Min: 50}}
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "empty"), "")
+	write(t, filepath.Join(dir, "garbage"), "mode: atomic\nnot a block\n")
+	write(t, filepath.Join(dir, "no-blocks"), "mode: atomic\n")
+	for name, want := range map[string]int{"empty": 2, "missing": 2, "garbage": 2, "no-blocks": 1, ".": 2} {
+		var out, errOut strings.Builder
+		if code := judge(floors, "example.test/m", filepath.Join(dir, name), &out, &errOut); code != want {
+			t.Errorf("%s: exit %d, want %d (out %q, err %q)", name, code, want, out.String(), errOut.String())
+		}
+	}
+}
+
+// A word that is not a flag ("all-tests" without its dash) must not fall
+// through to the floors alone, which runs no test of an untouched package.
+func TestAStrayArgumentIsRefused(t *testing.T) {
+	module(t, passing)
+	t.Setenv("WARDEN_CHANGED_FILES", "README.md")
+	var out, errOut strings.Builder
+	if code := run([]string{"all-tests"}, &out, &errOut); code != 2 {
+		t.Errorf("exit %d, out %q, err %q", code, out.String(), errOut.String())
 	}
 }

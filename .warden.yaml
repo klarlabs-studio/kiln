@@ -13,24 +13,30 @@ commands:
   # loosens a check; they stop the gate reporting contention and starvation
   # as a verdict on the code.
   lint: "golangci-lint run --allow-parallel-runners --timeout=60m ./..."
+  # The tests, run once (#386): coverfloor -all-tests runs
+  # `go test -race -timeout=60m ./...`, adding -coverpkg over the coverage
+  # floors CI enforces (.coverctl.yaml) for the floored packages this push
+  # changes (#316), and measures those floors from that same run, as CI
+  # measures them (-coverpkg over every test that reaches the package). The
+  # suite ran twice before: once here and once for the floors. With a floor
+  # touched nothing comes from go's test cache (-count=1), as before.
+  #
   # -timeout=60m: go test's default is ten minutes of WALL CLOCK per
   # package, and a gate on a loaded machine ran cli's tests into it while
-  # they passed. A hang guard, not a speed limit, as lint's --timeout and
-  # coverfloor's: a failing or hanging test still fails.
-  test: "go test -race -timeout=60m ./..."
+  # they passed. A hang guard, not a speed limit, as lint's --timeout: a
+  # failing or hanging test still fails.
+  #
+  # The floors narrow the gap to CI, not close it: a change outside a floor
+  # that lowers it (a deleted test elsewhere), and Linux-only files, still
+  # only fail in CI. An empty change set (a box gating main) measures no
+  # floor and still runs every test. It reads WARDEN_CHANGED_FILES and
+  # `go run` is opaque, so warden treats it as commit-scoped: never declare
+  # it tree_safe. That ends tree-keyed reuse (KILN_PROOF_KEY=tree) of kiln's
+  # own proofs, which no box uses today; merge-result reuse holds (same
+  # parents, same change set), and a reattest reruns it on the squash's own
+  # change. internal/tools/coverfloor.
+  test: "go run ./internal/tools/coverfloor -all-tests"
   vet: "go vet ./..."
-  # The coverage floors CI enforces (.coverctl.yaml), for the floored
-  # packages this push changes (#316), measured as CI measures (-coverpkg
-  # over every test that reaches the package), without a new tool on PATH.
-  # It narrows the gap to CI, not closes it: a change outside a floor that
-  # lowers it (a deleted test elsewhere), and Linux-only files, still only
-  # fail in CI. An empty change set (a box gating main) measures nothing.
-  # It reads WARDEN_CHANGED_FILES and `go run` is opaque, so warden treats
-  # it as commit-scoped: never declare it tree_safe. That ends tree-keyed
-  # reuse (KILN_PROOF_KEY=tree) of kiln's own proofs, which no box uses
-  # today; merge-result reuse holds (same parents, same change set), and a
-  # reattest reruns it on the squash's own change. internal/tools/coverfloor.
-  coverfloor: "go run ./internal/tools/coverfloor"
   # CI's nox gate, the same release, checksum and commands
   # (scripts/nox-gate.sh): a change that passes here passes "Security (nox)"
   # too, instead of costing a second push. It scans the committed tree only.
@@ -38,5 +44,5 @@ commands:
   nox: "bash scripts/nox-gate.sh"
 steps:
   pre_commit: [lint]
-  pre_push: [credentials, vet, test, lint, coverfloor, nox]
+  pre_push: [credentials, vet, test, lint, nox]
 parallel: true
