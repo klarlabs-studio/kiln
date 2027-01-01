@@ -277,6 +277,8 @@ func testClient(t *testing.T, handler http.HandlerFunc) *http.Client {
 	go func() { _ = srv.Serve(l) }()
 	t.Cleanup(func() { _ = srv.Close() })
 	client := newClient()
+	// A proxy of the machine would take the request past the local server.
+	client.Transport.(*http.Transport).Proxy = nil
 	client.Transport.(*http.Transport).DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if network != "tcp" || addr != "api.github.com:443" {
 			t.Errorf("unexpected connection to %s %s", network, addr)
