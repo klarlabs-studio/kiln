@@ -8,3 +8,7 @@
 # Editor and OS noise
 .DS_Store
 *.swp
+
+# Vee keeps its local reviews here; only the reviewer instructions are shared.
+.vee/*
+!.vee/reviewers/
