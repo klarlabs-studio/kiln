@@ -13,9 +13,23 @@ var (
 )
 
 // String renders the one-line stamp `kiln version` prints.
-func String() string {
+func String() string { return Build().String() }
+
+// BuildInfo holds the version, commit and date resolved for this binary.
+type BuildInfo struct {
+	Version string `json:"version"`
+	Commit  string `json:"commit"`
+	Date    string `json:"date"`
+}
+
+func (b BuildInfo) String() string {
+	return "kiln " + b.Version + " (" + b.Commit + ") built " + b.Date
+}
+
+// Build returns the resolved build stamp.
+func Build() BuildInfo {
 	v, c, d := stamp()
-	return "kiln " + v + " (" + c + ") built " + d
+	return BuildInfo{Version: v, Commit: c, Date: d}
 }
 
 // stamp resolves the build stamp, falling back to what the toolchain embedded.

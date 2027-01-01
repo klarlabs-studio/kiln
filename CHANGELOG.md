@@ -6,6 +6,12 @@ All notable changes to kiln are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **`kiln version` and `kiln doctor` report newer stable releases (#416).**
+  On a terminal, kiln checks its public GitHub release once a day and prints
+  a notice on stderr. Set `KILN_UPDATE_CHECK=0` to turn it off.
+
 ## [0.17.1] - 2026-12-28
 
 A fix release: a re-attested note on a merge can now be verified, so
