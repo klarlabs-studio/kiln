@@ -60,7 +60,7 @@ func TestReleaseCheckIgnoresBuildsWithoutAStableVersion(t *testing.T) {
 	client := testClient(t, func(http.ResponseWriter, *http.Request) {
 		t.Error("an incomparable build asked for a release")
 	})
-	for _, build := range []string{"dev", "(devel)", "1.5.0-rc.2", "v1.4.2-3-gabcdef0", "v1.4.2-dirty", "v0.0.0-20260101120000-abcdef012345"} {
+	for _, build := range []string{"dev", "(devel)", "1.5.0-rc.2", "v1.4.2-3-gabcdef0", "v1.4.2-dirty", "v1.4.2+dirty", "v0.0.0-20260101120000-abcdef012345"} {
 		if got := check(t.Context(), build, base, client); got.Status != NotChecked {
 			t.Errorf("%q: %+v", build, got)
 		}
@@ -316,3 +316,10 @@ func (l *pipeListener) Close() error {
 }
 
 func (l *pipeListener) Addr() net.Addr { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)} }
+
+func TestReleaseCheckUsesTheConfiguredProxy(t *testing.T) {
+	transport, ok := newClient().Transport.(*http.Transport)
+	if !ok || transport.Proxy == nil {
+		t.Fatal("the update check ignores HTTPS_PROXY and NO_PROXY")
+	}
+}

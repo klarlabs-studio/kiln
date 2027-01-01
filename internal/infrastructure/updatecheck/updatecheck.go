@@ -131,6 +131,7 @@ func newClient() *http.Client {
 	return &http.Client{
 		Timeout: requestLimit,
 		Transport: &http.Transport{
+			Proxy:                  http.ProxyFromEnvironment,
 			DisableKeepAlives:      true,
 			DisableCompression:     true,
 			MaxResponseHeaderBytes: 64 << 10,
@@ -174,10 +175,11 @@ func fetch(ctx context.Context, client *http.Client) string {
 }
 
 func stableVersion(tag string) (release.Version, bool) {
-	// git describe stamps and Go pseudo-versions can look like prereleases.
-	// Compare only stable versions, with the same rules as release tags.
-	core, _, _ := strings.Cut(tag, "+")
-	if len(tag) > 128 || strings.ContainsAny(core, "/-") {
+	// git describe stamps and Go pseudo-versions can look like prereleases,
+	// and Go marks a build from changed files with "+dirty". Compare only
+	// stable versions, with the same rules as release tags.
+	core, build, _ := strings.Cut(tag, "+")
+	if len(tag) > 128 || strings.ContainsAny(core, "/-") || strings.Contains(build, "dirty") {
 		return release.Version{}, false
 	}
 	return release.ParseTag(tag)
