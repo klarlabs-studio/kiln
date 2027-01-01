@@ -25,9 +25,8 @@ import (
 
 	"go.klarlabs.de/kiln/internal/application/ports"
 	"go.klarlabs.de/kiln/internal/infrastructure/envconfig"
-
 	"go.klarlabs.de/kiln/internal/infrastructure/lock"
-	"go.klarlabs.de/kiln/internal/version"
+	"go.klarlabs.de/kiln/internal/infrastructure/updatecheck"
 )
 
 // ExitCode communicates the outcome to a shell and to cron.
@@ -48,10 +47,12 @@ const (
 type IO struct {
 	Out io.Writer
 	Err io.Writer
+
+	checkUpdate func(context.Context, string) updatecheck.Result
 }
 
 // Stdio is the process's own streams.
-func Stdio() IO { return IO{Out: os.Stdout, Err: os.Stderr} }
+func Stdio() IO { return IO{Out: os.Stdout, Err: os.Stderr, checkUpdate: stdioUpdate} }
 
 // printf, print and errf write a command's human-readable output.
 //
@@ -76,12 +77,12 @@ Warden proves a commit. Kiln turns that commit into a signed container image.
 RollOps is the only thing allowed to ship it.
 
 Usage:
-  kiln version                          print version, commit and build date
+  kiln version [--json]                 print version, commit and build date
   kiln init [--force]                   write a .kiln.yaml for this repository
   kiln login [--status | --logout]      store a GitHub token in the OS keychain
   kiln app create --key-file P [--org O] register your own GitHub App for kiln
   kiln box install [--every 5m]         schedule this repository on this machine
-  kiln doctor [--config-only]           validate configuration and toolchain; run nothing
+  kiln doctor [--config-only] [--json]   validate configuration and toolchain
   kiln run --sha S --event E [flags]    build one commit
   kiln watch [--once | --every D]       discover and build new refs
   kiln watch --repos /srv/*             the same, across a fleet, from one process
@@ -142,7 +143,7 @@ func Main(ctx context.Context, args []string, io IO) int {
 	}
 	switch command {
 	case "version", "--version", "-v":
-		io.print(version.String() + "\n")
+		runVersion(ctx, rest, io)
 		return ExitOK
 
 	case "help", "--help", "-h":

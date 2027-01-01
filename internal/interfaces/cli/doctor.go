@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -29,7 +30,9 @@ import (
 	"go.klarlabs.de/kiln/internal/infrastructure/publish"
 	"go.klarlabs.de/kiln/internal/infrastructure/signingkey"
 	"go.klarlabs.de/kiln/internal/infrastructure/task"
+	"go.klarlabs.de/kiln/internal/infrastructure/updatecheck"
 	"go.klarlabs.de/kiln/internal/infrastructure/worktree"
+	"go.klarlabs.de/kiln/internal/version"
 )
 
 // runDoctor validates without executing.
@@ -50,9 +53,27 @@ func runDoctor(ctx context.Context, args []string, io IO) error {
 	// require installing docker, cosign and nox first.
 	configOnly := fs.Bool("config-only", false, "validate the pipeline and tag plan; skip toolchain and credentials")
 	policyPath := fs.String("policy", "", "validate a verification policy instead, and print what it would require")
+	asJSON := fs.Bool("json", false, "emit the report and update status as JSON")
 	if err := fs.Parse(args); err != nil {
 		return wrapExit(ExitUsage, err)
 	}
+
+	output := io
+	var findings strings.Builder
+	if *asJSON {
+		io.Out = &findings
+	}
+	defer func() {
+		update := output.releaseStatus(ctx, version.Build().Version)
+		if *asJSON {
+			_ = json.NewEncoder(output.Out).Encode(struct {
+				Report string             `json:"report"`
+				Update updatecheck.Result `json:"update"`
+			}{findings.String(), update})
+		} else {
+			output.printUpdate(update)
+		}
+	}()
 
 	// A verification policy is checked on machines that have no pipeline at
 	// all — a consumer's repository, where kiln verifies artifacts somebody

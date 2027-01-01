@@ -327,6 +327,31 @@ See [`examples/pipeline.example.yaml`](examples/pipeline.example.yaml) for the G
 | `KILN_MIN_FREE_GB` | A watch tick builds nothing below this much free disk (default `5`; `0` disables) |
 | `KILN_LOG_LEVEL` | `debug`, `info`, `warn`, `error` |
 
+### Release notices
+
+`kiln version` and `kiln doctor` tell you on stderr when a newer stable
+release is out. The check is on by default and runs only when stdin, stdout
+and stderr are terminals. CI, builds, scheduled checks, box commands and
+signing skip it, as do development and prerelease builds.
+
+Kiln makes an anonymous request only to its public
+[latest release on GitHub](https://api.github.com/repos/klarlabs-studio/kiln/releases/latest).
+It sends a fixed User-Agent and asks for release metadata only. It sends
+no token, installed version, machine details or repository details about
+your checkout. The request has a two-second limit. Kiln keeps the result
+under `<user cache dir>/kiln/release-check` and tries at most once every
+24 hours, including after a failed request. The notice only reports the
+release version. Downloads and installations are up to you.
+
+To turn it off, set `KILN_UPDATE_CHECK=0` or put `update_check: false` in
+`<user config dir>/kiln/config.yaml`. The user config directory is
+`$XDG_CONFIG_HOME` (default `~/.config`) on Linux and
+`~/Library/Application Support` on macOS.
+
+With `--json`, these commands report the result in the `update` field.
+`up to date` requires a successful check or its recent cached result.
+A skipped or failed check is `not checked`.
+
 ### Signing
 
 Kiln signs with cosign in one of two modes, and the choice is the operator's,
